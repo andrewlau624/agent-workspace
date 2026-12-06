@@ -1,0 +1,20 @@
+//! Shared foundation for Agent Cockpit: paths, SQLite, enums, sessions, inbox, hook events.
+//! Feature crates (learn, insight, agents, ops) depend on this and never on each other;
+//! they share data through the one SQLite database.
+pub mod db;
+pub mod hook;
+pub mod inbox;
+pub mod paths;
+pub mod sessions;
+pub mod types;
+
+pub use db::Db;
+
+/// RFC3339 UTC timestamp, the only time format stored in the database.
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}

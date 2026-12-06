@@ -1,0 +1,20 @@
+[package]
+name = "cockpit-learn"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+clap = { version = "4.6.10", features = ["derive"] }
+cockpit-core = { version = "0.1.0", path = "../core" }
+regex = "1.13.2"
+rusqlite = "0.43.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.155"
+strum = { version = "0.28.0", features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
