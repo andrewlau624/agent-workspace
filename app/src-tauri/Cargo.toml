@@ -13,9 +13,18 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# Phase 1: core only. learn/insight/agents/ops are wired in phase 2 (see app/WIRING.md).
 cockpit-core = { path = "../../crates/core" }
+cockpit-agents = { path = "../../crates/agents" }
+cockpit-ops = { path = "../../crates/ops" }
+cockpit-learn = { path = "../../crates/learn" }
+cockpit-insight = { path = "../../crates/insight" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+futures = "0.3"
+rusqlite = "0.43.0"
+strum = { version = "0.28.0", features = ["derive"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+chrono = "0.4.45"

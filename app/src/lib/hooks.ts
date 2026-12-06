@@ -123,15 +123,3 @@ export function useAction(onError: (message: string) => void) {
   );
   return [run, busy] as const;
 }
-
-/** Calls the notify command once for every open inbox item that has not been announced. */
-export function useInboxNotifier(open: { id: string; title: string; body: string; notified_at: string | null }[] | undefined) {
-  const sent = useRef(new Set<string>());
-  useEffect(() => {
-    for (const item of open ?? []) {
-      if (item.notified_at || sent.current.has(item.id)) continue;
-      sent.current.add(item.id);
-      api.notify({ item_id: item.id, title: item.title, body: item.body.slice(0, 200) }).catch((e) => console.error("notify failed", e));
-    }
-  }, [open]);
-}

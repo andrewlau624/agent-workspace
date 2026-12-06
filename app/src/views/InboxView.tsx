@@ -2,38 +2,49 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Markdown } from "../components/Markdown";
-import { Button, Chip, Empty, Icon, Kbd, MockTag, Segmented, ViewHead, type IconName } from "../components/ui";
+import { Button, Chip, Empty, Icon, Kbd, Segmented, ViewHead, type IconName } from "../components/ui";
 import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
-import { KIND_LABEL, relTime, sessionTitle } from "../lib/model";
-import type { InboxAnswer, InboxItem, InboxKind, LearnOp, LearnProposal } from "../types";
+import { baseName, KIND_LABEL, relTime, sessionTitle } from "../lib/model";
+import type { InboxAnswer, InboxItem, InboxKind, LearnOp, LearnProposal, LearningAnswer, Question, StructuralKind } from "../types";
 
 type Lane = "open" | "learnings" | "closed";
 
 const KIND_ICON: Record<InboxKind, IconName> = { question: "help", permission: "shield", decision: "fork", learning: "book", notice: "bell", digest: "award" };
 const OP_LABEL: Record<LearnOp, string> = { add: "Add rule", edit: "Edit rule", merge: "Merge", delete: "Delete rule" };
 
-/** A learning shown in the lane: a learn proposal, or a `learning` inbox row carrying the same fields in its payload. */
-interface Learning {
+const STRUCTURAL_LABEL: Record<StructuralKind, string> = { rewrite_skill: "Rewrite skill", merge_skills: "Merge skills", split_skill: "Split skill", retire_skill: "Retire skill", new_skill: "New skill", rule_to_hook: "Rule to hook" };
+
+/**
+ * A learning in the lane. The pending learn proposal is the source: it also holds the error of an
+ * approval that could not be applied. Its Learning inbox item mirrors it (payload.proposal_id, same
+ * keys), so an open item is only listed by itself when its proposal row is not in the list.
+ */
+interface Learning extends Pick<LearnProposal, "tier" | "op" | "structural" | "target_path" | "diff" | "quote" | "rule" | "rationale" | "evidence" | "eval" | "error" | "created_at"> {
+  /** The proposal id. */
   id: string;
-  from: "proposal" | "inbox";
+  /** The open inbox item that mirrors it: the decision is written there. Null once that item is closed. */
+  inboxId: string | null;
   title: string;
-  op: LearnOp;
-  tier: LearnProposal["tier"];
-  target: string;
-  why: string;
-  quote: string;
-  quoteSessionId: string | null;
-  diff: string;
-  evidence: number | null;
-  created_at: string;
+  /** The proposed line without its bullet, when the proposal is one line that may be reworded at approval. */
+  editable: string | null;
 }
 
-function toLearnings(proposals: LearnProposal[], inbox: InboxItem[]): Learning[] {
-  const fromInbox = inbox
-    .filter((i) => i.kind === "learning")
-    .map<Learning>((i) => ({ id: i.id, from: "inbox", title: i.title, op: i.payload.op ?? "add", tier: "delta", target: i.payload.target ?? "", why: i.body, quote: i.payload.quote ?? "", quoteSessionId: i.session_id, diff: i.payload.diff ?? "", evidence: null, created_at: i.created_at }));
-  const fromLearn = proposals.map<Learning>((p) => ({ id: p.id, from: "proposal", title: p.title, op: p.op, tier: p.tier, target: p.target, why: p.why, quote: p.quote, quoteSessionId: p.quote_session_id, diff: p.diff, evidence: p.evidence_count, created_at: p.created_at }));
-  return [...fromInbox, ...fromLearn].sort((a, b) => a.created_at.localeCompare(b.created_at));
+function toLearnings(proposals: LearnProposal[], openInbox: InboxItem[]): Learning[] {
+  const items = openInbox.filter((i) => i.kind === "learning");
+  const fromLearn = proposals.map<Learning>((p) => ({
+    ...p,
+    inboxId: items.find((i) => i.id === p.inbox_item_id || i.payload.proposal_id === p.id)?.id ?? null,
+    title: p.rule?.rule ?? p.rationale ?? p.quote,
+    editable: !p.structural && p.delta.new.length === 1 ? (p.delta.new[0] ?? "").replace(/^- /, "") : null,
+  }));
+  const listed = new Set(proposals.flatMap((p) => [p.id, p.inbox_item_id]));
+  const fromInbox = items
+    .filter((i) => !listed.has(i.id) && !(i.payload.proposal_id && listed.has(i.payload.proposal_id)))
+    .map<Learning>(({ id, title, payload: l, created_at }) => ({
+      id: l.proposal_id ?? id, inboxId: id, title: l.rule?.rule ?? l.rationale ?? title, editable: null, tier: l.tier ?? "delta", op: l.op ?? "add", structural: l.structural ?? null,
+      target_path: l.target_path ?? "", diff: l.diff ?? "", quote: l.quote ?? "", rule: l.rule ?? null, rationale: l.rationale ?? null, evidence: l.evidence ?? [], eval: l.eval ?? null, error: null, created_at,
+    }));
+  return [...fromLearn, ...fromInbox].sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
 export function InboxView() {
@@ -132,6 +143,73 @@ function ItemLane({ items, readOnly }: { items: InboxItem[]; readOnly?: boolean 
   );
 }
 
+/** One line for a closed item: what it was answered with, in whichever shape its kind uses. */
+function answerText(answer: InboxAnswer): string {
+  if ("type" in answer) return answer.type === "answers" ? Object.values(answer.answers).flat().join(", ") : answer.type === "allow" && answer.always ? "always allow" : answer.type;
+  if ("choice" in answer) return answer.choice;
+  if ("decision" in answer) return answer.decision;
+  return JSON.stringify(answer);
+}
+
+/** The agent's questions (Claude's AskUserQuestion, an OpenCode form). One single-choice question is answered by one key. */
+function QuestionForm({ questions, busy, onAnswer }: { questions: Question[]; busy: boolean; onAnswer: (answers: Record<string, string | string[]>) => void }) {
+  const [picked, setPicked] = useState<Record<string, string | string[]>>({});
+  const [text, setText] = useState<Record<string, string>>({});
+  const first = useRef<HTMLInputElement>(null);
+  const quick = questions.length === 1 && !questions[0]!.multi_select;
+  const value = (q: Question) => text[q.key]?.trim() || picked[q.key];
+  const complete = questions.every((q) => !q.required || (Array.isArray(value(q)) ? (value(q) as string[]).length > 0 : Boolean(value(q))));
+  const submit = () => complete && onAnswer(Object.fromEntries(questions.flatMap((q) => (value(q) ? [[q.key, value(q)!]] : []))));
+  const pick = (q: Question, label: string) => {
+    if (quick) return onAnswer({ [q.key]: label });
+    const now = picked[q.key];
+    setPicked({ ...picked, [q.key]: q.multi_select ? (Array.isArray(now) && now.includes(label) ? now.filter((l) => l !== label) : [...(Array.isArray(now) ? now : []), label]) : label });
+  };
+
+  const keys: Record<string, (() => void) | undefined> = { r: () => first.current?.focus() };
+  if (quick && !busy) questions[0]!.options.slice(0, 9).forEach((o, n) => (keys[String(n + 1)] = () => pick(questions[0]!, o.label)));
+  useKeys(keys);
+
+  return (
+    <form
+      className="answers"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      {questions.map((q, qn) => {
+        const chosen = picked[q.key];
+        return (
+          <div key={q.key} className="options" role="group" aria-label={q.question}>
+            {questions.length > 1 && <p className="detail-why">{q.question}</p>}
+            {q.options.map((o, n) => (
+              <button key={o.label} type="button" className="option" aria-pressed={Array.isArray(chosen) ? chosen.includes(o.label) : chosen === o.label} disabled={busy} onClick={() => pick(q, o.label)}>
+                {quick && n < 9 && <Kbd>{n + 1}</Kbd>}
+                <span>
+                  {o.label}
+                  {o.description && <span className="row-sub"> · {o.description}</span>}
+                </span>
+              </button>
+            ))}
+            {(q.allow_custom || q.options.length === 0) && (
+              <div className="reply">
+                <input ref={qn === 0 ? first : undefined} className="input" placeholder={q.options.length ? "Or answer in your own words" : "Your answer"} aria-label={`Free-text answer: ${q.question}`} value={text[q.key] ?? ""} onChange={(e) => setText({ ...text, [q.key]: e.target.value })} onKeyDown={(e) => e.key === "Escape" && e.currentTarget.blur()} />
+                {qn === 0 && <Kbd>r</Kbd>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      <div className="answer-row">
+        <Button variant="primary" icon="send" type="submit" busy={busy} disabled={!complete}>
+          Send
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function ItemDetail({ item }: { item: InboxItem }) {
   const app = useApp();
   const [text, setText] = useState("");
@@ -139,19 +217,20 @@ function ItemDetail({ item }: { item: InboxItem }) {
   const input = useRef<HTMLInputElement>(null);
   const isOpen = item.state === "open";
   const session = app.sessions.find((s) => s.id === item.session_id);
-  const options = (item.payload.options ?? []).slice(0, 4);
-  const choice = item.kind === "question" || item.kind === "decision";
-  const freeText = item.kind === "question" && item.payload.allow_text !== false;
+  const options = item.kind === "decision" ? (item.payload.options ?? []).slice(0, 9) : [];
+  const questions = item.kind === "question" ? (item.payload.questions ?? []) : [];
+  // A terminal session without a waiting hook cannot receive the answer: the item is a pointer to that terminal.
+  const answerable = item.payload.answerable !== false;
 
   const answer = (a: InboxAnswer) => run(() => api.inboxAnswer(item.id, a));
   const dismiss = () => run(() => api.inboxDismiss(item.id));
 
   const keys: Record<string, (() => void) | undefined> = {};
   if (isOpen && !busy) {
-    if (choice) options.forEach((o, n) => (keys[String(n + 1)] = () => answer({ choice: o })));
-    if (item.kind === "permission") Object.assign(keys, { a: () => answer({ decision: "allow" }), d: () => answer({ decision: "deny" }) });
-    if (item.kind === "digest") keys.a = () => answer({ decision: "approve" });
-    if (freeText) keys.r = () => input.current?.focus();
+    options.forEach((o, n) => (keys[String(n + 1)] = () => answer({ choice: o })));
+    if (item.kind === "permission" && answerable) Object.assign(keys, { a: () => answer({ type: "allow" }), d: () => answer({ type: "deny" }) });
+    if (item.kind === "digest") keys.a = () => answer({ approve: "all" });
+    if (item.kind === "decision") keys.r = () => input.current?.focus();
     keys.e = dismiss;
     if (session) keys.o = () => app.go({ view: "session", id: session.id });
   }
@@ -173,17 +252,17 @@ function ItemDetail({ item }: { item: InboxItem }) {
       <h2 className="detail-title">{item.title}</h2>
       {item.body && <Markdown source={item.body} />}
 
-      {item.kind === "permission" && item.payload.tool && (
+      {item.kind === "permission" && item.payload.tool_name && (
         <div className="code-block">
-          <div className="code-head">{item.payload.tool}</div>
+          <div className="code-head">{item.payload.tool_name}</div>
           <pre>{toolInputText(item.payload.input)}</pre>
         </div>
       )}
-      {item.kind === "digest" && item.payload.markdown && <Markdown className="quoted" source={item.payload.markdown} />}
 
       {isOpen ? (
         <div className="answers">
-          {choice && options.length > 0 && (
+          {questions.length > 0 && answerable && <QuestionForm questions={questions} busy={busy} onAnswer={(answers) => answer({ type: "answers", answers })} />}
+          {options.length > 0 && (
             <div className="options">
               {options.map((o, n) => (
                 <button key={o} type="button" className="option" disabled={busy} onClick={() => answer({ choice: o })}>
@@ -193,35 +272,41 @@ function ItemDetail({ item }: { item: InboxItem }) {
               ))}
             </div>
           )}
-          {freeText && (
+          {item.kind === "decision" && (
             <form
               className="reply"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (text.trim()) void answer({ text: text.trim() });
+                if (text.trim()) void answer({ choice: text.trim() });
               }}
             >
               <input ref={input} className="input" placeholder="Or answer in your own words" aria-label="Free-text answer" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Escape" && e.currentTarget.blur()} />
               <Kbd>r</Kbd>
-              <Button variant="primary" icon="send" busy={busy} disabled={!text.trim()} onClick={() => answer({ text: text.trim() })}>
+              <Button variant="primary" icon="send" type="submit" busy={busy} disabled={!text.trim()}>
                 Send
               </Button>
             </form>
           )}
+          {!answerable && <p className="field-hint">This session runs in your own terminal and is not waiting on the app: answer it there.</p>}
           <div className="answer-row">
-            {item.kind === "permission" && (
+            {item.kind === "permission" && answerable && (
               <>
-                <Button variant="primary" icon="check" kbd="a" busy={busy} onClick={() => answer({ decision: "allow" })}>
+                <Button variant="primary" icon="check" kbd="a" busy={busy} onClick={() => answer({ type: "allow" })}>
                   Allow
                 </Button>
-                <Button variant="danger" icon="x" kbd="d" busy={busy} onClick={() => answer({ decision: "deny" })}>
+                {item.payload.can_always_allow && (
+                  <Button icon="check" busy={busy} onClick={() => answer({ type: "allow", always: true })}>
+                    Always allow
+                  </Button>
+                )}
+                <Button variant="danger" icon="x" kbd="d" busy={busy} onClick={() => answer({ type: "deny" })}>
                   Deny
                 </Button>
               </>
             )}
             {item.kind === "digest" && (
-              <Button variant="primary" icon="check" kbd="a" busy={busy} onClick={() => answer({ decision: "approve" })}>
-                Approve
+              <Button variant="primary" icon="check" kbd="a" busy={busy} onClick={() => answer({ approve: "all" })}>
+                Approve all
               </Button>
             )}
             <Button variant="ghost" kbd="e" busy={busy} onClick={dismiss}>
@@ -234,7 +319,7 @@ function ItemDetail({ item }: { item: InboxItem }) {
           <Icon name={item.state === "answered" ? "check-circle" : "eye-off"} size={14} />
           <span>
             {item.state === "answered" ? `Answered ${relTime(item.answered_at)}` : `Dismissed ${relTime(item.answered_at)}`}
-            {item.answer && <>: <code>{item.answer.choice ?? item.answer.text ?? item.answer.decision ?? JSON.stringify(item.answer)}</code></>}
+            {item.answer && <>: <code>{answerText(item.answer)}</code></>}
           </span>
         </div>
       )}
@@ -261,9 +346,9 @@ function LearningLane({ items }: { items: Learning[] }) {
                 <span className="row-text">
                   <span className="row-title">{l.title}</span>
                   <span className="row-sub">
-                    {OP_LABEL[l.op]}
-                    {l.tier === "structural" && " · structural"}
-                    {l.target && ` · ${l.target.split("/").pop()}`}
+                    {l.structural ? STRUCTURAL_LABEL[l.structural] : OP_LABEL[l.op]}
+                    {l.target_path && ` · ${baseName(l.target_path)}`}
+                    {l.error && " · failed to apply"}
                   </span>
                 </span>
                 <span className="row-time">{relTime(l.created_at).replace(" ago", "")}</span>
@@ -277,17 +362,21 @@ function LearningLane({ items }: { items: Learning[] }) {
   );
 }
 
+/** A unified diff from learn (`--- a/…`, `+++ b/…`, `@@` hunks). The file header is dropped: the path is the block's heading. */
 function Diff({ text }: { text: string }) {
+  const lines = text.replace(/\n$/, "").split("\n");
+  const hunk = lines.findIndex((l) => l.startsWith("@@"));
+  const body = lines.filter((l, n) => !(n < hunk && (l.startsWith("--- ") || l.startsWith("+++ "))));
   return (
     <div className="diff" role="group" aria-label="Proposed change">
-      {text.split("\n").map((line, n) => {
+      {body.map((line, n) => {
         const sign = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "ctx";
         return (
           <div key={n} className={`diff-line diff-${sign}`}>
             <span className="diff-sign" aria-label={sign === "add" ? "added" : sign === "del" ? "removed" : undefined}>
               {sign === "add" ? "+" : sign === "del" ? "−" : " "}
             </span>
-            <span className="diff-text">{line.slice(1) || " "}</span>
+            <span className="diff-text">{(line.startsWith("@@") ? line : line.slice(1)) || " "}</span>
           </div>
         );
       })}
@@ -298,21 +387,28 @@ function Diff({ text }: { text: string }) {
 function LearningDetail({ item }: { item: Learning }) {
   const app = useApp();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.diff);
+  const [draft, setDraft] = useState(item.editable ?? "");
   const [run, busy] = useAction(app.fail);
-  const quoteSession = app.sessions.find((s) => s.id === item.quoteSessionId);
+  const seen = item.evidence.length;
+  const quoteSession = app.sessions.find((s) => s.id === item.evidence[0]?.session_id);
 
-  const approve = (edited?: string) => run(() => (item.from === "proposal" ? api.learnApprove(item.id, edited) : api.inboxAnswer(item.id, { decision: "approve", edited })));
-  const reject = () => run(() => (item.from === "proposal" ? api.learnReject(item.id) : api.inboxAnswer(item.id, { decision: "reject" })));
-  useKeys({ a: busy || editing ? undefined : () => approve(), x: busy || editing ? undefined : reject, e: editing ? undefined : () => setEditing(true) });
+  // The decision goes to the mirrored inbox item (the app then applies it, as `cockpit learn apply-answered`).
+  // Once that item is closed (an approval that failed to apply), the proposal is decided directly.
+  const decide = (answer: LearningAnswer) =>
+    run(() => (item.inboxId ? api.inboxAnswer(item.inboxId, answer) : answer.decision === "approve" ? api.learnApprove(item.id, answer.text) : api.learnReject(item.id)));
+  const approve = (text?: string) => decide(text ? { decision: "approve", text } : { decision: "approve" });
+  const reject = () => decide({ decision: "reject" });
+  const edit = item.editable !== null ? () => setEditing(true) : undefined;
+  useKeys({ a: busy || editing ? undefined : () => approve(), x: busy || editing ? undefined : reject, e: editing ? undefined : edit });
 
   return (
     <article className="detail">
       <header className="detail-head">
-        <Chip icon="book">{OP_LABEL[item.op]}</Chip>
+        <Chip icon="book">{item.structural ? STRUCTURAL_LABEL[item.structural] : OP_LABEL[item.op]}</Chip>
         {item.tier === "structural" && <Chip tone="accent">Structural</Chip>}
-        {item.evidence !== null && <span className="detail-age">seen in {item.evidence} {item.evidence === 1 ? "session" : "sessions"}</span>}
-        <MockTag of={item.from === "proposal" ? "learnProposals" : "inboxList"} />
+        {item.rule && <Chip>{item.rule.scope === "global" ? "All projects" : "This project"}</Chip>}
+        {item.eval && <Chip tone={item.eval.status === "passed" ? "ok" : item.eval.status === "failed" ? "danger" : "neutral"}>Eval {item.eval.status.replace("_", " ")}</Chip>}
+        {seen > 0 && <span className="detail-age">seen {seen === 1 ? "once" : `${seen} times`}</span>}
       </header>
       <h2 className="detail-title">{item.title}</h2>
 
@@ -330,20 +426,24 @@ function LearningDetail({ item }: { item: Learning }) {
           </figcaption>
         </figure>
       )}
-      {item.why && <p className="detail-why">{item.why}</p>}
+      {item.rule?.why && <p className="detail-why">Why: {item.rule.why}</p>}
+      {item.rule?.example && <p className="detail-why">Example: {item.rule.example}</p>}
+      {item.rule && item.rationale && <p className="detail-why">{item.rationale}</p>}
+      {item.eval && (item.eval.validation || item.eval.note) && <p className="detail-why">{[item.eval.validation, item.eval.note].filter(Boolean).join(" · ")}</p>}
+      {item.error && <p className="inline-error">The last approval was not applied: {item.error}</p>}
 
       <div className="code-block">
-        <div className="code-head">{item.target || "target not given"}</div>
-        {editing ? <textarea className="diff-edit" aria-label="Edit the proposed change" data-autofocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.min(16, draft.split("\n").length + 1)} spellCheck={false} /> : <Diff text={item.diff} />}
+        <div className="code-head">{item.target_path || "target not given"}</div>
+        {editing ? <textarea className="diff-edit" aria-label="Rule text" data-autofocus autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} /> : <Diff text={item.diff} />}
       </div>
 
       <div className="answer-row">
         {editing ? (
           <>
-            <Button variant="primary" icon="check" busy={busy} disabled={!draft.trim()} onClick={() => approve(draft)}>
-              Approve edited
+            <Button variant="primary" icon="check" busy={busy} disabled={!draft.trim()} onClick={() => approve(draft.trim())}>
+              Approve as reworded
             </Button>
-            <Button variant="ghost" onClick={() => (setEditing(false), setDraft(item.diff))}>
+            <Button variant="ghost" onClick={() => (setEditing(false), setDraft(item.editable ?? ""))}>
               Cancel edit
             </Button>
           </>
@@ -352,7 +452,7 @@ function LearningDetail({ item }: { item: Learning }) {
             <Button variant="primary" icon="check" kbd="a" busy={busy} onClick={() => approve()}>
               Approve
             </Button>
-            <Button icon="edit" kbd="e" onClick={() => setEditing(true)}>
+            <Button icon="edit" kbd={edit && "e"} disabled={!edit} title={edit ? undefined : "Only a one-line rule can be reworded here. Approve it, then edit the file."} onClick={edit}>
               Edit
             </Button>
             <Button variant="danger" icon="x" kbd="x" busy={busy} onClick={reject}>

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, Kbd, MockTag, Segmented, StateChip, ViewHead, type IconName } from "../components/ui";
-import { useAction, useListNav } from "../lib/hooks";
+import { Button, Empty, Icon, Kbd, Segmented, StateChip, ViewHead, type IconName } from "../components/ui";
+import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { HARNESS_LABEL, relTime, type Entry } from "../lib/model";
+import type { SyncReport } from "../types";
 
 type Filter = "all" | "github" | "sessions";
 
@@ -14,11 +15,17 @@ function kindOf(e: Entry): { icon: IconName; label: string } {
   return { icon: "file", label: "Manual item" };
 }
 
+const syncText = (r: SyncReport) =>
+  r.repos === 0 ? "no repos to sync: add [github] repos to config.toml" : `synced ${r.repos} ${r.repos === 1 ? "repo" : "repos"}: ${r.work_items} items, ${r.new_events} new events`;
+
 export function WorkView() {
   const app = useApp();
   const [filter, setFilter] = useState<Filter>("all");
   const [synced, setSynced] = useState<string | null>(null);
   const [run, syncing] = useAction(app.fail);
+  const [act, acting] = useAction(app.fail);
+  const workspaces = useQuery(() => api.workspacesList(), []);
+  const worktreeOf = (itemId: string) => workspaces.data?.find((w) => w.work_item_id === itemId && w.kind === "worktree");
 
   const rows = app.entries.filter((e) => (filter === "all" ? true : filter === "github" ? e.item?.source === "github" : !e.item));
   const [selected, setSelected] = useListNav(rows.length, (i) => app.go(rows[i]!.route));
@@ -39,13 +46,12 @@ export function WorkView() {
             <span>
               {app.entries.length} items: {github} from GitHub, {plain} plain sessions, {app.entries.length - github - plain} manual
             </span>
-            {synced && <span>· synced {relTime(synced)}</span>}
+            {synced && <span>· {synced}</span>}
           </>
         }
         actions={
           <>
-            <MockTag of="workItemsList" />
-            <Button icon="refresh" busy={syncing} onClick={() => run(async () => setSynced((await api.githubSync()).synced_at))}>
+            <Button icon="refresh" busy={syncing} onClick={() => run(async () => setSynced(syncText(await api.githubSync())))}>
               Sync GitHub
             </Button>
             <Button variant="primary" icon="plus" kbd="c" onClick={() => app.startSession()}>
@@ -92,6 +98,7 @@ export function WorkView() {
               {rows.map((e, i) => {
                 const kind = kindOf(e);
                 const session = e.sessions[0];
+                const worktree = e.item ? worktreeOf(e.item.id) : undefined;
                 return (
                   <tr key={e.key} aria-selected={i === selected} onClick={() => (setSelected(i), app.go(e.route))}>
                     <td className="col-state">
@@ -102,6 +109,7 @@ export function WorkView() {
                       <span className="cell-sub">
                         {e.sub}
                         {e.item && e.sessions.length > 0 && ` · ${e.sessions.length} ${e.sessions.length === 1 ? "session" : "sessions"}`}
+                        {worktree?.branch && <span className="mono"> · {worktree.branch}</span>}
                         {e.openInbox > 0 && <span className="cell-attn"> · {e.openInbox} waiting for you</span>}
                       </span>
                     </td>
@@ -117,6 +125,22 @@ export function WorkView() {
                       {!e.item && session && (
                         <Button variant="ghost" icon="promote" onClick={() => app.promote(session)}>
                           Promote
+                        </Button>
+                      )}
+                      {e.item && e.item.status === "open" && !worktree && workspaces.data && (
+                        <Button
+                          variant="ghost"
+                          icon="plus"
+                          busy={acting}
+                          title="Create a git worktree for this item"
+                          onClick={() => act(async () => (await api.workItemCreateWorktree({ work_item_id: e.item!.id, repo_path: e.item!.repo ? null : (session?.cwd ?? null), branch: null }), workspaces.reload()))}
+                        >
+                          Worktree
+                        </Button>
+                      )}
+                      {worktree && e.item && e.item.status !== "open" && e.sessions.every((s) => s.state === "done" || s.state === "failed") && (
+                        <Button variant="ghost" icon="x" busy={acting} title={`Remove the worktree at ${worktree.path ?? ""} (refused if it has uncommitted work)`} onClick={() => act(async () => (await api.workspaceRemove(worktree.id, false), workspaces.reload()))}>
+                          Remove worktree
                         </Button>
                       )}
                       {e.item && e.sessions.length === 0 && e.item.status === "open" && (

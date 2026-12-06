@@ -47,6 +47,19 @@ pub struct BragEntry {
     pub updated_at: String,
 }
 
+/// The text of an entry the user may change. `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BragEdit {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upserted {
     Inserted,

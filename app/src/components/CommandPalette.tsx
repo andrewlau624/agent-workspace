@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { KIND_LABEL, STATE_LABEL, type Route } from "../lib/model";
+import { baseName, KIND_LABEL, recentFolders, STATE_LABEL, type Route } from "../lib/model";
 import { Icon, type IconName } from "./ui";
 
 interface Command {
@@ -29,7 +29,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   const commands = useMemo<Command[]>(() => {
     const out: Command[] = [
-      { id: "new", label: "New session", hint: "c", icon: "plus", run: () => app.startSession() },
+      { id: "new", label: "New session…", hint: "c · open a folder", icon: "plus", run: () => app.startSession() },
+      ...recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New session in ${baseName(path)}`, hint: path, icon: "plus" as const, run: () => void app.startSessionIn(path) })),
+      { id: "new-opencode", label: "New OpenCode session…", hint: "open a folder", icon: "plus", run: () => app.startSession(undefined, "opencode") },
       ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),
       { id: "sync", label: "Sync GitHub now", hint: "", icon: "refresh", run: () => void api.githubSync().catch((e) => app.fail(String(e))) },
     ];

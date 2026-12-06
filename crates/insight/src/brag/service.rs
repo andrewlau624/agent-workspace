@@ -338,6 +338,19 @@ impl<'a> BragService<'a> {
         Ok(entries)
     }
 
+    /// Changes the text of the entry with this id or unique id prefix. A title cannot be emptied.
+    pub fn edit(&self, id: &str, edit: &BragEdit) -> Result<BragEntry> {
+        anyhow::ensure!(!edit.title.as_deref().is_some_and(|t| t.trim().is_empty()), "an entry needs a title");
+        let conn = self.db.conn()?;
+        let entry = store::resolve(&conn, id)?;
+        for (column, value) in [("title", &edit.title), ("problem", &edit.problem), ("action", &edit.action), ("result", &edit.result)] {
+            if let Some(value) = value {
+                store::set_text(&conn, &entry.id, column, value.trim())?;
+            }
+        }
+        store::resolve(&conn, &entry.id)
+    }
+
     /// Puts the week's entries in the inbox as one digest to edit and approve. Replaces an
     /// unanswered digest of the same week. `None` when the week has no entries.
     pub fn digest_week(&self, today: NaiveDate) -> Result<Option<String>> {
@@ -722,6 +735,24 @@ mod tests {
         let r = svc.doctor(&home).unwrap();
         assert_eq!((r.cleanup_period_days, r.cleanup_is_default, r.pending_jobs, r.pending_missing_transcript), (90, false, 1, 1));
         assert!(r.warnings.iter().any(|w| w.contains("cleanupPeriodDays = 90")));
+    }
+
+    #[test]
+    fn edit_changes_only_the_given_text_and_keeps_a_title() {
+        let (_tmp, db) = db();
+        let svc = BragService::new(&db);
+        let entry = svc
+            .add(NewBragEntry {
+                source_ref: String::new(), source: BragSource::Manual, date: "2026-12-04".into(), title: "Ran the incident review".into(), problem: "p".into(), action: "a".into(),
+                result: "r".into(), links: vec![], tags: vec![], repo: None, confidence: 1.0, credited: Credited::Own, status: BragStatus::Approved, session_id: None,
+            })
+            .unwrap();
+        let edited = svc.edit(&entry.id[..8], &BragEdit { title: Some("  Led the incident review ".into()), result: Some(String::new()), ..Default::default() }).unwrap();
+        assert_eq!((edited.entry.title.as_str(), edited.entry.problem.as_str(), edited.entry.action.as_str(), edited.entry.result.as_str()), ("Led the incident review", "p", "a", ""));
+        assert_eq!(edited.entry.status, BragStatus::Approved);
+        assert!(svc.edit(&entry.id, &BragEdit { title: Some(" ".into()), ..Default::default() }).is_err());
+        assert!(svc.edit("nope-nope", &BragEdit::default()).is_err());
+        assert_eq!(svc.list(None, None, None).unwrap()[0].entry.title, "Led the incident review");
     }
 
     #[test]

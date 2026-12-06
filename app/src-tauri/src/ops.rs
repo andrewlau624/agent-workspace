@@ -1,0 +1,426 @@
+//! Tauri commands backed by `cockpit_ops`: parse → service → shape. No logic here.
+use chrono::{Local, Utc};
+use cockpit_core::Db;
+use cockpit_ops::config::{expand_tilde, Config};
+use cockpit_ops::github::{GhCli, GithubService, SyncReport};
+use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
+use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
+use cockpit_ops::work_items::{WorkItem, WorkItemService};
+use cockpit_ops::workflows::{CliAgentRunner, Workflow, WorkflowRun, WorkflowService};
+use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{Manager, State};
+
+type CmdResult<T> = Result<T, String>;
+
+/// The UI shows the whole error chain; nothing is swallowed.
+fn shape<T>(r: anyhow::Result<T>) -> CmdResult<T> {
+    r.map_err(|e| format!("{e:#}"))
+}
+
+/// Runs work that waits on git, `gh` or an agent off the async runtime's worker threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+    match tauri::async_runtime::spawn_blocking(f).await {
+        Ok(result) => shape(result),
+        Err(e) => Err(format!("background task failed: {e}")),
+    }
+}
+
+/// How often a view's forwarder checks whether the view detached.
+const DETACH_POLL: Duration = Duration::from_millis(200);
+const DEFAULT_RUNS: u32 = 50;
+
+/// One view following a terminal's output.
+struct Attachment {
+    terminal: String,
+    detached: Arc<AtomicBool>,
+}
+
+/// Long-lived state: the PTYs outlive the views that show them.
+#[derive(Default)]
+pub struct OpsState {
+    terminals: TerminalService,
+    attachments: Arc<Mutex<HashMap<u64, Attachment>>>,
+    next_attachment: AtomicU64,
+}
+
+impl OpsState {
+    /// Sends the scrollback, then every event, to `channel` until the view detaches or the
+    /// process exits. Output crosses as raw bytes (an `ArrayBuffer` in the webview), the exit
+    /// as the JSON of `TerminalEvent::Exit`. A terminal has one view: attaching replaces the last.
+    fn attach(&self, id: &str, channel: Channel<InvokeResponseBody>) -> anyhow::Result<u64> {
+        let Attached { scrollback, events } = self.terminals.attach(id)?;
+        let attachment = self.next_attachment.fetch_add(1, Ordering::Relaxed);
+        let detached = Arc::new(AtomicBool::new(false));
+        {
+            let mut all = self.attachments.lock().unwrap_or_else(|p| p.into_inner());
+            all.retain(|_, a| {
+                let stale = a.terminal == id;
+                if stale {
+                    a.detached.store(true, Ordering::Relaxed);
+                }
+                !stale
+            });
+            all.insert(attachment, Attachment { terminal: id.to_owned(), detached: detached.clone() });
+        }
+        let attachments = self.attachments.clone();
+        std::thread::Builder::new().name(format!("pty-view-{id}")).spawn(move || {
+            let mut open = channel.send(InvokeResponseBody::Raw(scrollback)).is_ok();
+            while open && !detached.load(Ordering::Relaxed) {
+                open = match events.recv_timeout(DETACH_POLL) {
+                    Ok(TerminalEvent::Output { bytes }) => channel.send(InvokeResponseBody::Raw(bytes)).is_ok(),
+                    Ok(exit @ TerminalEvent::Exit { .. }) => {
+                        let _ = serde_json::to_string(&exit).map(|json| channel.send(InvokeResponseBody::Json(json)));
+                        false
+                    }
+                    Err(RecvTimeoutError::Timeout) => true,
+                    Err(RecvTimeoutError::Disconnected) => false,
+                };
+            }
+            // `events` is dropped here, which unsubscribes this view from the terminal.
+            attachments.lock().unwrap_or_else(|p| p.into_inner()).remove(&attachment);
+        })?;
+        Ok(attachment)
+    }
+
+    fn detach(&self, attachment: u64) {
+        if let Some(a) = self.attachments.lock().unwrap_or_else(|p| p.into_inner()).remove(&attachment) {
+            a.detached.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Runs this crate's migrations and registers its managed state. Called once from `lib.rs` setup.
+pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
+    cockpit_ops::init(db)?;
+    app.manage(OpsState::default());
+    Ok(())
+}
+
+fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let runner = CliAgentRunner;
+    f(&WorkflowService::new(db, cockpit_core::paths::workflows_dir(), Config::load()?, &runner))
+}
+
+// ───────── background loop (called by background.rs) ─────────
+
+/// One scheduler pass for the wall clock as it is now: fails runs a dead process left behind,
+/// then starts every due run on its own thread (one thread per workflow, its runs in order)
+/// and returns without waiting for them. Run failures land in the inbox and the `errors` table.
+pub fn tick(_app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
+    start_due(db)
+}
+
+fn start_due(db: &Db) -> anyhow::Result<()> {
+    let due = with_workflows(db, |svc| {
+        svc.recover_stale()?;
+        let (due, errors) = svc.due(&Local::now())?;
+        for error in errors {
+            db.log_error("workflow.tick", &error);
+        }
+        Ok(due)
+    })?;
+    let mut by_workflow: BTreeMap<String, Vec<(Workflow, DueReason)>> = BTreeMap::new();
+    for (workflow, reason) in due {
+        by_workflow.entry(workflow.name.clone()).or_default().push((workflow, reason));
+    }
+    for (name, batch) in by_workflow {
+        let db = db.clone();
+        std::thread::Builder::new().name(format!("workflow-{name}")).spawn(move || {
+            for (workflow, reason) in batch {
+                if let Err(e) = with_workflows(&db, |svc| svc.run(&workflow, reason, &[])) {
+                    db.log_error("workflow.run", &format!("{}: {e:#}", workflow.name));
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// One GitHub sync of the repos in config.toml (none configured: does nothing). Waits on `gh`.
+pub fn github_poll(db: &Db) -> anyhow::Result<()> {
+    GithubService::new(db, &GhCli, Config::load()?.github).sync(Utc::now()).map(|_| ())
+}
+
+// ───────── terminals ─────────
+
+/// Where a terminal starts: the given folder, or the home directory for a session without one.
+fn terminal_cwd(cwd: Option<String>) -> anyhow::Result<PathBuf> {
+    match cwd {
+        Some(cwd) => Ok(expand_tilde(&cwd)),
+        None => std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| anyhow::anyhow!("HOME is not set")),
+    }
+}
+
+#[tauri::command]
+pub async fn terminal_open(state: State<'_, OpsState>, cwd: Option<String>, cols: u16, rows: u16) -> CmdResult<TerminalInfo> {
+    let open = || -> anyhow::Result<TerminalInfo> {
+        let id = state.terminals.open(OpenTerminal { cols, rows, ..OpenTerminal::shell(terminal_cwd(cwd)?) })?;
+        state.terminals.list().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow::anyhow!("terminal {id} closed while opening"))
+    };
+    shape(open())
+}
+
+/// The terminals started in `cwd` (home when absent), oldest first.
+#[tauri::command]
+pub async fn terminals_list(state: State<'_, OpsState>, cwd: Option<String>) -> CmdResult<Vec<TerminalInfo>> {
+    let cwd = shape(terminal_cwd(cwd))?.to_string_lossy().into_owned();
+    Ok(state.terminals.list().into_iter().filter(|t| t.cwd == cwd).collect())
+}
+
+#[tauri::command]
+pub async fn terminal_write(state: State<'_, OpsState>, id: String, data: String) -> CmdResult<()> {
+    shape(state.terminals.write(&id, data.as_bytes()))
+}
+
+#[tauri::command]
+pub async fn terminal_resize(state: State<'_, OpsState>, id: String, cols: u16, rows: u16) -> CmdResult<()> {
+    shape(state.terminals.resize(&id, cols, rows))
+}
+
+#[tauri::command]
+pub async fn terminal_close(state: State<'_, OpsState>, id: String) -> CmdResult<()> {
+    shape(state.terminals.close(&id))
+}
+
+/// Returns the attachment id to pass to `terminal_detach`. The first channel message is the scrollback.
+#[tauri::command]
+pub async fn terminal_attach(state: State<'_, OpsState>, id: String, on_event: Channel<InvokeResponseBody>) -> CmdResult<u64> {
+    shape(state.attach(&id, on_event))
+}
+
+#[tauri::command]
+pub async fn terminal_detach(state: State<'_, OpsState>, attachment: u64) -> CmdResult<()> {
+    state.detach(attachment);
+    Ok(())
+}
+
+// ───────── workflows ─────────
+
+/// One file in the workflows directory: the parsed workflow, or why it is invalid.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowEntry {
+    pub path: String,
+    pub workflow: Option<Workflow>,
+    pub error: Option<String>,
+    /// Scheduler state; absent until the first tick saw the workflow.
+    pub state: Option<WorkflowState>,
+    pub last_run: Option<WorkflowRun>,
+}
+
+fn workflow_entries(db: &Db, with_history: bool) -> anyhow::Result<Vec<WorkflowEntry>> {
+    with_workflows(db, |svc| {
+        let mut states: HashMap<String, WorkflowState> = SchedulerService::new(db).states()?.into_iter().map(|s| (s.name.clone(), s)).collect();
+        svc.load_all()?
+            .into_iter()
+            .map(|(path, loaded)| {
+                let path = path.to_string_lossy().into_owned();
+                Ok(match loaded {
+                    Ok(workflow) => {
+                        let last_run = if with_history { svc.runs(Some(&workflow.name), 1)?.pop() } else { None };
+                        WorkflowEntry { path, state: states.remove(&workflow.name), last_run, workflow: Some(workflow), error: None }
+                    }
+                    Err(e) => WorkflowEntry { path, workflow: None, error: Some(format!("{e:#}")), state: None, last_run: None },
+                })
+            })
+            .collect()
+    })
+}
+
+#[tauri::command]
+pub async fn workflows_list(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntry>> {
+    shape(workflow_entries(&db, true))
+}
+
+/// Re-reads every workflow file; invalid ones carry their error.
+#[tauri::command]
+pub async fn workflows_validate(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntry>> {
+    shape(workflow_entries(&db, false))
+}
+
+/// "Run now": resolves when the run has finished. The run row exists (status `running`) from the start.
+#[tauri::command]
+pub async fn workflow_run(db: State<'_, Db>, name: String) -> CmdResult<WorkflowRun> {
+    let db = db.inner().clone();
+    blocking(move || {
+        with_workflows(&db, |svc| {
+            svc.recover_stale()?;
+            svc.run(&svc.load(&name)?, DueReason::Manual, &[])
+        })
+    })
+    .await
+}
+
+/// Newest first.
+#[tauri::command]
+pub async fn workflow_runs(db: State<'_, Db>, name: Option<String>, limit: Option<u32>) -> CmdResult<Vec<WorkflowRun>> {
+    shape(with_workflows(&db, |svc| svc.runs(name.as_deref(), limit.unwrap_or(DEFAULT_RUNS))))
+}
+
+// ───────── GitHub ─────────
+
+#[tauri::command]
+pub async fn github_sync(db: State<'_, Db>) -> CmdResult<SyncReport> {
+    let db = db.inner().clone();
+    blocking(move || GithubService::new(&db, &GhCli, Config::load()?.github).sync(Utc::now())).await
+}
+
+// ───────── workspaces ─────────
+
+/// `cockpit_ops::workspaces::CreateWorktree` as the UI sends it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateWorktreeRequest {
+    /// Any path inside the local clone.
+    pub repo_path: String,
+    pub work_item_id: Option<String>,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub fetch: bool,
+}
+
+#[tauri::command]
+pub async fn workspaces_list(db: State<'_, Db>, work_item_id: Option<String>) -> CmdResult<Vec<Workspace>> {
+    shape(Config::load().and_then(|config| WorkspaceService::new(&db, config.worktree_root()).list(work_item_id.as_deref())))
+}
+
+#[tauri::command]
+pub async fn workspace_create(db: State<'_, Db>, request: CreateWorktreeRequest) -> CmdResult<Workspace> {
+    let db = db.inner().clone();
+    blocking(move || {
+        let CreateWorktreeRequest { repo_path, work_item_id, branch, base, fetch } = request;
+        WorkspaceService::new(&db, Config::load()?.worktree_root()).create(&CreateWorktree { repo_path: expand_tilde(&repo_path), work_item_id, branch, base, fetch })
+    })
+    .await
+}
+
+/// Refuses a worktree with uncommitted work unless `force`.
+#[tauri::command]
+pub async fn workspace_remove(db: State<'_, Db>, id_or_path: String, force: bool) -> CmdResult<Workspace> {
+    let db = db.inner().clone();
+    blocking(move || WorkspaceService::new(&db, Config::load()?.worktree_root()).remove(&id_or_path, force)).await
+}
+
+// ───────── work items ─────────
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PromoteRequest {
+    pub session_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemWorktreeRequest {
+    pub work_item_id: String,
+    /// A path inside the clone; absent: the clone config.toml maps the item's repo to.
+    pub repo_path: Option<String>,
+    /// Absent: a pull request's head branch, else a branch named after the item.
+    pub branch: Option<String>,
+}
+
+#[tauri::command]
+pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
+    shape(WorkItemService::new(&db).list())
+}
+
+#[tauri::command]
+pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
+    shape(WorkItemService::new(&db).promote(&request.session_id, &request.title))
+}
+
+/// Creates the item's worktree, or returns the one it already has.
+#[tauri::command]
+pub async fn work_item_create_worktree(db: State<'_, Db>, request: ItemWorktreeRequest) -> CmdResult<Workspace> {
+    let db = db.inner().clone();
+    blocking(move || WorkItemService::new(&db).create_worktree(&Config::load()?, &request.work_item_id, request.repo_path.as_deref().map(expand_tilde), request.branch)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cockpit_ops::workflows::RunStatus;
+    use std::time::Instant;
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn temp_home(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cockpit-app-{name}-{}", cockpit_core::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_view_gets_scrollback_then_output_and_detaching_unsubscribes() {
+        let dir = temp_home("term");
+        let state = OpsState::default();
+        let id = state.terminals.open(OpenTerminal::command(&dir, &["sh", "-c", "echo first; read line; echo second-$line; read line"])).unwrap();
+        let view = || {
+            let seen = Arc::new(Mutex::new((Vec::<u8>::new(), Vec::<String>::new())));
+            let sink = seen.clone();
+            let channel = Channel::new(move |body| {
+                let mut seen = sink.lock().unwrap();
+                match body {
+                    InvokeResponseBody::Raw(bytes) => seen.0.extend(bytes),
+                    InvokeResponseBody::Json(json) => seen.1.push(json),
+                }
+                Ok(())
+            });
+            (seen, channel)
+        };
+        let text = |seen: &Arc<Mutex<(Vec<u8>, Vec<String>)>>| String::from_utf8_lossy(&seen.lock().unwrap().0).into_owned();
+
+        let (first, channel) = view();
+        let attachment = state.attach(&id, channel).unwrap();
+        wait_for("first output", || text(&first).contains("first"));
+        state.detach(attachment);
+        wait_for("the forwarder to stop", || Arc::strong_count(&state.attachments) == 1);
+        state.terminals.write(&id, b"x\n").unwrap();
+
+        // The second view replays what the first one missed, then follows; it replaces nothing live.
+        let (second, channel) = view();
+        state.attach(&id, channel).unwrap();
+        wait_for("replayed and new output", || text(&second).contains("first") && text(&second).contains("second-x"));
+        assert!(!text(&first).contains("second-x"));
+        state.terminals.close(&id).unwrap();
+        wait_for("the exit event", || second.lock().unwrap().1.iter().any(|json| json.contains("\"type\":\"exit\"")));
+        wait_for("the forwarder to stop", || state.attachments.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tick_starts_due_runs_without_waiting_and_an_empty_config_polls_nothing() {
+        let home = temp_home("tick");
+        std::env::set_var("COCKPIT_HOME", &home);
+        let db = Db::open_default().unwrap();
+        cockpit_ops::init(&db).unwrap();
+        std::fs::create_dir_all(cockpit_core::paths::workflows_dir()).unwrap();
+        std::fs::write(cockpit_core::paths::workflows_dir().join("beat.yaml"), "name: beat\ntrigger: { every: 30s }\nrun: sleep 1; echo beat-ran\n").unwrap();
+
+        github_poll(&db).unwrap();
+        // The first tick only schedules a new workflow; once its time has passed, the next one runs it.
+        start_due(&db).unwrap();
+        assert!(workflow_entries(&db, true).unwrap()[0].state.as_ref().unwrap().next_run.is_some());
+        db.conn().unwrap().execute("UPDATE workflow_state SET next_run = '2020-01-01T00:00:00Z' WHERE name = 'beat'", []).unwrap();
+        let started = Instant::now();
+        start_due(&db).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(900), "tick waited for the run");
+        let last = || workflow_entries(&db, true).unwrap().remove(0).last_run;
+        wait_for("the run to finish", || last().is_some_and(|r| r.status == RunStatus::Succeeded && r.output_tail.contains("beat-ran")));
+        // A tick while nothing is due starts nothing.
+        start_due(&db).unwrap();
+        assert_eq!(with_workflows(&db, |svc| svc.runs(Some("beat"), 10)).unwrap().len(), 1);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}

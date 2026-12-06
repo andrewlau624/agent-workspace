@@ -1,35 +1,42 @@
 // The one data layer. Every backend call the UI makes goes through `api`.
-// `Backend` is the full contract; `real` holds what Rust serves today, `mock`
-// (src/mock) holds all of it. Phase 2: implement a function in `real`, add its name
-// to WIRED, delete it from WIRING.md. Nothing else in the UI changes.
-import { invoke } from "@tauri-apps/api/core";
+// `Backend` is the full contract. `real` calls Rust (app/src-tauri); `mock` (src/mock)
+// serves the same contract in memory for the browser preview (`bun run dev:mock`).
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { MOCK_MODE } from "./mock/flag";
-import { localSessions, mock } from "./mock";
+import { mock } from "./mock";
 import type {
   AppInfo,
   Artifact,
   ArtifactContent,
-  BragDigest,
+  BragAdd,
+  BragEdit,
   BragEntry,
+  Canvas,
+  CanvasNodeKind,
   BragPeriod,
-  BragState,
-  GithubSyncResult,
+  BragStatus,
+  CreateWorktreeRequest,
   InboxAnswer,
   InboxItem,
   InboxKind,
   InboxState,
   LearnProposal,
-  NotifyRequest,
+  Message,
+  ItemWorktreeRequest,
   PromoteRequest,
   Session,
   SessionState,
+  SkillInvocation,
+  SkillRating,
   SkillsReport,
   StartSessionRequest,
+  SyncReport,
+  TerminalEvent,
   TerminalInfo,
-  TranscriptMessage,
   WorkItem,
-  Workflow,
+  WorkflowEntry,
   WorkflowRun,
   Workspace,
 } from "./types";
@@ -37,106 +44,188 @@ import type {
 type Unsubscribe = () => void;
 
 export interface Backend {
-  // ── wired to Rust (cockpit-core) ──
+  // ── core ──
   appInfo(): Promise<AppInfo>;
   sessionsList(state?: SessionState): Promise<Session[]>;
   sessionsGet(id: string): Promise<Session | null>;
   inboxList(state?: InboxState, kind?: InboxKind): Promise<InboxItem[]>;
   inboxAnswer(id: string, answer: InboxAnswer): Promise<void>;
   inboxDismiss(id: string): Promise<void>;
-  /** Stub in Rust for now: logs and marks the item notified. */
-  notify(request: NotifyRequest): Promise<void>;
+  // A work item's canvas (cockpit_core::canvas). No view uses these yet.
+  canvasLoad(workItemId: string): Promise<Canvas>;
+  canvasPlace(nodeId: string, x: number, y: number, w: number, h: number): Promise<void>;
+  /** Adds a note or link node; resolves to its id. */
+  canvasAdd(workItemId: string, kind: CanvasNodeKind, text: string, x: number, y: number): Promise<string>;
+  canvasSetText(nodeId: string, text: string): Promise<void>;
+  canvasRemove(nodeId: string): Promise<void>;
+  /** Resolves to the new edge's id. */
+  canvasConnect(fromNode: string, toNode: string): Promise<string>;
+  canvasDisconnect(edgeId: string): Promise<void>;
   /** Fires when the database changed (any process). */
   onChange(callback: () => void): Unsubscribe;
+  /** The native folder picker. `null` when the user cancels. */
+  pickFolder(): Promise<string | null>;
+  /** Dev self-test only: prints a line into the `tauri dev` output. */
+  devLog(line: string): Promise<void>;
 
-  // ── not wired yet: mock-backed, shapes in app/WIRING.md ──
-  transcriptMessages(sessionId: string): Promise<TranscriptMessage[]>;
-  transcriptFollow(sessionId: string, onMessage: (m: TranscriptMessage) => void): Unsubscribe;
+  // ── agents ──
+  transcriptMessages(sessionId: string): Promise<Message[]>;
+  /** The whole transcript, then every new message as it is written, in batches. */
+  transcriptFollow(sessionId: string, onMessages: (batch: Message[]) => void): Unsubscribe;
+  /** Sends a message; a session the app is not hosting any more is reopened first. */
   sessionSend(sessionId: string, text: string): Promise<void>;
   sessionStart(request: StartSessionRequest): Promise<Session>;
+  sessionResume(sessionId: string): Promise<void>;
   sessionFork(sessionId: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
 
-  terminalsList(sessionId: string): Promise<TerminalInfo[]>;
-  terminalOpen(sessionId: string): Promise<TerminalInfo>;
-  terminalAttach(terminalId: string, onData: (data: string) => void): Unsubscribe;
+  /** Terminals started in `cwd` (null = the home directory, where a session without a folder gets its terminals). */
+  terminalsList(cwd: string | null): Promise<TerminalInfo[]>;
+  terminalOpen(cwd: string | null, cols: number, rows: number): Promise<TerminalInfo>;
+  /** Follows a terminal: the scrollback first, then live output, then one exit. Unsubscribing frees the backend subscription. */
+  terminalAttach(terminalId: string, onEvent: (event: TerminalEvent) => void): Unsubscribe;
   terminalWrite(terminalId: string, data: string): Promise<void>;
   terminalResize(terminalId: string, cols: number, rows: number): Promise<void>;
   terminalClose(terminalId: string): Promise<void>;
 
   workItemsList(): Promise<WorkItem[]>;
-  githubSync(): Promise<GithubSyncResult>;
-  workspacesList(): Promise<Workspace[]>;
+  /** Creates the item's worktree, or returns the one it already has. */
+  workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
+  githubSync(): Promise<SyncReport>;
+  workspacesList(workItemId?: string): Promise<Workspace[]>;
+  workspaceCreate(request: CreateWorktreeRequest): Promise<Workspace>;
+  /** Refuses a worktree with uncommitted work unless `force`. */
+  workspaceRemove(idOrPath: string, force: boolean): Promise<Workspace>;
 
-  workflowsList(): Promise<Workflow[]>;
+  workflowsList(): Promise<WorkflowEntry[]>;
+  workflowsValidate(): Promise<WorkflowEntry[]>;
+  /** "Run now": resolves when the run has finished; it is listed as running meanwhile. */
   workflowRun(name: string): Promise<WorkflowRun>;
+  /** Newest first. */
   workflowRuns(name: string): Promise<WorkflowRun[]>;
 
+  /** Pending proposals, oldest first. */
   learnProposals(): Promise<LearnProposal[]>;
-  learnApprove(id: string, edited?: string): Promise<void>;
-  learnReject(id: string): Promise<void>;
+  learnProposal(id: string): Promise<LearnProposal>;
+  /** Approves and applies. `text` replaces the proposed rule line (one-line delta proposals only). */
+  learnApprove(id: string, text?: string): Promise<LearnProposal>;
+  learnReject(id: string): Promise<LearnProposal>;
 
   skillsReport(): Promise<SkillsReport>;
+  /** Recent invocations, newest first. */
+  skillsInvocations(skill?: string, limit?: number): Promise<SkillInvocation[]>;
+  /** A new rating of the same invocation replaces the old one. */
+  skillsRate(invocationId: string, rating: SkillRating): Promise<void>;
 
-  bragEntries(): Promise<BragEntry[]>;
-  bragSetState(id: string, state: BragState): Promise<void>;
-  bragEdit(id: string, patch: { title: string; impact: string }): Promise<void>;
-  bragDigest(period: BragPeriod): Promise<BragDigest>;
-  bragExport(period: BragPeriod): Promise<string>;
+  /** Oldest first. */
+  bragEntries(status?: BragStatus): Promise<BragEntry[]>;
+  bragSetStatus(id: string, status: BragStatus): Promise<void>;
+  bragEdit(id: string, edit: BragEdit): Promise<BragEntry>;
+  /** A manual entry, stored approved. */
+  bragAdd(entry: BragAdd): Promise<BragEntry>;
+  /** Puts this week's entries in the inbox as one Digest item. Null when the week has no entries. */
+  bragDigestWeek(): Promise<string | null>;
+  /** The brag document (markdown) for the period containing today: approved entries, plus candidates when asked. */
+  bragExport(period: BragPeriod, includeCandidates?: boolean): Promise<string>;
 
   artifactsList(subject: { session_id?: string; work_item_id?: string }): Promise<Artifact[]>;
   artifactRead(id: string): Promise<ArtifactContent>;
 }
 
-/** Functions served by Rust today. Everything else is mock-backed. */
-const WIRED = ["appInfo", "sessionsList", "sessionsGet", "inboxList", "inboxAnswer", "inboxDismiss", "notify", "onChange"] as const;
-type Wired = (typeof WIRED)[number];
-
 const DB_CHANGED = "cockpit://db-changed"; // app/src-tauri/src/types.rs
 
-const real: Pick<Backend, Wired> = {
+const real: Backend = {
+  // ── core (src-tauri/src/commands.rs) ──
   appInfo: () => invoke("app_info"),
   sessionsList: (state) => invoke("sessions_list", { state: state ?? null, limit: null }),
   sessionsGet: (id) => invoke("sessions_get", { id }),
   inboxList: (state, kind) => invoke("inbox_list", { state: state ?? null, kind: kind ?? null }),
   inboxAnswer: (id, answer) => invoke("inbox_answer", { id, answer }),
   inboxDismiss: (id) => invoke("inbox_dismiss", { id }),
-  notify: (request) => invoke("notify", { request }),
+  canvasLoad: (workItemId) => invoke("canvas_load", { workItemId }),
+  canvasPlace: (nodeId, x, y, w, h) => invoke("canvas_place", { nodeId, x, y, w, h }),
+  canvasAdd: (workItemId, kind, text, x, y) => invoke("canvas_add", { workItemId, kind, text, x, y }),
+  canvasSetText: (nodeId, text) => invoke("canvas_set_text", { nodeId, text }),
+  canvasRemove: (nodeId) => invoke("canvas_remove", { nodeId }),
+  canvasConnect: (fromNode, toNode) => invoke("canvas_connect", { fromNode, toNode }),
+  canvasDisconnect: (edgeId) => invoke("canvas_disconnect", { edgeId }),
   onChange: (callback) => {
     const pending = listen(DB_CHANGED, () => callback());
     return () => void pending.then((off) => off());
   },
+  pickFolder: () => openDialog({ directory: true, multiple: false, title: "Open a folder for the new session" }),
+  devLog: (line) => invoke("dev_log", { line }),
+
+  // ── agents (src-tauri/src/agents.rs) ──
+  transcriptMessages: (sessionId) => invoke("transcript_messages", { sessionId }),
+  transcriptFollow: (sessionId, onMessages) => {
+    const onMessagesChannel = new Channel<Message[]>(onMessages);
+    const started = invoke("transcript_follow", { sessionId, onMessages: onMessagesChannel });
+    started.catch((e) => console.error("transcript_follow failed", e));
+    // Unfollow only after the follow is registered, or a quick unmount would leave it running.
+    return () => void started.finally(() => invoke("transcript_unfollow", { channelId: onMessagesChannel.id }));
+  },
+  sessionSend: (sessionId, text) => invoke("session_send", { sessionId, text }),
+  sessionStart: (request) => invoke("session_start", { request }),
+  sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
+  sessionFork: (sessionId) => invoke("session_fork", { sessionId }),
+  sessionInterrupt: (sessionId) => invoke("session_interrupt", { sessionId }),
+  artifactsList: (subject) => invoke("artifacts_list", { sessionId: subject.session_id ?? null, workItemId: subject.work_item_id ?? null }),
+  artifactRead: (id) => invoke("artifact_read", { id }),
+
+  // ── ops (src-tauri/src/ops.rs) ──
+  sessionPromote: (request) => invoke("session_promote", { request }),
+  terminalsList: (cwd) => invoke("terminals_list", { cwd }),
+  terminalOpen: (cwd, cols, rows) => invoke("terminal_open", { cwd, cols, rows }),
+  terminalAttach: (id, onEvent) => {
+    // Output arrives as raw bytes (ArrayBuffer), the exit as the JSON of TerminalEvent::Exit.
+    const onEventChannel = new Channel<ArrayBuffer | Extract<TerminalEvent, { type: "exit" }>>((m) =>
+      onEvent(m instanceof ArrayBuffer ? { type: "output", bytes: new Uint8Array(m) } : m),
+    );
+    const attached = invoke<number>("terminal_attach", { id, onEvent: onEventChannel });
+    attached.catch((e) => console.error("terminal_attach failed", e));
+    return () => {
+      onEventChannel.onmessage = () => {};
+      void attached.then((attachment) => invoke("terminal_detach", { attachment })).catch(() => {});
+    };
+  },
+  terminalWrite: (id, data) => invoke("terminal_write", { id, data }),
+  terminalResize: (id, cols, rows) => invoke("terminal_resize", { id, cols, rows }),
+  terminalClose: (id) => invoke("terminal_close", { id }),
+  workItemsList: () => invoke("work_items_list"),
+  workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
+  githubSync: () => invoke("github_sync"),
+  workspacesList: (workItemId) => invoke("workspaces_list", { workItemId: workItemId ?? null }),
+  workspaceCreate: (request) => invoke("workspace_create", { request }),
+  workspaceRemove: (idOrPath, force) => invoke("workspace_remove", { idOrPath, force }),
+  workflowsList: () => invoke("workflows_list"),
+  workflowsValidate: () => invoke("workflows_validate"),
+  workflowRun: (name) => invoke("workflow_run", { name }),
+  workflowRuns: (name) => invoke("workflow_runs", { name, limit: null }),
+
+  // ── learn (src-tauri/src/learn.rs) ──
+  learnProposals: () => invoke("learn_proposals", { all: false }),
+  learnProposal: (id) => invoke("learn_proposal", { id }),
+  learnApprove: (id, text) => invoke("learn_approve", { id, text: text ?? null }),
+  learnReject: (id) => invoke("learn_reject", { id }),
+
+  // ── insight (src-tauri/src/insight.rs) ──
+  skillsReport: () => invoke("skills_report"),
+  skillsInvocations: (skill, limit) => invoke("skills_invocations", { skill: skill ?? null, limit: limit ?? null }),
+  skillsRate: async (invocation, rating) => void (await invoke("skills_rate", { invocation, rating })),
+  bragEntries: (status) => invoke("brag_entries", { status: status ?? null }),
+  bragSetStatus: (id, status) => invoke("brag_set_status", { id, status }),
+  bragEdit: (id, edit) => invoke("brag_edit", { id, edit }),
+  bragAdd: (entry) => invoke("brag_add", { entry }),
+  bragDigestWeek: () => invoke("brag_digest_week"),
+  bragExport: (period, includeCandidates) => invoke("brag_export", { period, includeCandidates: includeCandidates ?? false }),
 };
 
-function notWired(name: string) {
-  return () => {
-    throw new Error(`api.${name} is not wired to the backend yet (app/WIRING.md)`);
-  };
-}
+/** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
+export const api: Backend = MOCK_MODE === "all" ? mock : real;
 
-function assemble(): Backend {
-  if (MOCK_MODE === "all") return mock;
-  const rest = MOCK_MODE === "unwired" ? mock : (Object.fromEntries(Object.keys(mock).map((k) => [k, notWired(k)])) as unknown as Backend);
-  const merged: Backend = { ...rest, ...real };
-  if (MOCK_MODE === "unwired") {
-    // Phase-1 glue, delete with the mocks: sessions made by the mocked start/fork do not
-    // exist in SQLite, so they are folded into the real list, and mock mutations also refresh.
-    merged.sessionsList = async (state) => [...localSessions.filter((s) => !state || s.state === state), ...(await real.sessionsList(state))];
-    merged.sessionsGet = async (id) => localSessions.find((s) => s.id === id) ?? real.sessionsGet(id);
-    merged.onChange = (cb) => {
-      const a = real.onChange(cb);
-      const b = mock.onChange(cb);
-      return () => (a(), b());
-    };
-  }
-  return merged;
-}
-
-export const api: Backend = assemble();
-
-/** True when `name` is answered by the mock module in this run (drives the "mock" tags in the UI). */
-export function isMocked(name: keyof Backend): boolean {
-  if (MOCK_MODE === "all") return true;
-  return MOCK_MODE === "unwired" && !(WIRED as readonly string[]).includes(name);
+/** True when calls are answered by the mock module (browser preview); drives the "mock" tags. */
+export function isMocked(_name?: keyof Backend): boolean {
+  return MOCK_MODE === "all";
 }

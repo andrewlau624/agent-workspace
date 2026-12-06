@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../../api";
 import { Markdown } from "../../components/Markdown";
-import { Empty, Icon, MockTag } from "../../components/ui";
+import { Empty, Icon } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
 import { relTime } from "../../lib/model";
 import type { ArtifactContent, Session } from "../../types";
@@ -28,7 +28,6 @@ export function Artifacts({ session }: { session: Session }) {
       <div className="panel split-list">
         <div className="panel-strip">
           <span>{artifacts.length} artifacts</span>
-          <MockTag of="artifactsList" />
         </div>
         <ul className="rows" role="listbox" aria-label="Artifacts">
           {artifacts.map((a) => (

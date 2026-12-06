@@ -1,94 +1,110 @@
 # App wiring: what is real, what is mocked
 
 Every backend call the UI makes is a function on `api` in `src/api.ts` (interface `Backend`).
-`src/mock/` implements the whole interface in memory. One flag picks who answers:
+Inside the app `api` is `real`: every function calls a Tauri command, and no function is stubbed or falls back to a mock.
+`src/mock/` implements the same interface in memory and answers only in the browser preview:
 
-| `VITE_COCKPIT_MOCK` | Meaning |
+| How it runs | Who answers |
 |---|---|
-| `unwired` (default in the app) | Functions in `WIRED` (api.ts) call Rust; everything in the table below is served by `src/mock`. |
-| `all` (forced outside Tauri, e.g. `bun run dev:mock`) | No backend. Everything is mock, including sessions and inbox. |
-| `off` | Nothing is mocked. An unwired function throws `api.X is not wired`. |
+| `bun tauri dev`, the built `.app` | Rust, always. |
+| `bun run dev:mock` (or any run outside Tauri, or `VITE_COCKPIT_MOCK=all`) | `src/mock`, for everything. Panels show a dashed `mock` tag. |
 
-In `unwired` mode the mocked work-item list starts empty, so no invented GitHub items sit next to real sessions;
-screens that are mock from top to bottom (Skills, Brag, Workflows, Learnings, transcript, terminals) keep their demo data.
+Shapes in `src/types.ts` mirror the Rust serde structs by hand; there is no adapter layer on either side.
+Commands are thin (parse → service → shape) and live in one module per backend crate under `src-tauri/src/`.
 
-Panels fed by a mocked function show a dashed `mock` tag (`<MockTag of="fn">`); it disappears once the function is wired.
+## Commands
 
-## Wired now (cockpit-core)
-
-| api.ts | Tauri command (`src-tauri/src/commands.rs`) | Core call |
+| Module | api.ts → Tauri command | Service |
 |---|---|---|
-| `appInfo()` | `app_info` | `paths::home`, `paths::db_path` |
-| `sessionsList(state?)` | `sessions_list { state, limit }` (limit defaults to 500) | `SessionService::list` |
-| `sessionsGet(id)` | `sessions_get { id }` | `SessionService::get` |
-| `inboxList(state?, kind?)` | `inbox_list { state, kind }` | `InboxService::list` |
-| `inboxAnswer(id, answer)` | `inbox_answer { id, answer }` | `InboxService::answer` |
-| `inboxDismiss(id)` | `inbox_dismiss { id }` | `InboxService::dismiss` |
-| `notify(request)` | `notify { request }` **stub**: `eprintln!` + `InboxService::mark_notified` | ops replaces the body with the real sender |
-| `onChange(cb)` | event `cockpit://db-changed` | `src-tauri/src/watch.rs` polls `PRAGMA data_version` every 250 ms on one held connection |
+| `commands.rs` (core) | `appInfo` → `app_info`; `sessionsList` → `sessions_list`; `sessionsGet` → `sessions_get`; `inboxList` → `inbox_list`; `inboxAnswer` → `inbox_answer`; `inboxDismiss` → `inbox_dismiss` | `SessionService`, `InboxService`; answers go through `AgentService::answer_inbox` (see Inbox) |
+| | `canvasLoad/Place/Add/SetText/Remove/Connect/Disconnect` → `canvas_*` | `cockpit_core::canvas::CanvasService`. No view uses them yet. |
+| | `onChange` → event `cockpit://db-changed` | `watch.rs` polls `PRAGMA data_version` every 250 ms |
+| | `pickFolder` → dialog plugin `open({ directory: true })`; `devLog` → `dev_log` (self-test only) | |
+| `agents.rs` | `transcriptFollow` → `transcript_follow` + `transcript_unfollow`; `transcriptMessages` → `transcript_messages` | `AgentService::follow` (Claude Code transcript tail, so terminal sessions are live too) or `messages` + `subscribe` (OpenCode). One `ipc::Channel` carries the history and then the live tail, in batches of `Message`. |
+| | `sessionStart`, `sessionSend`, `sessionResume`, `sessionFork`, `sessionInterrupt` → `session_*` | `AgentService::{start, send, resume, fork, interrupt}`. A fork gets its own row with `parent_session_id`. |
+| | `artifactsList` → `artifacts_list`; `artifactRead` → `artifact_read` | SQL read of core's `artifacts` table (no crate has a reader) + the file |
+| `ops.rs` | `terminalOpen/List/Write/Resize/Close` → `terminal_*`; `terminalAttach` → `terminal_attach` + `terminal_detach` | `TerminalService` (one, managed). Attach sends the scrollback, then raw bytes over an `ipc::Channel`; a hidden terminal has no subscription. Terminals belong to a folder, not a session. |
+| | `workflowsList`, `workflowsValidate`, `workflowRun`, `workflowRuns` | `WorkflowService`, `SchedulerService` |
+| | `githubSync` → `github_sync` | `GithubService::sync` |
+| | `workspacesList`, `workspaceCreate`, `workspaceRemove` | `WorkspaceService` |
+| | `workItemsList`, `sessionPromote`, `workItemCreateWorktree` | `cockpit_ops::work_items::WorkItemService` |
+| `learn.rs` | `learnProposals`, `learnProposal`, `learnApprove(id, text?)`, `learnReject` | `LearnService` |
+| `insight.rs` | `skillsReport`, `skillsInvocations`, `skillsRate` | `TelemetryService` |
+| | `bragEntries`, `bragSetStatus`, `bragEdit`, `bragAdd`, `bragDigestWeek`, `bragExport` | `BragService` |
 
-Notifications: `useInboxNotifier` (`src/lib/hooks.ts`) calls `api.notify` once per open inbox item whose `notified_at` is null.
+## New session
 
-## To do in phase 2
+"New session" (button, `c`, palette) opens the native folder picker and starts a Claude Code session in the folder picked;
+it lands in the session view with the message box focused. Cancelling does nothing. The palette also lists the last five
+folders used ("New session in …", derived from app-started sessions) and "New OpenCode session…".
+On a work item that has a worktree, the session starts there without asking, and takes the workspace's repo and branch.
+The session is opened without a first message, so it starts idle. Not verified: OpenCode sessions (the folder flow is the same code).
 
-To wire a function: add the Tauri command, implement it in `real` in `api.ts`, add its name to `WIRED`,
-delete it from `src/mock/index.ts` and from this table. No view changes.
-When the last one is gone, delete `src/mock/`, `localSessions` and the "Phase-1 glue" block in `assemble()`.
+## Inbox
 
-All shapes are in `src/types.ts`, part 2 ("assumed shapes"). They are guesses made before the owning crates existed;
-where the real struct differs, change `types.ts` and let `tsc` find the call sites.
-
-| api.ts function | Returns / takes (types.ts) | Expected owner | Assumptions worth checking |
-|---|---|---|---|
-| `transcriptMessages(sessionId)` | `TranscriptMessage[]` | agents | One row per message; a tool call is its own row with `tool: ToolCall` (`name, summary, input, output, status: running\|ok\|error, duration_ms`) and empty `text`. `text` is markdown. |
-| `transcriptFollow(sessionId, onMessage)` | unsubscribe fn; pushes `TranscriptMessage` | agents | Expected as a `tauri::ipc::Channel` or event per session. Messages are de-duplicated by `id`. No "message updated" event is assumed (a running tool call that finishes would need one). |
-| `sessionSend(sessionId, text)` | `void` | agents | Resolves when accepted; the reply arrives through `transcriptFollow`. |
-| `sessionStart(request)` | `StartSessionRequest { harness, cwd: string\|null, prompt, work_item_id: string\|null }` → `Session` | agents | `cwd: null` means "no folder". The returned row is already in SQLite. |
-| `sessionFork(sessionId)` | `Session` | agents | Also used for "continue here" on a terminal-origin session. |
-| `sessionInterrupt(sessionId)` | `void` | agents | |
-| `sessionPromote(request)` | `PromoteRequest { session_id, title, to_worktree }` → `WorkItem` | ops | Creates a manual work item and sets `sessions.work_item_id`. |
-| `terminalsList(sessionId)` | `TerminalInfo[] { id, session_id, workspace_id, title, cwd }` | ops | Terminals are listed per session; the PTY's cwd is the session's workspace. |
-| `terminalOpen(sessionId)` | `TerminalInfo` | ops | |
-| `terminalAttach(terminalId, onData)` | unsubscribe fn; `onData(data: string)` | ops | Output as UTF-8 strings, already batched (spec §3.4: 4–16 ms over `ipc::Channel`). If it arrives as bytes, change the callback to `Uint8Array`; xterm's `write` accepts both. |
-| `terminalWrite(terminalId, data)` | `void` | ops | Raw keystrokes from xterm `onData`. |
-| `terminalResize(terminalId, cols, rows)` | `void` | ops | |
-| `terminalClose(terminalId)` | `void` | ops | |
-| `workItemsList()` | `WorkItem[]` (mirrors the `work_items` table) | ops | `kind: "issue"\|"pr"\|null`, `status: "open"\|"closed"\|"merged"\|"done"` as in the column comments of `001_core.sql`. |
-| `githubSync()` | `GithubSyncResult { repos, added, updated, synced_at }` | ops | |
-| `workspacesList()` | `Workspace[]` (mirrors the `workspaces` table) | ops | Defined and mocked; no view reads it yet. |
-| `workflowsList()` | `Workflow[] { name, trigger, agent, checkin, enabled, next_run, last_run }` | ops | `trigger` is one of `{every}`, `{at, days}`, `{github, repos}` (spec §4). `next_run` null for GitHub triggers. |
-| `workflowRun(name)` | `WorkflowRun` | ops | "Run now". |
-| `workflowRuns(name)` | `WorkflowRun[] { id, workflow, status: running\|ok\|failed\|waiting\|skipped, started_at, ended_at, session_id, summary }` | ops | Newest first. |
-| `learnProposals()` | `LearnProposal[]` (pending only) | learn | `diff` is a unified-diff body: each line starts with `+`, `-` or a space. `quote` is the user's words; `quote_session_id` links to the session. `tier: delta\|structural`, `op: add\|edit\|merge\|delete`. |
-| `learnApprove(id, edited?)` | `void` | learn | `edited` is the full diff text after the user changed it. |
-| `learnReject(id)` | `void` | learn | |
-| `skillsReport()` | `SkillsReport { generated_at, skills: SkillStat[], unused_30d: UnusedSkill[] }` | insight | `weekly_uses`: 8 numbers, oldest first, last = current week. `correction_rate` / `prev_correction_rate`: 0..1 over the last 4 weeks and the 4 before. |
-| `bragEntries()` | `BragEntry[]` | insight | `state: candidate\|approved\|hidden`, `credit: me\|delegated`, `confidence` 0..1, `date` as `YYYY-MM-DD`. |
-| `bragSetState(id, state)` | `void` | insight | approve / hide / restore. |
-| `bragEdit(id, { title, impact })` | `void` | insight | |
-| `bragDigest(period)` | `BragDigest { period: week\|month\|quarter, label, entry_count, markdown }` | insight | |
-| `bragExport(period)` | `string` (markdown) | insight | The UI copies it or downloads it as a blob. Writing a file from Rust (save dialog) would be better in the bundled app. |
-| `artifactsList({ session_id?, work_item_id? })` | `Artifact[]` (mirrors the `artifacts` table) | agents (MCP `publish_artifact`) | |
-| `artifactRead(id)` | `ArtifactContent { artifact, content }` | agents | `kind: "mermaid"` content is raw mermaid; markdown may contain ```` ```mermaid ```` fences. |
-
-## Inbox payloads (real rows, assumed keys)
-
-`inbox_items.payload` and `.answer` are free JSON in core. The UI reads and writes these keys (`InboxPayload`, `InboxAnswer` in types.ts);
-an item with none of them still renders its title and body and can be dismissed.
+`inbox_answer` always goes through `AgentService::answer_inbox`, so an agent waiting on the item is unblocked at once
+(the agents bridge, `spawn_bridge()`, also picks up answers written by the CLI). Dismissing cancels the request for the agent.
 
 | kind | payload read | answer written |
 |---|---|---|
-| question | `options: string[]` (first 4 shown, keys 1–4), `allow_text` (default true) | `{ "choice": "<option>" }` or `{ "text": "..." }` |
-| decision | `options: string[]` | `{ "choice": "<option>" }` |
-| permission | `tool`, `input` | `{ "decision": "allow" \| "deny" }` |
-| digest | `markdown` | `{ "decision": "approve" }` |
-| notice | none | dismissed, no answer |
-| learning | `op`, `target`, `diff`, `quote` (shown in the Learnings lane next to learn proposals) | `{ "decision": "approve" \| "reject", "edited"?: "..." }` |
+| permission | `tool_name`, `input`, `can_always_allow`, `answerable` | `{"type":"allow","always"?}` / `{"type":"deny"}` (`cockpit_agents::types::Reply`) |
+| question | `questions[]` (`key`, `question`, `options[].label`, `multi_select`, `allow_custom`), `answerable` | `{"type":"answers","answers":{key: label \| [labels] \| text}}` |
+| decision | `options: string[]` | `{"choice":"…"}` (handed to the agent as is by the MCP tool) |
+| learning | `proposal_id`, `diff`, `quote`, … (shown in the Learnings lane) | `{"decision":"approve"\|"reject","text"?}`, then `learn::apply_answered` (= `cockpit learn apply-answered`). Dismiss = reject. |
+| digest | body | `{"approve":"all"}`, then `insight::apply_digests` |
+| notice | none | dismissed |
 
-Whoever answers an agent (agents crate) has to read `answer` in these shapes or tell us the ones it wants.
+`answerable: false` (a terminal session with no waiting hook) shows the item without answer buttons.
+
+## Background loop (`background.rs`)
+
+The app is the daemon while it is open. One thread wakes every 2 s; deadlines are wall-clock times, so whatever came
+due while the Mac slept runs on the first pass after wake. Each job runs on its own thread, never two of the same at once,
+and failures go to the `errors` table.
+
+| Job | Every | What |
+|---|---|---|
+| notify | 2 s | `NotifyService::drain` with the ops crate's `OsascriptNotifier`: one macOS banner per open inbox item not yet announced |
+| tick | 30 s | `ops::tick`: scheduler pass; due workflow runs start on their own threads |
+| github | 30 s | `ops::github_poll`: `GithubService::sync` (no repos configured: nothing) |
+| drain | 5 min (first after 1 min) | `learn::process`, then `insight::process` (`brag digest --apply`, `skills ingest`, `brag process`). These call a model. |
+| collect | 30 min (first after 3 min) | `insight::collect` (`brag collect`, `skills outcomes`; `gh`, read-only) |
+
+## Environment (`boot.rs`)
+
+- `PATH`: a GUI app starts with launchd's PATH, so `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and
+  `/usr/local/bin` are appended before anything runs (`claude`, `gh`, `git`, `bun`). A tool installed elsewhere is not found.
+- Claude sidecar: `tauri dev` uses the repo's `sidecar/claude` (found by the agents crate). The built `.app` carries only
+  `index.ts`, `package.json` and `bun.lock` (`Contents/Resources/claude-sidecar`); on start it copies them to
+  `<cockpit home>/sidecar/claude`, runs `bun install --production --frozen-lockfile` there in the background if the SDK is
+  missing (about 450 MB, mostly the SDK's Claude Code binary), and sets `COCKPIT_SIDECAR_DIR`. `COCKPIT_SIDECAR_DIR` set by
+  the user wins. Starting a session before that install finishes fails with "sidecar dependencies are not installed".
+- The sidecar is stopped on app exit; its sessions stay resumable.
+
+## Still stubbed, limited or not verified
+
+- Notification click-through: the banner comes from `osascript`, is attributed to Script Editor and cannot open the inbox
+  item. That needs UNUserNotificationCenter in a signed bundle behind the ops `Notifier` trait.
+- Workflows whose steps call the `cockpit` CLI (agent steps, `run: cockpit …`) need `cockpit` on PATH (`scripts/install.sh`);
+  the app does not bundle the CLI.
+- Editing a learning proposal is approve-with-text and only for non-structural, single-line proposals (learn crate rule).
+- Skill ratings attach to one recorded run of a skill, not to the skill.
+- A PR work item with no recorded GitHub event needs a branch name to get a worktree.
+- The canvas commands have no UI.
+- Not exercised in the real app: OpenCode sessions, GitHub sync against configured repos, worktree creation, questions
+  (`AskUserQuestion`) and decisions answered from the inbox, brag/skills edit actions.
 
 ## Dev self-test
 
-`VITE_COCKPIT_SELFTEST=1 COCKPIT_HOME=<tmp> bun tauri dev` loads `src/dev/selftest.ts` (dev builds only). It drives the real
-window through its own key and click handlers and prints what the DOM shows as `[notify stub] SELFTEST …` lines in the
-`tauri dev` output. It expects an open `question` item titled "Which database…" with options and an open `permission` item.
+```
+COCKPIT_HOME=<tmp> COCKPIT_PROFILE_DIR=<tmp> \
+VITE_COCKPIT_SELFTEST=session,permission,terminal,learning,skills,brag,workflows,fork,canvas \
+VITE_COCKPIT_SELFTEST_DIR=<empty tmp folder> VITE_COCKPIT_SELFTEST_FLOW=<workflow name> bun tauri dev --no-watch
+```
+
+loads `src/dev/selftest.ts` (dev builds only). It drives the real window through its own key, click and input handlers and
+prints what the DOM shows as `[selftest] SELFTEST …` lines in the `tauri dev` output. The native folder picker cannot be
+driven, so the `session` step calls the handler the picker feeds (`startSessionIn`) with the folder. `learning`, `skills`,
+`brag` and `workflows` expect data seeded with the CLI on the same `COCKPIT_HOME` first (`cockpit learn add` + `process`,
+`skills ingest`, `brag collect`, a workflow file). Do not edit files under `src/` while it runs: Vite reloads the page
+and the steps start again.

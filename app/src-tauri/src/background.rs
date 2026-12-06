@@ -1,0 +1,81 @@
+//! The loop the app runs while it is open (there is no daemon): inbox notifications every couple of
+//! seconds, the workflow scheduler and the GitHub poll about every 30 s, the model-backed
+//! learn/brag drains every few minutes, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
+//! everything that came due during sleep runs on the next pass.
+use cockpit_core::Db;
+use cockpit_ops::notify::{NotifyService, OsascriptNotifier};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tauri::AppHandle;
+
+const PASS: Duration = Duration::from_secs(2);
+const TICK_EVERY: Duration = Duration::from_secs(30);
+/// The drains call a model: not more often than this, and never two at once.
+const DRAIN_EVERY: Duration = Duration::from_secs(5 * 60);
+const FIRST_DRAIN_AFTER: Duration = Duration::from_secs(60);
+/// `brag collect` and `skills outcomes` ask GitHub about merged work: a slow schedule is enough.
+const COLLECT_EVERY: Duration = Duration::from_secs(30 * 60);
+const FIRST_COLLECT_AFTER: Duration = Duration::from_secs(3 * 60);
+
+/// A job that runs on its own thread, at most one instance at a time, when its wall-clock deadline passes.
+struct Job {
+    name: &'static str,
+    every: Duration,
+    due: SystemTime,
+    busy: Arc<AtomicBool>,
+    run: Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
+}
+
+impl Job {
+    fn new(name: &'static str, every: Duration, first_after: Duration, run: impl Fn() -> anyhow::Result<()> + Send + Sync + 'static) -> Self {
+        Job { name, every, due: SystemTime::now() + first_after, busy: Arc::default(), run: Arc::new(run) }
+    }
+
+    fn poll(&mut self, db: &Db) {
+        let now = SystemTime::now();
+        if now < self.due || self.busy.swap(true, Ordering::SeqCst) {
+            return; // not due, or the previous run is still going: it is looked at again on the next pass
+        }
+        self.due = now + self.every;
+        let (name, busy, run, db) = (self.name, self.busy.clone(), self.run.clone(), db.clone());
+        let spawned = std::thread::Builder::new().name(format!("bg-{name}")).spawn(move || {
+            if let Err(e) = run() {
+                db.log_error(&format!("app.background.{name}"), &format!("{e:#}"));
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.busy.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+pub fn spawn(app: AppHandle, db: Db) {
+    let mut jobs = {
+        let (tick_app, tick_db, github_db, drain_db, collect_db) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone());
+        [
+            Job::new("tick", TICK_EVERY, Duration::ZERO, move || crate::ops::tick(&tick_app, &tick_db)),
+            Job::new("github", TICK_EVERY, Duration::ZERO, move || crate::ops::github_poll(&github_db)),
+            Job::new("drain", DRAIN_EVERY, FIRST_DRAIN_AFTER, move || {
+                let learn = crate::learn::process(&drain_db);
+                let insight = crate::insight::process(&drain_db);
+                learn.and(insight)
+            }),
+            Job::new("collect", COLLECT_EVERY, FIRST_COLLECT_AFTER, move || crate::insight::collect(&collect_db)),
+        ]
+    };
+    std::thread::Builder::new()
+        .name("background".into())
+        .spawn(move || loop {
+            // One banner per open inbox item that has not been announced; the item is then marked notified.
+            if let Err(e) = NotifyService::new(&db, &OsascriptNotifier).drain() {
+                db.log_error("app.background.notify", &format!("{e:#}"));
+            }
+            for job in &mut jobs {
+                job.poll(&db);
+            }
+            std::thread::sleep(PASS);
+        })
+        .expect("spawn background thread");
+}

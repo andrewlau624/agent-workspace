@@ -1,4 +1,4 @@
-//! Workspaces/worktrees, terminals, GitHub polling, scheduler, workflows, notifications.
+//! Workspaces/worktrees, work items, terminals, GitHub polling, scheduler, workflows, notifications.
 pub mod cli;
 pub mod config;
 pub mod exec;
@@ -7,6 +7,7 @@ pub mod notify;
 pub mod scheduler;
 pub mod terminals;
 pub mod workflows;
+pub mod work_items;
 pub mod workspaces;
 
 use anyhow::Result;

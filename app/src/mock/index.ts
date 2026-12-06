@@ -1,10 +1,8 @@
-// MOCK BACKEND. In-memory, not persisted, not real. Reached only through src/api.ts
-// when src/mock/flag.ts says so. Phase 2 deletes a function here as soon as the Rust
-// command behind it exists (see app/WIRING.md).
+// MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
+// (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import type { Backend } from "../api";
-import type { BragDigest, BragEntry, BragPeriod, InboxItem, Session, TerminalInfo, TranscriptMessage, WorkflowRun } from "../types";
+import type { BragEntry, BragPeriod, Canvas, CanvasNode, InboxItem, Message, Session, TerminalInfo, WorkflowRun } from "../types";
 import * as data from "./data";
-import { MOCK_MODE } from "./flag";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -17,25 +15,23 @@ const changed = () => listeners.forEach((l) => l());
 const state = {
   sessions: [...data.sessions],
   inbox: [...data.inboxItems],
-  // Next to real sessions ("unwired") no invented GitHub items are listed: only ones the user promotes.
-  workItems: MOCK_MODE === "all" ? [...data.workItems] : [],
+  workItems: [...data.workItems],
   workspaces: [...data.workspaces],
   proposals: [...data.proposals],
   brag: [...data.bragEntries],
+  invocations: [...data.skillInvocations],
   workflows: [...data.workflows],
   runs: [...data.workflowRuns],
   artifacts: [...data.artifacts],
-  transcripts: new Map<string, TranscriptMessage[]>(),
-  followers: new Map<string, Set<(m: TranscriptMessage) => void>>(),
+  transcripts: new Map<string, Message[]>(),
+  followers: new Map<string, Set<(batch: Message[]) => void>>(),
   terminals: [] as TerminalInfo[],
   termSinks: new Map<string, Set<(d: string) => void>>(),
   termLines: new Map<string, string>(),
+  termLogs: new Map<string, string>(), // what the backend would keep as scrollback
 };
 
-/** Sessions created by the mocked start/fork. api.ts merges them into the real list in "unwired" mode. */
-export const localSessions: Session[] = [];
-
-function transcript(sessionId: string): TranscriptMessage[] {
+function transcript(sessionId: string): Message[] {
   let t = state.transcripts.get(sessionId);
   if (!t) {
     t = data.transcriptFor(sessionId);
@@ -44,9 +40,11 @@ function transcript(sessionId: string): TranscriptMessage[] {
   return t;
 }
 
-function push(sessionId: string, m: TranscriptMessage) {
+const said = (sessionId: string, role: Message["role"], text: string): Message => ({ id: id("m"), session_id: sessionId, role, blocks: [{ type: "text", text }], timestamp: nowIso() });
+
+function push(sessionId: string, m: Message) {
   transcript(sessionId).push(m);
-  state.followers.get(sessionId)?.forEach((f) => f(m));
+  state.followers.get(sessionId)?.forEach((f) => f([m]));
 }
 
 function need<T>(v: T | undefined, what: string): T {
@@ -57,17 +55,22 @@ function need<T>(v: T | undefined, what: string): T {
 const PERIOD_DAYS: Record<BragPeriod, number> = { week: 7, month: 30, quarter: 91 };
 const PERIOD_LABEL: Record<BragPeriod, string> = { week: "This week", month: "Last 30 days", quarter: "This quarter" };
 
-function digest(period: BragPeriod): BragDigest {
+function brag(bid: string): BragEntry {
+  return need(state.brag.find((x) => x.id === bid), `brag entry ${bid}`);
+}
+
+/** A stand-in for the real export (cockpit_insight::brag::export::render_md), which groups by section. */
+function bragDocument(period: BragPeriod, includeCandidates = false): string {
   const cutoff = Date.now() - PERIOD_DAYS[period] * 86_400_000;
-  const entries = state.brag.filter((e) => e.state === "approved" && Date.parse(e.date) >= cutoff);
-  const line = (e: BragEntry) => `- **${e.title}** (${e.date}). ${e.impact}${e.links.length ? " " + e.links.map((l) => `[${l.label}](${l.url})`).join(", ") : ""}`;
-  const mine = entries.filter((e) => e.credit === "me");
-  const delegated = entries.filter((e) => e.credit === "delegated");
-  const parts = [`# ${PERIOD_LABEL[period]}`, "", `${entries.length} approved ${entries.length === 1 ? "entry" : "entries"}: ${mine.length} mine, ${delegated.length} delegated.`];
+  const entries = state.brag.filter((e) => (e.status === "approved" || (includeCandidates && e.status === "candidate")) && Date.parse(e.date) >= cutoff);
+  const line = (e: BragEntry) => `- **${e.title}** (${e.date}). ${[e.problem, e.action, e.result].filter(Boolean).join(" ")}${e.status === "candidate" ? " _(unreviewed)_" : ""}${e.links.length ? " " + e.links.map((l) => `<${l}>`).join(", ") : ""}`;
+  const mine = entries.filter((e) => e.credited === "own");
+  const delegated = entries.filter((e) => e.credited === "delegated");
+  const parts = [`# ${PERIOD_LABEL[period]}`, "", `${entries.length} ${entries.length === 1 ? "entry" : "entries"}: ${mine.length} mine, ${delegated.length} delegated.`];
   if (mine.length) parts.push("", "## My work", "", ...mine.map(line));
   if (delegated.length) parts.push("", "## Delegated to agents", "", ...delegated.map(line));
   if (!entries.length) parts.push("", "Nothing approved in this period yet.");
-  return { period, label: PERIOD_LABEL[period], entry_count: entries.length, markdown: parts.join("\n") };
+  return parts.join("\n");
 }
 
 const PROMPT = "\x1b[38;5;69m~/workspace\x1b[0m $ ";
@@ -79,6 +82,21 @@ function termReply(line: string): string {
   if (cmd === "clear") return "\x1b[2J\x1b[H";
   return `mock terminal: '${cmd}' was not run (PTY arrives with cockpit-ops)\r\n`;
 }
+
+/** Canvases are built on first load, the way the backend does: the item, then its sessions. */
+const canvases = new Map<string, Canvas>();
+function canvasOf(workItemId: string): Canvas {
+  let c = canvases.get(workItemId);
+  if (!c) {
+    const sessions = state.sessions.filter((s) => s.work_item_id === workItemId);
+    const item: CanvasNode = { id: id("cn"), kind: "item", ref_id: workItemId, text: "", x: 0, y: 0, w: 300, h: 140 };
+    const nodes = sessions.map<CanvasNode>((s, n) => ({ id: id("cn"), kind: "session", ref_id: s.id, text: "", x: 420, y: n * 260, w: 340, h: 220 }));
+    c = { work_item_id: workItemId, nodes: [item, ...nodes], edges: nodes.map((n) => ({ id: id("ce"), from_node: item.id, to_node: n.id, origin: "auto" })) };
+    canvases.set(workItemId, c);
+  }
+  return c;
+}
+const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
@@ -96,42 +114,58 @@ export const mock: Backend = {
     Object.assign(item, { state: "dismissed", answered_at: nowIso() } satisfies Partial<InboxItem>);
     changed();
   },
-  notify: async (req) => {
-    const item = state.inbox.find((x) => x.id === req.item_id);
-    if (item) item.notified_at = nowIso();
-    console.info("[mock notify]", req.title);
+  canvasLoad: async (wid) => structuredClone(canvasOf(wid)),
+  canvasPlace: async (nid, x, y, w, h) => void Object.assign(nodeOf(nid), { x, y, w, h }),
+  canvasAdd: async (wid, kind, text, x, y) => {
+    const node: CanvasNode = { id: id("cn"), kind, ref_id: null, text, x, y, w: 260, h: 140 };
+    canvasOf(wid).nodes.push(node);
+    return node.id;
+  },
+  canvasSetText: async (nid, text) => void (nodeOf(nid).text = text),
+  canvasRemove: async (nid) => {
+    for (const c of canvases.values()) Object.assign(c, { nodes: c.nodes.filter((n) => n.id !== nid), edges: c.edges.filter((e) => e.from_node !== nid && e.to_node !== nid) });
+  },
+  canvasConnect: async (from_node, to_node) => {
+    const edge = { id: id("ce"), from_node, to_node, origin: "user" as const };
+    need([...canvases.values()].find((c) => c.nodes.some((n) => n.id === from_node)), `canvas node ${from_node}`).edges.push(edge);
+    return edge.id;
+  },
+  canvasDisconnect: async (eid) => {
+    for (const c of canvases.values()) c.edges = c.edges.filter((e) => e.id !== eid);
   },
   onChange: (cb) => {
     listeners.add(cb);
     return () => listeners.delete(cb);
   },
+  pickFolder: async () => window.prompt("Folder for the new session (the browser preview has no folder picker)", "~/code/my-repo")?.trim() || null,
+  devLog: async (line) => console.info(line),
 
   transcriptMessages: (sid) => delay(transcript(sid)),
-  transcriptFollow: (sid, onMessage) => {
+  transcriptFollow: (sid, onMessages) => {
     const set = state.followers.get(sid) ?? new Set();
     state.followers.set(sid, set);
-    set.add(onMessage);
+    set.add(onMessages);
+    setTimeout(() => set.has(onMessages) && onMessages(structuredClone(transcript(sid))), 60);
     let n = 0;
     const live = state.sessions.find((x) => x.id === sid)?.state === "working";
     const timer = live ? setInterval(() => n < 40 && push(sid, data.nextLiveMessage(sid, n++)), 2500) : undefined;
     return () => {
-      set.delete(onMessage);
+      set.delete(onMessages);
       if (timer) clearInterval(timer);
     };
   },
   sessionSend: async (sid, text) => {
-    push(sid, { id: id("m"), session_id: sid, role: "user", ts: nowIso(), text, tool: null });
-    setTimeout(() => push(sid, { id: id("m"), session_id: sid, role: "assistant", ts: nowIso(), text: "Mock reply: sending is not wired to an agent yet (see app/WIRING.md).", tool: null }), 700);
+    push(sid, said(sid, "user", text));
+    setTimeout(() => push(sid, said(sid, "assistant", "Mock reply: the browser preview has no agent behind it.")), 700);
   },
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
-      title: req.prompt.split("\n")[0]!.slice(0, 60) || "New session", model: req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5",
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: null, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
+      title: req.prompt.split("\n")[0]!.slice(0, 60) || "New session", model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
     };
     state.sessions.unshift(ses);
-    localSessions.unshift(ses);
-    state.transcripts.set(ses.id, req.prompt ? [{ id: id("m"), session_id: ses.id, role: "user", ts: nowIso(), text: req.prompt, tool: null }] : []);
+    state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
     changed();
     return structuredClone(ses);
   },
@@ -142,11 +176,11 @@ export const mock: Backend = {
       id: id("ses"), origin: "app", state: "idle", title: `${src?.title ?? "Session"} (fork)`, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
     };
     state.sessions.unshift(ses);
-    localSessions.unshift(ses);
     state.transcripts.set(ses.id, transcript(sid).map((m) => ({ ...m, session_id: ses.id })));
     changed();
     return structuredClone(ses);
   },
+  sessionResume: async () => {},
   sessionInterrupt: async (sid) => {
     const ses = state.sessions.find((x) => x.id === sid);
     if (ses) Object.assign(ses, { state: "idle", updated_at: nowIso() });
@@ -161,26 +195,28 @@ export const mock: Backend = {
     return structuredClone(item);
   },
 
-  terminalsList: (sid) => delay(state.terminals.filter((t) => t.session_id === sid)),
-  terminalOpen: async (sid) => {
-    const n = state.terminals.filter((t) => t.session_id === sid).length + 1;
-    const ses = state.sessions.find((x) => x.id === sid);
-    const term: TerminalInfo = { id: id("term"), session_id: sid, workspace_id: ses?.workspace_id ?? null, title: `zsh ${n}`, cwd: ses?.cwd ?? null };
+  terminalsList: (cwd) => delay(state.terminals.filter((t) => t.cwd === (cwd ?? "~"))),
+  terminalOpen: async (cwd, cols, rows) => {
+    const term: TerminalInfo = { id: id("term"), cwd: cwd ?? "~", cmd: null, cols, rows, running: true };
     state.terminals.push(term);
+    state.termLines.set(term.id, "");
+    state.termLogs.set(term.id, `\x1b[2mmock terminal, no PTY attached\x1b[0m\r\n${PROMPT}`);
     return structuredClone(term);
   },
-  terminalAttach: (tid, onData) => {
+  terminalAttach: (tid, onEvent) => {
+    const bytes = new TextEncoder();
+    const sink = (d: string) => onEvent({ type: "output", bytes: bytes.encode(d) });
     const set = state.termSinks.get(tid) ?? new Set();
     state.termSinks.set(tid, set);
-    set.add(onData);
-    if (!state.termLines.has(tid)) {
-      state.termLines.set(tid, "");
-      setTimeout(() => onData(`\x1b[2mmock terminal, no PTY attached\x1b[0m\r\n${PROMPT}`), 0);
-    }
-    return () => set.delete(onData);
+    set.add(sink);
+    setTimeout(() => set.has(sink) && sink(state.termLogs.get(tid) ?? ""), 0);
+    return () => set.delete(sink);
   },
   terminalWrite: async (tid, input) => {
-    const out = (d: string) => state.termSinks.get(tid)?.forEach((f) => f(d));
+    const out = (d: string) => {
+      state.termLogs.set(tid, (state.termLogs.get(tid) ?? "") + d);
+      state.termSinks.get(tid)?.forEach((f) => f(d));
+    };
     let line = state.termLines.get(tid) ?? "";
     for (const ch of input) {
       if (ch === "\r") {
@@ -203,55 +239,128 @@ export const mock: Backend = {
     state.terminals = state.terminals.filter((t) => t.id !== tid);
     state.termSinks.delete(tid);
     state.termLines.delete(tid);
+    state.termLogs.delete(tid);
   },
 
   workItemsList: () => delay(state.workItems),
+  workItemCreateWorktree: async (req) => {
+    const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
+    const existing = state.workspaces.find((w) => w.work_item_id === item.id && w.kind === "worktree");
+    if (existing) return structuredClone(existing);
+    const ws = { id: id("ws"), kind: "worktree" as const, path: `~/.cockpit/worktrees/${item.id}`, repo: item.repo, branch: req.branch ?? `cockpit/${item.number ?? item.id}`, work_item_id: item.id, created_at: nowIso() };
+    state.workspaces.push(ws);
+    changed();
+    return structuredClone(ws);
+  },
   githubSync: async () => {
     await delay(null, 500);
-    return { repos: 2, added: 0, updated: state.workItems.filter((w) => w.source === "github").length, synced_at: nowIso() };
+    return { repos: 2, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0 };
   },
-  workspacesList: () => delay(state.workspaces),
+  workspacesList: (itemId) => delay(state.workspaces.filter((w) => !itemId || w.work_item_id === itemId)),
+  workspaceCreate: async (req) => {
+    const ws = { id: id("ws"), kind: "worktree" as const, path: `~/.cockpit/worktrees/${req.branch ?? req.work_item_id}`, repo: null, branch: req.branch, work_item_id: req.work_item_id, created_at: nowIso() };
+    state.workspaces.push(ws);
+    changed();
+    return structuredClone(ws);
+  },
+  workspaceRemove: async (idOrPath) => {
+    const ws = need(state.workspaces.find((w) => w.id === idOrPath || w.path === idOrPath), `workspace ${idOrPath}`);
+    state.workspaces = state.workspaces.filter((w) => w !== ws);
+    changed();
+    return structuredClone(ws);
+  },
 
   workflowsList: () => delay(state.workflows),
+  workflowsValidate: () => delay(state.workflows.map((e) => ({ ...e, last_run: null }))),
   workflowRuns: (name) => delay(state.runs.filter((r) => r.workflow === name)),
-  workflowRun: async (name) => {
-    const wf = need(state.workflows.find((w) => w.name === name), `workflow ${name}`);
-    const r: WorkflowRun = { id: id("r"), workflow: name, status: "running", started_at: nowIso(), ended_at: null, session_id: null, summary: "Started by hand" };
+  workflowRun: (name) => {
+    const entry = need(state.workflows.find((e) => e.workflow?.name === name), `workflow ${name}`);
+    const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null };
     state.runs.unshift(r);
-    wf.last_run = r;
+    entry.last_run = r;
+    if (entry.state) entry.state.running_run_id = r.id;
     changed();
-    setTimeout(() => {
-      Object.assign(r, { status: "ok", ended_at: nowIso(), summary: "Mock run finished" });
-      changed();
-    }, 2500);
-    return structuredClone(r);
+    // Like the backend: resolves when the run has finished.
+    return new Promise((resolve) =>
+      setTimeout(() => {
+        Object.assign(r, { status: "succeeded", finished_at: nowIso(), output_tail: "Mock run finished" });
+        if (entry.state) entry.state.running_run_id = null;
+        changed();
+        resolve(structuredClone(r));
+      }, 2500),
+    );
   },
 
   learnProposals: () => delay(state.proposals.filter((p) => p.state === "pending")),
-  learnApprove: async (pid, edited) => {
+  learnProposal: (pid) => delay(need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`)),
+  learnApprove: async (pid, text) => {
     const p = need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`);
-    p.state = "approved";
-    if (edited !== undefined) p.diff = edited;
+    if (text?.trim()) {
+      if (p.structural || p.delta.new.length !== 1) throw new Error("only a one-line rule can be edited at approval; approve, then edit the file");
+      const before = p.delta.new[0];
+      p.delta.new[0] = `- ${text.trim()}`;
+      p.diff = p.diff.replace(`+${before}`, `+${p.delta.new[0]}`);
+      if (p.rule) p.rule.rule = text.trim();
+    }
+    Object.assign(p, { state: "approved", decided_at: nowIso() });
     changed();
+    return structuredClone(p);
   },
   learnReject: async (pid) => {
-    need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`).state = "rejected";
+    const p = need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`);
+    Object.assign(p, { state: "rejected", decided_at: nowIso() });
+    changed();
+    return structuredClone(p);
+  },
+
+  skillsReport: () =>
+    delay({
+      ...data.skillsReport,
+      skills: data.skillsReport.skills.map((s) => {
+        const signals = state.invocations.filter((i) => i.skill === s.skill).flatMap((i) => i.signals);
+        return { ...s, thumbs_up: s.thumbs_up + signals.filter((k) => k === "rating_up").length, thumbs_down: s.thumbs_down + signals.filter((k) => k === "rating_down").length };
+      }),
+    }),
+  skillsInvocations: (skill, limit = 20) => delay(state.invocations.filter((i) => !skill || i.skill === skill).sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, limit)),
+  skillsRate: async (invocationId, rating) => {
+    const inv = need(state.invocations.find((i) => i.id === invocationId), `invocation ${invocationId}`);
+    inv.signals = [...inv.signals.filter((k) => k !== "rating_up" && k !== "rating_down"), rating === "up" ? "rating_up" : "rating_down"];
     changed();
   },
 
-  skillsReport: () => delay(data.skillsReport),
-
-  bragEntries: () => delay([...state.brag].sort((a, b) => b.date.localeCompare(a.date))),
-  bragSetState: async (bid, s) => {
-    need(state.brag.find((x) => x.id === bid), `brag entry ${bid}`).state = s;
+  bragEntries: (status) => delay(state.brag.filter((e) => !status || e.status === status).sort((a, b) => a.date.localeCompare(b.date))),
+  bragSetStatus: async (bid, status) => {
+    Object.assign(brag(bid), { status, updated_at: nowIso() });
     changed();
   },
-  bragEdit: async (bid, patch) => {
-    Object.assign(need(state.brag.find((x) => x.id === bid), `brag entry ${bid}`), patch);
+  bragEdit: async (bid, edit) => {
+    if (edit.title !== undefined && !edit.title.trim()) throw new Error("an entry needs a title");
+    const entry = Object.assign(brag(bid), edit, { updated_at: nowIso() });
     changed();
+    return structuredClone(entry);
   },
-  bragDigest: (period) => delay(digest(period)),
-  bragExport: (period) => delay(digest(period).markdown),
+  bragAdd: async (add) => {
+    if (!add.title.trim()) throw new Error("an entry needs a title");
+    const entry: BragEntry = {
+      id: id("br"), source_ref: `manual:${id("m")}`, source: "manual", date: add.date ?? nowIso().slice(0, 10), title: add.title, problem: add.problem ?? "", action: add.action ?? "", result: add.result ?? "",
+      links: add.links ?? [], tags: add.tags ?? [], repo: add.repo ?? null, confidence: 1, credited: "own", status: "approved", session_id: null, created_at: nowIso(), updated_at: nowIso(),
+    };
+    state.brag.push(entry);
+    changed();
+    return structuredClone(entry);
+  },
+  bragDigestWeek: async () => {
+    const week = state.brag.filter((e) => e.status !== "hidden" && Date.parse(e.date) >= Date.now() - 7 * 86_400_000);
+    if (!week.length) return null;
+    const item: InboxItem = {
+      id: id("in"), kind: "digest", state: "open", session_id: null, work_item_id: null, title: `Brag digest: week of ${nowIso().slice(0, 10)}`, body: week.map((e) => `- ${e.title}`).join("\n"),
+      payload: {}, answer: null, notified_at: null, created_at: nowIso(), answered_at: null,
+    };
+    state.inbox.push(item);
+    changed();
+    return item.id;
+  },
+  bragExport: (period, includeCandidates) => delay(bragDocument(period, includeCandidates)),
 
   artifactsList: (subject) =>
     delay(state.artifacts.filter((a) => (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && a.work_item_id === subject.work_item_id))),

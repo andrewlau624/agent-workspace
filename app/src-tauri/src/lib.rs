@@ -1,29 +1,100 @@
 //! Agent Cockpit desktop shell. Thin by rule (docs/ARCHITECTURE.md): every command
-//! parses its arguments, calls a `cockpit_core` service, and shapes the result.
-//! Phase 1 depends on `cockpit-core` only; see app/WIRING.md for what phase 2 adds.
+//! parses its arguments, calls a service of one of the cockpit crates, and shapes the result.
+//! One module per backend crate; see app/WIRING.md.
+mod agents;
+mod background;
+mod boot;
 mod commands;
+mod insight;
+mod learn;
+mod ops;
 mod types;
 mod watch;
 
 use cockpit_core::Db;
 
 pub fn run() {
+    boot::prepare_env();
     let db = Db::open_default().expect("open cockpit database");
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(db.clone())
         .setup(move |app| {
-            watch::spawn(app.handle().clone(), db);
+            agents::init(app, &db)?;
+            ops::init(app, &db)?;
+            learn::init(app, &db)?;
+            insight::init(app, &db)?;
+            watch::spawn(app.handle().clone(), db.clone());
+            background::spawn(app.handle().clone(), db);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // core
             commands::app_info,
             commands::sessions_list,
             commands::sessions_get,
             commands::inbox_list,
             commands::inbox_answer,
             commands::inbox_dismiss,
-            commands::notify,
+            commands::canvas_load,
+            commands::canvas_place,
+            commands::canvas_add,
+            commands::canvas_set_text,
+            commands::canvas_remove,
+            commands::canvas_connect,
+            commands::canvas_disconnect,
+            commands::dev_log,
+            // agents
+            agents::transcript_messages,
+            agents::transcript_follow,
+            agents::transcript_unfollow,
+            agents::session_start,
+            agents::session_send,
+            agents::session_resume,
+            agents::session_fork,
+            agents::session_interrupt,
+            agents::artifacts_list,
+            agents::artifact_read,
+            // ops
+            ops::terminal_open,
+            ops::terminals_list,
+            ops::terminal_write,
+            ops::terminal_resize,
+            ops::terminal_close,
+            ops::terminal_attach,
+            ops::terminal_detach,
+            ops::workflows_list,
+            ops::workflows_validate,
+            ops::workflow_run,
+            ops::workflow_runs,
+            ops::github_sync,
+            ops::workspaces_list,
+            ops::workspace_create,
+            ops::workspace_remove,
+            ops::work_items_list,
+            ops::session_promote,
+            ops::work_item_create_worktree,
+            // learn
+            learn::learn_proposals,
+            learn::learn_proposal,
+            learn::learn_approve,
+            learn::learn_reject,
+            // insight
+            insight::skills_report,
+            insight::skills_invocations,
+            insight::skills_rate,
+            insight::brag_entries,
+            insight::brag_set_status,
+            insight::brag_edit,
+            insight::brag_add,
+            insight::brag_digest_week,
+            insight::brag_export,
         ])
-        .run(tauri::generate_context!())
-        .expect("run Agent Cockpit");
+        .build(tauri::generate_context!())
+        .expect("build Agent Cockpit")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                agents::shutdown(app);
+            }
+        });
 }

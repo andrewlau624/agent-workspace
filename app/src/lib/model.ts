@@ -27,8 +27,8 @@ export const STATE_LABEL: Record<SessionState, string> = { waiting: "Needs you",
 export const STATE_TONE: Record<SessionState, Tone> = { waiting: "attn", working: "ok", idle: "neutral", done: "neutral", failed: "danger" };
 export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude Code", opencode: "OpenCode" };
 export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Notice", digest: "Digest" };
-export const RUN_TONE: Record<RunStatus, Tone> = { running: "ok", ok: "neutral", failed: "danger", waiting: "attn", skipped: "neutral" };
-export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", ok: "Succeeded", failed: "Failed", waiting: "Needs you", skipped: "Skipped" };
+export const RUN_TONE: Record<RunStatus, Tone> = { running: "ok", succeeded: "neutral", failed: "danger" };
+export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed" };
 
 /** One row of the work list: a work item (with its sessions) or a session that belongs to none. */
 export interface Entry {
@@ -100,14 +100,34 @@ export function relTime(iso: string | null, now = Date.now()): string {
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const pct = (rate: number) => `${Math.round(rate * 100)}%`;
 
+const seconds = (s: number) => (s % 86_400 === 0 ? `${s / 86_400}d` : s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${s}s`);
+const daysText = (days: string[]) => {
+  const set = days.join(",");
+  return set === "mon,tue,wed,thu,fri,sat,sun" ? "daily" : set === "mon,tue,wed,thu,fri" ? "weekdays" : set === "sat,sun" ? "weekends" : days.join(", ");
+};
 export function triggerText(t: WorkflowTrigger): string {
-  if ("every" in t) return `every ${t.every}`;
-  if ("at" in t) return `${t.at} · ${t.days}`;
-  return `on ${t.github} · ${t.repos.join(", ")}`;
+  switch (t.type) {
+    case "every":
+      return `every ${seconds(t.seconds)}`;
+    case "at":
+      return `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")} · ${daysText(t.days)}`;
+    case "github":
+      return `on ${t.kind}${t.repos.length ? ` · ${t.repos.join(", ")}` : ""}`;
+    case "manual":
+      return "manual";
+  }
 }
 
 export function duration(startIso: string, endIso: string | null): string {
   if (!endIso) return "running";
   const s = Math.max(0, Math.round((Date.parse(endIso) - Date.parse(startIso)) / 1000));
   return s < 60 ? `${s}s` : `${Math.round(s / 60)}m`;
+}
+
+const RECENT_FOLDERS = 5;
+/** Folders the last app-started sessions ran in, most recent first (`sessions` arrives newest first). */
+export function recentFolders(sessions: Session[]): string[] {
+  const seen = new Set<string>();
+  for (const s of sessions) if (s.origin === "app" && s.cwd && seen.size < RECENT_FOLDERS) seen.add(s.cwd);
+  return [...seen];
 }

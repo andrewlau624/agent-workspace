@@ -1,21 +1,7 @@
-// ┌──────────────────────────────────────────────────────────────────────────┐
-// │ THE ONE MOCK FLAG                                                        │
-// │ VITE_COCKPIT_MOCK = all | unwired | off                                  │
-// │   all      no backend at all: every call is served by src/mock (browser  │
-// │            preview, screenshots). Forced when not running inside Tauri.  │
-// │   unwired  default inside the app: core-backed calls hit Rust, everything│
-// │            listed in app/WIRING.md is served by src/mock.                │
-// │   off      phase 2: nothing is mocked; an unwired call throws loudly.    │
-// └──────────────────────────────────────────────────────────────────────────┘
+// VITE_COCKPIT_MOCK=all, or running outside Tauri (`bun run dev:mock`): every call is
+// served by src/mock. Inside the app nothing is mocked.
 import { isTauri } from "@tauri-apps/api/core";
 
-export type MockMode = "all" | "unwired" | "off";
+export type MockMode = "all" | "off";
 
-function resolve(): MockMode {
-  const raw = import.meta.env.VITE_COCKPIT_MOCK as string | undefined;
-  if (!isTauri() || raw === "all") return "all";
-  if (raw === "off") return "off";
-  return "unwired";
-}
-
-export const MOCK_MODE: MockMode = resolve();
+export const MOCK_MODE: MockMode = !isTauri() || import.meta.env.VITE_COCKPIT_MOCK === "all" ? "all" : "off";

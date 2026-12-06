@@ -6,10 +6,12 @@ import type {
   InboxItem,
   LearnProposal,
   Session,
+  SkillInvocation,
   SkillsReport,
-  TranscriptMessage,
+  Message,
   WorkItem,
   Workflow,
+  WorkflowEntry,
   WorkflowRun,
   Workspace,
 } from "../types";
@@ -61,109 +63,136 @@ const inbox = (p: Partial<InboxItem> & Pick<InboxItem, "id" | "kind" | "title">)
 });
 
 export const inboxItems: InboxItem[] = [
-  inbox({ id: "in-1", kind: "question", session_id: "ses-retry", work_item_id: "wi-412", title: "Which reconnect behaviour should the retry queue use?", body: "On reconnect the worker currently discards its in-flight batch. I can make it safe three ways; they differ in how much duplicate work a consumer may see.", payload: { options: ["Re-enqueue the batch (at-least-once)", "Persist a cursor and resume", "Keep dropping, but log and alert"], allow_text: true }, created_at: ago(4) }),
-  inbox({ id: "in-2", kind: "permission", session_id: "ses-keyset", work_item_id: "wi-431", title: "Run a database migration", body: "Adds a composite index needed by the keyset query. Runs against the local dev database only.", payload: { tool: "Bash", input: { command: "bun run migrate -- --name add_invoices_created_id_idx" } }, created_at: ago(11) }),
+  inbox({ id: "in-1", kind: "question", session_id: "ses-retry", work_item_id: "wi-412", title: "Which reconnect behaviour should the retry queue use?", body: "On reconnect the worker currently discards its in-flight batch. I can make it safe three ways; they differ in how much duplicate work a consumer may see.", payload: { source: "adapter", answerable: true, questions: [{ key: "Which reconnect behaviour should the retry queue use?", question: "Which reconnect behaviour should the retry queue use?", header: "Reconnect", options: ["Re-enqueue the batch (at-least-once)", "Persist a cursor and resume", "Keep dropping, but log and alert"].map((label) => ({ label, description: null, value: null })), multi_select: false, allow_custom: true, value_type: "string", required: true }] }, created_at: ago(4) }),
+  inbox({ id: "in-2", kind: "permission", session_id: "ses-keyset", work_item_id: "wi-431", title: "Run a database migration", body: "Adds a composite index needed by the keyset query. Runs against the local dev database only.", payload: { source: "adapter", answerable: true, tool_name: "Bash", can_always_allow: true, input: { command: "bun run migrate -- --name add_invoices_created_id_idx" } }, created_at: ago(11) }),
   inbox({ id: "in-3", kind: "decision", session_id: "ses-feedback", work_item_id: "wi-88", title: "Two reviewers disagree about the border token", body: "Priya wants `--border-subtle` reused; Tomás asked for a new `--border-input`. The workflow is set to check in on decisions.", payload: { options: ["Reuse --border-subtle", "Add --border-input"] }, created_at: ago(2) }),
   inbox({ id: "in-4", kind: "notice", session_id: "ses-flaky", title: "Bisect stopped: usage limit reached", body: "14 of 22 steps finished. The remaining range is `a41f9c2..e07b113`. Resume when the limit resets at 18:00.", created_at: ago(29 * H) }),
-  inbox({ id: "in-5", kind: "digest", title: "Weekly brag digest is ready", body: "5 entries from this week, 1 of them delegated. Approve to add them to the sheet.", payload: { markdown: "- Shipped keyset pagination for invoices (ledger-api#431)\n- Removed the legacy webhooks table (ledger-api#405)\n- Reviewed 6 PRs, 2 with substantive changes" }, created_at: ago(20 * H) }),
-  inbox({ id: "in-6", kind: "question", state: "answered", session_id: "ses-webhooks", work_item_id: "wi-405", title: "Keep the webhooks audit rows?", payload: { options: ["Archive to S3", "Delete"] }, answer: { choice: "Archive to S3" }, created_at: ago(3 * D), answered_at: ago(3 * D - 6) }),
+  inbox({ id: "in-5", kind: "digest", title: "Weekly brag digest is ready", body: "5 entries from this week, 1 of them delegated. Approve to add them to the sheet.\n\n- Shipped keyset pagination for invoices (ledger-api#431)\n- Removed the legacy webhooks table (ledger-api#405)\n- Reviewed 6 PRs, 2 with substantive changes", created_at: ago(20 * H) }),
+  inbox({ id: "in-6", kind: "question", state: "answered", session_id: "ses-webhooks", work_item_id: "wi-405", title: "Keep the webhooks audit rows?", answer: { type: "answers", answers: { "Keep the webhooks audit rows?": "Archive to S3" } }, created_at: ago(3 * D), answered_at: ago(3 * D - 6) }),
   inbox({ id: "in-7", kind: "notice", state: "dismissed", title: "GitHub sync skipped: rate limit", created_at: ago(2 * D), answered_at: ago(2 * D - 30) }),
 ];
 
+const proposal = (p: Pick<LearnProposal, "id" | "op" | "target_kind" | "target_path" | "quote" | "diff" | "created_at"> & Partial<LearnProposal>): LearnProposal => ({
+  tier: "delta", structural: null, state: "pending", candidate_id: null, rule_ids: [], cwd: null, delta: { section: null, old: [], new: [] }, rule: null, rationale: null,
+  evidence: [], eval: null, inbox_item_id: null, branch: null, commit: null, error: null, decided_at: null, ...p,
+});
+const seen = (session_id: string, quote: string, times: number, minutesAgo: number) => Array.from({ length: times }, (_, n) => ({ session_id, quote, at: ago(minutesAgo + n * D) }));
+
 export const proposals: LearnProposal[] = [
-  {
-    id: "lp-1", tier: "delta", op: "add", category: "code_style", target: "~/.agent-profile/profile.md", title: "Prefer early returns over nested conditionals",
-    why: "You asked for the same restructuring in three reviews this week.", quote: "flatten this, I don't want to read four levels of if. return early.", quote_session_id: "ses-keyset",
-    diff: " ## Code style\n - Name booleans as questions (`isReady`, `hasCursor`).\n+- Return early on the failure path; keep the happy path unindented.\n+  Why: nested conditionals hide the main flow.\n - No abbreviations in exported names.",
-    evidence_count: 3, state: "pending", created_at: ago(40),
-  },
-  {
-    id: "lp-2", tier: "delta", op: "edit", category: "explanation_style", target: "~/.agent-profile/profile.md", title: "Lead explanations with the mechanism, not the history",
-    why: "The existing rule says to give context first; your last two corrections say the opposite.", quote: "skip the backstory. tell me what the code does now, then why it was like that.", quote_session_id: "ses-regex",
-    diff: " ## Explanations\n-- Start with background and how the code got here.\n+- Start with what the code does today, in one paragraph.\n+- History comes after, and only when it changes a decision.\n - Use one worked example per concept.",
-    evidence_count: 2, state: "pending", created_at: ago(26 * H),
-  },
-  {
-    id: "lp-3", tier: "structural", op: "merge", category: "workflow", target: "~/.claude/skills/review-pr/SKILL.md", title: "Merge review-pr and address-comments into one skill",
-    why: "Both fire on the same prompts (11 of 14 overlaps in 30 days) and `address-comments` has a 43% correction rate.", quote: "why did it run the review skill again, I only asked it to fix the comments", quote_session_id: "ses-feedback",
+  proposal({
+    id: "lp-1", op: "add", target_kind: "profile", target_path: "~/.agent-profile/profile.md", quote: "flatten this, I don't want to read four levels of if. return early.", created_at: ago(40),
+    rule: { rule: "Return early on the failure path; keep the happy path unindented.", why: "nested conditionals hide the main flow", example: "", kind: "code_style", scope: "global", confidence: 0.7 },
+    delta: { section: "Code", old: [], new: ["- Return early on the failure path; keep the happy path unindented. (why: nested conditionals hide the main flow)"] },
+    diff: " ## Code\n - Name booleans as questions (`isReady`, `hasCursor`).\n+- Return early on the failure path; keep the happy path unindented. (why: nested conditionals hide the main flow)\n - No abbreviations in exported names.",
+    evidence: seen("ses-keyset", "flatten this, I don't want to read four levels of if. return early.", 3, 40),
+  }),
+  proposal({
+    id: "lp-2", op: "edit", target_kind: "profile", target_path: "~/.agent-profile/profile.md", quote: "skip the backstory. tell me what the code does now, then why it was like that.", created_at: ago(26 * H),
+    rule: { rule: "Start with what the code does today; history comes after, and only when it changes a decision.", why: "your last two corrections reverse the existing rule", example: "", kind: "explanation_style", scope: "global", confidence: 0.6 },
+    delta: { section: "Explanations", old: ["- Start with background and how the code got here."], new: ["- Start with what the code does today; history comes after, and only when it changes a decision."] },
+    diff: " ## Explanations\n-- Start with background and how the code got here.\n+- Start with what the code does today; history comes after, and only when it changes a decision.\n - Use one worked example per concept.",
+    evidence: seen("ses-regex", "skip the backstory. tell me what the code does now, then why it was like that.", 2, 26 * H),
+  }),
+  proposal({
+    id: "lp-3", tier: "structural", op: "merge", structural: "merge_skills", target_kind: "skill", target_path: "~/.claude/skills/review-pr/SKILL.md", quote: "why did it run the review skill again, I only asked it to fix the comments", created_at: ago(2 * D),
+    rationale: "Merge review-pr and address-comments: both fire on the same prompts (11 of 14 overlaps in 30 days) and `address-comments` has a 43% correction rate.",
     diff: " ---\n name: review-pr\n-description: Review a pull request for correctness.\n+description: Review a pull request, or address its review comments.\n ---\n+## When the PR already has review comments\n+1. Read every unresolved thread before touching code.\n+2. Fix, reply on the thread, and never re-review the whole diff.\n-See also: address-comments (separate skill).",
-    evidence_count: 11, state: "pending", created_at: ago(2 * D),
-  },
-  {
-    id: "lp-4", tier: "delta", op: "delete", category: "project_convention", target: "acme/console · AGENTS.md", title: "Remove the rule about yarn workspaces",
-    why: "The repo moved to bun in November; the rule was contradicted in 4 later sessions.", quote: "we don't use yarn here anymore", quote_session_id: "ses-dark",
+    evidence: seen("ses-feedback", "why did it run the review skill again, I only asked it to fix the comments", 1, 2 * D),
+    eval: { status: "not_run", command: "cockpit learn eval lp-3", validation: "skills-ref validate: ok", before: null, after: null, note: "" },
+  }),
+  proposal({
+    id: "lp-4", op: "delete", target_kind: "agents_md", target_path: "~/code/console/AGENTS.md", cwd: "~/code/console", quote: "we don't use yarn here anymore", created_at: ago(3 * D),
+    rationale: "The repo moved to bun in November; the rule was contradicted in 4 later sessions.",
+    delta: { section: null, old: ["- Install with `yarn workspaces focus`."], new: [] },
     diff: " ## Tooling\n-- Install with `yarn workspaces focus`.\n - Run `bun test` before pushing.",
-    evidence_count: 4, state: "pending", created_at: ago(3 * D),
-  },
+    evidence: seen("ses-dark", "we don't use yarn here anymore", 4, 3 * D),
+  }),
 ];
 
-const wk = (uses: number[]) => uses;
+const stat = (skill: string, uses: number, uses_per_week: number, last_used: string, correction_rate: number, p: Partial<SkillsReport["skills"][number]> = {}): SkillsReport["skills"][number] => ({
+  skill, source: "user", uses, uses_per_week, last_used, correction_rate, failure_rate: 0.05, thumbs_up: 0, thumbs_down: 0, pr_merged: 0, trend: null, ...p,
+});
 export const skillsReport: SkillsReport = {
   generated_at: ago(12),
   skills: [
-    { skill: "review-pr", weekly_uses: wk([6, 9, 7, 11, 10, 12, 14, 13]), correction_rate: 0.12, prev_correction_rate: 0.18, harnesses: ["claude_code", "opencode"], last_used_at: ago(50) },
-    { skill: "address-comments", weekly_uses: wk([3, 4, 6, 5, 7, 6, 8, 7]), correction_rate: 0.43, prev_correction_rate: 0.31, harnesses: ["claude_code"], last_used_at: ago(3 * H) },
-    { skill: "explain", weekly_uses: wk([2, 2, 5, 4, 6, 9, 8, 11]), correction_rate: 0.09, prev_correction_rate: 0.22, harnesses: ["claude_code"], last_used_at: ago(42) },
-    { skill: "learn", weekly_uses: wk([0, 1, 3, 4, 4, 6, 5, 6]), correction_rate: 0.0, prev_correction_rate: 0.05, harnesses: ["claude_code", "opencode"], last_used_at: ago(40) },
-    { skill: "investigate", weekly_uses: wk([5, 4, 4, 3, 5, 2, 3, 4]), correction_rate: 0.2, prev_correction_rate: 0.19, harnesses: ["claude_code"], last_used_at: ago(29 * H) },
-    { skill: "fast-commit", weekly_uses: wk([12, 14, 11, 15, 13, 16, 12, 9]), correction_rate: 0.04, prev_correction_rate: 0.04, harnesses: ["claude_code", "opencode"], last_used_at: ago(2 * H) },
-    { skill: "verify-pr", weekly_uses: wk([1, 0, 2, 1, 3, 2, 2, 3]), correction_rate: 0.14, prev_correction_rate: 0.25, harnesses: ["claude_code"], last_used_at: ago(26 * H) },
-    { skill: "spec-first", weekly_uses: wk([2, 1, 0, 2, 1, 1, 0, 1]), correction_rate: 0.33, prev_correction_rate: 0.25, harnesses: ["claude_code"], last_used_at: ago(4 * D) },
-    { skill: "dataviz", weekly_uses: wk([0, 0, 1, 0, 2, 0, 1, 0]), correction_rate: 0.0, prev_correction_rate: 0.5, harnesses: ["claude_code"], last_used_at: ago(9 * D) },
-    { skill: "human-voice", weekly_uses: wk([1, 2, 1, 1, 0, 2, 1, 2]), correction_rate: 0.17, prev_correction_rate: 0.2, harnesses: ["claude_code"], last_used_at: ago(2 * D) },
+    stat("review-pr", 82, 12.3, ago(50), 0.12, { thumbs_up: 4, thumbs_down: 1, pr_merged: 9, trend: { version: "git:4be1c02", changed_at: ago(12 * D), uses_per_week_before: 9.5, uses_per_week_after: 13.1, correction_rate_before: 0.18, correction_rate_after: 0.12 } }),
+    stat("address-comments", 46, 7.0, ago(3 * H), 0.43, { failure_rate: 0.11, thumbs_down: 3, trend: { version: "git:91aa3f7", changed_at: ago(20 * D), uses_per_week_before: 5.0, uses_per_week_after: 7.2, correction_rate_before: 0.31, correction_rate_after: 0.43 } }),
+    stat("explain", 47, 8.5, ago(42), 0.09, { thumbs_up: 6 }),
+    stat("learn", 29, 5.3, ago(40), 0, { failure_rate: 0 }),
+    stat("investigate", 30, 3.5, ago(29 * H), 0.2, { thumbs_up: 1 }),
+    stat("fast-commit", 102, 12.5, ago(2 * H), 0.04, { source: "synced", pr_merged: 21 }),
+    stat("verify-pr", 14, 2.5, ago(26 * H), 0.14, { source: "project" }),
+    stat("spec-first", 8, 0.8, ago(4 * D), 0.33),
+    stat("dataviz", 4, 0.8, ago(9 * D), 0, { source: "plugin", failure_rate: null }),
+    stat("human-voice", 10, 1.5, ago(2 * D), 0.17),
   ],
-  unused_30d: [
-    { skill: "setup-deploy", last_used_at: ago(61 * D) },
-    { skill: "framer", last_used_at: ago(48 * D) },
-    { skill: "berkeleytime", last_used_at: ago(44 * D) },
-    { skill: "connect-chrome", last_used_at: ago(39 * D) },
-    { skill: "context-restore", last_used_at: ago(33 * D) },
-    { skill: "pptx-notes", last_used_at: null },
-    { skill: "release-notes", last_used_at: null },
-  ],
+  unused_30_days: ["setup-deploy", "framer", "berkeleytime", "connect-chrome", "context-restore", "pptx-notes", "release-notes"],
+  installed: 31,
+  tokens: { sessions: 214, input: 18_400_000, output: 2_900_000, cache_read: 412_000_000, cache_write: 36_000_000, subagent: 61_000_000 },
+  notes: ["14 synced/plugin skills were also unused for 30 days (see `cockpit skills inventory`)."],
 };
+export const skillInvocations: SkillInvocation[] = skillsReport.skills.flatMap((s, n) =>
+  [0, 1, 2].map<SkillInvocation>((k) => ({
+    id: `inv-${n}-${k}`, skill: s.skill, skill_version: s.trend?.version ?? null, trigger: k === 1 ? "slash" : "model", source: "hook", session_id: sessions[(n + k) % sessions.length]?.id ?? "ses-retry", repo: null,
+    model: "claude-sonnet-4-5", subagent: false, started_at: ago((k * 26 + n) * H + 42), duration_ms: 41_000, success: true, signals: k === 2 && (s.correction_rate ?? 0) > 0.15 ? ["correction"] : [],
+  })),
+);
 
+const brag = (p: Pick<BragEntry, "id" | "date" | "title" | "problem" | "action" | "result"> & Partial<BragEntry>): BragEntry => ({
+  source_ref: `mock:${p.id}`, source: "session", links: [], tags: [], repo: null, confidence: 0.7, credited: "own", status: "candidate", session_id: null, created_at: `${p.date}T17:00:00Z`, updated_at: `${p.date}T17:00:00Z`, ...p,
+});
 export const bragEntries: BragEntry[] = [
-  { id: "br-1", date: day(0), title: "Keyset pagination for /v2/invoices", impact: "Offset paging scanned the whole table on deep pages. Replaced it with a keyset cursor over (created_at, id); the PR is open with a benchmark attached.", links: [{ label: "ledger-api#431", url: "https://github.com/acme/ledger-api/pull/431" }], tags: ["perf", "feature"], repo: "acme/ledger-api", confidence: 0.8, credit: "me", state: "candidate", session_id: "ses-keyset" },
-  { id: "br-2", date: day(2), title: "Removed the legacy webhooks table", impact: "Dropped a table nothing had written to since the v2 migration, plus its model and two dead endpoints. Merged after the migration ran clean on a staging copy.", links: [{ label: "ledger-api#405", url: "https://github.com/acme/ledger-api/pull/405" }], tags: ["infra"], repo: "acme/ledger-api", confidence: 0.9, credit: "me", state: "approved", session_id: "ses-webhooks" },
-  { id: "br-3", date: day(1), title: "Reviewed 6 pull requests", impact: "Two reviews changed the outcome: caught a missing index on console#84 and an unbounded retry on ledger-api#428.", links: [{ label: "console#84", url: "https://github.com/acme/console/pull/84" }, { label: "ledger-api#428", url: "https://github.com/acme/ledger-api/pull/428" }], tags: ["review"], repo: null, confidence: 0.7, credit: "me", state: "candidate", session_id: null },
-  { id: "br-4", date: day(4), title: "Weekly dependency bump", impact: "The deps workflow bumped 9 packages in console and opened the PR; CI passed on the first run.", links: [{ label: "console#86", url: "https://github.com/acme/console/pull/86" }], tags: ["infra"], repo: "acme/console", confidence: 0.9, credit: "delegated", state: "approved", session_id: "ses-deps" },
-  { id: "br-5", date: day(3), title: "Merged two overlapping review skills", impact: "review-pr and address-comments fired on the same prompts. Proposal drafted from telemetry; pending my approval.", links: [], tags: ["mentoring"], repo: null, confidence: 0.5, credit: "me", state: "candidate", session_id: null },
-  { id: "br-6", date: day(6), title: "Tracked down the retry queue data loss", impact: "Found that the worker discards its in-flight batch when Redis reconnects. Root cause written up on the issue; fix in progress.", links: [{ label: "ledger-api#412", url: "https://github.com/acme/ledger-api/issues/412" }], tags: ["reliability"], repo: "acme/ledger-api", confidence: 0.75, credit: "me", state: "approved", session_id: "ses-retry" },
-  { id: "br-7", date: day(12), title: "On-call handbook outline", impact: "Outlined the handbook from the last four incident reviews; six sections, two drafted.", links: [], tags: ["mentoring"], repo: null, confidence: 0.6, credit: "me", state: "approved", session_id: "ses-handbook" },
-  { id: "br-8", date: day(19), title: "Console settings: dark mode audit", impact: "Listed every hard-coded colour in the settings pages (37 of them) as the input for the token work.", links: [{ label: "console#88", url: "https://github.com/acme/console/pull/88" }], tags: ["feature"], repo: "acme/console", confidence: 0.7, credit: "me", state: "approved", session_id: null },
-  { id: "br-9", date: day(40), title: "Cut CI time on ledger-api", impact: "Split the integration suite across four runners.", links: [], tags: ["infra", "perf"], repo: "acme/ledger-api", confidence: 0.4, credit: "me", state: "hidden", session_id: null },
+  brag({ id: "br-1", date: day(0), title: "Keyset pagination for /v2/invoices", problem: "Offset paging scanned the whole table on deep pages.", action: "Replaced it with a keyset cursor over (created_at, id).", result: "The PR is open with a benchmark attached.", links: ["https://github.com/acme/ledger-api/pull/431"], tags: ["perf", "feature"], repo: "acme/ledger-api", confidence: 0.8, session_id: "ses-keyset" }),
+  brag({ id: "br-2", date: day(2), title: "Removed the legacy webhooks table", problem: "Nothing had written to the table since the v2 migration.", action: "Dropped it with its model and two dead endpoints.", result: "Merged after the migration ran clean on a staging copy.", source: "github_pr", source_ref: "pr:acme/ledger-api#405", links: ["https://github.com/acme/ledger-api/pull/405"], tags: ["infra"], repo: "acme/ledger-api", confidence: 0.9, status: "approved", session_id: "ses-webhooks" }),
+  brag({ id: "br-3", date: day(1), title: "Reviewed 6 pull requests", problem: "", action: "Reviewed 6 pull requests, 2 with substantive comments.", result: "Caught a missing index on console#84 and an unbounded retry on ledger-api#428.", source: "github_review", links: ["https://github.com/acme/console/pull/84", "https://github.com/acme/ledger-api/pull/428"], tags: ["review"] }),
+  brag({ id: "br-4", date: day(4), title: "Weekly dependency bump", problem: "", action: "The deps workflow bumped 9 packages in console and opened the PR.", result: "CI passed on the first run.", links: ["https://github.com/acme/console/pull/86"], tags: ["infra"], repo: "acme/console", confidence: 0.9, credited: "delegated", status: "approved", session_id: "ses-deps" }),
+  brag({ id: "br-5", date: day(3), title: "Merged two overlapping review skills", problem: "review-pr and address-comments fired on the same prompts.", action: "Drafted a merge proposal from telemetry.", result: "", tags: ["mentoring"], confidence: 0.5 }),
+  brag({ id: "br-6", date: day(6), title: "Tracked down the retry queue data loss", problem: "Jobs disappeared whenever Redis reconnected.", action: "Found that the worker discards its in-flight batch on reconnect.", result: "Root cause written up on the issue; fix in progress.", links: ["https://github.com/acme/ledger-api/issues/412"], tags: ["reliability"], repo: "acme/ledger-api", confidence: 0.75, status: "approved", session_id: "ses-retry" }),
+  brag({ id: "br-7", date: day(12), title: "On-call handbook outline", problem: "", action: "Outlined the handbook from the last four incident reviews.", result: "Six sections, two drafted.", source: "manual", tags: ["docs", "mentoring"], confidence: 1, status: "approved" }),
+  brag({ id: "br-8", date: day(19), title: "Console settings: dark mode audit", problem: "", action: "Listed every hard-coded colour in the settings pages (37 of them).", result: "The list is the input for the token work.", links: ["https://github.com/acme/console/pull/88"], tags: ["feature"], repo: "acme/console", status: "approved" }),
+  brag({ id: "br-9", date: day(40), title: "Cut CI time on ledger-api", problem: "", action: "Split the integration suite across four runners.", result: "", tags: ["infra", "perf"], repo: "acme/ledger-api", confidence: 0.4, status: "hidden" }),
 ];
 
-const run = (id: string, workflow: string, status: WorkflowRun["status"], startedMin: number, lengthMin: number | null, summary: string, session_id: string | null = null): WorkflowRun => ({
-  id, workflow, status, started_at: ago(startedMin), ended_at: lengthMin === null ? null : ago(startedMin - lengthMin), session_id, summary,
+const run = (id: string, workflow: string, status: WorkflowRun["status"], startedMin: number, lengthMin: number | null, output: string, session_id: string | null = null): WorkflowRun => ({
+  id, workflow, reason: { type: "scheduled", at: ago(startedMin) }, status, pid: null, session_id, event_id: null, cwd: null,
+  output_tail: status === "failed" ? "" : output, error: status === "failed" ? output : null,
+  started_at: ago(startedMin), finished_at: lengthMin === null ? null : ago(startedMin - lengthMin),
 });
 
 export const workflowRuns: WorkflowRun[] = [
   run("r-101", "pr-feedback", "running", 3, null, "Addressing 2 new review comments on console#88", "ses-feedback"),
-  run("r-100", "pr-feedback", "ok", 8, 1, "No new comments"),
-  run("r-099", "pr-feedback", "ok", 13, 1, "No new comments"),
-  run("r-098", "pr-feedback", "waiting", 48, 6, "Asked for a decision on the border token", "ses-feedback"),
-  run("r-097", "pr-feedback", "ok", 53, 1, "No new comments"),
+  run("r-100", "pr-feedback", "succeeded", 8, 1, "No new comments"),
+  run("r-099", "pr-feedback", "succeeded", 13, 1, "No new comments"),
+  run("r-098", "pr-feedback", "succeeded", 48, 6, "Asked for a decision on the border token", "ses-feedback"),
+  run("r-097", "pr-feedback", "succeeded", 53, 1, "No new comments"),
   run("r-096", "pr-feedback", "failed", 3 * H, 2, "gh: HTTP 502 from api.github.com"),
-  run("r-095", "pr-feedback", "ok", 3 * H + 5, 1, "No new comments"),
-  run("r-090", "morning-triage", "ok", 7 * H, 4, "3 issues labelled, 1 assigned to you"),
-  run("r-080", "morning-triage", "ok", 31 * H, 5, "No new issues"),
-  run("r-070", "morning-triage", "skipped", 55 * H, 0, "Mac was asleep; missed policy is skip"),
-  run("r-060", "weekly-deps", "ok", 4 * D, 12, "Bumped 9 packages; CI green", "ses-deps"),
+  run("r-095", "pr-feedback", "succeeded", 3 * H + 5, 1, "No new comments"),
+  run("r-090", "morning-triage", "succeeded", 7 * H, 4, "3 issues labelled, 1 assigned to you"),
+  run("r-080", "morning-triage", "succeeded", 31 * H, 5, "No new issues"),
+  run("r-060", "weekly-deps", "succeeded", 4 * D, 12, "Bumped 9 packages; CI green", "ses-deps"),
   run("r-050", "weekly-deps", "failed", 11 * D, 7, "Type errors after bumping typescript"),
-  run("r-040", "learn-prune", "ok", 2 * D, 3, "Flagged 2 duplicate rules, 1 contradicted rule"),
-  run("r-030", "brag-digest", "ok", 20 * H, 2, "5 entries, sent to inbox"),
+  run("r-040", "learn-prune", "succeeded", 2 * D, 3, "Flagged 2 duplicate rules, 1 contradicted rule"),
+  run("r-030", "brag-digest", "succeeded", 20 * H, 2, "5 entries, sent to inbox"),
 ];
 
 const lastRun = (name: string) => workflowRuns.find((r) => r.workflow === name) ?? null;
-export const workflows: Workflow[] = [
-  { name: "pr-feedback", trigger: { every: "5m" }, agent: "claude_code", checkin: "on_decision", enabled: true, next_run: ahead(2), last_run: lastRun("pr-feedback") },
-  { name: "morning-triage", trigger: { at: "09:00", days: "weekdays" }, agent: "opencode", checkin: "never", enabled: true, next_run: ahead(17 * H), last_run: lastRun("morning-triage") },
-  { name: "weekly-deps", trigger: { at: "10:00", days: "mon" }, agent: "opencode", checkin: "before_push", enabled: true, next_run: ahead(3 * D), last_run: lastRun("weekly-deps") },
-  { name: "learn-prune", trigger: { at: "16:00", days: "fri" }, agent: "claude_code", checkin: "always", enabled: true, next_run: ahead(5 * D), last_run: lastRun("learn-prune") },
-  { name: "brag-digest", trigger: { at: "17:00", days: "fri" }, agent: "claude_code", checkin: "never", enabled: true, next_run: ahead(5 * D + H), last_run: lastRun("brag-digest") },
-  { name: "ci-watch", trigger: { github: "check_run", repos: ["acme/*"] }, agent: "opencode", checkin: "on_decision", enabled: false, next_run: null, last_run: null },
+const wf = (name: string, trigger: Workflow["trigger"], agent: Workflow["agent"], checkin: Workflow["checkin"], nextMin: number | null, enabled = true): WorkflowEntry => {
+  const last_run = lastRun(name);
+  return {
+    path: `~/.cockpit/workflows/${name}.yaml`,
+    workflow: { name, description: "", trigger, missed: "run_once", agent, model: null, workspace: "none", folder: null, step: { type: "agent", prompt: "(mock)" }, checkin, permission_mode: "auto", timeout_seconds: 1800, enabled },
+    error: null,
+    state: { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null },
+    last_run,
+  };
+};
+export const workflows: WorkflowEntry[] = [
+  wf("pr-feedback", { type: "every", seconds: 300 }, "claude_code", "on_decision", 2),
+  wf("morning-triage", { type: "at", hour: 9, minute: 0, days: ["mon", "tue", "wed", "thu", "fri"] }, "opencode", "never", 17 * H),
+  wf("weekly-deps", { type: "at", hour: 10, minute: 0, days: ["mon"] }, "opencode", "before_push", 3 * D),
+  wf("learn-prune", { type: "at", hour: 16, minute: 0, days: ["fri"] }, "claude_code", "always", 5 * D),
+  wf("brag-digest", { type: "at", hour: 17, minute: 0, days: ["fri"] }, "claude_code", "never", 5 * D + H),
+  wf("ci-watch", { type: "github", kind: "ci_failed", repos: ["acme/*"] }, "opencode", "on_decision", null, false),
 ];
 
 export const artifacts: Artifact[] = [
@@ -227,7 +256,7 @@ flowchart LR
 
 // ───────── transcripts ─────────
 
-type Step = { role: TranscriptMessage["role"]; text?: string; tool?: [name: string, summary: string, output: string, ok?: boolean] };
+type Step = { role: Message["role"] | "tool"; text?: string; tool?: [name: string, summary: string, output: string, ok?: boolean] };
 
 const retryScript: Step[] = [
   { role: "user", text: "Jobs disappear from the retry queue whenever Redis blips. Issue #412 has a repro. Find out why and fix it." },
@@ -263,34 +292,31 @@ function longScript(turns: number): Step[] {
   return out;
 }
 
-function build(sessionId: string, steps: Step[], startMin: number): TranscriptMessage[] {
-  const gap = startMin / Math.max(steps.length, 1);
-  return steps.map((st, i) => ({
-    id: `${sessionId}-m${i}`,
-    session_id: sessionId,
-    role: st.role,
-    ts: ago(Math.round(startMin - i * gap)),
-    text: st.text ?? "",
-    tool: st.tool ? { name: st.tool[0], summary: st.tool[1], input: st.tool[1], output: st.tool[2], status: st.tool[3] === false ? "error" : "ok", duration_ms: 120 + ((i * 97) % 2400) } : null,
-  }));
+/** A scripted tool step becomes an assistant message holding the call and its result. */
+function message(id: string, sessionId: string, timestamp: string, st: Step): Message {
+  const blocks: Message["blocks"] = st.tool
+    ? [
+        { type: "tool_call", id: `${id}-call`, name: st.tool[0], input_summary: st.tool[1], input: {} },
+        { type: "tool_result", tool_call_id: `${id}-call`, text: st.tool[2], is_error: st.tool[3] === false },
+      ]
+    : [{ type: "text", text: st.text ?? "" }];
+  return { id, session_id: sessionId, role: st.role === "tool" ? "assistant" : st.role, blocks, timestamp };
 }
 
-export function transcriptFor(sessionId: string): TranscriptMessage[] {
+function build(sessionId: string, steps: Step[], startMin: number): Message[] {
+  const gap = startMin / Math.max(steps.length, 1);
+  return steps.map((st, i) => message(`${sessionId}-m${i}`, sessionId, ago(Math.round(startMin - i * gap)), st));
+}
+
+export function transcriptFor(sessionId: string): Message[] {
   if (sessionId === "ses-retry") return build(sessionId, retryScript, 96);
   if (sessionId === "ses-dark") return build(sessionId, longScript(450), 42);
   return build(sessionId, generic, 30);
 }
 
 /** One more message for a session that is still working (mock follow). */
-export function nextLiveMessage(sessionId: string, n: number): TranscriptMessage {
+export function nextLiveMessage(sessionId: string, n: number): Message {
   const t = longTools[n % longTools.length]!;
-  const isText = n % 4 === 3;
-  return {
-    id: `${sessionId}-live${n}`,
-    session_id: sessionId,
-    role: isText ? "assistant" : "tool",
-    ts: new Date().toISOString(),
-    text: isText ? "Still going. Moving to the next file." : "",
-    tool: isText ? null : { name: t[0], summary: t[1], input: t[1], output: t[2], status: "ok", duration_ms: 300 + n * 13 },
-  };
+  const step: Step = n % 4 === 3 ? { role: "assistant", text: "Still going. Moving to the next file." } : { role: "tool", tool: [t[0], t[1], t[2]] };
+  return message(`${sessionId}-live${n}`, sessionId, new Date().toISOString(), step);
 }

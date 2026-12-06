@@ -1,59 +1,92 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { useApp } from "../App";
 import { api } from "../api";
-import { Card, Empty, Icon, MockTag, Pager, Segmented, usePaged, ViewHead } from "../components/ui";
-import { useQuery } from "../lib/hooks";
-import { HARNESS_LABEL, pct, relTime } from "../lib/model";
-import type { SkillStat } from "../types";
+import { Button, Card, Dialog, Empty, Icon, Pager, Segmented, usePaged, ViewHead } from "../components/ui";
+import { useAction, useQuery } from "../lib/hooks";
+import { pct, relTime, sessionTitle } from "../lib/model";
+import type { SignalKind, SkillInvocation, SkillRating, SkillStat } from "../types";
 
 type Sort = "uses" | "corrections";
 const PER_PAGE = 7;
-const last = (xs: number[]) => xs[xs.length - 1] ?? 0;
-const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const RATE_LIMIT = 8;
+const rate = (r: number | null) => (r === null ? "–" : pct(r));
+const millions = (n: number) => `${(n / 1e6).toFixed(1)}M`;
+const SIGNAL_LABEL: Record<SignalKind, string> = {
+  tool_failure: "tool failed", permission_denied: "permission denied", interrupt: "interrupted", correction: "corrected", pr_merged: "PR merged", pr_closed: "PR closed",
+  ci_green: "CI green", ci_failed: "CI failed", reverted: "reverted", rating_up: "rated up", rating_down: "rated down", discovery_miss: "missed",
+};
 
-/** Eight weekly bars; the current week is the accent bar. The numbers are in the title for hover and screen readers. */
-function Spark({ values }: { values: number[] }) {
-  const max = Math.max(1, ...values);
-  const w = 6;
-  const gap = 2;
-  const h = 22;
+/** Correction rate before and after the skill's last change. Lower is better, so a drop reads as good. */
+function Trend({ s }: { s: SkillStat }) {
+  const t = s.trend;
+  if (!t) return <span className="cell-muted">–</span>;
+  const title = `${t.version}, changed ${relTime(t.changed_at)}: ${t.uses_per_week_before.toFixed(1)} to ${t.uses_per_week_after.toFixed(1)} uses a week`;
+  if (t.correction_rate_before === null || t.correction_rate_after === null)
+    return (
+      <span className="trend" title={title}>
+        {t.uses_per_week_before.toFixed(1)} to {t.uses_per_week_after.toFixed(1)} / wk
+      </span>
+    );
+  const delta = Math.round((t.correction_rate_after - t.correction_rate_before) * 100);
   return (
-    <svg className="spark" width={values.length * (w + gap) - gap} height={h} role="img" aria-label={`Uses per week, oldest first: ${values.join(", ")}`}>
-      <title>{`Uses per week, oldest first: ${values.join(", ")}`}</title>
-      {values.map((v, i) => {
-        const bar = Math.max(1.5, (v / max) * h);
-        return <rect key={i} className={i === values.length - 1 ? "spark-now" : "spark-bar"} x={i * (w + gap)} y={h - bar} width={w} height={bar} rx={1} />;
-      })}
-    </svg>
+    <span className={`trend ${delta < 0 ? "tone-ok" : delta > 0 ? "tone-attn" : ""}`} title={title}>
+      <Icon name={delta < 0 ? "down" : delta > 0 ? "up" : "flat"} size={13} />
+      {delta === 0 ? "no change" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)} pts corrected`}
+    </span>
   );
 }
 
-/** Correction rate now against the four weeks before. Lower is better, so a drop reads as good. */
-function Trend({ s }: { s: SkillStat }) {
-  const delta = Math.round((s.correction_rate - s.prev_correction_rate) * 100);
-  if (delta === 0)
-    return (
-      <span className="trend">
-        <Icon name="flat" size={13} /> no change
-      </span>
-    );
+function RateRow({ inv }: { inv: SkillInvocation }) {
+  const app = useApp();
+  const [run, busy] = useAction(app.fail);
+  const session = app.sessions.find((s) => s.id === inv.session_id);
+  const rated: SkillRating | null = inv.signals.includes("rating_up") ? "up" : inv.signals.includes("rating_down") ? "down" : null;
+  const other = inv.signals.filter((k) => k !== "rating_up" && k !== "rating_down").map((k) => SIGNAL_LABEL[k]);
+  const set = (rating: SkillRating) => run(() => api.skillsRate(inv.id, rating));
   return (
-    <span className={`trend ${delta < 0 ? "tone-ok" : "tone-attn"}`}>
-      <Icon name={delta < 0 ? "down" : "up"} size={13} />
-      {delta > 0 ? "+" : "−"}
-      {Math.abs(delta)} pts
-    </span>
+    <li className="row row-static">
+      <span className="row-text">
+        <span className="row-title">{session ? sessionTitle(session) : `Session ${inv.session_id.slice(0, 8)}`}</span>
+        <span className="row-sub">
+          {relTime(inv.started_at)} · {inv.trigger === "slash" ? "you typed it" : "the model chose it"}
+          {other.length > 0 && ` · ${other.join(", ")}`}
+        </span>
+      </span>
+      <Button variant={rated === "up" ? "primary" : "default"} icon="check" busy={busy} aria-pressed={rated === "up"} onClick={() => set("up")}>
+        Helped
+      </Button>
+      <Button variant={rated === "down" ? "danger" : "default"} icon="x" busy={busy} aria-pressed={rated === "down"} onClick={() => set("down")}>
+        Did not
+      </Button>
+    </li>
+  );
+}
+
+/** Thumbs up or down on the latest runs of one skill. A new rating of a run replaces its old one. */
+function RateDialog({ skill, onClose }: { skill: string; onClose: () => void }) {
+  const runs = useQuery(() => api.skillsInvocations(skill, RATE_LIMIT), [skill]);
+  return (
+    <Dialog title={`Rate ${skill}`} onClose={onClose} wide footer={<Button onClick={onClose}>Done</Button>}>
+      {runs.error && <p className="inline-error">{runs.error}</p>}
+      {runs.data?.length === 0 && <Empty title="No recorded runs to rate" />}
+      <ul className="rows rows-plain">
+        {runs.data?.map((inv) => <RateRow key={inv.id} inv={inv} />)}
+      </ul>
+      <p className="field-hint">The latest {RATE_LIMIT} runs. Ratings are counted in the Rated column.</p>
+    </Dialog>
   );
 }
 
 export function SkillsView() {
   const report = useQuery(() => api.skillsReport(), []);
   const [sort, setSort] = useState<Sort>("uses");
-  const skills = [...(report.data?.skills ?? [])].sort((a, b) => (sort === "uses" ? last(b.weekly_uses) - last(a.weekly_uses) : b.correction_rate - a.correction_rate));
-  const unused = report.data?.unused_30d ?? [];
+  const [rating, setRating] = useState<string | null>(null);
+  const closeRating = useCallback(() => setRating(null), []);
+  const skills = [...(report.data?.skills ?? [])].sort((a, b) => (sort === "uses" ? b.uses_per_week - a.uses_per_week || b.uses - a.uses : (b.correction_rate ?? -1) - (a.correction_rate ?? -1)));
+  const unused = report.data?.unused_30_days ?? [];
   const table = usePaged(skills, PER_PAGE);
   const idle = usePaged(unused, PER_PAGE - 1);
-  const thisWeek = sum(skills.map((s) => last(s.weekly_uses)));
-  const lastWeek = sum(skills.map((s) => s.weekly_uses[s.weekly_uses.length - 2] ?? 0));
+  const tokens = report.data?.tokens;
 
   return (
     <div className="view">
@@ -62,11 +95,10 @@ export function SkillsView() {
         meta={
           report.data && (
             <span>
-              {skills.length} skills in use · {thisWeek} uses this week ({lastWeek} last week) · {unused.length} unused for 30 days · updated {relTime(report.data.generated_at)}
+              {skills.length} skills in use · {report.data.installed} installed · {unused.length} unused for 30 days · updated {relTime(report.data.generated_at)}
             </span>
           )
         }
-        actions={<MockTag of="skillsReport" />}
       />
       {report.error && <p className="inline-error">{report.error}</p>}
       <div className="card-row card-row-2-1">
@@ -80,51 +112,71 @@ export function SkillsView() {
             <thead>
               <tr>
                 <th>Skill</th>
-                <th>8 weeks</th>
-                <th className="num">This week</th>
+                <th className="num">Uses</th>
+                <th className="num">Per week</th>
+                <th>Last used</th>
                 <th className="num">Corrected</th>
-                <th>Trend</th>
-                <th className="col-harness">Harness</th>
+                <th className="num">Failed</th>
+                <th>Since its last change</th>
+                <th className="num">Rated</th>
+                <th className="col-act" />
               </tr>
             </thead>
             <tbody>
               {table.rows.map((s) => (
                 <tr key={s.skill}>
-                  <td className="mono">{s.skill}</td>
-                  <td>
-                    <Spark values={s.weekly_uses} />
+                  <td className="mono" title={s.source ?? "not installed any more"}>
+                    {s.skill}
                   </td>
-                  <td className="num">{last(s.weekly_uses)}</td>
-                  <td className="num">{pct(s.correction_rate)}</td>
+                  <td className="num">{s.uses}</td>
+                  <td className="num">{s.uses_per_week.toFixed(1)}</td>
+                  <td className="cell-muted">{s.last_used ? relTime(s.last_used) : "never"}</td>
+                  <td className="num">{rate(s.correction_rate)}</td>
+                  <td className="num">{rate(s.failure_rate)}</td>
                   <td>
                     <Trend s={s} />
                   </td>
-                  <td className="col-harness cell-muted">{s.harnesses.map((h) => HARNESS_LABEL[h]).join(", ")}</td>
+                  <td className="num" title={`${s.thumbs_up} up, ${s.thumbs_down} down`}>
+                    +{s.thumbs_up} / −{s.thumbs_down}
+                  </td>
+                  <td className="col-act">
+                    <Button variant="ghost" aria-label={`Rate ${s.skill}`} onClick={() => setRating(s.skill)}>
+                      Rate
+                    </Button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {report.data && skills.length === 0 && <Empty title="No skill has run yet" hint="Invocations are recorded from hooks as you work." />}
+          {report.data && skills.length === 0 && <Empty title="No skill has run yet" hint="Invocations are recorded from hooks as you work, and from Claude Code transcripts." />}
         </Card>
 
         <Card fixed title="Unused for 30 days" footer={<Pager p={idle} noun="skills" />}>
           {unused.length === 0 && report.data ? (
-            <Empty title="Every skill ran in the last 30 days" />
+            <Empty title="Every skill of yours ran in the last 30 days" />
           ) : (
             <ul className="rows rows-plain">
-              {idle.rows.map((u) => (
-                <li key={u.skill} className="row row-static">
+              {idle.rows.map((name) => (
+                <li key={name} className="row row-static">
                   <span className="row-text">
-                    <span className="row-title mono">{u.skill}</span>
+                    <span className="row-title mono">{name}</span>
                   </span>
-                  <span className="row-time">{u.last_used_at ? `last used ${relTime(u.last_used_at)}` : "never used"}</span>
                 </li>
               ))}
             </ul>
           )}
         </Card>
       </div>
-      <p className="footnote">Corrected = share of uses followed by a correction from you within a few turns, over the last 4 weeks. Trend compares that with the 4 weeks before.</p>
+      <p className="footnote">
+        Corrected = share of uses followed by a correction from you within a few turns. Failed = share followed by a tool failure, a denied permission or an interrupt. Per week is the average of the last 4 weeks.
+        {tokens && ` Tokens in ${tokens.sessions} ingested sessions: ${millions(tokens.input)} input, ${millions(tokens.output)} output, ${millions(tokens.cache_read)} cache read, ${millions(tokens.cache_write)} cache write (${millions(tokens.subagent)} of the total in subagents).`}
+      </p>
+      {report.data?.notes.map((n) => (
+        <p key={n} className="footnote">
+          {n}
+        </p>
+      ))}
+      {rating && <RateDialog skill={rating} onClose={closeRating} />}
     </div>
   );
 }

@@ -1,23 +1,36 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Markdown } from "../components/Markdown";
-import { Button, Card, Chip, Empty, Kbd, MockTag, Pager, Segmented, usePaged, ViewHead } from "../components/ui";
+import { Button, Card, Chip, Dialog, Empty, Kbd, Pager, Segmented, usePaged, ViewHead } from "../components/ui";
 import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
 import { pct } from "../lib/model";
-import type { BragEntry, BragPeriod, BragState } from "../types";
+import type { BragEdit, BragEntry, BragPeriod, BragStatus, BragTag } from "../types";
 
 const PER_PAGE = 3;
+const TAGS: BragTag[] = ["feature", "reliability", "perf", "mentoring", "review", "infra", "docs", "learning"];
+const SOURCE_LABEL: Record<BragEntry["source"], string> = { github_pr: "Pull request", github_review: "Review", github_issue: "Issue", github_release: "Release", session: "Session", manual: "Written by you" };
+const STATEMENT = ["problem", "action", "result"] as const;
+const STATEMENT_LABEL: Record<(typeof STATEMENT)[number], string> = { problem: "Problem", action: "What you did", result: "Result" };
+
+/** `owner/repo#12` for a GitHub pull request or issue, otherwise the address without its scheme. */
+function linkLabel(url: string): string {
+  const gh = /github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(url);
+  return gh ? `${gh[1]}#${gh[2]}` : url.replace(/^https?:\/\//, "");
+}
 
 function Entry({ entry, selected, onSelect }: { entry: BragEntry; selected: boolean; onSelect: () => void }) {
   const app = useApp();
   const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(entry.title);
-  const [impact, setImpact] = useState(entry.impact);
+  const [draft, setDraft] = useState<Required<BragEdit>>(entry);
   const [run, busy] = useAction(app.fail);
-  const set = (state: BragState) => run(() => api.bragSetState(entry.id, state));
+  const set = (status: BragStatus) => run(() => api.bragSetStatus(entry.id, status));
   const live = selected && !editing && !busy;
-  useKeys({ a: live && entry.state !== "approved" ? () => set("approved") : undefined, h: live && entry.state !== "hidden" ? () => set("hidden") : undefined, e: live ? () => setEditing(true) : undefined }, selected);
+  const startEdit = () => (setDraft(entry), setEditing(true));
+  useKeys({ a: live && entry.status !== "approved" ? () => set("approved") : undefined, h: live && entry.status !== "hidden" ? () => set("hidden") : undefined, e: live ? startEdit : undefined }, selected);
+  // The transcript link (file://) is evidence for the export, not something to open here: the session is.
+  const links = entry.links.filter((l) => /^https?:\/\//.test(l));
+  const statement = STATEMENT.map((k) => entry[k]).filter(Boolean);
 
   if (editing)
     return (
@@ -26,16 +39,18 @@ function Entry({ entry, selected, onSelect }: { entry: BragEntry; selected: bool
           className="form"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(async () => (await api.bragEdit(entry.id, { title: title.trim(), impact: impact.trim() }), setEditing(false)));
+            void run(async () => (await api.bragEdit(entry.id, { title: draft.title, problem: draft.problem, action: draft.action, result: draft.result }), setEditing(false)));
           }}
         >
-          <input className="input" aria-label="Title" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
-          <textarea className="input" aria-label="Impact" rows={3} value={impact} onChange={(e) => setImpact(e.target.value)} />
+          <input className="input" aria-label="Title" autoFocus value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+          {STATEMENT.map((k) => (
+            <textarea key={k} className="input" aria-label={STATEMENT_LABEL[k]} placeholder={STATEMENT_LABEL[k]} rows={2} value={draft[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
+          ))}
           <div className="answer-row">
-            <Button variant="primary" type="submit" busy={busy} disabled={!title.trim()}>
+            <Button variant="primary" type="submit" busy={busy} disabled={!draft.title.trim()}>
               Save
             </Button>
-            <Button variant="ghost" onClick={() => (setEditing(false), setTitle(entry.title), setImpact(entry.impact))}>
+            <Button variant="ghost" onClick={() => setEditing(false)}>
               Cancel
             </Button>
           </div>
@@ -48,33 +63,42 @@ function Entry({ entry, selected, onSelect }: { entry: BragEntry; selected: bool
       <div className="brag-head">
         <span className="brag-date">{entry.date}</span>
         <span className="brag-title">{entry.title}</span>
-        {entry.credit === "delegated" && <Chip>Delegated</Chip>}
+        {entry.credited === "delegated" && <Chip>Delegated</Chip>}
       </div>
-      <p className="brag-impact">{entry.impact}</p>
+      {statement.length > 0 && <p className="brag-impact">{statement.join(" → ")}</p>}
       <div className="brag-meta">
+        <span className="cell-muted">
+          {SOURCE_LABEL[entry.source]}
+          {entry.repo && ` · ${entry.repo}`}
+        </span>
         {entry.tags.map((t) => (
           <span key={t} className="tag">
             {t}
           </span>
         ))}
-        {entry.links.map((l) => (
-          <a key={l.url} className="link mono" href={l.url} target="_blank" rel="noreferrer">
-            {l.label}
+        {links.map((l) => (
+          <a key={l} className="link mono" href={l} target="_blank" rel="noreferrer">
+            {linkLabel(l)}
           </a>
         ))}
+        {entry.session_id && (
+          <a className="link" href={`#/session/${encodeURIComponent(entry.session_id)}`}>
+            session
+          </a>
+        )}
         {entry.links.length === 0 && <span className="cell-attn">no evidence linked</span>}
         <span className="brag-conf">confidence {pct(entry.confidence)}</span>
       </div>
       <div className="brag-actions">
-        {entry.state !== "approved" && (
+        {entry.status !== "approved" && (
           <Button icon="check" kbd={selected ? "a" : undefined} busy={busy} onClick={() => set("approved")}>
             Approve
           </Button>
         )}
-        <Button variant="ghost" icon="edit" kbd={selected ? "e" : undefined} onClick={() => setEditing(true)}>
+        <Button variant="ghost" icon="edit" kbd={selected ? "e" : undefined} onClick={startEdit}>
           Edit
         </Button>
-        {entry.state !== "hidden" ? (
+        {entry.status !== "hidden" ? (
           <Button variant="ghost" icon="eye-off" kbd={selected ? "h" : undefined} busy={busy} onClick={() => set("hidden")}>
             Hide
           </Button>
@@ -88,18 +112,90 @@ function Entry({ entry, selected, onSelect }: { entry: BragEntry; selected: bool
   );
 }
 
+/** An entry in your own words. It is stored approved, dated today unless a date is given. */
+function AddDialog({ onClose }: { onClose: () => void }) {
+  const app = useApp();
+  const [text, setText] = useState({ title: "", problem: "", action: "", result: "", links: "", repo: "", date: "" });
+  const [tags, setTags] = useState<BragTag[]>([]);
+  const [run, busy] = useAction(app.fail);
+  const field = (k: keyof typeof text) => ({ value: text[k], onChange: (e: { target: { value: string } }) => setText({ ...text, [k]: e.target.value }) });
+  const submit = () =>
+    run(async () => {
+      await api.bragAdd({ title: text.title.trim(), problem: text.problem.trim(), action: text.action.trim(), result: text.result.trim(), links: text.links.split(/\s+/).filter(Boolean), tags, repo: text.repo.trim() || null, date: text.date || null });
+      onClose();
+    });
+  return (
+    <Dialog
+      title="Add a brag entry"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" icon="plus" busy={busy} disabled={!text.title.trim()} onClick={submit}>
+            Add entry
+          </Button>
+        </>
+      }
+    >
+      <form className="form" onSubmit={(e) => (e.preventDefault(), text.title.trim() && void submit())}>
+        <label className="field">
+          <span className="field-label">Title</span>
+          <input className="input" data-autofocus {...field("title")} />
+        </label>
+        {STATEMENT.map((k) => (
+          <label key={k} className="field">
+            <span className="field-label">{STATEMENT_LABEL[k]}</span>
+            <textarea className="input" rows={2} {...field(k)} />
+          </label>
+        ))}
+        <label className="field">
+          <span className="field-label">Evidence links</span>
+          <textarea className="input mono" rows={2} placeholder="https://github.com/owner/repo/pull/12" {...field("links")} />
+          <span className="field-hint">One address per line.</span>
+        </label>
+        <div className="field" role="group" aria-label="Tags">
+          <span className="field-label">Tags</span>
+          <div className="brag-meta">
+            {TAGS.map((t) => (
+              <label key={t} className="check">
+                <input type="checkbox" checked={tags.includes(t)} onChange={(e) => setTags(e.target.checked ? [...tags, t] : tags.filter((x) => x !== t))} />
+                <span>{t}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <label className="field">
+          <span className="field-label">Repository</span>
+          <input className="input input-sm" placeholder="owner/name" {...field("repo")} />
+        </label>
+        <label className="field">
+          <span className="field-label">Date</span>
+          <input className="input input-sm" type="date" {...field("date")} />
+          <span className="field-hint">Today when left empty.</span>
+        </label>
+      </form>
+    </Dialog>
+  );
+}
+
 export function BragView() {
   const app = useApp();
   const entries = useQuery(() => api.bragEntries(), []);
-  const [filter, setFilter] = useState<BragState>("candidate");
+  const [filter, setFilter] = useState<BragStatus>("candidate");
   const [period, setPeriod] = useState<BragPeriod>("week");
   const [copied, setCopied] = useState(false);
-  const digest = useQuery(() => api.bragDigest(period), [period]);
-  const all = entries.data ?? [];
-  const count = (s: BragState) => all.filter((e) => e.state === s).length;
-  const paged = usePaged(all.filter((e) => e.state === filter), PER_PAGE);
+  const [adding, setAdding] = useState(false);
+  const [digest, setDigest] = useState<"sent" | "empty" | null>(null);
+  // The brag document for the period containing today: approved entries only, as the export writes it.
+  const rollup = useQuery(() => api.bragExport(period), [period]);
+  const all = [...(entries.data ?? [])].sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at));
+  const count = (s: BragStatus) => all.filter((e) => e.status === s).length;
+  const paged = usePaged(all.filter((e) => e.status === filter), PER_PAGE);
   const [selected, setSelected] = useListNav(paged.rows.length);
   const [run, busy] = useAction(app.fail);
+  const closeAdd = useCallback(() => setAdding(false), []);
 
   const copy = () =>
     run(async () => {
@@ -114,6 +210,7 @@ export function BragView() {
       a.click();
       URL.revokeObjectURL(url);
     });
+  const sendDigest = () => run(async () => setDigest((await api.bragDigestWeek()) ? "sent" : "empty"));
 
   return (
     <div className="view">
@@ -126,11 +223,13 @@ export function BragView() {
         }
         actions={
           <>
-            <MockTag of="bragEntries" />
             <span className="toolbar-hint">
               <Kbd>j</Kbd>
               <Kbd>k</Kbd> select
             </span>
+            <Button icon="plus" onClick={() => setAdding(true)}>
+              Add entry
+            </Button>
           </>
         }
       />
@@ -172,8 +271,11 @@ export function BragView() {
           actions={<Segmented label="Period" value={period} onChange={setPeriod} options={[{ value: "week", label: "Week" }, { value: "month", label: "Month" }, { value: "quarter", label: "Quarter" }]} />}
           footer={
             <div className="pager">
-              <span className="pager-count">{digest.data ? `${digest.data.entry_count} approved ${digest.data.entry_count === 1 ? "entry" : "entries"}` : ""}</span>
+              <span className="pager-count">{digest === "sent" ? "This week's digest is in the inbox" : digest === "empty" ? "No entries this week to digest" : ""}</span>
               <div className="pager-btns">
+                <Button variant="ghost" icon="inbox" busy={busy} title="Put this week's entries in the inbox as one digest to approve" onClick={sendDigest}>
+                  Digest to inbox
+                </Button>
                 <Button variant="ghost" icon={copied ? "check" : "copy"} busy={busy} onClick={copy}>
                   {copied ? "Copied" : "Copy markdown"}
                 </Button>
@@ -184,9 +286,11 @@ export function BragView() {
             </div>
           }
         >
-          <div className="card-scroll">{digest.data && <Markdown source={digest.data.markdown} />}</div>
+          {rollup.error && <p className="inline-error">{rollup.error}</p>}
+          <div className="card-scroll">{rollup.data && <Markdown source={rollup.data} />}</div>
         </Card>
       </div>
+      {adding && <AddDialog onClose={closeAdd} />}
     </div>
   );
 }
