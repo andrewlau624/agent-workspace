@@ -1,3 +1,19 @@
 [
-  { "date": "2026-12-06", "macrostructure": "none (product UI: sidebar + workbench panels)", "theme": "custom", "theme_axes": "light+dark / grotesk-sans (IBM Plex) / cool cobalt", "vibe": "dense utilitarian instrument panel", "enrichment": "none", "brief": "Agent Cockpit desktop app shell" }
+  {
+    "date": "2026-12-06",
+    "macrostructure": "none (product UI: slim sidebar + one centred column; board, tabbed project page, canvas)",
+    "theme": "studied-DNA (source: docs/design-refs, direction docs/DESIGN.md)",
+    "theme_axes": "light+dark warm off-white / grotesk-sans (IBM Plex) / warm terracotta",
+    "enrichment": "none",
+    "brief": "Agent Cockpit redesign: Copilot shell, Notion board, Slashspace canvas"
+  },
+  {
+    "date": "2026-12-06",
+    "macrostructure": "none (product UI: sidebar + workbench panels)",
+    "theme": "custom",
+    "theme_axes": "light+dark / grotesk-sans (IBM Plex) / cool cobalt",
+    "vibe": "dense utilitarian instrument panel",
+    "enrichment": "none",
+    "brief": "Agent Cockpit desktop app shell"
+  }
 ]

@@ -5,7 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import { Button, Empty, Icon } from "../../components/ui";
+import { Icon, IconButton } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
 import type { Session, TerminalInfo } from "../../types";
 
@@ -13,7 +13,7 @@ const SCROLLBACK = 5000; // spec §3.4; the backend keeps the same number of lin
 const [COLS, ROWS] = [80, 24]; // until the first fit
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const label = (t: TerminalInfo, index: number) => `${t.cmd?.[0] ?? "shell"} ${index + 1}${t.running ? "" : " (exited)"}`;
+const label = (t: TerminalInfo, index: number) => `${t.cmd?.[0] ?? "Shell"} ${index + 1}`;
 
 /**
  * Shows one terminal while it is on screen. The process and its scrollback live in the backend
@@ -68,7 +68,8 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
   }, [id, mount]);
 }
 
-export function Terminals({ session }: { session: Session }) {
+/** The terminals of the session's folder, in the side panel: one tab each. Opening the panel with none starts one. */
+export function Terminals({ session, onClose }: { session: Session; onClose: () => void }) {
   const app = useApp();
   const list = useQuery(() => api.terminalsList(session.cwd), [session.cwd]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -89,36 +90,37 @@ export function Terminals({ session }: { session: Session }) {
       await api.terminalClose(id);
       list.reload();
     });
+  const first = useRef(true);
+  useEffect(() => {
+    if (!list.data || !first.current) return;
+    first.current = false;
+    if (list.data.length === 0) void open();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.data]);
 
   return (
-    <div className="panel panel-fill terminals">
-      <div className="panel-strip">
-        <div className="term-tabs" role="tablist" aria-label="Terminals">
-          {terminals.map((t, i) => (
-            <span key={t.id} className="term-tab" role="tab" aria-selected={t.id === active?.id}>
-              <button type="button" className="term-tab-name" onClick={() => setActiveId(t.id)}>
-                <Icon name="terminal" size={13} />
-                {label(t, i)}
-              </button>
-              <button type="button" className="icon-btn" aria-label={`Close ${label(t, i)}`} onClick={() => close(t.id)}>
-                <Icon name="x" size={12} />
-              </button>
-            </span>
-          ))}
-          <Button variant="ghost" icon="plus" busy={busy} onClick={open}>
-            New terminal
-          </Button>
-        </div>
-        <span className="mono strip-path">{session.cwd ?? "no folder"}</span>
+    <>
+      <div className="side-panel-head terminals" role="tablist" aria-label="Terminals">
+        {terminals.map((t, i) => (
+          <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} onClick={() => setActiveId(t.id)}>
+            <Icon name="terminal" size={13} />
+            <span className="tab-title">{label(t, i)}</span>
+            <button type="button" className="tab-close" aria-label={`Close ${label(t, i)}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
+              <Icon name="x" size={12} />
+            </button>
+          </span>
+        ))}
+        <IconButton icon="plus" label="New terminal" disabled={busy} onClick={open} />
+        <span className="tabstrip-end">
+          <IconButton icon="x" label="Close" onClick={onClose} />
+        </span>
       </div>
       {list.error && <p className="inline-error">{list.error}</p>}
-      {active ? (
+      {active && (
         <div className="term-mount" key={active.id}>
           <div className="term-host" ref={mount} />
         </div>
-      ) : (
-        <Empty title="No terminal open" hint={session.cwd ? `A new terminal starts in ${session.cwd}.` : "This session has no folder; a terminal starts in your home directory."} />
       )}
-    </div>
+    </>
   );
 }

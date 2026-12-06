@@ -4,4 +4,4 @@ pub mod store;
 pub mod types;
 
 pub use service::WorkItemService;
-pub use types::{WorkItem, WorkItemKind, WorkItemStatus};
+pub use types::{Check, WorkItem, WorkItemKind, WorkItemStatus};

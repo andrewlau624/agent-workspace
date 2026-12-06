@@ -53,6 +53,7 @@ pub fn run() {
             agents::session_resume,
             agents::session_fork,
             agents::session_interrupt,
+            agents::session_prompts,
             agents::artifacts_list,
             agents::artifact_read,
             // ops
@@ -74,6 +75,7 @@ pub fn run() {
             ops::work_items_list,
             ops::session_promote,
             ops::work_item_create_worktree,
+            ops::work_item_checks,
             // learn
             learn::learn_proposals,
             learn::learn_proposal,

@@ -1,18 +1,21 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
-import type { Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, WorkItem, WorkflowTrigger } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, WorkItem, WorkflowTrigger } from "../types";
 
 export type Route =
   | { view: "work" | "inbox" | "skills" | "brag" | "workflows" }
   | { view: "session"; id: string }
-  | { view: "item"; id: string };
+  /** A project page. `tab`: "dashboard" (default), "canvas", "s:<session id>" or "a:<artifact id>". */
+  | { view: "item"; id: string; tab?: string };
 
 export function parseRoute(hash: string): Route {
-  const [, view, id] = hash.replace(/^#/, "").split("/");
-  if ((view === "session" || view === "item") && id) return { view, id: decodeURIComponent(id) };
+  const [, view, id, tab] = hash.replace(/^#/, "").split("/");
+  if (view === "session" && id) return { view, id: decodeURIComponent(id) };
+  if (view === "item" && id) return { view, id: decodeURIComponent(id), tab: tab ? decodeURIComponent(tab) : undefined };
   if (view === "inbox" || view === "skills" || view === "brag" || view === "workflows") return { view };
   return { view: "work" };
 }
-export const routeHash = (r: Route) => ("id" in r ? `#/${r.view}/${encodeURIComponent(r.id)}` : `#/${r.view}`);
+export const routeHash = (r: Route) =>
+  r.view === "item" ? `#/item/${encodeURIComponent(r.id)}${r.tab && r.tab !== "dashboard" ? `/${encodeURIComponent(r.tab)}` : ""}` : "id" in r ? `#/${r.view}/${encodeURIComponent(r.id)}` : `#/${r.view}`;
 
 export type Group = "needs" | "running" | "idle" | "done";
 export const GROUPS: { key: Group; label: string }[] = [
@@ -22,42 +25,55 @@ export const GROUPS: { key: Group; label: string }[] = [
   { key: "done", label: "Done" },
 ];
 
-export type Tone = "attn" | "ok" | "neutral" | "danger";
+export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";
 export const STATE_LABEL: Record<SessionState, string> = { waiting: "Needs you", working: "Running", idle: "Idle", done: "Done", failed: "Failed" };
-export const STATE_TONE: Record<SessionState, Tone> = { waiting: "attn", working: "ok", idle: "neutral", done: "neutral", failed: "danger" };
-export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude Code", opencode: "OpenCode" };
+export const STATE_TONE: Record<SessionState, Tone> = { waiting: "accent", working: "run", idle: "neutral", done: "ok", failed: "danger" };
+export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude", opencode: "OpenCode" };
 export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Notice", digest: "Digest" };
-export const RUN_TONE: Record<RunStatus, Tone> = { running: "ok", succeeded: "neutral", failed: "danger" };
+export const RUN_TONE: Record<RunStatus, Tone> = { running: "run", succeeded: "ok", failed: "danger" };
 export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed" };
 
-/** One row of the work list: a work item (with its sessions) or a session that belongs to none. */
+/** One piece of work: a project (a work item with its sessions) or a session that belongs to none. */
 export interface Entry {
   key: string;
   route: Route;
   title: string;
-  sub: string;
+  /** Folder or repo name only; the full path is `placeFull`, for a tooltip. */
+  place: string;
+  placeFull: string;
   state: SessionState;
   group: Group;
   updated_at: string;
   item: WorkItem | null;
   sessions: Session[];
-  openInbox: number;
+  /** Open inbox items of the entry, oldest first. */
+  waiting: InboxItem[];
 }
 
 const URGENCY: SessionState[] = ["waiting", "working", "failed", "idle", "done"];
 const groupOf = (state: SessionState, hasInbox: boolean): Group => (hasInbox || state === "waiting" ? "needs" : state === "working" ? "running" : state === "idle" ? "idle" : "done");
 
-export const sessionTitle = (s: Session) => s.title ?? (s.cwd ? `Session in ${baseName(s.cwd)}` : `Session ${s.id.slice(0, 8)}`);
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
-export const sessionPlace = (s: Session) => (s.repo ? (s.branch ? `${s.repo} · ${s.branch}` : s.repo) : s.cwd ? s.cwd : "no folder");
+/** First prompts of sessions that have no title, by session id (`api.sessionPrompts`). */
+export type Prompts = Record<string, string>;
+/** A session is called by its title, else by the first thing it was asked. Never by a path, an id or "workflow: x". */
+export function sessionTitle(s: Session, prompts: Prompts): string {
+  const title = s.title && !/^workflow:/i.test(s.title) ? s.title : null;
+  return title ?? prompts[s.id] ?? "New session";
+}
+/** The folder or repo a session runs in, by name only. */
+export const sessionPlace = (s: Session) => (s.repo ? baseName(s.repo) : s.cwd ? baseName(s.cwd) : "");
+
+/** Where a session opens: as a tab of its project, or on its own. */
+export const sessionRoute = (s: Session): Route => (s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id });
 
 /** Sessions and work items together, session-first: a work item is optional context. */
-export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[]): Entry[] {
-  const inboxBySession = new Map<string, number>();
-  const inboxByItem = new Map<string, number>();
+export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts): Entry[] {
+  const bySession = new Map<string, InboxItem[]>();
+  const byItem = new Map<string, InboxItem[]>();
   for (const i of openInbox) {
-    if (i.session_id) inboxBySession.set(i.session_id, (inboxBySession.get(i.session_id) ?? 0) + 1);
-    else if (i.work_item_id) inboxByItem.set(i.work_item_id, (inboxByItem.get(i.work_item_id) ?? 0) + 1);
+    const [map, key] = i.session_id ? [bySession, i.session_id] : [byItem, i.work_item_id];
+    if (key) map.set(key, [...(map.get(key) ?? []), i]);
   }
   const known = new Set(items.map((i) => i.id));
   const entries: Entry[] = [];
@@ -65,25 +81,27 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
     const own = sessions.filter((s) => s.work_item_id === item.id);
     const closed = item.status !== "open";
     const state: SessionState = own.length ? URGENCY.find((u) => own.some((s) => s.state === u))! : closed ? "done" : "idle";
-    const pending = own.reduce((n, s) => n + (inboxBySession.get(s.id) ?? 0), inboxByItem.get(item.id) ?? 0);
+    const waiting = [...(byItem.get(item.id) ?? []), ...own.flatMap((s) => bySession.get(s.id) ?? [])];
     const live = state === "waiting" || state === "working";
+    const first = own.find((s) => s.cwd);
     entries.push({
       key: `item:${item.id}`,
       route: { view: "item", id: item.id },
       title: item.title,
-      sub: item.repo ? `${item.repo}${item.number ? ` #${item.number}` : ""}` : "manual item",
+      place: item.repo ? baseName(item.repo) : first ? sessionPlace(first) : "",
+      placeFull: item.repo ?? first?.cwd ?? "",
       state: closed && !live ? "done" : state,
-      group: closed && !live && !pending ? "done" : groupOf(state, pending > 0),
+      group: closed && !live && !waiting.length ? "done" : groupOf(state, waiting.length > 0),
       updated_at: own.reduce((t, s) => (s.updated_at > t ? s.updated_at : t), item.updated_at),
       item,
       sessions: own,
-      openInbox: pending,
+      waiting,
     });
   }
   for (const s of sessions) {
     if (s.work_item_id && known.has(s.work_item_id)) continue;
-    const pending = inboxBySession.get(s.id) ?? 0;
-    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s), sub: sessionPlace(s), state: s.state, group: groupOf(s.state, pending > 0), updated_at: s.updated_at, item: null, sessions: [s], openInbox: pending });
+    const waiting = bySession.get(s.id) ?? [];
+    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: s.cwd ?? s.repo ?? "", state: s.state, group: groupOf(s.state, waiting.length > 0), updated_at: s.updated_at, item: null, sessions: [s], waiting });
   }
   return entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
@@ -105,6 +123,7 @@ const daysText = (days: string[]) => {
   const set = days.join(",");
   return set === "mon,tue,wed,thu,fri,sat,sun" ? "daily" : set === "mon,tue,wed,thu,fri" ? "weekdays" : set === "sat,sun" ? "weekends" : days.join(", ");
 };
+const ON_GITHUB: Record<GithubEventKind, string> = { pr_review_comment: "on a review comment", issue_comment: "on an issue comment", pr_review: "on a review", bot_review: "on a bot review", ci_completed: "when CI finishes", ci_failed: "when CI fails", review_requested: "when a review is requested" };
 export function triggerText(t: WorkflowTrigger): string {
   switch (t.type) {
     case "every":
@@ -112,7 +131,7 @@ export function triggerText(t: WorkflowTrigger): string {
     case "at":
       return `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")} · ${daysText(t.days)}`;
     case "github":
-      return `on ${t.kind}${t.repos.length ? ` · ${t.repos.join(", ")}` : ""}`;
+      return `${ON_GITHUB[t.kind]}${t.repos.length ? ` in ${t.repos.join(", ")}` : ""}`;
     case "manual":
       return "manual";
   }

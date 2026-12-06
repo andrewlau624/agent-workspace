@@ -172,6 +172,13 @@ export interface WorkItem {
   created_at: string;
   updated_at: string;
 }
+// cockpit_ops::work_items::Check: the latest result of one CI check on a pull request
+export interface Check {
+  name: string;
+  conclusion: string; // GitHub's: success, failure, cancelled, skipped, ...
+  url: string | null;
+  completed_at: string;
+}
 export interface Workspace {
   id: string;
   kind: WorkspaceKind;

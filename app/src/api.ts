@@ -15,6 +15,7 @@ import type {
   BragEntry,
   Canvas,
   CanvasNodeKind,
+  Check,
   BragPeriod,
   BragStatus,
   CreateWorktreeRequest,
@@ -51,7 +52,7 @@ export interface Backend {
   inboxList(state?: InboxState, kind?: InboxKind): Promise<InboxItem[]>;
   inboxAnswer(id: string, answer: InboxAnswer): Promise<void>;
   inboxDismiss(id: string): Promise<void>;
-  // A work item's canvas (cockpit_core::canvas). No view uses these yet.
+  // A work item's canvas (cockpit_core::canvas), drawn by views/project/Canvas.tsx.
   canvasLoad(workItemId: string): Promise<Canvas>;
   canvasPlace(nodeId: string, x: number, y: number, w: number, h: number): Promise<void>;
   /** Adds a note or link node; resolves to its id. */
@@ -79,6 +80,8 @@ export interface Backend {
   sessionFork(sessionId: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
+  /** First prompts of the sessions that have no title, by session id: what such a session is called. */
+  sessionPrompts(): Promise<Record<string, string>>;
 
   /** Terminals started in `cwd` (null = the home directory, where a session without a folder gets its terminals). */
   terminalsList(cwd: string | null): Promise<TerminalInfo[]>;
@@ -92,6 +95,8 @@ export interface Backend {
   workItemsList(): Promise<WorkItem[]>;
   /** Creates the item's worktree, or returns the one it already has. */
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
+  /** A pull request's CI checks, each with its latest conclusion. */
+  workItemChecks(workItemId: string): Promise<Check[]>;
   githubSync(): Promise<SyncReport>;
   workspacesList(workItemId?: string): Promise<Workspace[]>;
   workspaceCreate(request: CreateWorktreeRequest): Promise<Workspace>;
@@ -167,6 +172,7 @@ const real: Backend = {
     return () => void started.finally(() => invoke("transcript_unfollow", { channelId: onMessagesChannel.id }));
   },
   sessionSend: (sessionId, text) => invoke("session_send", { sessionId, text }),
+  sessionPrompts: () => invoke("session_prompts"),
   sessionStart: (request) => invoke("session_start", { request }),
   sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
   sessionFork: (sessionId) => invoke("session_fork", { sessionId }),
@@ -194,6 +200,7 @@ const real: Backend = {
   terminalResize: (id, cols, rows) => invoke("terminal_resize", { id, cols, rows }),
   terminalClose: (id) => invoke("terminal_close", { id }),
   workItemsList: () => invoke("work_items_list"),
+  workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
   githubSync: () => invoke("github_sync"),
   workspacesList: (workItemId) => invoke("workspaces_list", { workItemId: workItemId ?? null }),
@@ -224,8 +231,3 @@ const real: Backend = {
 
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
 export const api: Backend = MOCK_MODE === "all" ? mock : real;
-
-/** True when calls are answered by the mock module (browser preview); drives the "mock" tags. */
-export function isMocked(_name?: keyof Backend): boolean {
-  return MOCK_MODE === "all";
-}

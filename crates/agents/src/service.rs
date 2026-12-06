@@ -94,6 +94,14 @@ impl AgentService {
         self.claude.as_ref().context("no Claude Code adapter")?.follow(id, from)
     }
 
+    /// What the user first asked a Claude Code session, for naming one that has no title. `None` for other harnesses.
+    pub fn first_prompt(&self, id: &str) -> Result<Option<String>> {
+        match (&self.claude, self.harness_of(id)?) {
+            (Some(claude), Harness::ClaudeCode) => claude.first_prompt(id),
+            _ => Ok(None),
+        }
+    }
+
     /// Live events from every adapter. Must be called inside a tokio runtime.
     pub fn subscribe(&self) -> BoxStream<'static, AgentEvent> {
         futures::stream::select_all(self.adapters.values().map(|a| a.subscribe())).boxed()

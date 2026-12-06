@@ -1,4 +1,4 @@
-use super::types::WorkItem;
+use super::types::{Check, WorkItem};
 use anyhow::Result;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension, Row};
@@ -52,5 +52,21 @@ impl WorkItemStore<'_> {
             )
             .optional()?;
         Ok(found)
+    }
+
+    /// Each CI check of a pull request with its latest conclusion, by name.
+    pub fn checks(&self, work_item_id: &str) -> Result<Vec<Check>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(payload, '$.check_name'), json_extract(payload, '$.conclusion'), url, occurred_at FROM github_events e
+             WHERE work_item_id = ?1 AND kind IN ('ci_completed', 'ci_failed') AND json_extract(payload, '$.check_name') IS NOT NULL
+               AND id = (SELECT MAX(id) FROM github_events l WHERE l.work_item_id = e.work_item_id AND l.kind IN ('ci_completed', 'ci_failed')
+                         AND json_extract(l.payload, '$.check_name') = json_extract(e.payload, '$.check_name'))
+             ORDER BY 1",
+        )?;
+        let rows = stmt
+            .query_map([work_item_id], |r| Ok(Check { name: r.get(0)?, conclusion: r.get::<_, Option<String>>(1)?.unwrap_or_default(), url: r.get(2)?, completed_at: r.get(3)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 }

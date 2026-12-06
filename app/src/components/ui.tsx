@@ -1,13 +1,14 @@
 // Small shared pieces. One icon set (24px grid, 1.75 stroke), drawn here so nothing is fetched.
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { isMocked, type Backend } from "../api";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { STATE_LABEL, STATE_TONE, type Tone } from "../lib/model";
 import type { SessionState } from "../types";
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const ICONS = {
   inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
-  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  board: "M4 4h4.5v15H4zM9.75 4h4.5v9h-4.5zM15.5 4H20v12h-4.5z",
+  layout: "M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
+  canvas: `${c(5, 6, 2)}${c(19, 12, 2)}${c(5, 18, 2)}M7 6c6 0 4 6 10 6M7 18c6 0 4-6 10-6`,
   activity: "M22 12h-4l-3 9L9 3l-3 9H2",
   award: `${c(12, 8, 6)}M15.48 12.89 17 22l-5-3-5 3 1.52-9.11`,
   clock: `${c(12, 12, 9.5)}M12 6.5V12l3.5 2`,
@@ -24,6 +25,7 @@ const ICONS = {
   circle: c(12, 12, 8),
   "check-circle": `${c(12, 12, 9.5)}M8 12.5l2.8 2.8L16 9.8`,
   "x-circle": `${c(12, 12, 9.5)}M15 9l-6 6M9 9l6 6`,
+  "plus-circle": `${c(12, 12, 9.5)}M12 8v8M8 12h8`,
   pr: `${c(18, 18, 2.5)}${c(6, 6, 2.5)}M13 6h3a2 2 0 0 1 2 2v7.5M6 8.5V21`,
   issue: `${c(12, 12, 9.5)}${c(12, 12, 1.5)}`,
   folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
@@ -32,7 +34,7 @@ const ICONS = {
   external: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3",
   refresh: "M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15",
   fork: `M6 8.5V15.5${c(18, 6, 2.5)}${c(6, 6, 2.5)}${c(6, 18, 2.5)}M18 8.5a9 9 0 0 1-9.5 9.5`,
-  stop: "M6 6h12v12H6z",
+  stop: "M7 7h10v10H7z",
   up: "M7 17 17 7M8 7h9v9",
   down: "M7 7l10 10M17 8v9H8",
   flat: "M5 12h14",
@@ -45,54 +47,44 @@ const ICONS = {
   book: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z",
   download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
   copy: "M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
-  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
-  promote: "M12 19V5M5 12l7-7 7 7",
+  "arrow-up": "M12 19V5M5 12l7-7 7 7",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  sidebar: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18",
+  note: "M4 4h16v10l-6 6H4zM14 20v-6h6",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  "zoom-in": `${c(11, 11, 7.5)}M21 21l-4.6-4.6M11 8v6M8 11h6`,
+  "zoom-out": `${c(11, 11, 7.5)}M21 21l-4.6-4.6M8 11h6`,
+  fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+  theme: `${c(12, 12, 9.5)}M12 2.5v19M12 2.5a9.5 9.5 0 0 1 0 19`,
 } as const;
 export type IconName = keyof typeof ICONS;
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
-    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === "more" ? 2.6 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
   );
 }
 
-export function Chip({ tone = "neutral", icon, children }: { tone?: Tone | "accent"; icon?: IconName; children: ReactNode }) {
+/** A small tinted label. A row or card carries at most a couple. */
+export function Chip({ tone = "neutral", icon, title, children }: { tone?: Tone; icon?: IconName; title?: string; children: ReactNode }) {
   return (
-    <span className={`chip chip-${tone}`}>
+    <span className={`chip chip-${tone}`} title={title}>
       {icon && <Icon name={icon} size={12} />}
-      {children}
+      <span className="chip-text">{children}</span>
     </span>
   );
 }
 
 const STATE_ICON: Record<SessionState, IconName> = { waiting: "alert", working: "play", idle: "circle", done: "check-circle", failed: "x-circle" };
-/** State is carried by an icon plus a tinted chip, never by a stripe on the row. */
-export function StateChip({ state }: { state: SessionState }) {
-  return (
-    <Chip tone={STATE_TONE[state]} icon={STATE_ICON[state]}>
-      {STATE_LABEL[state]}
-    </Chip>
-  );
-}
-export function StateIcon({ state }: { state: SessionState }) {
+/** State is an icon in its tone, with the word as a tooltip. Never a stripe. */
+export function StateIcon({ state, size = 14 }: { state: SessionState; size?: number }) {
   return (
     <span className={`state-icon tone-${STATE_TONE[state]}`} title={STATE_LABEL[state]}>
-      <Icon name={STATE_ICON[state]} size={14} />
+      <Icon name={STATE_ICON[state]} size={size} />
       <span className="sr-only">{STATE_LABEL[state]}</span>
-    </span>
-  );
-}
-
-export const Kbd = ({ children }: { children: ReactNode }) => <kbd className="kbd">{children}</kbd>;
-
-/** Marks a panel whose data comes from src/mock in this run. Renders nothing once the call is wired. */
-export function MockTag({ of }: { of: keyof Backend }) {
-  if (!isMocked(of)) return null;
-  return (
-    <span className="mock-tag" title={`api.${of} is served by src/mock (see app/WIRING.md)`}>
-      mock
     </span>
   );
 }
@@ -100,24 +92,99 @@ export function MockTag({ of }: { of: keyof Backend }) {
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "primary" | "default" | "ghost" | "danger";
   icon?: IconName;
-  kbd?: string;
   busy?: boolean;
 }
-export function Button({ variant = "default", icon, kbd, busy, children, disabled, ...rest }: ButtonProps) {
+export function Button({ variant = "default", icon, busy, children, disabled, ...rest }: ButtonProps) {
   return (
     <button type="button" className={`btn btn-${variant}`} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
       {icon && <Icon name={icon} size={14} />}
       {children && <span className="btn-label">{children}</span>}
-      {kbd && <Kbd>{kbd}</Kbd>}
     </button>
   );
 }
 
+/** An icon alone. `label` is its accessible name and its tooltip; it is not drawn. */
+export function IconButton({ icon, label, size = 16, active, ...rest }: { icon: IconName; label: string; size?: number; active?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" className="icon-btn" aria-label={label} title={label} aria-pressed={active} {...rest}>
+      <Icon name={icon} size={size} />
+    </button>
+  );
+}
+
+export interface MenuItem {
+  label: string;
+  icon?: IconName;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  /** A tooltip, e.g. a full path. */
+  title?: string;
+}
+/** The "…" of a row, card or screen: where every secondary action lives. Renders nothing when there are no items. */
+export function Menu({ items, label = "More", icon = "more", align = "end" }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end" }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+  const list = items.filter(Boolean) as MenuItem[];
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") (e.stopPropagation(), setOpen(false));
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const buttons = [...(root.current?.querySelectorAll<HTMLButtonElement>(".menu-item:not(:disabled)") ?? [])];
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+      }
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open) root.current?.querySelector<HTMLButtonElement>(".menu-item:not(:disabled)")?.focus();
+  }, [open]);
+  if (list.length === 0) return null;
+  return (
+    <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+      <button type="button" className="icon-btn" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={icon} size={16} />
+      </button>
+      {open && (
+        <span className={`menu-pop menu-${align}`} role="menu">
+          {list.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className={`menu-item ${item.danger ? "menu-danger" : ""}`}
+              disabled={item.disabled}
+              title={item.title}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.icon && <Icon name={item.icon} size={14} />}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Quiet text tabs for switching what a screen lists. */
 export function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; label: string }) {
   return (
-    <div className="segmented" role="tablist" aria-label={label}>
+    <div className="seg" role="tablist" aria-label={label}>
       {options.map((o) => (
-        <button key={o.value} type="button" role="tab" aria-selected={o.value === value} className="segment" onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" role="tab" aria-selected={o.value === value} className="seg-item" onClick={() => onChange(o.value)}>
           {o.label}
         </button>
       ))}
@@ -125,56 +192,24 @@ export function Segmented<T extends string>({ value, onChange, options, label }:
   );
 }
 
-export function usePaged<T>(items: T[], perPage: number) {
-  const [page, setPage] = useState(0);
-  const pages = Math.max(1, Math.ceil(items.length / perPage));
-  const current = Math.min(page, pages - 1);
-  return { rows: items.slice(current * perPage, current * perPage + perPage), page: current, pages, setPage, total: items.length, from: items.length ? current * perPage + 1 : 0, to: Math.min(items.length, (current + 1) * perPage) };
-}
-
-export function Pager({ p, noun }: { p: ReturnType<typeof usePaged<unknown>>; noun: string }) {
+/** One screen: one heading, no subtitle. `wide` drops the reading-column width (the board). */
+export function Page({ title, actions, wide, children }: { title: string; actions?: ReactNode; wide?: boolean; children: ReactNode }) {
   return (
-    <div className="pager">
-      <span className="pager-count">
-        {p.total === 0 ? `No ${noun}` : `${p.from} to ${p.to} of ${p.total} ${noun}`}
-      </span>
-      <div className="pager-btns">
-        <button type="button" className="icon-btn" aria-label="Previous page" disabled={p.page === 0} onClick={() => p.setPage(p.page - 1)}>
-          <Icon name="chevron-left" size={14} />
-        </button>
-        <span className="pager-page">
-          {p.page + 1} / {p.pages}
-        </span>
-        <button type="button" className="icon-btn" aria-label="Next page" disabled={p.page >= p.pages - 1} onClick={() => p.setPage(p.page + 1)}>
-          <Icon name="chevron-right" size={14} />
-        </button>
+    <div className="page">
+      <div className={`page-inner ${wide ? "page-wide" : ""}`}>
+        <header className="page-head">
+          <h1 className="page-title">{title}</h1>
+          {actions && <div className="page-actions">{actions}</div>}
+        </header>
+        {children}
       </div>
     </div>
   );
 }
 
-/** A framed panel. `fixed` gives every card in a row the same height; long content paginates in `footer`. */
-export function Card({ title, tag, actions, footer, fixed, className = "", children }: { title: ReactNode; tag?: ReactNode; actions?: ReactNode; footer?: ReactNode; fixed?: boolean; className?: string; children: ReactNode }) {
-  return (
-    <section className={`card ${fixed ? "card-fixed" : ""} ${className}`}>
-      <header className="card-head">
-        <h2 className="card-title">{title}</h2>
-        {tag}
-        <div className="card-actions">{actions}</div>
-      </header>
-      <div className="card-body">{children}</div>
-      {footer && <footer className="card-foot">{footer}</footer>}
-    </section>
-  );
-}
-
-export function Empty({ title, hint }: { title: string; hint?: ReactNode }) {
-  return (
-    <div className="empty">
-      <p className="empty-title">{title}</p>
-      {hint && <p className="empty-hint">{hint}</p>}
-    </div>
-  );
+/** An empty list says so in one short line. */
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="empty">{children}</p>;
 }
 
 export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
@@ -197,27 +232,10 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
   return (
     <div className="scrim" data-modal onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} className={`dialog ${wide ? "dialog-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
-        <header className="dialog-head">
-          <h2 className="dialog-title">{title}</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="x" size={14} />
-          </button>
-        </header>
+        <h2 className="dialog-title">{title}</h2>
         <div className="dialog-body">{children}</div>
         {footer && <footer className="dialog-foot">{footer}</footer>}
       </div>
     </div>
-  );
-}
-
-export function ViewHead({ title, meta, actions }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode }) {
-  return (
-    <header className="view-head">
-      <div className="view-head-text">
-        <h1 className="view-title">{title}</h1>
-        {meta && <div className="view-meta">{meta}</div>}
-      </div>
-      {actions && <div className="view-actions">{actions}</div>}
-    </header>
   );
 }

@@ -46,6 +46,14 @@ impl ClaudeAdapter {
         Ok(transcript::follow(self.transcript_path(id)?, from).boxed())
     }
 
+    /// What the user first asked the session; `None` while it has no transcript or no prompt yet.
+    pub fn first_prompt(&self, id: &str) -> Result<Option<String>> {
+        match transcript::find_transcript(&self.projects_root, id)? {
+            Some(path) => transcript::first_prompt(&path),
+            None => Ok(None),
+        }
+    }
+
     /// The working directory recorded in the session's transcript; the sidecar needs it to reopen the session.
     fn session_cwd(&self, id: &str) -> Result<String> {
         transcript::session_cwd(&self.transcript_path(id)?)?.with_context(|| format!("transcript for {id} records no cwd"))

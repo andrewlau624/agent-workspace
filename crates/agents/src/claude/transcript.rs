@@ -154,6 +154,11 @@ pub fn session_cwd(path: &Path) -> Result<Option<String>> {
     Ok(scan_summary(path, std::fs::metadata(path)?.len())?.cwd)
 }
 
+/// What the user first asked in a transcript, on one line: what a session without a title is called.
+pub fn first_prompt(path: &Path) -> Result<Option<String>> {
+    Ok(scan_summary(path, std::fs::metadata(path)?.len())?.first_prompt)
+}
+
 /// Every displayable message in a transcript, in file order.
 pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
@@ -385,6 +390,7 @@ mod tests {
         assert_eq!(all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["new", "old"]);
         assert_eq!(all[0].title.as_deref(), Some("Fix login"));
         assert_eq!(all[1].title.as_deref(), Some("fix the login bug"));
+        assert_eq!(first_prompt(&project.join("new.jsonl")).unwrap().as_deref(), Some("fix the login bug"));
         assert_eq!((all[0].cwd.as_deref(), all[0].branch.as_deref()), (Some("/work/app"), Some("main")));
         assert_eq!(list_sessions(root.path(), Some(Path::new("/work/app"))).unwrap().len(), 2);
         assert!(list_sessions(root.path(), Some(Path::new("/elsewhere"))).unwrap().is_empty());

@@ -1,125 +1,115 @@
-/* Hallmark · product UI (not a page: no macrostructure) · genre: modern-minimal · tone: utilitarian
- * theme: custom "instrument panel" · cool near-white paper · cobalt accent · IBM Plex Sans + Mono (one family)
- * axes: light+dark paper / grotesk-sans / cool accent
- * pre-emit critique: P4 H4 E4 S4 R5 V3
+/* Hallmark · product UI (not a page: no macrostructure) · genre: modern-minimal · tone: austere
+ * theme: studied-DNA (source: docs/design-refs 5/6 Copilot shell, 3 Notion board, 4 Slashspace canvas; direction in docs/DESIGN.md)
+ * paper: warm off-white oklch(96.8% 0.006 80) · accent: terracotta oklch(58% 0.15 45) · IBM Plex Sans + Mono (one family)
+ * pre-emit critique: P4 H4 E4 S4 R5 V4
  *
  * Every colour has one job:
- *   accent  what you can act on or have selected (primary button, selection, focus, links)
- *   attn    it is waiting for you
- *   ok      an agent is running / a change went the good way
- *   danger  it failed, or the action refuses something
- *   ink/paper/rule  everything else
- * State is never a stripe on a row: it is an icon plus a tinted chip.
+ *   accent  it is waiting for you, or it is what you have selected / focused / are drawing
+ *   run     an agent is running
+ *   ok      finished, passed
+ *   danger  failed, or the action destroys something
+ *   ink / paper / rule  everything else
+ * State is never a stripe on a row: it is an icon or a tint.
  */
 :root {
-  color-scheme: light dark;
-
-  --font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --text-xs: 0.6875rem; /* 11 */
-  --text-sm: 0.75rem; /* 12 */
-  --text-base: 0.8125rem; /* 13 */
-  --text-md: 0.875rem; /* 14 */
-  --text-lg: 1rem; /* 16 */
-  --text-xl: 1.25rem; /* 20 */
-  --leading-tight: 1.25;
-  --leading: 1.5;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
 
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-10: 40px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
 
-  --radius-sm: 4px;
-  --radius: 6px;
-  --radius-lg: 10px;
-  --rule-w: 1px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
 
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-fast: 120ms;
-  --dur: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
 
-  --sidebar-w: 276px;
-  --card-h: 428px;
-  --card-h-tall: 588px;
-  --control-h: 28px;
+  --column: 760px; /* the one centred reading column */
+  --side-w: 256px;
 
-  --color-paper: oklch(98.6% 0.004 255);
-  --color-paper-2: oklch(96.6% 0.006 255);
-  --color-paper-3: oklch(93.6% 0.009 255);
-  --color-rule: oklch(90% 0.01 255);
-  --color-rule-strong: oklch(80% 0.014 255);
-  --color-ink: oklch(24% 0.022 258);
-  --color-ink-2: oklch(42% 0.022 258);
-  --color-ink-3: oklch(54% 0.018 258);
+  --paper: oklch(96.8% 0.006 80);
+  --raised: oklch(99.6% 0.002 80);
+  --fill: oklch(93.6% 0.007 80); /* hover, selection, user bubble */
+  --fill-2: oklch(90.8% 0.008 80);
+  --rule: oklch(90.5% 0.006 80);
+  --ink: oklch(25% 0.01 60);
+  --ink-2: oklch(44% 0.01 60);
+  --ink-3: oklch(54% 0.009 60);
+  --on-ink: oklch(98% 0.004 80);
 
-  --color-accent: oklch(49% 0.19 262);
-  --color-accent-hover: oklch(43% 0.19 262);
-  --color-accent-ink: oklch(99% 0.005 262);
-  --color-accent-tint: oklch(94.5% 0.03 262);
-  --color-focus: oklch(56% 0.2 262);
+  --accent: oklch(56% 0.15 45);
+  --accent-tint: oklch(94.5% 0.03 55);
+  --accent-ink: oklch(44% 0.12 45);
+  --run-tint: oklch(94.5% 0.025 240);
+  --run-ink: oklch(44% 0.1 245);
+  --ok-tint: oklch(94.5% 0.035 150);
+  --ok-ink: oklch(41% 0.08 150);
+  --danger-tint: oklch(94.5% 0.03 25);
+  --danger-ink: oklch(48% 0.16 27);
+  --idle-tint: oklch(92.5% 0.006 80);
+  --idle-ink: oklch(42% 0.01 60);
+  --lane: oklch(95.4% 0.006 80); /* a board column's own ground */
 
-  --color-attn: oklch(58% 0.135 68);
-  --color-attn-ink: oklch(40% 0.1 62);
-  --color-attn-tint: oklch(95% 0.05 85);
+  --shadow-1: 0 1px 2px oklch(25% 0.01 60 / 0.06), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
+  --shadow-2: 0 8px 28px oklch(25% 0.01 60 / 0.1), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
+  --scrim: oklch(25% 0.01 60 / 0.22);
+  --dot: oklch(86% 0.006 80); /* canvas grid */
 
-  --color-ok: oklch(50% 0.125 155);
-  --color-ok-ink: oklch(38% 0.1 155);
-  --color-ok-tint: oklch(95% 0.04 155);
-
-  --color-danger: oklch(52% 0.19 27);
-  --color-danger-ink: oklch(42% 0.16 27);
-  --color-danger-tint: oklch(95% 0.03 27);
-
-  --color-scrim: oklch(24% 0.022 258 / 0.32);
-  --shadow-pop: 0 1px 2px oklch(24% 0.022 258 / 0.08), 0 12px 32px oklch(24% 0.022 258 / 0.16);
-
-  --term-bg: oklch(98.6% 0.004 255);
-  --term-fg: oklch(24% 0.022 258);
-  --term-select: oklch(86% 0.06 262);
+  --term-bg: oklch(22% 0.006 70);
+  --term-fg: oklch(92% 0.005 80);
+  --term-select: oklch(40% 0.02 70);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-paper: oklch(18.5% 0.012 258);
-    --color-paper-2: oklch(21.5% 0.014 258);
-    --color-paper-3: oklch(26% 0.017 258);
-    --color-rule: oklch(29% 0.017 258);
-    --color-rule-strong: oklch(40% 0.02 258);
-    --color-ink: oklch(93% 0.008 255);
-    --color-ink-2: oklch(77% 0.013 255);
-    --color-ink-3: oklch(64% 0.015 255);
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: oklch(19.5% 0.005 70);
+  --raised: oklch(27.5% 0.006 70);
+  --fill: oklch(25% 0.006 70);
+  --fill-2: oklch(31% 0.007 70);
+  --rule: oklch(28% 0.006 70);
+  --ink: oklch(93% 0.005 80);
+  --ink-2: oklch(76% 0.007 80);
+  --ink-3: oklch(64% 0.008 80);
+  --on-ink: oklch(19.5% 0.005 70);
 
-    --color-accent: oklch(72% 0.14 262);
-    --color-accent-hover: oklch(78% 0.12 262);
-    --color-accent-ink: oklch(18% 0.03 262);
-    --color-accent-tint: oklch(30% 0.07 262);
-    --color-focus: oklch(74% 0.15 262);
+  --accent: oklch(70% 0.14 50);
+  --accent-tint: oklch(30% 0.045 50);
+  --accent-ink: oklch(84% 0.09 55);
+  --run-tint: oklch(29% 0.04 245);
+  --run-ink: oklch(82% 0.07 240);
+  --ok-tint: oklch(29% 0.04 150);
+  --ok-ink: oklch(82% 0.08 150);
+  --danger-tint: oklch(29% 0.05 25);
+  --danger-ink: oklch(78% 0.12 25);
+  --idle-tint: oklch(28% 0.006 70);
+  --idle-ink: oklch(78% 0.007 80);
+  --lane: oklch(21.5% 0.005 70);
 
-    --color-attn: oklch(78% 0.13 80);
-    --color-attn-ink: oklch(86% 0.11 85);
-    --color-attn-tint: oklch(31% 0.055 78);
+  --shadow-1: 0 1px 2px oklch(0% 0 0 / 0.3), 0 0 0 1px oklch(100% 0 0 / 0.05);
+  --shadow-2: 0 10px 32px oklch(0% 0 0 / 0.45), 0 0 0 1px oklch(100% 0 0 / 0.06);
+  --scrim: oklch(0% 0 0 / 0.5);
+  --dot: oklch(30% 0.006 70);
 
-    --color-ok: oklch(74% 0.14 155);
-    --color-ok-ink: oklch(84% 0.12 155);
-    --color-ok-tint: oklch(29% 0.05 155);
-
-    --color-danger: oklch(70% 0.17 27);
-    --color-danger-ink: oklch(82% 0.11 27);
-    --color-danger-tint: oklch(30% 0.07 27);
-
-    --color-scrim: oklch(10% 0.01 258 / 0.6);
-    --shadow-pop: 0 0 0 1px oklch(40% 0.02 258), 0 16px 40px oklch(8% 0.01 258 / 0.6);
-
-    --term-bg: oklch(18.5% 0.012 258);
-    --term-fg: oklch(93% 0.008 255);
-    --term-select: oklch(40% 0.09 262);
-  }
+  --term-bg: oklch(15% 0.005 70);
+  --term-fg: oklch(90% 0.005 80);
+  --term-select: oklch(36% 0.02 70);
 }

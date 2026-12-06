@@ -123,3 +123,25 @@ export function useAction(onError: (message: string) => void) {
   );
   return [run, busy] as const;
 }
+
+/** A value kept in localStorage under `key` (JSON). The setter takes a value, or a function of the latest one. */
+export function useStored<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? initial : (JSON.parse(raw) as T);
+    } catch {
+      return initial;
+    }
+  });
+  const latest = useRef(value);
+  const set = useCallback(
+    (next: T | ((now: T) => T)) => {
+      latest.current = typeof next === "function" ? (next as (now: T) => T)(latest.current) : next;
+      setValue(latest.current);
+      localStorage.setItem(key, JSON.stringify(latest.current));
+    },
+    [key],
+  );
+  return [value, set] as const;
+}

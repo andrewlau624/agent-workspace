@@ -5,7 +5,7 @@ use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
-use cockpit_ops::work_items::{WorkItem, WorkItemService};
+use cockpit_ops::work_items::{Check, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{CliAgentRunner, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -332,6 +332,12 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
     shape(WorkItemService::new(&db).promote(&request.session_id, &request.title))
+}
+
+/// A pull request's CI checks, each with its latest conclusion.
+#[tauri::command]
+pub async fn work_item_checks(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<Check>> {
+    shape(WorkItemService::new(&db).checks(&work_item_id))
 }
 
 /// Creates the item's worktree, or returns the one it already has.

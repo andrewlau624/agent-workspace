@@ -1,92 +1,80 @@
-import { useState } from "react";
 import { useApp } from "../App";
-import { api } from "../api";
-import { useQuery } from "../lib/hooks";
-import { GROUPS, relTime, routeHash, type Entry, type Route } from "../lib/model";
-import { MOCK_MODE } from "../mock/flag";
-import { Icon, Kbd, StateIcon, type IconName } from "./ui";
+import { useStored } from "../lib/hooks";
+import { routeHash, type Entry, type Route } from "../lib/model";
+import { Icon, IconButton, Menu, type IconName } from "./ui";
 
-const NAV: { route: Route; label: string; icon: IconName; key: string }[] = [
-  { route: { view: "work" }, label: "Work", icon: "list", key: "w" },
-  { route: { view: "inbox" }, label: "Inbox", icon: "inbox", key: "i" },
-  { route: { view: "skills" }, label: "Skills", icon: "activity", key: "s" },
-  { route: { view: "brag" }, label: "Brag sheet", icon: "award", key: "b" },
-  { route: { view: "workflows" }, label: "Workflows", icon: "clock", key: "f" },
+type Tab = Extract<Route, { view: "work" | "inbox" | "skills" | "brag" | "workflows" }>["view"];
+const MAIN: [Tab, string, IconName][] = [
+  ["work", "Work", "board"],
+  ["inbox", "Inbox", "inbox"],
 ];
-const DONE_SHOWN = 5;
+const MORE: [Tab, string, IconName][] = [
+  ["skills", "Skills", "activity"],
+  ["brag", "Brag sheet", "award"],
+  ["workflows", "Workflows", "clock"],
+];
+const RECENT = 30;
 
-function Row({ entry, active }: { entry: Entry; active: boolean }) {
+function Recent({ entry, active }: { entry: Entry; active: boolean }) {
+  const app = useApp();
+  const session = entry.sessions[0];
   return (
-    <a className="side-row" href={routeHash(entry.route)} aria-current={active ? "page" : undefined}>
-      <StateIcon state={entry.state} />
-      <span className="side-row-text">
-        <span className="side-row-title">{entry.title}</span>
-        <span className="side-row-sub">{entry.sub}</span>
-      </span>
-      {entry.openInbox > 0 ? <span className="badge badge-attn" aria-label={`${entry.openInbox} waiting for you`}>{entry.openInbox}</span> : <span className="side-row-time">{relTime(entry.updated_at).replace(" ago", "")}</span>}
+    <a className="recent-row" href={routeHash(entry.route)} aria-current={active ? "page" : undefined} title={entry.title}>
+      <span className="recent-title">{entry.title}</span>
+      <Menu
+        items={[
+          entry.item && { label: "New session", icon: "plus", onSelect: () => app.startSession(entry.item!.id) },
+          entry.item?.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(entry.item!.url!, "_blank", "noreferrer") },
+          !entry.item && session && { label: "Make it a project", icon: "layout", onSelect: () => app.promote(session) },
+          !entry.item && session && { label: "Fork", icon: "fork", onSelect: () => app.fork(session) },
+        ]}
+      />
     </a>
   );
 }
 
 export function Sidebar() {
   const app = useApp();
-  const info = useQuery(() => api.appInfo(), []);
-  const [allDone, setAllDone] = useState(false);
-  const current = routeHash(app.route);
-  const inboxCount = app.openInbox.length;
+  const [more, setMore] = useStored("cockpit.more", false);
+  const view = app.route.view;
+  const current = view === "item" ? `#/item/${encodeURIComponent(app.route.id)}` : routeHash(app.route);
+  const showMore = more || MORE.some(([v]) => v === view);
+  const link = ([v, label, icon]: [Tab, string, IconName]) => (
+    <a key={v} className="nav-row" href={`#/${v}`} aria-current={view === v ? "page" : undefined}>
+      <Icon name={icon} />
+      <span className="nav-label">{label}</span>
+      {v === "inbox" && app.openInbox.length > 0 && <span className="nav-count">{app.openInbox.length}</span>}
+    </a>
+  );
 
   return (
     <aside className="sidebar">
-      <div className="side-top">
-        <span className="wordmark">Agent Cockpit</span>
-        <button type="button" className="palette-btn" onClick={app.openPalette} aria-label="Open command palette">
-          <Icon name="search" size={13} />
-          <Kbd>⌘K</Kbd>
+      <div className="side-head">
+        <span className="wordmark">Cockpit</span>
+        <IconButton icon="sidebar" label="Hide sidebar" onClick={app.toggleSidebar} />
+      </div>
+      <nav className="side-nav" aria-label="Main">
+        <button type="button" className="nav-row" onClick={() => app.startSession()}>
+          <Icon name="plus-circle" />
+          <span className="nav-label">New</span>
         </button>
-      </div>
-
-      <nav className="side-nav" aria-label="Tabs">
-        {NAV.map((n) => (
-          <a key={n.label} className="nav-row" href={routeHash(n.route)} aria-current={app.route.view === n.route.view ? "page" : undefined}>
-            <Icon name={n.icon} />
-            <span className="nav-label">{n.label}</span>
-            <span className="nav-key">
-              <Kbd>g</Kbd>
-              <Kbd>{n.key}</Kbd>
-            </span>
-            {n.route.view === "inbox" && inboxCount > 0 && <span className="badge badge-attn" aria-label={`${inboxCount} open`}>{inboxCount}</span>}
-          </a>
-        ))}
+        <button type="button" className="nav-row" onClick={app.openPalette}>
+          <Icon name="search" />
+          <span className="nav-label">Search</span>
+        </button>
+        {MAIN.map(link)}
+        <button type="button" className="nav-row" aria-expanded={showMore} onClick={() => setMore(!showMore)}>
+          <Icon name="more" />
+          <span className="nav-label">More</span>
+        </button>
+        {showMore && MORE.map(link)}
       </nav>
-
-      <div className="side-groups">
-        {GROUPS.map((g) => {
-          const all = app.entries.filter((e) => e.group === g.key);
-          const rows = g.key === "done" && !allDone ? all.slice(0, DONE_SHOWN) : all;
-          return (
-            <section key={g.key} className="side-group" aria-label={g.label}>
-              <h2 className="side-group-head">
-                <span>{g.label}</span>
-                <span className="side-group-count">{all.length}</span>
-              </h2>
-              {rows.map((e) => (
-                <Row key={e.key} entry={e} active={routeHash(e.route) === current} />
-              ))}
-              {all.length === 0 && <p className="side-none">{app.loaded ? "Nothing here" : "Loading…"}</p>}
-              {g.key === "done" && all.length > DONE_SHOWN && (
-                <button type="button" className="side-more" onClick={() => setAllDone(!allDone)}>
-                  {allDone ? "Show fewer" : `Show all ${all.length}`}
-                </button>
-              )}
-            </section>
-          );
-        })}
+      <h2 className="label side-label">Recent</h2>
+      <div className="side-recent">
+        {app.entries.slice(0, RECENT).map((e) => (
+          <Recent key={e.key} entry={e} active={routeHash(e.route) === current} />
+        ))}
       </div>
-
-      <footer className="side-foot" title={info.data?.db_path}>
-        <span className={`dot ${MOCK_MODE === "all" ? "dot-attn" : "dot-ok"}`} />
-        <span className="side-foot-text">{MOCK_MODE === "all" ? "Mock data, no backend" : (info.data?.db_path ?? "Connecting…")}</span>
-      </footer>
     </aside>
   );
 }

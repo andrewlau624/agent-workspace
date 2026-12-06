@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { memo, useEffect, useMemo, useRef } from "react";
+import { currentTheme } from "../lib/theme";
 
 const FENCE = /```mermaid\n([\s\S]*?)```/g;
 let diagramSeq = 0;
@@ -16,8 +17,7 @@ async function renderDiagrams(root: HTMLElement) {
   if (!slots.length) return;
   // Mermaid is ~1 MB of JS: it is fetched only here, the first time a diagram is on screen.
   const { default: mermaid } = await import("mermaid");
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral", fontFamily: "IBM Plex Sans, system-ui, sans-serif" });
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: currentTheme() === "dark" ? "dark" : "neutral", fontFamily: "IBM Plex Sans, system-ui, sans-serif" });
   for (const slot of slots) {
     slot.dataset.done = "1";
     const code = decodeURIComponent(slot.dataset.diagram ?? "");

@@ -21,3 +21,13 @@ pub struct WorkItem {
     pub created_at: String,
     pub updated_at: String,
 }
+
+/// The latest result of one CI check on a pull request, as GitHub events reported it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Check {
+    pub name: String,
+    /// GitHub's conclusion: `success`, `failure`, `cancelled`, `skipped`, ...
+    pub conclusion: String,
+    pub url: Option<String>,
+    pub completed_at: String,
+}

@@ -1,5 +1,5 @@
 use super::store::WorkItemStore;
-use super::types::{WorkItem, WorkItemKind, WorkItemStatus};
+use super::types::{Check, WorkItem, WorkItemKind, WorkItemStatus};
 use crate::config::Config;
 use crate::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use anyhow::{bail, ensure, Context, Result};
@@ -25,6 +25,11 @@ impl<'a> WorkItemService<'a> {
 
     pub fn get(&self, id: &str) -> Result<Option<WorkItem>> {
         self.store.get(id)
+    }
+
+    /// The CI checks of a pull request, each with its latest conclusion. Empty until GitHub sync has seen a run.
+    pub fn checks(&self, id: &str) -> Result<Vec<Check>> {
+        self.store.checks(id)
     }
 
     /// Turns a plain session into a manual work item and links the session to it.
@@ -125,5 +130,19 @@ mod tests {
         assert!(format!("{:#}", svc.create_worktree(&config, "pr1", Some(repo.clone()), None).unwrap_err()).contains("head branch"));
         db.conn().unwrap().execute("INSERT INTO github_events (key, kind, repo, number, work_item_id, payload, occurred_at, created_at) VALUES ('k', 'pr_review', 'o/n', 7, 'pr1', '{\"head_ref\":\"feat/ci\"}', ?1, ?1)", [&now]).unwrap();
         assert_eq!(svc.create_worktree(&config, "pr1", Some(repo), None).unwrap().branch.as_deref(), Some("feat/ci"));
+
+        // Checks: the latest conclusion of each check name, and nothing from other items.
+        assert!(svc.checks("pr1").unwrap().is_empty());
+        let event = |key: &str, kind: &str, item: &str, name: &str, conclusion: &str| {
+            let payload = serde_json::json!({ "check_name": name, "conclusion": conclusion }).to_string();
+            db.conn().unwrap().execute("INSERT INTO github_events (key, kind, repo, number, work_item_id, url, payload, occurred_at, created_at) VALUES (?1, ?2, 'o/n', 7, ?3, 'https://x/run', ?4, ?5, ?5)", rusqlite::params![key, kind, item, payload, now]).unwrap();
+        };
+        event("c1", "ci_failed", "pr1", "test", "failure");
+        event("c2", "ci_completed", "pr1", "lint", "success");
+        event("c3", "ci_completed", "pr1", "test", "success");
+        event("c4", "ci_failed", "other", "test", "failure");
+        let checks = svc.checks("pr1").unwrap();
+        assert_eq!(checks.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect::<Vec<_>>(), [("lint", "success"), ("test", "success")]);
+        assert_eq!(checks[0].url.as_deref(), Some("https://x/run"));
     }
 }

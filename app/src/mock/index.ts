@@ -83,17 +83,31 @@ function termReply(line: string): string {
   return `mock terminal: '${cmd}' was not run (PTY arrives with cockpit-ops)\r\n`;
 }
 
-/** Canvases are built on first load, the way the backend does: the item, then its sessions. */
+/** Canvases grow on every load, the way the backend's do: the item, its sessions (a fork hangs off its parent), their artifacts. */
 const canvases = new Map<string, Canvas>();
 function canvasOf(workItemId: string): Canvas {
-  let c = canvases.get(workItemId);
-  if (!c) {
-    const sessions = state.sessions.filter((s) => s.work_item_id === workItemId);
-    const item: CanvasNode = { id: id("cn"), kind: "item", ref_id: workItemId, text: "", x: 0, y: 0, w: 300, h: 140 };
-    const nodes = sessions.map<CanvasNode>((s, n) => ({ id: id("cn"), kind: "session", ref_id: s.id, text: "", x: 420, y: n * 260, w: 340, h: 220 }));
-    c = { work_item_id: workItemId, nodes: [item, ...nodes], edges: nodes.map((n) => ({ id: id("ce"), from_node: item.id, to_node: n.id, origin: "auto" })) };
-    canvases.set(workItemId, c);
+  const c = canvases.get(workItemId) ?? { work_item_id: workItemId, nodes: [], edges: [] };
+  canvases.set(workItemId, c);
+  const SIZE = { item: [0, 300, 140], session: [420, 340, 220], artifact: [880, 340, 260] } as const;
+  const ensure = (kind: "item" | "session" | "artifact", ref: string, from: string | null) => {
+    let node = c.nodes.find((n) => n.kind === kind && n.ref_id === ref);
+    if (!node) {
+      const [x, w, h] = SIZE[kind];
+      const column = c.nodes.filter((n) => n.kind === kind);
+      node = { id: id("cn"), kind, ref_id: ref, text: "", x, y: column.length ? Math.max(...column.map((n) => n.y + n.h)) + 40 : 0, w, h };
+      c.nodes.push(node);
+      if (from) c.edges.push({ id: id("ce"), from_node: from, to_node: node.id, origin: "auto" });
+    }
+    return node.id;
+  };
+  const item = ensure("item", workItemId, null);
+  const own = state.sessions.filter((s) => s.work_item_id === workItemId).sort((a, b) => a.started_at.localeCompare(b.started_at));
+  const nodeOfSession = new Map<string, string>();
+  for (const s of own) {
+    const parent = data.forkOf[s.id];
+    nodeOfSession.set(s.id, ensure("session", s.id, (parent && nodeOfSession.get(parent)) || item));
   }
+  for (const a of state.artifacts.filter((a) => a.work_item_id === workItemId || (a.session_id && nodeOfSession.has(a.session_id)))) ensure("artifact", a.id, (a.session_id && nodeOfSession.get(a.session_id)) || item);
   return c;
 }
 const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
@@ -161,7 +175,7 @@ export const mock: Backend = {
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
-      title: req.prompt.split("\n")[0]!.slice(0, 60) || "New session", model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
+      title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
       transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
     };
     state.sessions.unshift(ses);
@@ -173,12 +187,21 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: `${src?.title ?? "Session"} (fork)`, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
     };
     state.sessions.unshift(ses);
+    data.forkOf[ses.id] = sid;
     state.transcripts.set(ses.id, transcript(sid).map((m) => ({ ...m, session_id: ses.id })));
     changed();
     return structuredClone(ses);
+  },
+  sessionPrompts: async () => {
+    // A session started here is named by the first thing typed into it, as the backend names it from its transcript.
+    const typed = state.sessions.filter((x) => !x.title).flatMap((x) => {
+      const first = transcript(x.id).find((m) => m.role === "user")?.blocks.find((b) => b.type === "text");
+      return first && first.type === "text" ? [[x.id, first.text] as const] : [];
+    });
+    return { ...Object.fromEntries(typed), ...data.prompts };
   },
   sessionResume: async () => {},
   sessionInterrupt: async (sid) => {
@@ -243,6 +266,7 @@ export const mock: Backend = {
   },
 
   workItemsList: () => delay(state.workItems),
+  workItemChecks: (wid) => delay(data.checks[wid] ?? []),
   workItemCreateWorktree: async (req) => {
     const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
     const existing = state.workspaces.find((w) => w.work_item_id === item.id && w.kind === "worktree");
@@ -363,7 +387,11 @@ export const mock: Backend = {
   bragExport: (period, includeCandidates) => delay(bragDocument(period, includeCandidates)),
 
   artifactsList: (subject) =>
-    delay(state.artifacts.filter((a) => (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && a.work_item_id === subject.work_item_id))),
+    delay(
+      state.artifacts.filter(
+        (a) => (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && (a.work_item_id === subject.work_item_id || state.sessions.some((x) => x.id === a.session_id && x.work_item_id === subject.work_item_id))),
+      ),
+    ),
   artifactRead: async (aid) => {
     const artifact = need(state.artifacts.find((a) => a.id === aid), `artifact ${aid}`);
     return delay({ artifact, content: data.artifactBodies[aid] ?? "" });

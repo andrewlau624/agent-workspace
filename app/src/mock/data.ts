@@ -3,6 +3,7 @@
 import type {
   Artifact,
   BragEntry,
+  Check,
   InboxItem,
   LearnProposal,
   Session,
@@ -39,7 +40,8 @@ export const workspaces: Workspace[] = [
   { id: "ws-scratch", kind: "folder", path: "~/code/scratch/bench", repo: null, branch: null, work_item_id: null, created_at: ago(2 * D) },
 ];
 
-const s = (p: Partial<Session> & Pick<Session, "id" | "state" | "title">): Session => ({
+const s = (p: Partial<Session> & Pick<Session, "id" | "state">): Session => ({
+  title: null,
   harness: "claude_code", origin: "app", cwd: null, repo: null, branch: null, model: "claude-sonnet-4-5", transcript_path: null,
   work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, ...p,
 });
@@ -47,16 +49,35 @@ const s = (p: Partial<Session> & Pick<Session, "id" | "state" | "title">): Sessi
 export const sessions: Session[] = [
   s({ id: "ses-retry", state: "waiting", title: "Fix retry queue reconnect", work_item_id: "wi-412", workspace_id: "ws-412", cwd: "~/code/ledger-api.wt/412-retry-queue", repo: "acme/ledger-api", branch: "fix/412-retry-queue", started_at: ago(96), updated_at: ago(4) }),
   s({ id: "ses-keyset", state: "waiting", title: "Keyset pagination for invoices", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(5 * H), updated_at: ago(11) }),
+  s({ id: "ses-keyset-fork", state: "idle", title: "Try offset fallback for old clients", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(3 * H), updated_at: ago(70) }),
+  s({ id: "ses-keyset-tests", state: "done", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(4 * H), updated_at: ago(2 * H), ended_at: ago(2 * H) }),
   s({ id: "ses-dark", state: "working", title: "Dark mode tokens", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(42), updated_at: ago(0) }),
   s({ id: "ses-bench", state: "working", title: "Benchmark JSON parsers", harness: "opencode", model: "opencode-go/qwen3-coder", workspace_id: "ws-scratch", cwd: "~/code/scratch/bench", started_at: ago(18), updated_at: ago(1) }),
-  s({ id: "ses-feedback", state: "working", title: "pr-feedback · console#88", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
+  s({ id: "ses-feedback", state: "working", title: "workflow: pr-feedback", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
   s({ id: "ses-term", state: "idle", title: "Rebase onto main", origin: "terminal", cwd: "~/code/ledger-api", repo: "acme/ledger-api", branch: "main", started_at: ago(7 * H), updated_at: ago(52) }),
-  s({ id: "ses-regex", state: "idle", title: "Explain this lookbehind regex", cwd: null, started_at: ago(26 * H), updated_at: ago(25 * H) }),
+  s({ id: "ses-regex", state: "idle", cwd: null, started_at: ago(26 * H), updated_at: ago(25 * H) }),
   s({ id: "ses-handbook", state: "idle", title: "On-call handbook outline", work_item_id: "wi-m1", cwd: "~/notes", started_at: ago(27 * H), updated_at: ago(26 * H) }),
   s({ id: "ses-webhooks", state: "done", title: "Drop legacy webhooks table", work_item_id: "wi-405", repo: "acme/ledger-api", branch: "chore/drop-webhooks", started_at: ago(3 * D), updated_at: ago(2 * D), ended_at: ago(2 * D), summary: "Removed the table, its model and two dead endpoints; migration verified on a staging copy." }),
   s({ id: "ses-flaky", state: "failed", title: "Bisect flaky upload test", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(30 * H), updated_at: ago(29 * H), ended_at: ago(29 * H), summary: "Hit the usage limit after 14 of 22 bisect steps." }),
   s({ id: "ses-deps", state: "done", title: "Weekly dependency bump", origin: "workflow", harness: "opencode", model: "opencode-go/qwen3-coder", repo: "acme/console", branch: "chore/deps-w49", started_at: ago(4 * D), updated_at: ago(4 * D), ended_at: ago(4 * D), summary: "Bumped 9 packages; CI green." }),
 ];
+
+/** Which session a fork came from (the backend keeps this as `sessions.parent_session_id`). */
+export const forkOf: Record<string, string> = { "ses-keyset-fork": "ses-keyset" };
+/** First prompts of the sessions above that have no title of their own. */
+export const prompts: Record<string, string> = {
+  "ses-keyset-tests": "Cover the cursor edge cases: empty page, ties on created_at, deleted rows",
+  "ses-feedback": "Address the review comments on the dark tokens pull request",
+  "ses-regex": "Explain this lookbehind regex and why it backtracks",
+};
+export const checks: Record<string, Check[]> = {
+  "wi-431": [
+    { name: "lint", conclusion: "success", url: "https://github.com/acme/ledger-api/actions/runs/1", completed_at: ago(40) },
+    { name: "test", conclusion: "failure", url: "https://github.com/acme/ledger-api/actions/runs/2", completed_at: ago(38) },
+  ],
+  "wi-88": [{ name: "build", conclusion: "success", url: null, completed_at: ago(3 * H) }],
+  "wi-405": [{ name: "test", conclusion: "success", url: null, completed_at: ago(2 * D) }],
+};
 
 const inbox = (p: Partial<InboxItem> & Pick<InboxItem, "id" | "kind" | "title">): InboxItem => ({
   state: "open", session_id: null, work_item_id: null, body: "", payload: {}, answer: null, notified_at: ago(1), created_at: ago(5), answered_at: null, ...p,
@@ -199,9 +220,23 @@ export const artifacts: Artifact[] = [
   { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: ".cockpit/artifacts/retry-queue.md", created_at: ago(90) },
   { id: "ar-2", work_item_id: "wi-412", session_id: "ses-retry", title: "Files touched", kind: "markdown", path: ".cockpit/artifacts/files.md", created_at: ago(30) },
   { id: "ar-3", work_item_id: "wi-431", session_id: "ses-keyset", title: "Keyset cursor flow", kind: "mermaid", path: ".cockpit/artifacts/keyset.mmd", created_at: ago(4 * H) },
+  { id: "ar-4", work_item_id: null, session_id: "ses-keyset-fork", title: "Offset fallback: what breaks", kind: "markdown", path: ".cockpit/artifacts/offset-fallback.md", created_at: ago(80) },
 ];
 
 export const artifactBodies: Record<string, string> = {
+  "ar-4": `# Offset fallback: what breaks
+
+Old mobile clients still send \`page\` and \`per_page\`. Keeping offset alive next to the cursor has three costs.
+
+## 1. Two orderings
+Offset pages sort by \`id\`; the cursor sorts by \`(created_at, id)\`. A client that switches mid-list sees rows twice.
+
+## 2. The slow query stays
+Past page 400 the offset scan is the same 1.8 s query the cursor was written to remove.
+
+## 3. Recommendation
+Serve offset for 90 days behind a \`Sunset\` header, capped at page 50, then return 410.
+`,
   "ar-1": `# Why the retry queue drops jobs
 
 **Problem.** When Redis reconnects, the worker throws away the batch it was holding. Those jobs are never retried.

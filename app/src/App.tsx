@@ -1,20 +1,19 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { PromoteDialog } from "./components/dialogs";
 import { Sidebar } from "./components/Sidebar";
-import { Icon } from "./components/ui";
-import { useQuery } from "./lib/hooks";
-import { buildEntries, parseRoute, routeHash, type Entry, type Route } from "./lib/model";
+import { Icon, IconButton } from "./components/ui";
+import { useQuery, useStored } from "./lib/hooks";
+import { buildEntries, parseRoute, routeHash, sessionRoute, type Entry, type Prompts, type Route } from "./lib/model";
 import type { Harness, InboxItem, LearnProposal, Session, WorkItem } from "./types";
 import { BragView } from "./views/BragView";
 import { InboxView } from "./views/InboxView";
+import { ProjectView } from "./views/project/ProjectView";
+import { SessionView } from "./views/SessionView";
 import { SkillsView } from "./views/SkillsView";
 import { WorkflowsView } from "./views/WorkflowsView";
 import { WorkView } from "./views/WorkView";
-
-// The session view pulls in xterm and the virtualizer; it loads when a session is first opened.
-const SessionView = lazy(() => import("./views/SessionView"));
 
 export interface AppState {
   route: Route;
@@ -25,15 +24,20 @@ export interface AppState {
   openInbox: InboxItem[];
   proposals: LearnProposal[];
   entries: Entry[];
+  /** First prompts of untitled sessions: what `sessionTitle` calls them. */
+  prompts: Prompts;
   loaded: boolean;
-  /** Opens the native folder picker and starts a session in the folder picked (a work item's own worktree is used without asking). */
+  /** Opens the native folder picker and starts a session in the folder picked (a project's own worktree is used without asking). */
   startSession: (workItemId?: string, harness?: Harness) => void;
   /** Starts a session in a known folder and lands in it with the message box focused. */
   startSessionIn: (cwd: string, workItemId?: string, harness?: Harness, workspaceId?: string) => Promise<void>;
   /** The session whose message box should take focus when its view opens; read once. */
   takeComposerFocus: (sessionId: string) => boolean;
+  /** Forks a session and opens the fork (as a tab of the same project when it has one). */
+  fork: (session: Session) => void;
   promote: (session: Session) => void;
   openPalette: () => void;
+  toggleSidebar: () => void;
 }
 const Ctx = createContext<AppState | null>(null);
 export function useApp(): AppState {
@@ -44,12 +48,15 @@ export function useApp(): AppState {
 
 const GO_KEYS: Record<string, Route> = { w: { view: "work" }, i: { view: "inbox" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "workflows" } };
 const EMPTY: never[] = [];
+const NO_PROMPTS: Prompts = {};
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
   const [error, setError] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   const [promoting, setPromoting] = useState<Session | null>(null);
+  const [sideOpen, setSideOpen] = useStored("cockpit.sidebar", true);
 
   useEffect(() => {
     const onHash = () => setRoute(parseRoute(location.hash));
@@ -67,9 +74,9 @@ export function App() {
       try {
         const session = await api.sessionStart({ harness, cwd, prompt: "", model: null, permission_mode: null, work_item_id: workItemId ?? null, workspace_id: workspaceId ?? null });
         focusComposer.current = session.id;
-        go({ view: "session", id: session.id });
+        go(sessionRoute(session));
       } catch (e) {
-        fail(e instanceof Error ? e.message : String(e));
+        fail(message(e));
       }
     },
     [go, fail],
@@ -81,11 +88,12 @@ export function App() {
         const cwd = own?.path ?? (await api.pickFolder());
         if (cwd) await startSessionIn(cwd, workItemId, harness, own?.id);
       } catch (e) {
-        fail(e instanceof Error ? e.message : String(e));
+        fail(message(e));
       }
     },
     [startSessionIn, fail],
   );
+  const fork = useCallback((session: Session) => void api.sessionFork(session.id).then((forked) => go(sessionRoute(forked)), (e) => fail(message(e))), [go, fail]);
   // Dev self-test hook (src/dev/selftest.ts): the same handler the picker feeds, minus the native dialog.
   useEffect(() => {
     if (import.meta.env.DEV) (window as unknown as { cockpitStartSessionIn?: typeof startSessionIn }).cockpitStartSessionIn = startSessionIn;
@@ -95,17 +103,23 @@ export function App() {
   const inbox = useQuery(() => api.inboxList("open"), []);
   const items = useQuery(() => api.workItemsList(), []);
   const proposals = useQuery(() => api.learnProposals(), []);
+  const prompts = useQuery(() => api.sessionPrompts(), []);
 
-  const loadError = sessions.error ?? inbox.error ?? items.error ?? proposals.error;
-  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, inbox.data ?? EMPTY), [sessions.data, items.data, inbox.data]);
+  const loadError = sessions.error ?? inbox.error ?? items.error ?? proposals.error ?? prompts.error;
+  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, inbox.data ?? EMPTY, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, inbox.data, prompts.data]);
 
-  // Global keys: ⌘K palette, "g" then a letter to switch tab, "c" for a new session.
+  // Global keys: ⌘K palette, ⌘B sidebar, "g" then a letter to switch screen, "c" for a new session.
   const gAt = useRef(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSideOpen(!sideOpen);
         return;
       }
       const t = e.target as HTMLElement;
@@ -127,7 +141,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, startSession]);
+  }, [go, startSession, sideOpen, setSideOpen]);
 
   const state: AppState = {
     route,
@@ -138,29 +152,40 @@ export function App() {
     openInbox: inbox.data ?? EMPTY,
     proposals: proposals.data ?? EMPTY,
     entries,
+    prompts: prompts.data ?? NO_PROMPTS,
     loaded: sessions.data !== undefined && items.data !== undefined && inbox.data !== undefined,
     startSession: (workItemId, harness) => void startSession(workItemId, harness),
     startSessionIn,
     takeComposerFocus: (sessionId) => focusComposer.current === sessionId && ((focusComposer.current = null), true),
+    fork,
     promote: setPromoting,
     openPalette: () => setPalette(true),
+    toggleSidebar: () => setSideOpen(!sideOpen),
   };
+
+  // A session that belongs to a project is one of the project's tabs.
+  const routed = route.view === "session" ? state.sessions.find((s) => s.id === route.id) : undefined;
+  const inProject = routed?.work_item_id && state.items.some((i) => i.id === routed.work_item_id) ? routed.work_item_id : null;
+  useEffect(() => {
+    if (inProject && routed) history.replaceState(null, "", routeHash(sessionRoute(routed)));
+  }, [inProject, routed]);
 
   const shown = error ?? loadError;
   return (
     <Ctx.Provider value={state}>
-      <div className="app">
+      <div className="app" data-side={sideOpen ? "open" : "closed"}>
         <Sidebar />
         <main className="main">
+          {!sideOpen && (
+            <span className="side-open">
+              <IconButton icon="sidebar" label="Show sidebar" onClick={() => setSideOpen(true)} />
+            </span>
+          )}
           {shown && (
             <div className="banner" role="alert">
               <Icon name="alert" size={14} />
               <span className="banner-text">{shown}</span>
-              {error && (
-                <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setError(null)}>
-                  <Icon name="x" size={14} />
-                </button>
-              )}
+              {error && <IconButton icon="x" label="Dismiss" size={14} onClick={() => setError(null)} />}
             </div>
           )}
           {route.view === "work" && <WorkView />}
@@ -168,11 +193,8 @@ export function App() {
           {route.view === "skills" && <SkillsView />}
           {route.view === "brag" && <BragView />}
           {route.view === "workflows" && <WorkflowsView />}
-          {(route.view === "session" || route.view === "item") && (
-            <Suspense fallback={<div className="view" aria-busy="true" />}>
-              <SessionView key={routeHash(route)} route={route} />
-            </Suspense>
-          )}
+          {route.view === "item" && <ProjectView key={route.id} itemId={route.id} tab={route.tab ?? "dashboard"} />}
+          {route.view === "session" && (inProject ? <ProjectView key={inProject} itemId={inProject} tab={`s:${route.id}`} /> : <SessionView key={route.id} sessionId={route.id} />)}
         </main>
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} />}

@@ -24,6 +24,10 @@ pub type Agents = Arc<AgentService>;
 #[derive(Default)]
 pub struct Follows(Mutex<HashMap<u32, JoinHandle<()>>>);
 
+/// First prompts already read from transcripts, by session id. A session's first prompt never changes.
+#[derive(Default)]
+pub struct FirstPrompts(Mutex<HashMap<String, String>>);
+
 /// Messages go to the UI in batches, so opening a long transcript is a few IPC messages, not thousands.
 const FOLLOW_BATCH: usize = 512;
 /// How often a session whose transcript file does not exist yet is looked for again.
@@ -38,6 +42,7 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     tauri::async_runtime::block_on(async { service.spawn_bridge() });
     app.manage(service);
     app.manage(Follows::default());
+    app.manage(FirstPrompts::default());
     Ok(())
 }
 
@@ -102,6 +107,22 @@ pub async fn transcript_unfollow(follows: State<'_, Follows>, channel_id: u32) -
         task.abort();
     }
     Ok(())
+}
+
+/// What each session without a usable title was first asked, by session id: the name the UI shows for it.
+#[tauri::command]
+pub async fn session_prompts(db: State<'_, Db>, agents: State<'_, Agents>, known: State<'_, FirstPrompts>) -> CmdResult<HashMap<String, String>> {
+    let untitled: Vec<String> = shape(SessionService::new(&db).list(None, u32::MAX))?.into_iter().filter(|s| s.title.as_deref().is_none_or(|t| t.starts_with("workflow:"))).map(|s| s.id).collect();
+    let mut known = known.0.lock().unwrap();
+    for id in &untitled {
+        if !known.contains_key(id) {
+            // A transcript that cannot be read leaves the session unnamed; it is tried again on the next call.
+            if let Ok(Some(prompt)) = agents.first_prompt(id) {
+                known.insert(id.clone(), prompt);
+            }
+        }
+    }
+    Ok(untitled.into_iter().filter_map(|id| known.get(&id).map(|p| (id, p.clone()))).collect())
 }
 
 /// `~/x` → the home directory; `None` → a fresh scratch folder under the cockpit home.
@@ -208,10 +229,11 @@ fn artifact_from_row(r: &rusqlite::Row) -> rusqlite::Result<Artifact> {
 }
 
 /// Rows of core's `artifacts` table (written by the MCP `publish_artifact` tool; no crate has a reader for it).
+/// A work item's artifacts include the ones its sessions published.
 fn artifact_rows(db: &Db, session_id: Option<&str>, work_item_id: Option<&str>, id: Option<&str>) -> anyhow::Result<Vec<Artifact>> {
     let conn = db.conn()?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT {ARTIFACT_COLS} FROM artifacts WHERE (?3 IS NOT NULL AND id = ?3) OR (?3 IS NULL AND (session_id = ?1 OR work_item_id = ?2)) ORDER BY created_at DESC, id"
+        "SELECT {ARTIFACT_COLS} FROM artifacts WHERE (?3 IS NOT NULL AND id = ?3) OR (?3 IS NULL AND (session_id = ?1 OR work_item_id = ?2 OR session_id IN (SELECT id FROM sessions WHERE work_item_id = ?2))) ORDER BY created_at DESC, id"
     ))?;
     let rows = stmt.query_map(rusqlite::params![session_id, work_item_id, id], artifact_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)

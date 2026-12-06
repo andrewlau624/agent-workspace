@@ -1,0 +1,17 @@
+/* Skills, Brag sheet, Workflows: plain lists whose rows open in place. Tokens only. */
+
+.lib-chevron { color: var(--ink-3); }
+.row-meta.tone-danger { color: var(--danger-ink); }
+
+/* What a row shows when opened: straight on the page, indented under its title. */
+.lib-detail { display: grid; gap: var(--space-3); padding: var(--space-1) var(--space-2) var(--space-5) calc(var(--space-2) + 14px + var(--space-3)); min-width: 0; }
+.lib-detail > .btn { justify-self: start; }
+.lib-detail .list { margin: 0 calc(-1 * var(--space-2)); }
+.lib-text { color: var(--ink-2); overflow-wrap: anywhere; }
+.lib-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--ink-3); font-size: var(--text-sm); }
+.lib-actions { display: flex; gap: var(--space-2); }
+.lib-checks { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.lib-section { display: grid; gap: var(--space-2); margin-top: var(--space-4); }
+.lib-export { display: grid; gap: var(--space-4); }
+.run-out { margin: 0 var(--space-2) var(--space-2); max-height: 280px; }
+.lib-line[hidden] { display: none; }

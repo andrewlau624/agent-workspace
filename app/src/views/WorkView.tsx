@@ -1,161 +1,85 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, Kbd, Segmented, StateChip, ViewHead, type IconName } from "../components/ui";
-import { useAction, useListNav, useQuery } from "../lib/hooks";
-import { HARNESS_LABEL, relTime, type Entry } from "../lib/model";
-import type { SyncReport } from "../types";
+import { Chip, Icon, Menu, Page } from "../components/ui";
+import { useAction, useKeys, useQuery } from "../lib/hooks";
+import { GROUPS, KIND_LABEL, type Entry } from "../lib/model";
+import type { Workspace } from "../types";
 
-type Filter = "all" | "github" | "sessions";
+export const WORK_SHORTCUTS = [
+  { keys: "j / k", label: "Next or previous card" },
+  { keys: "↵", label: "Open the card" },
+];
 
-function kindOf(e: Entry): { icon: IconName; label: string } {
-  if (!e.item) return { icon: "chat", label: "Session" };
-  if (e.item.kind === "pr") return { icon: "pr", label: "Pull request" };
-  if (e.item.kind === "issue") return { icon: "issue", label: "Issue" };
-  return { icon: "file", label: "Manual item" };
+/** A card says what the work is, and at most where it lives and why it wants you. */
+function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; selected: boolean; worktree: Workspace | undefined; onWorktreeChange: () => void }) {
+  const app = useApp();
+  const [act] = useAction(app.fail);
+  const { item, sessions } = entry;
+  const session = sessions[0];
+  const waiting = entry.waiting[0];
+  const settled = sessions.every((s) => s.state === "done" || s.state === "failed");
+  return (
+    <li className="card" role="option" aria-selected={selected} tabIndex={0} onClick={() => app.go(entry.route)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && app.go(entry.route)}>
+      <span className="card-title">{entry.title}</span>
+      <span className="card-chips">
+        {entry.place && (
+          <Chip icon={item ? (item.kind === "pr" ? "pr" : item.kind === "issue" ? "issue" : "layout") : "folder"} title={entry.placeFull}>
+            {entry.place}
+            {item?.number ? ` #${item.number}` : ""}
+          </Chip>
+        )}
+        {waiting ? <Chip tone="accent">{KIND_LABEL[waiting.kind]}</Chip> : entry.state === "failed" ? <Chip tone="danger">Failed</Chip> : null}
+      </span>
+      <Menu
+        items={[
+          item && item.status === "open" && { label: "New session", icon: "plus", onSelect: () => app.startSession(item.id) },
+          item?.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
+          item && item.status === "open" && !worktree && { label: "Create worktree", icon: "fork", onSelect: () => act(async () => (await api.workItemCreateWorktree({ work_item_id: item.id, repo_path: item.repo ? null : (session?.cwd ?? null), branch: null }), onWorktreeChange())) },
+          item && worktree && item.status !== "open" && settled && { label: "Remove worktree", icon: "trash", danger: true, title: worktree.path ?? undefined, onSelect: () => act(async () => (await api.workspaceRemove(worktree.id, false), onWorktreeChange())) },
+          !item && session && { label: "Make it a project", icon: "layout", onSelect: () => app.promote(session) },
+          !item && session && { label: "Fork", icon: "fork", onSelect: () => app.fork(session) },
+        ]}
+      />
+    </li>
+  );
 }
-
-const syncText = (r: SyncReport) =>
-  r.repos === 0 ? "no repos to sync: add [github] repos to config.toml" : `synced ${r.repos} ${r.repos === 1 ? "repo" : "repos"}: ${r.work_items} items, ${r.new_events} new events`;
 
 export function WorkView() {
   const app = useApp();
-  const [filter, setFilter] = useState<Filter>("all");
-  const [synced, setSynced] = useState<string | null>(null);
-  const [run, syncing] = useAction(app.fail);
-  const [act, acting] = useAction(app.fail);
   const workspaces = useQuery(() => api.workspacesList(), []);
-  const worktreeOf = (itemId: string) => workspaces.data?.find((w) => w.work_item_id === itemId && w.kind === "worktree");
-
-  const rows = app.entries.filter((e) => (filter === "all" ? true : filter === "github" ? e.item?.source === "github" : !e.item));
-  const [selected, setSelected] = useListNav(rows.length, (i) => app.go(rows[i]!.route));
-  const body = useRef<HTMLTableSectionElement>(null);
+  const lanes = GROUPS.map((g) => ({ ...g, entries: app.entries.filter((e) => e.group === g.key) }));
+  const order = lanes.flatMap((l) => l.entries);
+  // Nothing is selected until the keyboard is used.
+  const [selected, setSelected] = useState(-1);
+  const move = (d: number) => setSelected((i) => Math.max(0, Math.min(order.length - 1, i + d)));
+  useKeys({ j: () => move(1), k: () => move(-1), ArrowDown: () => move(1), ArrowUp: () => move(-1), Enter: order[selected] ? () => app.go(order[selected]!.route) : undefined });
+  const board = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    body.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    board.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
-  const github = app.entries.filter((e) => e.item?.source === "github").length;
-  const plain = app.entries.filter((e) => !e.item).length;
-
   return (
-    <div className="view">
-      <ViewHead
-        title="Work"
-        meta={
-          <>
-            <span>
-              {app.entries.length} items: {github} from GitHub, {plain} plain sessions, {app.entries.length - github - plain} manual
-            </span>
-            {synced && <span>· {synced}</span>}
-          </>
-        }
-        actions={
-          <>
-            <Button icon="refresh" busy={syncing} onClick={() => run(async () => setSynced(syncText(await api.githubSync())))}>
-              Sync GitHub
-            </Button>
-            <Button variant="primary" icon="plus" kbd="c" onClick={() => app.startSession()}>
-              New session
-            </Button>
-          </>
-        }
-      />
-      <div className="toolbar">
-        <Segmented
-          label="Filter"
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: "all", label: `All ${app.entries.length}` },
-            { value: "github", label: `GitHub ${github}` },
-            { value: "sessions", label: `Sessions ${plain}` },
-          ]}
-        />
-        <span className="toolbar-hint">
-          <Kbd>j</Kbd>
-          <Kbd>k</Kbd> move · <Kbd>↵</Kbd> open
-        </span>
+    <Page title="Work" wide>
+      <div className="board" ref={board}>
+        {lanes.map((lane) => (
+          <section key={lane.key} className={`lane lane-${lane.key}`} aria-label={lane.label}>
+            <h2 className="lane-head">
+              <span className="lane-pill">{lane.label}</span>
+              <span className="lane-count">{app.loaded ? lane.entries.length : ""}</span>
+            </h2>
+            <ul className="list lane-cards" role="listbox" aria-label={lane.label}>
+              {lane.entries.map((e) => (
+                <Card key={e.key} entry={e} selected={order[selected] === e} worktree={e.item ? workspaces.data?.find((w) => w.work_item_id === e.item!.id && w.kind === "worktree") : undefined} onWorktreeChange={workspaces.reload} />
+              ))}
+            </ul>
+            <button type="button" className="lane-new" onClick={() => app.startSession()}>
+              <Icon name="plus" size={14} />
+              New
+            </button>
+          </section>
+        ))}
       </div>
-
-      <div className="panel table-wrap">
-        {rows.length === 0 ? (
-          <Empty title={app.loaded ? "No work here yet" : "Loading…"} hint={app.loaded ? "Start a session in any folder, or link a repo to pull its issues and pull requests." : undefined} />
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th className="col-state">State</th>
-                <th>Title</th>
-                <th className="col-kind">Type</th>
-                <th className="col-agent">Agent</th>
-                <th className="col-time num">Updated</th>
-                <th className="col-act">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody ref={body}>
-              {rows.map((e, i) => {
-                const kind = kindOf(e);
-                const session = e.sessions[0];
-                const worktree = e.item ? worktreeOf(e.item.id) : undefined;
-                return (
-                  <tr key={e.key} aria-selected={i === selected} onClick={() => (setSelected(i), app.go(e.route))}>
-                    <td className="col-state">
-                      <StateChip state={e.state} />
-                    </td>
-                    <td className="col-title">
-                      <span className="cell-title">{e.title}</span>
-                      <span className="cell-sub">
-                        {e.sub}
-                        {e.item && e.sessions.length > 0 && ` · ${e.sessions.length} ${e.sessions.length === 1 ? "session" : "sessions"}`}
-                        {worktree?.branch && <span className="mono"> · {worktree.branch}</span>}
-                        {e.openInbox > 0 && <span className="cell-attn"> · {e.openInbox} waiting for you</span>}
-                      </span>
-                    </td>
-                    <td className="col-kind">
-                      <span className="cell-kind">
-                        <Icon name={kind.icon} size={14} />
-                        {kind.label}
-                      </span>
-                    </td>
-                    <td className="col-agent">{session ? HARNESS_LABEL[session.harness] : "—"}</td>
-                    <td className="col-time num">{relTime(e.updated_at)}</td>
-                    <td className="col-act" onClick={(ev) => ev.stopPropagation()}>
-                      {!e.item && session && (
-                        <Button variant="ghost" icon="promote" onClick={() => app.promote(session)}>
-                          Promote
-                        </Button>
-                      )}
-                      {e.item && e.item.status === "open" && !worktree && workspaces.data && (
-                        <Button
-                          variant="ghost"
-                          icon="plus"
-                          busy={acting}
-                          title="Create a git worktree for this item"
-                          onClick={() => act(async () => (await api.workItemCreateWorktree({ work_item_id: e.item!.id, repo_path: e.item!.repo ? null : (session?.cwd ?? null), branch: null }), workspaces.reload()))}
-                        >
-                          Worktree
-                        </Button>
-                      )}
-                      {worktree && e.item && e.item.status !== "open" && e.sessions.every((s) => s.state === "done" || s.state === "failed") && (
-                        <Button variant="ghost" icon="x" busy={acting} title={`Remove the worktree at ${worktree.path ?? ""} (refused if it has uncommitted work)`} onClick={() => act(async () => (await api.workspaceRemove(worktree.id, false), workspaces.reload()))}>
-                          Remove worktree
-                        </Button>
-                      )}
-                      {e.item && e.sessions.length === 0 && e.item.status === "open" && (
-                        <Button variant="ghost" icon="play" onClick={() => app.startSession(e.item!.id)}>
-                          Start
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </div>
+    </Page>
   );
 }

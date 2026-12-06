@@ -6,9 +6,10 @@ import { sessionTitle } from "../lib/model";
 import type { Session } from "../types";
 import { Button, Dialog } from "./ui";
 
+/** Turns a loose session into a project (a manual work item), optionally with its own git worktree. */
 export function PromoteDialog({ session, onClose }: { session: Session; onClose: () => void }) {
   const app = useApp();
-  const [title, setTitle] = useState(sessionTitle(session));
+  const [title, setTitle] = useState(sessionTitle(session, app.prompts));
   const [toWorktree, setToWorktree] = useState(false);
   const [run, busy] = useAction(app.fail);
 
@@ -23,16 +24,15 @@ export function PromoteDialog({ session, onClose }: { session: Session; onClose:
 
   return (
     <Dialog
-      title="Promote to work item"
+      title="New project"
       onClose={onClose}
       footer={
         <>
-          <span className="spacer" />
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" icon="promote" busy={busy} disabled={!title.trim()} onClick={promote}>
-            Promote
+          <Button variant="primary" busy={busy} disabled={!title.trim()} onClick={promote}>
+            Create
           </Button>
         </>
       }
@@ -44,15 +44,13 @@ export function PromoteDialog({ session, onClose }: { session: Session; onClose:
           if (title.trim()) void promote();
         }}
       >
-        <label className="field">
-          <span className="field-label">Title</span>
-          <input className="input" data-autofocus value={title} onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={toWorktree} disabled={!session.cwd} onChange={(e) => setToWorktree(e.target.checked)} />
-          <span>Create a git worktree for it{!session.cwd && " (the session has no folder)"}</span>
-        </label>
-        <p className="field-hint">The session keeps its transcript and its folder. The worktree is a new branch off this folder's repo, where new sessions for the item start.</p>
+        <input className="input" data-autofocus aria-label="Project name" value={title} onChange={(e) => setTitle(e.target.value)} />
+        {session.cwd && (
+          <label className="check">
+            <input type="checkbox" checked={toWorktree} onChange={(e) => setToWorktree(e.target.checked)} />
+            <span>Give it a git worktree</span>
+          </label>
+        )}
       </form>
     </Dialog>
   );
