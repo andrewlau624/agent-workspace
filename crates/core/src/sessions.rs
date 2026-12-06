@@ -85,7 +85,7 @@ impl<'a> SessionService<'a> {
 
     /// Sets one text column. `column` must be one of the optional metadata columns.
     pub fn set_field(&self, id: &str, column: &str, value: Option<&str>) -> Result<()> {
-        const ALLOWED: &[&str] = &["repo", "branch", "title", "model", "summary", "work_item_id", "workspace_id", "cwd", "transcript_path"];
+        const ALLOWED: &[&str] = &["repo", "branch", "title", "model", "summary", "work_item_id", "workspace_id", "cwd", "transcript_path", "parent_session_id"];
         anyhow::ensure!(ALLOWED.contains(&column), "sessions.{column} is not settable");
         let n = self.db.conn()?.execute(
             &format!("UPDATE sessions SET {column} = ?2, updated_at = ?3 WHERE id = ?1"),

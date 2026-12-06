@@ -8,7 +8,10 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const CORE_MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_core.sql") }];
+pub const CORE_MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, sql: include_str!("../migrations/001_core.sql") },
+    Migration { version: 2, sql: include_str!("../migrations/002_canvas.sql") },
+];
 
 /// Handle to the database file. Cheap to clone; every call opens a short-lived
 /// connection (WAL + busy timeout), so hooks, the CLI and the app can write concurrently.
@@ -91,6 +94,6 @@ mod tests {
         db.migrate("extra", &extra).unwrap();
         db.migrate("extra", &extra).unwrap();
         let n: u32 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n as usize, CORE_MIGRATIONS.len() + 1); // every core migration once, plus the extra one once
     }
 }

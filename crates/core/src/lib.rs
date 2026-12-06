@@ -1,6 +1,7 @@
 //! Shared foundation for Agent Cockpit: paths, SQLite, enums, sessions, inbox, hook events.
 //! Feature crates (learn, insight, agents, ops) depend on this and never on each other;
 //! they share data through the one SQLite database.
+pub mod canvas;
 pub mod db;
 pub mod hook;
 pub mod inbox;
