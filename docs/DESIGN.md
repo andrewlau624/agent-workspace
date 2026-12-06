@@ -15,11 +15,22 @@ References in `docs/design-refs/`:
 Decisions the user made:
 - One board card = one piece of work (a project/ticket holding all its sessions and artifacts).
   A session attached to nothing is its own card. Columns: Needs you / Running / Idle / Done.
-- Opening a card that has more than one thing in it opens its canvas. The canvas starts filled in
-  from real data (item → its sessions → the artifacts each produced; a fork hangs off its parent)
-  and the user can drag boxes, add notes and links, and draw their own lines. Positions are saved.
-  Storage and rules: `cockpit_core::canvas::CanvasService` (load / place / add / set_text / remove /
-  connect / disconnect).
+- A project (piece of work) opens as a full-window page with a tab strip, like browser tabs:
+  - **Dashboard** (always first): the project at a glance — its sessions, its artifacts, its PRs
+    and their check status, anything waiting for the user — each a plain list where a click goes
+    there. No prose, no descriptions.
+  - **Canvas**: the Slashspace-style view of the same things. Starts filled in from real data
+    (item → its sessions → the artifacts each produced; a fork hangs off its parent); the user can
+    drag boxes, add notes and links, and draw their own lines. Positions are saved. Storage and
+    rules: `cockpit_core::canvas::CanvasService` (load / place / add / set_text / remove / connect /
+    disconnect).
+  - **One tab per open session** (and per open artifact). Clicking a session on the dashboard or
+    canvas opens it as a tab; tabs can be closed and reopened; "+" starts a new session in the project.
+- A session is the whole screen, never a chat inside a card: exactly the Copilot reference — one
+  centred column of messages on the page background, no surrounding box, no header bar of stats,
+  the composer floating at the bottom. Terminals and the session's artifacts are reached from small
+  icons at the top right (side panel or tab), not stacked boxes.
+- A session attached to no project opens the same full-screen way, with no tab strip.
 - New session = the native folder picker, straight away. No form. Recent folders one click away.
   OpenCode is a separate palette command, not a field.
 
@@ -31,7 +42,11 @@ Text to remove (the user called it slop):
 - Table chrome: column headers like State / Title / Type / Agent / Updated / Actions, per-row
   "Promote" buttons, repeated "Claude Code" on every row. Secondary actions live in a row's
   "…" menu or the palette.
-- Long paths. Show the folder name; the full path is a tooltip.
+- Paths, ids and hashes anywhere in the UI (`/private/tmp/claude-501/...`, session ids, shas). Show the
+  folder or project name only; the full path is a tooltip. A session with no title shows its first
+  prompt, never a path or "workflow: x".
+- Counters and status notes about the view itself ("4 messages · 1 tool calls, collapsed"),
+  explanatory captions, helper descriptions, empty-state paragraphs (one short line at most).
 - Labels that restate what an icon or position already says, badges on badges, "mock" tags.
 Rule of thumb: a row is a title plus at most one quiet line of metadata; a screen has one heading
 and no subtitle; anything the user did not ask to see is behind hover, "…" or the palette.
