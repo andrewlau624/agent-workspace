@@ -1,4 +1,4 @@
-//! Turns entries into markdown: the weekly digest body and the brag-document export.
+//! Turns entries into markdown: the weekly digest and the brag-document export.
 //!
 //! Sections follow Julia Evans' brag-document template (https://jvns.ca/blog/brag-documents/):
 //! goals, projects, collaboration & mentorship, design & documentation, company building,
@@ -57,7 +57,7 @@ fn sentence(s: &str) -> String {
 
 /// One line per entry. With a full impact statement the result leads; otherwise the title
 /// and the plain fact (merged, closed) stand alone rather than a made-up impact.
-pub fn bullet(e: &BragEntry, mark_unreviewed: bool) -> String {
+pub fn bullet(e: &BragEntry) -> String {
     let n = &e.entry;
     let mut line = if !n.result.trim().is_empty() && !n.problem.trim().is_empty() {
         format!("- **{}** {} Problem: {}", sentence(&n.result), sentence(&n.action), sentence(&n.problem))
@@ -67,9 +67,6 @@ pub fn bullet(e: &BragEntry, mark_unreviewed: bool) -> String {
     };
     line = line.trim_end().to_owned();
     line.push_str(&format!(" Evidence: {}. ({})", links(n), n.date));
-    if mark_unreviewed && n.status == BragStatus::Candidate {
-        line.push_str(" _unreviewed_");
-    }
     line
 }
 
@@ -100,23 +97,22 @@ fn section_of(e: &NewBragEntry) -> Section {
 const NOTHING: &str = "_Nothing recorded. Add one with `cockpit brag add`._";
 const YOURS: &str = "_Yours to write; nothing here is generated._";
 
-/// The export document. `entries` are the period's entries, already filtered by status.
+/// The export document. `entries` are the period's entries, hidden ones already left out.
 pub fn render_md(period: Period, from: NaiveDate, to: NaiveDate, entries: &[BragEntry], today: NaiveDate) -> String {
     let (linked, unlinked): (Vec<&BragEntry>, Vec<&BragEntry>) = entries.iter().partition(|e| !e.entry.links.is_empty());
-    let approved = linked.iter().filter(|e| e.entry.status == BragStatus::Approved).count();
     let mut by_section: BTreeMap<Section, Vec<&BragEntry>> = BTreeMap::new();
     for e in &linked {
         by_section.entry(section_of(&e.entry)).or_default().push(e);
     }
     let mut out = format!("# Brag document: {period} of {from} to {to}\n\n");
     out.push_str(&format!(
-        "_Generated {today} by `cockpit brag export`. {} items, {approved} approved. Every item links to its evidence; items marked \"unreviewed\" have not been approved yet._\n",
+        "_Generated {today} by `cockpit brag export`. {} items. Every item links to its evidence._\n",
         linked.len()
     ));
     let plain = |out: &mut String, title: &str, section: Section| {
         out.push_str(&format!("\n## {title}\n\n"));
         match by_section.get(&section) {
-            Some(items) => items.iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e, true)))),
+            Some(items) => items.iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e)))),
             None => out.push_str(&format!("{NOTHING}\n")),
         }
     };
@@ -131,7 +127,7 @@ pub fn render_md(period: Period, from: NaiveDate, to: NaiveDate, entries: &[Brag
             }
             for (repo, items) in by_repo {
                 out.push_str(&format!("\n### {repo}\n\n"));
-                items.iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e, true))));
+                items.iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e))));
             }
         }
         None => out.push_str(&format!("\n{NOTHING}\n")),
@@ -143,7 +139,7 @@ pub fn render_md(period: Period, from: NaiveDate, to: NaiveDate, entries: &[Brag
     out.push_str(&format!("\n## Outside of work\n\n{YOURS}\n"));
     if by_section.contains_key(&Section::Delegated) {
         out.push_str("\n## Delegated to agents\n\nAutonomous workflow runs you set up and reviewed. Credited separately from your own work.\n\n");
-        by_section[&Section::Delegated].iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e, true))));
+        by_section[&Section::Delegated].iter().for_each(|e| out.push_str(&format!("{}\n", bullet(e))));
     }
     out.push_str(&format!("\n## Goals for next {period}\n\n{YOURS}\n"));
     if !unlinked.is_empty() {
@@ -153,9 +149,9 @@ pub fn render_md(period: Period, from: NaiveDate, to: NaiveDate, entries: &[Brag
     out
 }
 
-/// The body of the weekly digest inbox item: every entry of the week with its short id.
+/// The weekly digest as `cockpit brag digest --week` prints it: every entry of the week with its short id.
 pub fn digest_body(from: NaiveDate, to: NaiveDate, entries: &[BragEntry]) -> String {
-    let mut out = format!("Week of {from} to {to}: {} entries. Approve, edit or hide each one.\n", entries.len());
+    let mut out = format!("Week of {from} to {to}: {} entries.\n", entries.len());
     for (credited, heading) in [(Credited::Own, "Your work"), (Credited::Delegated, "Delegated to agents")] {
         let items: Vec<&BragEntry> = entries.iter().filter(|e| e.entry.credited == credited).collect();
         if items.is_empty() {
@@ -163,8 +159,7 @@ pub fn digest_body(from: NaiveDate, to: NaiveDate, entries: &[BragEntry]) -> Str
         }
         out.push_str(&format!("\n## {heading}\n\n"));
         for e in items {
-            let line = bullet(e, false);
-            out.push_str(&format!("- `{}` [{}] {}\n", &e.id[..8.min(e.id.len())], e.entry.status, line.trim_start_matches("- ")));
+            out.push_str(&format!("- `{}` {}\n", &e.id[..8.min(e.id.len())], bullet(e).trim_start_matches("- ")));
         }
     }
     out

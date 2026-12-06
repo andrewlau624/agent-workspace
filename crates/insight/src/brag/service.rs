@@ -1,4 +1,4 @@
-//! Brag sheet: collect from GitHub, summarize sessions, review, digest, export.
+//! Brag sheet: collect from GitHub, summarize sessions, digest, export. Entries need no review.
 use super::export;
 use super::store;
 use super::types::*;
@@ -8,10 +8,9 @@ use crate::transcript::{self, Item, Transcript};
 use anyhow::{Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use cockpit_core::hook::HookEvent;
-use cockpit_core::inbox::{InboxService, NewInboxItem};
-use cockpit_core::types::{InboxKind, InboxState, SessionOrigin};
+use cockpit_core::types::SessionOrigin;
 use cockpit_core::Db;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::Path;
 
 /// Characters of rendered session the model is given.
@@ -62,7 +61,7 @@ fn pr_entry(pr: &GhPr) -> NewBragEntry {
         repo: Some(pr.repo.clone()),
         confidence,
         credited: Credited::Own,
-        status: BragStatus::Candidate,
+        status: BragStatus::Approved,
         session_id: None,
     }
 }
@@ -139,7 +138,7 @@ impl<'a> BragService<'a> {
         Ok(session_id)
     }
 
-    /// Pulls the user's GitHub activity of the last `since_days` into candidate entries.
+    /// Pulls the user's GitHub activity of the last `since_days` into entries.
     /// One failing source does not stop the others; failures are listed in the summary.
     pub fn collect(&self, gh: &dyn GitHub, since_days: u32) -> Result<CollectSummary> {
         let since = (Utc::now() - Duration::days(i64::from(since_days))).format("%Y-%m-%d").to_string();
@@ -175,7 +174,7 @@ impl<'a> BragService<'a> {
                     repo: Some(r.pr.repo.clone()),
                     confidence: if r.substantive > 0 { 0.7 } else { 0.5 },
                     credited: Credited::Own,
-                    status: BragStatus::Candidate,
+                    status: BragStatus::Approved,
                     session_id: None,
                 }));
             }
@@ -197,7 +196,7 @@ impl<'a> BragService<'a> {
                     repo: Some(i.repo.clone()),
                     confidence: 0.6,
                     credited: Credited::Own,
-                    status: BragStatus::Candidate,
+                    status: BragStatus::Approved,
                     session_id: None,
                 }));
             }
@@ -220,7 +219,7 @@ impl<'a> BragService<'a> {
                         repo: Some(r.repo.clone()),
                         confidence: 0.8,
                         credited: Credited::Own,
-                        status: BragStatus::Candidate,
+                        status: BragStatus::Approved,
                         session_id: None,
                     }));
                 }
@@ -272,7 +271,7 @@ impl<'a> BragService<'a> {
         Ok(summary)
     }
 
-    /// One session → at most one candidate entry. `None` when there is nothing to record.
+    /// One session → at most one entry. `None` when there is nothing to record.
     fn summarize(&self, conn: &rusqlite::Connection, model: &dyn CheapModel, job: &BragJob) -> Result<Option<String>> {
         let path = job.transcript_path.as_deref().context("the hook did not report a transcript path")?;
         anyhow::ensure!(Path::new(path).is_file(), "transcript {path} is gone (Claude Code deletes transcripts after cleanupPeriodDays; see `cockpit brag doctor`)");
@@ -307,13 +306,13 @@ impl<'a> BragService<'a> {
             // A model's reading of a log is never as sure as a merged PR.
             confidence: (s.confidence.clamp(0.0, 1.0) * if t.pr_urls.is_empty() { 0.7 } else { 0.9 } * 100.0).round() / 100.0,
             credited: if delegated { Credited::Delegated } else { Credited::Own },
-            status: BragStatus::Candidate,
+            status: BragStatus::Approved,
             session_id: Some(job.session_id.clone()),
         };
         Ok(Some(store::upsert_entry(conn, &entry)?.0))
     }
 
-    /// A manual entry: the user's own words, approved as written.
+    /// A manual entry: the user's own words.
     pub fn add(&self, mut entry: NewBragEntry) -> Result<BragEntry> {
         anyhow::ensure!(!entry.title.trim().is_empty(), "an entry needs a title");
         anyhow::ensure!(NaiveDate::parse_from_str(&entry.date, "%Y-%m-%d").is_ok(), "date must be YYYY-MM-DD, got {}", entry.date);
@@ -351,86 +350,18 @@ impl<'a> BragService<'a> {
         store::resolve(&conn, &entry.id)
     }
 
-    /// Puts the week's entries in the inbox as one digest to edit and approve. Replaces an
-    /// unanswered digest of the same week. `None` when the week has no entries.
-    pub fn digest_week(&self, today: NaiveDate) -> Result<Option<String>> {
+    /// The entries of the week containing `today`, hidden ones left out. Nothing is written and
+    /// nothing asks for approval: the Brag tab shows it and `brag digest --week` prints it.
+    pub fn digest_week(&self, today: NaiveDate) -> Result<WeekDigest> {
         let (from, to) = export::period_range(Period::Week, today);
-        let conn = self.db.conn()?;
-        let entries: Vec<BragEntry> = store::list(&conn, None, Some(&from.to_string()), Some(&to.to_string()))?.into_iter().filter(|e| e.entry.status != BragStatus::Hidden).collect();
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
-        let inbox = InboxService::new(self.db);
-        let inbox_id = inbox.create(NewInboxItem {
-            kind: InboxKind::Digest,
-            session_id: None,
-            work_item_id: None,
-            title: format!("Brag digest: week of {from}"),
-            body: export::digest_body(from, to, &entries),
-            payload: json!({
-                "kind": "brag_weekly", "period_start": from.to_string(), "period_end": to.to_string(), "entries": entries,
-                "answer": {"approve": "list of entry ids, or \"all\"", "hide": "list of entry ids", "edits": "{entry id: {title|problem|action|result: text}}"},
-            }),
-        })?;
-        if let Some(old) = store::record_digest(&conn, &inbox_id, &from.to_string(), &ids)? {
-            if inbox.get(&old)?.is_some_and(|i| i.state == InboxState::Open) {
-                inbox.dismiss(&old)?;
-            }
-        }
-        Ok(Some(inbox_id))
+        let entries = store::list(&self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
+        Ok(WeekDigest { from: from.to_string(), to: to.to_string(), entries })
     }
 
-    /// Applies answered digests: `{"approve": [ids]|"all", "hide": [ids], "edits": {id: {field: text}}}`.
-    /// Returns how many entries changed.
-    pub fn apply_digests(&self) -> Result<u32> {
-        let conn = self.db.conn()?;
-        let inbox = InboxService::new(self.db);
-        let mut changed = 0;
-        for (inbox_id, entry_ids) in store::open_digests(&conn)? {
-            let Some(item) = inbox.get(&inbox_id)? else { continue };
-            if item.state == InboxState::Open {
-                continue;
-            }
-            let answer = item.answer.unwrap_or(Value::Null);
-            let id_list = |key: &str| -> Vec<String> {
-                match answer.get(key) {
-                    Some(Value::String(s)) if s == "all" => entry_ids.clone(),
-                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-                    _ => vec![],
-                }
-            };
-            // Edits first, so an edited entry is approved as edited. Ids outside this digest are refused.
-            for (id, fields) in answer.get("edits").and_then(Value::as_object).into_iter().flatten() {
-                let entry = store::resolve(&conn, id)?;
-                anyhow::ensure!(entry_ids.contains(&entry.id), "digest {inbox_id} does not contain entry {id}");
-                for (column, value) in fields.as_object().into_iter().flatten() {
-                    store::set_text(&conn, &entry.id, column, value.as_str().context("an edit must be text")?)?;
-                    changed += 1;
-                }
-            }
-            for (key, status) in [("approve", BragStatus::Approved), ("hide", BragStatus::Hidden)] {
-                for id in id_list(key) {
-                    let entry = store::resolve(&conn, &id)?;
-                    anyhow::ensure!(entry_ids.contains(&entry.id), "digest {inbox_id} does not contain entry {id}");
-                    store::set_status(&conn, &entry.id, status)?;
-                    changed += 1;
-                }
-            }
-            store::mark_digest_applied(&conn, &inbox_id)?;
-        }
-        Ok(changed)
-    }
-
-    /// The brag document for the period containing `anchor`. Approved entries only, unless
-    /// candidates are asked for (they are then marked as unreviewed).
-    pub fn export(&self, period: Period, format: ExportFormat, anchor: NaiveDate, include_candidates: bool, today: NaiveDate) -> Result<String> {
-        self.apply_digests()?;
+    /// The brag document for the period containing `anchor`. Hidden entries are left out.
+    pub fn export(&self, period: Period, format: ExportFormat, anchor: NaiveDate, today: NaiveDate) -> Result<String> {
         let (from, to) = export::period_range(period, anchor);
-        let entries: Vec<BragEntry> = store::list(&self.db.conn()?, None, Some(&from.to_string()), Some(&to.to_string()))?
-            .into_iter()
-            .filter(|e| e.entry.status == BragStatus::Approved || (include_candidates && e.entry.status == BragStatus::Candidate))
-            .collect();
+        let entries = store::list(&self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
         match format {
             ExportFormat::Md => Ok(export::render_md(period, from, to, &entries, today)),
         }
@@ -497,6 +428,7 @@ mod tests {
     use crate::transcript::fixtures;
     use cockpit_core::sessions::{SessionSeen, SessionService};
     use cockpit_core::types::{Harness, SessionState};
+    use serde_json::json;
     use std::path::PathBuf;
 
     fn db() -> (tempfile::TempDir, Db) {
@@ -539,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_is_idempotent_and_keeps_reviewed_entries() {
+    fn collect_is_idempotent_and_keeps_edited_or_hidden_entries() {
         let (_tmp, db) = db();
         let svc = BragService::new(&db);
         let mut gh = github();
@@ -550,25 +482,28 @@ mod tests {
         let entries = svc.list(None, None, None).unwrap();
         let merged = entries.iter().find(|e| e.entry.source_ref == "gh:pr:o/app#7").unwrap();
         assert_eq!((merged.entry.date.as_str(), merged.entry.result.as_str(), merged.entry.tags.clone(), merged.entry.confidence), ("2026-12-02", "Merged 2026-12-02", vec![BragTag::Feature], 0.9));
-        assert_eq!((merged.entry.status, merged.entry.credited, merged.entry.links.clone()), (BragStatus::Candidate, Credited::Own, vec!["https://github.com/o/app/pull/7".to_owned()]));
+        assert_eq!((merged.entry.status, merged.entry.credited, merged.entry.links.clone()), (BragStatus::Approved, Credited::Own, vec!["https://github.com/o/app/pull/7".to_owned()]));
         let review = entries.iter().find(|e| e.entry.source == BragSource::GithubReview).unwrap();
         assert!(review.entry.action.contains("2 reviews on @sam's PR, 1 with written feedback"));
 
-        // Approve one, then the PR gets merged and both titles change upstream.
-        svc.set_status(&[merged.id[..8].to_owned()], BragStatus::Approved).unwrap();
+        // Reword one and hide another, then a PR gets merged and titles change upstream.
+        svc.edit(&merged.id[..8], &BragEdit { title: Some("Live rating updates".into()), ..Default::default() }).unwrap();
+        svc.set_status(&[review.id.clone()], BragStatus::Hidden).unwrap();
         gh.prs[0].title = "feat: renamed".into();
         gh.prs[1] = pr("o/app", 8, "wip thing", PrState::Merged);
+        gh.reviews[0].count = 5;
         let s = svc.collect(&gh, 14).unwrap();
-        assert_eq!((s.new_entries, s.refreshed_entries), (0, 4));
+        assert_eq!((s.new_entries, s.refreshed_entries), (0, 3));
         let entries = svc.list(None, None, None).unwrap();
         assert_eq!(entries.len(), 5);
-        assert_eq!(entries.iter().find(|e| e.entry.source_ref == "gh:pr:o/app#7").unwrap().entry.title, "feat: live rating updates");
+        assert_eq!(entries.iter().find(|e| e.entry.source_ref == "gh:pr:o/app#7").unwrap().entry.title, "Live rating updates");
         assert_eq!(entries.iter().find(|e| e.entry.source_ref == "gh:pr:o/app#8").unwrap().entry.result, "Merged 2026-12-02");
-        assert_eq!(svc.list(Some(BragStatus::Approved), None, None).unwrap().len(), 1);
+        assert!(entries.iter().find(|e| e.id == review.id).unwrap().entry.action.contains("2 reviews"));
+        assert_eq!(svc.list(Some(BragStatus::Approved), None, None).unwrap().len(), 4);
     }
 
     #[test]
-    fn stop_hook_queues_and_process_writes_a_candidate() {
+    fn stop_hook_queues_and_process_writes_an_approved_entry() {
         let (tmp, db) = db();
         let svc = BragService::new(&db);
         let path = transcript(&tmp, "sess-1");
@@ -589,7 +524,7 @@ mod tests {
 
         let e = &svc.list(None, None, None).unwrap()[0];
         assert_eq!((e.entry.source, e.entry.source_ref.as_str(), e.entry.date.as_str()), (BragSource::Session, "session:sess-1", "2026-12-01"));
-        assert_eq!((e.entry.tags.clone(), e.entry.credited, e.entry.status, e.entry.confidence), (vec![BragTag::Review], Credited::Own, BragStatus::Candidate, 0.72));
+        assert_eq!((e.entry.tags.clone(), e.entry.credited, e.entry.status, e.entry.confidence), (vec![BragTag::Review], Credited::Own, BragStatus::Approved, 0.72));
         assert_eq!(e.entry.links, vec!["https://github.com/o/app/pull/7".to_owned(), format!("file://{}", path.display())]);
         assert_eq!(e.entry.session_id.as_deref(), Some("sess-1"));
 
@@ -636,34 +571,40 @@ mod tests {
     }
 
     #[test]
-    fn digest_goes_to_the_inbox_and_answers_are_applied() {
+    fn entries_from_before_the_review_step_was_dropped_become_approved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open(&tmp.path().join("cockpit.db")).unwrap();
+        db.migrate(crate::NAMESPACE, &crate::MIGRATIONS[..1]).unwrap();
+        db.conn().unwrap().execute_batch(
+            "INSERT INTO brag_entries (id, source_ref, source, date, title, confidence, credited, status, created_at, updated_at) VALUES
+               ('aaaaaaaa', 'gh:pr:o/app#1', 'github_pr', '2026-12-01', 'old candidate', 0.9, 'own', 'candidate', 't', 't'),
+               ('bbbbbbbb', 'gh:pr:o/app#2', 'github_pr', '2026-12-01', 'old hidden', 0.9, 'own', 'hidden', 't', 't');",
+        ).unwrap();
+        crate::init(&db).unwrap();
+        let statuses: Vec<(String, BragStatus)> = BragService::new(&db).list(None, None, None).unwrap().into_iter().map(|e| (e.entry.title, e.entry.status)).collect();
+        assert_eq!(statuses, vec![("old candidate".to_owned(), BragStatus::Approved), ("old hidden".to_owned(), BragStatus::Hidden)]);
+    }
+
+    #[test]
+    fn digest_is_the_weeks_entries_and_leaves_the_inbox_alone() {
         let (_tmp, db) = db();
         let svc = BragService::new(&db);
         let today: NaiveDate = "2026-12-06".parse().unwrap();
-        assert_eq!(svc.digest_week(today).unwrap(), None);
+        let empty = svc.digest_week(today).unwrap();
+        assert_eq!((empty.from.as_str(), empty.to.as_str(), empty.entries.len()), ("2026-11-30", "2026-12-06", 0));
         svc.collect(&github(), 14).unwrap();
         let entries = svc.list(None, None, None).unwrap();
         svc.set_status(&[entries[0].id.clone()], BragStatus::Hidden).unwrap();
 
-        let first = svc.digest_week(today).unwrap().unwrap();
-        let second = svc.digest_week(today).unwrap().unwrap();
-        let inbox = InboxService::new(&db);
-        assert_eq!(inbox.get(&first).unwrap().unwrap().state, InboxState::Dismissed);
-        let item = inbox.get(&second).unwrap().unwrap();
-        assert_eq!((item.kind, item.title.as_str()), (InboxKind::Digest, "Brag digest: week of 2026-11-30"));
-        assert_eq!(item.payload["entries"].as_array().unwrap().len(), 4);
-        assert!(item.body.contains("## Your work") && item.body.contains(&entries[1].id[..8]) && !item.body.contains(&entries[0].id[..8]));
-
-        assert_eq!(svc.apply_digests().unwrap(), 0);
-        let (edit, hide) = (&entries[1].id, &entries[2].id);
-        inbox.answer(&second, &json!({"approve": "all", "hide": [hide], "edits": {(&edit[..8]): {"result": "Shipped to all users"}}})).unwrap();
-        assert_eq!(svc.apply_digests().unwrap(), 6);
-        assert_eq!(svc.apply_digests().unwrap(), 0);
-        let after = svc.list(None, None, None).unwrap();
-        let get = |id: &str| after.iter().find(|e| e.id == id).unwrap();
-        assert_eq!((get(edit).entry.status, get(edit).entry.result.as_str()), (BragStatus::Approved, "Shipped to all users"));
-        assert_eq!(get(hide).entry.status, BragStatus::Hidden);
-        assert_eq!(get(&entries[0].id).entry.status, BragStatus::Hidden);
+        let week = svc.digest_week(today).unwrap();
+        assert_eq!(week.entries.len(), 4);
+        assert!(week.entries.iter().all(|e| e.entry.status == BragStatus::Approved && e.id != entries[0].id));
+        let body = export::digest_body("2026-11-30".parse().unwrap(), today, &week.entries);
+        assert!(body.starts_with("Week of 2026-11-30 to 2026-12-06: 4 entries.\n") && body.contains("## Your work"));
+        assert!(body.contains(&entries[1].id[..8]) && !body.contains(&entries[0].id[..8]) && !body.to_lowercase().contains("approve"));
+        // Another week has nothing, and no digest ever asks the user for anything.
+        assert!(svc.digest_week("2026-01-05".parse().unwrap()).unwrap().entries.is_empty());
+        assert!(cockpit_core::inbox::InboxService::new(&db).list(None, None).unwrap().is_empty());
     }
 
     #[test]
@@ -695,20 +636,22 @@ mod tests {
         let unlinked = svc.add(manual("No proof", vec![])).unwrap();
         assert!(svc.add(NewBragEntry { date: "yesterday".into(), ..manual("x", vec![]) }).is_err());
 
-        // Candidates stay out until approved or asked for.
-        let doc = svc.export(Period::Month, ExportFormat::Md, today, false, today).unwrap();
+        // Everything recorded is in the document without a review step; a hidden entry is not.
+        let hidden = svc.list(None, None, None).unwrap().into_iter().find(|e| e.entry.source == BragSource::GithubIssue).unwrap();
+        svc.set_status(&[hidden.id.clone()], BragStatus::Hidden).unwrap();
+        let doc = svc.export(Period::Month, ExportFormat::Md, today, today).unwrap();
         assert!(doc.starts_with("# Brag document: month of 2026-12-01 to 2026-12-31"));
-        assert!(doc.contains("1 items, 1 approved") && !doc.contains("live rating updates"));
+        assert!(doc.contains("6 items.") && doc.contains("live rating updates") && !doc.contains("crash when logged out") && !doc.contains("unreviewed"));
         assert!(doc.contains("- **New hires are productive on day two.** Wrote the setup guide. Problem: Onboarding took a week. Evidence: [wiki.example.com/setup guide](https://wiki.example.com/setup%20guide). (2026-12-05)"));
         assert!(doc.contains(&format!("1 entries left out because they have no evidence link: {}.", &unlinked.id[..8])));
 
-        let doc = svc.export(Period::Quarter, ExportFormat::Md, today, true, today).unwrap();
+        let doc = svc.export(Period::Quarter, ExportFormat::Md, today, today).unwrap();
         let order: Vec<usize> = ["## Goals for this quarter", "## Projects", "### o/app", "## Collaboration & mentorship", "## Design & documentation", "## Company building", "## What you learned", "## Outside of work", "## Delegated to agents", "## Goals for next quarter"]
             .iter()
             .map(|h| doc.find(h).unwrap_or_else(|| panic!("missing {h}")))
             .collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]));
-        assert!(doc.contains("- **feat: live rating updates.** Merged 2026-12-02. Authored PR #7. Evidence: [o/app#7](https://github.com/o/app/pull/7). (2026-12-02) _unreviewed_"));
+        assert!(doc.contains("- **feat: live rating updates.** Merged 2026-12-02. Authored PR #7. Evidence: [o/app#7](https://github.com/o/app/pull/7). (2026-12-02)\n"));
         let collaboration = &doc[order[3]..order[4]];
         assert!(collaboration.contains("Reviewed PR #3: fix parser"));
         let delegated = &doc[order[8]..order[9]];
@@ -716,7 +659,7 @@ mod tests {
         assert!(doc[order[6]..order[7]].contains("_Nothing recorded."));
 
         // Outside the period: nothing but the skeleton.
-        let empty = svc.export(Period::Week, ExportFormat::Md, "2026-01-05".parse().unwrap(), true, today).unwrap();
+        let empty = svc.export(Period::Week, ExportFormat::Md, "2026-01-05".parse().unwrap(), today).unwrap();
         assert!(empty.contains("0 items") && !empty.contains("Evidence:"));
     }
 

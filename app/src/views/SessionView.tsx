@@ -48,6 +48,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
             items={[
               { label: "Fork", icon: "fork", onSelect: () => app.fork(session) },
               !session.work_item_id && { label: "Make it a project", icon: "layout", onSelect: () => app.promote(session) },
+              !session.work_item_id && { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
               session.state === "working" && { label: "Stop", icon: "stop", onSelect: () => void api.sessionInterrupt(session.id).catch((e) => app.fail(String(e))) },
             ]}
           />

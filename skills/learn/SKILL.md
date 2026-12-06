@@ -5,9 +5,15 @@ description: Turn the user's corrections into lasting rules. Use when the user c
 
 # learn
 
-Corrections become proposals; the user approves each one before anything is written. Every step is a
-`cockpit learn` command. Never edit `~/.agent-profile/profile.md`, `AGENTS.md`, a `SKILL.md` or the
-lessons store yourself to record a rule: queue it and let the user approve the diff.
+Corrections become rules. A one-rule change (add, edit, merge or delete a rule) is written as soon as
+`cockpit learn process` makes it, with one git commit each in the profile repo; a bigger change (a
+skill rewritten, merged, split or retired, a new skill, a new hook) waits until the user applies or
+dismisses it, in the app's Learnings page or with the commands below. Every applied change can be
+undone. Every step is a `cockpit learn` command. Never edit `~/.agent-profile/profile.md`,
+`AGENTS.md`, a `SKILL.md` or the lessons store yourself to record a rule: queue it.
+
+The policy is one line in `~/.cockpit/config.toml`: `[learn]` `auto_apply = "delta"` (the default),
+`"all"` (nothing waits) or `"none"` (everything waits).
 
 ## The user critiques something ("no, do X", "stop doing Y", "always Z")
 
@@ -31,12 +37,19 @@ cockpit learn add "<note>"
 cockpit learn process        # one cheap model call per queued item
 ```
 
-`process` prints each proposal: rule, target file, diff, and the quote that triggered it. Show them
-to the user and ask which to approve. Then:
+`process` prints each result as `applied` or `waiting`, with the rule, target file, diff and the
+quote that triggered it. Tell the user what was applied, in one line each. If the user does not want
+one of them:
+
+```bash
+cockpit learn undo <id>
+```
+
+For each one that waits, show it and ask:
 
 ```bash
 cockpit learn approve <id>                    # write it
-cockpit learn approve <id> --text "<rule>"    # write it with the user's wording
+cockpit learn approve <id> --text "<rule>"    # write it with the user's wording (one-line rules)
 cockpit learn reject <id>
 ```
 
@@ -45,16 +58,17 @@ Rejected as one-off or already covered is a normal outcome; report it and stop.
 ## `/learn --review`
 
 ```bash
-cockpit learn apply-answered     # decisions already made in the app inbox
 cockpit learn process            # anything still queued
-cockpit learn proposals          # what is pending
+cockpit learn applied            # what was written, newest first, with the quote behind each
+cockpit learn proposals          # what waits
 cockpit learn show <id>          # one proposal with its diff
 ```
 
-Go through the pending proposals with the user one at a time, then `approve` or `reject` each.
-For the weekly structural pass, also run `cockpit learn review-structure` (skill rewrites, rule→hook,
-retire unused skills). Those apply onto a git branch; run `cockpit learn eval <id>` before approving
-and again after, and tell the user the branch name so they can merge or delete it.
+Go through what waits with the user one at a time, then `approve` or `reject` each, and `undo` any
+applied change they do not want. For the weekly structural pass, also run
+`cockpit learn review-structure` (skill rewrites, rule→hook, retire unused skills). Those wait, and
+apply onto a git branch; run `cockpit learn eval <id>` before approving and again after, and tell the
+user the branch name so they can merge it. `undo` switches back and deletes the branch.
 
 ## `/learn --prune`
 
@@ -62,18 +76,22 @@ and again after, and tell the user the branch name so they can merge or delete i
 cockpit learn prune
 ```
 
-It proposes merges and deletes for duplicate, conflicting, contradicted and over-budget rules (the
-profile has a hard budget of 150 lines). Review them the same way.
+It merges and deletes duplicate, conflicting, contradicted and over-budget rules (the profile has a
+hard budget of 150 lines). They are one-rule changes: applied at once under the default policy, and
+undone the same way. A rule that would push the profile over its budget is not written; it waits
+with that reason until `prune` has made room.
 
-## Where an approved rule goes
+## Where a rule goes
 
 | Kind | Target |
 |---|---|
-| code or explanation preference | `~/.agent-profile/profile.md` (one git commit per approval) |
+| code or explanation preference | `~/.agent-profile/profile.md` (one git commit per rule) |
 | project convention | the repo's `AGENTS.md` |
 | correction made while a skill was running | that skill's `SKILL.md` |
 | short behavioural rule | the lessons store (`lessons.py add`) |
-| repeated procedure of 3+ steps | a new skill |
-| "never do X" that a regex can detect | a hookify rule file in the repo's `.claude/` |
+| repeated procedure of 3+ steps | a new skill (waits) |
+| "never do X" that a regex can detect | a hookify rule file in the repo's `.claude/` (waits) |
 
-`cockpit learn rules` lists what has been written. To undo a profile rule: `git -C ~/.agent-profile revert <commit>`.
+`cockpit learn rules` lists the rules in force. `cockpit learn undo <id>` takes a change back: a git
+revert of its commit in the profile repo, `rm` in the lessons store, the previous text for any other
+file.

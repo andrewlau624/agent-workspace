@@ -73,13 +73,23 @@ impl<'a> SessionService<'a> {
         Ok(self.db.conn()?.query_row(&format!("SELECT {COLS} FROM sessions WHERE id = ?1"), [id], from_row).optional()?)
     }
 
-    /// Most recently updated first.
+    /// Most recently updated first. Leaves out archived sessions and the sessions of archived work items.
     pub fn list(&self, state: Option<SessionState>, limit: u32) -> Result<Vec<Session>> {
         let conn = self.db.conn()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {COLS} FROM sessions WHERE (?1 IS NULL OR state = ?1) ORDER BY updated_at DESC, id LIMIT ?2"
+            "SELECT {COLS} FROM sessions WHERE (?1 IS NULL OR state = ?1) AND archived_at IS NULL
+               AND (work_item_id IS NULL OR work_item_id NOT IN (SELECT id FROM work_items WHERE archived_at IS NOT NULL))
+             ORDER BY updated_at DESC, id LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![state, limit], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The sessions archived on their own, most recently archived first.
+    pub fn list_archived(&self) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id"))?;
+        let rows = stmt.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 

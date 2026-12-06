@@ -106,19 +106,7 @@ export interface InboxPayload {
   questions?: Question[]; // question (agents: AskUserQuestion / OpenCode forms)
   options?: string[]; // decision (MCP request_decision)
   level?: string; // notice
-  // learning: cockpit_learn `LearnService::propose` mirrors the proposal into the item (same keys as LearnProposal)
-  proposal_id?: string;
-  tier?: LearnTier;
-  op?: LearnOp;
-  structural?: StructuralKind | null;
-  target_kind?: LearnTargetKind;
-  target_path?: string;
-  diff?: string;
-  quote?: string;
-  rule?: RuleDraft | null;
-  rationale?: string | null;
-  evidence?: EvidenceRef[];
-  eval?: EvalInfo | null;
+  notification_type?: string; // notice from a harness hook: the session is waiting for the user (idle_prompt, agent_needs_input, …)
 }
 // cockpit_agents::types::Question
 export interface QuestionOption {
@@ -145,16 +133,7 @@ export type Reply =
 export interface DecisionAnswer {
   choice: string;
 }
-/** digest (insight `apply_digests`): approve every entry of the brag digest. */
-export interface DigestAnswer {
-  approve: "all";
-}
-/** learning (learn `apply-answered`); `text` replaces the proposed text when the user edited it. */
-export interface LearningAnswer {
-  decision: "approve" | "reject";
-  text?: string;
-}
-export type InboxAnswer = Reply | DecisionAnswer | DigestAnswer | LearningAnswer;
+export type InboxAnswer = Reply | DecisionAnswer;
 
 
 // cockpit_ops::work_items::WorkItem, cockpit_ops::workspaces::Workspace (serde shapes, do not drift)
@@ -324,7 +303,7 @@ export type RuleKind = "code_style" | "explanation_style" | "project_convention"
 export type LearnScope = "project" | "global";
 export type LearnTargetKind = "lessons" | "profile" | "agents_md" | "skill" | "new_skill" | "hook";
 export type StructuralKind = "rewrite_skill" | "merge_skills" | "split_skill" | "retire_skill" | "new_skill" | "rule_to_hook";
-export type ProposalState = "pending" | "approved" | "rejected" | "failed";
+export type ProposalState = "pending" | "approved" | "rejected" | "failed" | "undone";
 export type EvalStatus = "not_run" | "passed" | "failed" | "unavailable";
 export interface RuleDraft {
   rule: string;
@@ -376,12 +355,30 @@ export interface LearnProposal {
   rationale: string | null;
   evidence: EvidenceRef[];
   eval: EvalInfo | null;
-  inbox_item_id: string | null; // the Learning inbox item that mirrors it
   branch: string | null;
   commit: string | null;
-  error: string | null; // why the last approval could not be applied (the proposal stays pending)
+  error: string | null; // why it could not be applied (the proposal stays pending)
   created_at: string;
   decided_at: string | null;
+}
+/** cockpit_learn::types::Change: one row of the Learnings page. Its text carries names, never paths. */
+export interface LearnChange {
+  id: string;
+  title: string; // what changed
+  quote: string; // the words that triggered it; "" when it came from a pattern
+  rationale: string | null;
+  diff: string; // unified diff without its file header
+  target: string; // file or skill name
+  target_path: string; // tooltip only
+  tier: LearnTier;
+  error: string | null; // why the last attempt to apply it failed
+  branch: string | null;
+  at: string; // applied, or proposed while it waits
+}
+/** cockpit_learn::types::Learnings */
+export interface Learnings {
+  waiting: LearnChange[]; // oldest first
+  applied: LearnChange[]; // newest first
 }
 
 // insight: skills (cockpit_insight::telemetry::types)
@@ -449,7 +446,8 @@ export interface SkillInvocation {
 
 // insight: brag (cockpit_insight::brag::types)
 export type BragTag = "feature" | "reliability" | "perf" | "mentoring" | "review" | "infra" | "docs" | "learning";
-export type BragStatus = "candidate" | "approved" | "hidden";
+/** There is no review step: an entry is recorded approved and stays so until the user hides it. */
+export type BragStatus = "approved" | "hidden";
 export type BragSource = "github_pr" | "github_review" | "github_issue" | "github_release" | "session" | "manual";
 export type BragCredited = "own" | "delegated";
 export type BragPeriod = "week" | "month" | "quarter";
@@ -473,6 +471,12 @@ export interface BragEntry {
   session_id: string | null;
   created_at: string;
   updated_at: string;
+}
+// WeekDigest: this week's entries (Monday to Sunday), hidden ones left out
+export interface BragWeek {
+  from: string; // YYYY-MM-DD
+  to: string;
+  entries: BragEntry[];
 }
 // BragEdit: absent fields are left as they are
 export interface BragEdit {

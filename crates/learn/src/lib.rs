@@ -1,4 +1,4 @@
-//! /learn: capture corrections, distill, route, approve, prune, structural proposals.
+//! /learn: capture corrections, distill, route, apply (small changes at once, big ones on request), undo, prune.
 pub mod apply;
 pub mod capture;
 pub mod cli;
@@ -21,7 +21,7 @@ use cockpit_core::hook::HookEvent;
 use cockpit_core::Db;
 
 /// This crate's own tables. Add `migrations/NNN_name.sql` files and list them here.
-pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_learn.sql") }];
+pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_learn.sql") }, Migration { version: 2, sql: include_str!("../migrations/002_no_inbox.sql") }];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
 pub fn init(db: &Db) -> Result<()> {

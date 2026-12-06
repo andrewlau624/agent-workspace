@@ -10,9 +10,8 @@ use crate::scheduler::SchedulerService;
 use crate::workspaces::{CreateWorktree, WorkspaceService};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
-use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::sessions::{SessionSeen, SessionService};
-use cockpit_core::types::{Harness, InboxKind, SessionOrigin, SessionState};
+use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -164,7 +163,6 @@ impl<'a> WorkflowService<'a> {
             run.finished_at = Some(cockpit_core::now());
             store.update(&run)?;
             SchedulerService::new(self.db).unlock(&run.workflow, &run.id)?;
-            self.notice(&run, None)?;
             recovered += 1;
         }
         Ok(recovered)
@@ -229,45 +227,25 @@ impl<'a> WorkflowService<'a> {
         };
         ensure!(scheduler.try_lock(&workflow.name, &run.id)?, "workflow {} is already running", workflow.name);
         let outcome = store.insert(&run).and_then(|_| self.execute(workflow, &mut run, vars));
-        let work_item_id = match outcome {
-            Ok((result, work_item_id)) => {
+        // A failed run stays on the run row (Workflows tab, `workflow runs`): it is not an inbox item.
+        match outcome {
+            Ok(result) => {
                 run.status = if result.success { RunStatus::Succeeded } else { RunStatus::Failed };
                 run.session_id = result.session_id.or(run.session_id.take());
                 run.output_tail = exec::tail(result.output.trim(), OUTPUT_TAIL_CHARS);
                 run.error = result.error.or_else(|| (!result.success).then(|| "the step failed".to_owned()));
-                work_item_id
             }
             Err(e) => {
                 run.status = RunStatus::Failed;
                 run.error = Some(format!("{e:#}"));
-                None
             }
-        };
+        }
         run.finished_at = Some(cockpit_core::now());
         // Free the lock even if bookkeeping below fails.
         let unlocked = scheduler.unlock(&workflow.name, &run.id);
         store.update(&run)?;
         unlocked?;
-        if run.status == RunStatus::Failed {
-            self.notice(&run, work_item_id)?;
-        }
         Ok(run)
-    }
-
-    fn notice(&self, run: &WorkflowRun, work_item_id: Option<String>) -> Result<()> {
-        let mut body = run.error.clone().unwrap_or_default();
-        if !run.output_tail.is_empty() {
-            body.push_str(&format!("\n\nLast output:\n{}", exec::tail(&run.output_tail, 1_000)));
-        }
-        InboxService::new(self.db).create(NewInboxItem {
-            kind: InboxKind::Notice,
-            session_id: run.session_id.clone(),
-            work_item_id,
-            title: format!("Workflow {} failed", run.workflow),
-            body,
-            payload: json!({ "workflow": run.workflow, "run_id": run.id }),
-        })?;
-        Ok(())
     }
 
     fn place(&self, workflow: &Workflow, event: Option<&GithubEvent>) -> Result<Place> {
@@ -299,7 +277,7 @@ impl<'a> WorkflowService<'a> {
         }
     }
 
-    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)]) -> Result<(StepResult, Option<String>)> {
+    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)]) -> Result<StepResult> {
         let event = match run.event_id {
             Some(id) => Some(GithubStore { db: self.db }.event(id)?.with_context(|| format!("GitHub event {id} does not exist"))?),
             None => None,
@@ -343,7 +321,7 @@ impl<'a> WorkflowService<'a> {
             }
             (Step::Agent { .. }, None) => unreachable!("agent steps always render a prompt"),
         };
-        Ok((result, place.work_item_id))
+        Ok(result)
     }
 
     fn shell(&self, command: &str, cwd: &Path, cockpit: Option<&Path>, env: Vec<(String, String)>, timeout: Duration) -> Result<StepResult> {
@@ -385,6 +363,7 @@ mod tests {
     use crate::workflows::runner::FakeAgentRunner;
     use crate::workflows::types::AgentOutcome;
     use crate::workspaces::service::tests::temp_repo;
+    use cockpit_core::inbox::InboxService;
     use chrono::Utc;
 
     fn at(s: &str) -> DateTime<Utc> {
@@ -435,12 +414,12 @@ mod tests {
         let session = SessionService::new(&db).get(run.session_id.as_deref().unwrap()).unwrap().unwrap();
         assert_eq!((session.origin, session.state, session.title.as_deref()), (SessionOrigin::Workflow, SessionState::Done, Some("workflow: greet")));
         assert_eq!(svc.runs(Some("greet"), 10).unwrap().len(), 2);
-        assert_eq!(InboxService::new(&db).list(None, Some(InboxKind::Notice)).unwrap().len(), 1, "only the failed run left a notice");
+        assert!(InboxService::new(&db).list(None, None).unwrap().is_empty(), "a run, failed or not, asks the user nothing");
         assert!(SchedulerService::new(&db).state("greet").unwrap().unwrap().running_run_id.is_none());
     }
 
     #[test]
-    fn failures_become_inbox_notices_and_free_the_lock() {
+    fn failures_stay_on_the_run_and_free_the_lock() {
         let (dir, db) = test_db();
         let wf_dir = dir.path().join("workflows");
         write(&wf_dir, "flaky", "trigger: manual\ncheckin: never\nprompt: go\n");
@@ -461,11 +440,12 @@ mod tests {
         let slow = svc.run(&svc.load("slow").unwrap(), DueReason::Manual, &[]).unwrap();
         assert_eq!(slow.error.as_deref(), Some("timed out after 1s"));
 
-        let notices = InboxService::new(&db).list(None, Some(InboxKind::Notice)).unwrap();
-        assert_eq!(notices.len(), 4);
-        let notice = notices.iter().find(|n| n.payload["run_id"] == reported.id.as_str()).unwrap();
-        assert_eq!(notice.title, "Workflow flaky failed");
-        assert!(notice.body.contains("model refused") && notice.body.contains("half done"));
+        // The failures are what the runs list shows; none of them is an inbox item.
+        let failed: Vec<WorkflowRun> = svc.runs(None, 10).unwrap().into_iter().filter(|r| r.status == RunStatus::Failed).collect();
+        assert_eq!(failed.len(), 4);
+        let listed = failed.iter().find(|r| r.id == reported.id).unwrap();
+        assert_eq!((listed.error.as_deref(), listed.output_tail.as_str()), (Some("model refused"), "half done"));
+        assert!(InboxService::new(&db).list(None, None).unwrap().is_empty());
         // The lock is free again: the next run starts.
         assert_eq!(svc.run(&flaky, DueReason::Manual, &[]).unwrap().status, RunStatus::Succeeded);
     }

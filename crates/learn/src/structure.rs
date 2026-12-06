@@ -21,7 +21,7 @@ pub const CORRECTION_RATE: f64 = 0.3;
 /// A rule becomes a hook when the same correction recurred this often after it was written.
 pub const RECURRENCE_MIN: usize = 3;
 pub const UNUSED_DAYS: i64 = 30;
-/// Retire proposals per run, so one review does not flood the inbox.
+/// Retire proposals per run, so one review does not flood the Learnings page.
 pub const RETIRE_MAX: usize = 5;
 
 #[derive(Debug, Default, PartialEq)]

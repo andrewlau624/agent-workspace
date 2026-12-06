@@ -5,7 +5,8 @@ import type {
   BragEntry,
   Check,
   InboxItem,
-  LearnProposal,
+  LearnChange,
+  Learnings,
   Session,
   SkillInvocation,
   SkillsReport,
@@ -64,6 +65,8 @@ export const sessions: Session[] = [
 
 /** Which session a fork came from (the backend keeps this as `sessions.parent_session_id`). */
 export const forkOf: Record<string, string> = { "ses-keyset-fork": "ses-keyset" };
+/** Pull request → the project whose session branch it was opened from. */
+export const prOf: Record<string, string> = { "wi-405": "wi-412" };
 /** First prompts of the sessions above that have no title of their own. */
 export const prompts: Record<string, string> = {
   "ses-keyset-tests": "Cover the cursor edge cases: empty page, ties on created_at, deleted rows",
@@ -87,48 +90,54 @@ export const inboxItems: InboxItem[] = [
   inbox({ id: "in-1", kind: "question", session_id: "ses-retry", work_item_id: "wi-412", title: "Which reconnect behaviour should the retry queue use?", body: "On reconnect the worker currently discards its in-flight batch. I can make it safe three ways; they differ in how much duplicate work a consumer may see.", payload: { source: "adapter", answerable: true, questions: [{ key: "Which reconnect behaviour should the retry queue use?", question: "Which reconnect behaviour should the retry queue use?", header: "Reconnect", options: ["Re-enqueue the batch (at-least-once)", "Persist a cursor and resume", "Keep dropping, but log and alert"].map((label) => ({ label, description: null, value: null })), multi_select: false, allow_custom: true, value_type: "string", required: true }] }, created_at: ago(4) }),
   inbox({ id: "in-2", kind: "permission", session_id: "ses-keyset", work_item_id: "wi-431", title: "Run a database migration", body: "Adds a composite index needed by the keyset query. Runs against the local dev database only.", payload: { source: "adapter", answerable: true, tool_name: "Bash", can_always_allow: true, input: { command: "bun run migrate -- --name add_invoices_created_id_idx" } }, created_at: ago(11) }),
   inbox({ id: "in-3", kind: "decision", session_id: "ses-feedback", work_item_id: "wi-88", title: "Two reviewers disagree about the border token", body: "Priya wants `--border-subtle` reused; Tomás asked for a new `--border-input`. The workflow is set to check in on decisions.", payload: { options: ["Reuse --border-subtle", "Add --border-input"] }, created_at: ago(2) }),
-  inbox({ id: "in-4", kind: "notice", session_id: "ses-flaky", title: "Bisect stopped: usage limit reached", body: "14 of 22 steps finished. The remaining range is `a41f9c2..e07b113`. Resume when the limit resets at 18:00.", created_at: ago(29 * H) }),
-  inbox({ id: "in-5", kind: "digest", title: "Weekly brag digest is ready", body: "5 entries from this week, 1 of them delegated. Approve to add them to the sheet.\n\n- Shipped keyset pagination for invoices (ledger-api#431)\n- Removed the legacy webhooks table (ledger-api#405)\n- Reviewed 6 PRs, 2 with substantive changes", created_at: ago(20 * H) }),
   inbox({ id: "in-6", kind: "question", state: "answered", session_id: "ses-webhooks", work_item_id: "wi-405", title: "Keep the webhooks audit rows?", answer: { type: "answers", answers: { "Keep the webhooks audit rows?": "Archive to S3" } }, created_at: ago(3 * D), answered_at: ago(3 * D - 6) }),
-  inbox({ id: "in-7", kind: "notice", state: "dismissed", title: "GitHub sync skipped: rate limit", created_at: ago(2 * D), answered_at: ago(2 * D - 30) }),
 ];
 
-const proposal = (p: Pick<LearnProposal, "id" | "op" | "target_kind" | "target_path" | "quote" | "diff" | "created_at"> & Partial<LearnProposal>): LearnProposal => ({
-  tier: "delta", structural: null, state: "pending", candidate_id: null, rule_ids: [], cwd: null, delta: { section: null, old: [], new: [] }, rule: null, rationale: null,
-  evidence: [], eval: null, inbox_item_id: null, branch: null, commit: null, error: null, decided_at: null, ...p,
-});
-const seen = (session_id: string, quote: string, times: number, minutesAgo: number) => Array.from({ length: times }, (_, n) => ({ session_id, quote, at: ago(minutesAgo + n * D) }));
+const change = (c: Pick<LearnChange, "id" | "title" | "quote" | "diff" | "target" | "target_path" | "at"> & Partial<LearnChange>): LearnChange => ({ rationale: null, tier: "delta", error: null, branch: null, ...c });
 
-export const proposals: LearnProposal[] = [
-  proposal({
-    id: "lp-1", op: "add", target_kind: "profile", target_path: "~/.agent-profile/profile.md", quote: "flatten this, I don't want to read four levels of if. return early.", created_at: ago(40),
-    rule: { rule: "Return early on the failure path; keep the happy path unindented.", why: "nested conditionals hide the main flow", example: "", kind: "code_style", scope: "global", confidence: 0.7 },
-    delta: { section: "Code", old: [], new: ["- Return early on the failure path; keep the happy path unindented. (why: nested conditionals hide the main flow)"] },
-    diff: " ## Code\n - Name booleans as questions (`isReady`, `hasCursor`).\n+- Return early on the failure path; keep the happy path unindented. (why: nested conditionals hide the main flow)\n - No abbreviations in exported names.",
-    evidence: seen("ses-keyset", "flatten this, I don't want to read four levels of if. return early.", 3, 40),
-  }),
-  proposal({
-    id: "lp-2", op: "edit", target_kind: "profile", target_path: "~/.agent-profile/profile.md", quote: "skip the backstory. tell me what the code does now, then why it was like that.", created_at: ago(26 * H),
-    rule: { rule: "Start with what the code does today; history comes after, and only when it changes a decision.", why: "your last two corrections reverse the existing rule", example: "", kind: "explanation_style", scope: "global", confidence: 0.6 },
-    delta: { section: "Explanations", old: ["- Start with background and how the code got here."], new: ["- Start with what the code does today; history comes after, and only when it changes a decision."] },
-    diff: " ## Explanations\n-- Start with background and how the code got here.\n+- Start with what the code does today; history comes after, and only when it changes a decision.\n - Use one worked example per concept.",
-    evidence: seen("ses-regex", "skip the backstory. tell me what the code does now, then why it was like that.", 2, 26 * H),
-  }),
-  proposal({
-    id: "lp-3", tier: "structural", op: "merge", structural: "merge_skills", target_kind: "skill", target_path: "~/.claude/skills/review-pr/SKILL.md", quote: "why did it run the review skill again, I only asked it to fix the comments", created_at: ago(2 * D),
-    rationale: "Merge review-pr and address-comments: both fire on the same prompts (11 of 14 overlaps in 30 days) and `address-comments` has a 43% correction rate.",
-    diff: " ---\n name: review-pr\n-description: Review a pull request for correctness.\n+description: Review a pull request, or address its review comments.\n ---\n+## When the PR already has review comments\n+1. Read every unresolved thread before touching code.\n+2. Fix, reply on the thread, and never re-review the whole diff.\n-See also: address-comments (separate skill).",
-    evidence: seen("ses-feedback", "why did it run the review skill again, I only asked it to fix the comments", 1, 2 * D),
-    eval: { status: "not_run", command: "cockpit learn eval lp-3", validation: "skills-ref validate: ok", before: null, after: null, note: "" },
-  }),
-  proposal({
-    id: "lp-4", op: "delete", target_kind: "agents_md", target_path: "~/code/console/AGENTS.md", cwd: "~/code/console", quote: "we don't use yarn here anymore", created_at: ago(3 * D),
-    rationale: "The repo moved to bun in November; the rule was contradicted in 4 later sessions.",
-    delta: { section: null, old: ["- Install with `yarn workspaces focus`."], new: [] },
-    diff: " ## Tooling\n-- Install with `yarn workspaces focus`.\n - Run `bun test` before pushing.",
-    evidence: seen("ses-dark", "we don't use yarn here anymore", 4, 3 * D),
-  }),
-];
+export const learnings: Learnings = {
+  waiting: [
+    change({
+      id: "lp-3", tier: "structural", title: "Rewrite review-pr", target: "review-pr", target_path: "~/.claude/skills/review-pr/SKILL.md", at: ago(2 * D),
+      quote: "why did it run the review skill again, I only asked it to fix the comments",
+      rationale: "review-pr drew 6 corrections in 5 sessions over 14 invocations (rate 43%, threshold 30%)",
+      diff: "@@ -1,7 +1,10 @@\n ---\n name: review-pr\n-description: Review a pull request for correctness.\n+description: Review a pull request, or address its review comments.\n ---\n \n+## When the PR already has review comments\n+1. Read every unresolved thread before touching code.\n+2. Fix, reply on the thread, and never re-review the whole diff.\n+\n ## Reviewing\n 1. Read the description, then the diff.\n",
+    }),
+    change({
+      id: "lp-5", tier: "structural", title: "Hook: Never run yarn in console; the repo uses bun", target: "never-run-yarn-in-console", target_path: "~/code/console/.claude/hookify.never-run-yarn-in-console.local.md", at: ago(3 * D),
+      quote: "bun, not yarn. again.",
+      rationale: "the rule \"Never run yarn in console; the repo uses bun\" was repeated as a correction 4 times in 4 sessions after it was written; prose is not enforcing it",
+      diff: "@@ -0,0 +1,9 @@\n+---\n+name: never-run-yarn-in-console\n+enabled: true\n+event: bash\n+pattern: \\byarn\\b\n+action: block\n+---\n+\n+**Never run yarn in console; the repo uses bun**\n",
+    }),
+  ],
+  applied: [
+    change({
+      id: "lp-1", title: "Return early on the failure path; keep the happy path unindented.", target: "profile.md", target_path: "~/.agent-profile/profile.md", at: ago(40),
+      quote: "flatten this, I don't want to read four levels of if. return early.",
+      diff: "@@ -5,4 +5,5 @@\n ## Code\n \n - Name booleans as questions (`isReady`, `hasCursor`).\n+- Return early on the failure path; keep the happy path unindented. (why: nested conditionals hide the main flow)\n \n ## Explanations\n",
+    }),
+    change({
+      id: "lp-2", title: "Start with what the code does today; history comes after, and only when it changes a decision.", target: "profile.md", target_path: "~/.agent-profile/profile.md", at: ago(26 * H),
+      quote: "skip the backstory. tell me what the code does now, then why it was like that.",
+      diff: "@@ -9,5 +9,5 @@\n ## Explanations\n \n-- Start with background and how the code got here.\n+- Start with what the code does today; history comes after, and only when it changes a decision.\n - Use one worked example per concept.\n",
+    }),
+    change({
+      id: "lp-6", title: "Run the smoke test after deploying", target: "deploy", target_path: "~/.claude/skills/deploy/SKILL.md", at: ago(2 * D),
+      quote: "you forgot the smoke test",
+      diff: "@@ -12,3 +12,7 @@\n 3. Run `./deploy.sh production`.\n 4. Post the release link in the channel.\n+\n+## Learned corrections\n+\n+- Run the smoke test after deploying (why: a deploy without it shipped a broken login in November)\n",
+    }),
+    change({
+      id: "lp-4", title: "Remove: Install with `yarn workspaces focus`.", target: "AGENTS.md", target_path: "~/code/console/AGENTS.md", at: ago(3 * D),
+      quote: "we don't use yarn here anymore", rationale: "contradicted by a later correction",
+      diff: "@@ -3,5 +3,4 @@\n ## Tooling\n \n-- Install with `yarn workspaces focus`.\n - Run `bun test` before pushing.\n",
+    }),
+    change({
+      id: "lp-7", title: "Run the tests before reporting done", target: "lessons", target_path: "lessons:global", at: ago(5 * D),
+      quote: "you said done and the suite was red",
+      diff: "@@ lessons store @@\n+- Run the tests before reporting done (why: a red suite was reported as finished)\n",
+    }),
+  ],
+};
 
 const stat = (skill: string, uses: number, uses_per_week: number, last_used: string, correction_rate: number, p: Partial<SkillsReport["skills"][number]> = {}): SkillsReport["skills"][number] => ({
   skill, source: "user", uses, uses_per_week, last_used, correction_rate, failure_rate: 0.05, thumbs_up: 0, thumbs_down: 0, pr_merged: 0, trend: null, ...p,
@@ -160,7 +169,7 @@ export const skillInvocations: SkillInvocation[] = skillsReport.skills.flatMap((
 );
 
 const brag = (p: Pick<BragEntry, "id" | "date" | "title" | "problem" | "action" | "result"> & Partial<BragEntry>): BragEntry => ({
-  source_ref: `mock:${p.id}`, source: "session", links: [], tags: [], repo: null, confidence: 0.7, credited: "own", status: "candidate", session_id: null, created_at: `${p.date}T17:00:00Z`, updated_at: `${p.date}T17:00:00Z`, ...p,
+  source_ref: `mock:${p.id}`, source: "session", links: [], tags: [], repo: null, confidence: 0.7, credited: "own", status: "approved", session_id: null, created_at: `${p.date}T17:00:00Z`, updated_at: `${p.date}T17:00:00Z`, ...p,
 });
 export const bragEntries: BragEntry[] = [
   brag({ id: "br-1", date: day(0), title: "Keyset pagination for /v2/invoices", problem: "Offset paging scanned the whole table on deep pages.", action: "Replaced it with a keyset cursor over (created_at, id).", result: "The PR is open with a benchmark attached.", links: ["https://github.com/acme/ledger-api/pull/431"], tags: ["perf", "feature"], repo: "acme/ledger-api", confidence: 0.8, session_id: "ses-keyset" }),
@@ -188,12 +197,12 @@ export const workflowRuns: WorkflowRun[] = [
   run("r-097", "pr-feedback", "succeeded", 53, 1, "No new comments"),
   run("r-096", "pr-feedback", "failed", 3 * H, 2, "gh: HTTP 502 from api.github.com"),
   run("r-095", "pr-feedback", "succeeded", 3 * H + 5, 1, "No new comments"),
-  run("r-090", "morning-triage", "succeeded", 7 * H, 4, "3 issues labelled, 1 assigned to you"),
+  run("r-090", "morning-triage", "failed", 7 * H, 4, "gh: could not resolve host api.github.com"),
   run("r-080", "morning-triage", "succeeded", 31 * H, 5, "No new issues"),
   run("r-060", "weekly-deps", "succeeded", 4 * D, 12, "Bumped 9 packages; CI green", "ses-deps"),
   run("r-050", "weekly-deps", "failed", 11 * D, 7, "Type errors after bumping typescript"),
   run("r-040", "learn-prune", "succeeded", 2 * D, 3, "Flagged 2 duplicate rules, 1 contradicted rule"),
-  run("r-030", "brag-digest", "succeeded", 20 * H, 2, "5 entries, sent to inbox"),
+  run("r-030", "brag-digest", "succeeded", 20 * H, 2, "5 entries this week, 1 of them delegated"),
 ];
 
 const lastRun = (name: string) => workflowRuns.find((r) => r.workflow === name) ?? null;

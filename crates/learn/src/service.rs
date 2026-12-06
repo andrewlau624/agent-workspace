@@ -1,4 +1,4 @@
-//! LearnService: capture → distill → route → approve → prune. Entrypoints call this and print.
+//! LearnService: capture → distill → route → apply → undo → prune. Entrypoints call this and print.
 use crate::apply;
 use crate::capture::{self, Gh, EVIDENCE_CHARS};
 use crate::config::{Paths, PROFILE_BUDGET};
@@ -7,12 +7,9 @@ use crate::route::{self, Routed};
 use crate::store::Store;
 use crate::text::{conflicts, similar};
 use crate::types::*;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use cockpit_core::hook::HookEvent;
-use cockpit_core::inbox::{InboxService, NewInboxItem};
-use cockpit_core::types::{InboxKind, InboxState};
 use cockpit_core::{new_id, now, Db};
-use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -25,6 +22,7 @@ pub struct LearnService<'a> {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ProcessReport {
+    /// Every proposal made, applied or waiting (the proposal's state says which).
     pub proposed: Vec<String>,
     pub rejected: usize,
     pub duplicate: usize,
@@ -32,6 +30,7 @@ pub struct ProcessReport {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct PruneReport {
+    /// Every merge/delete proposed, applied or waiting.
     pub proposed: Vec<String>,
     /// Registry entries whose line was removed from the file by hand.
     pub stale: usize,
@@ -52,12 +51,50 @@ pub(crate) fn blank_proposal(tier: Tier, op: Op, target_kind: TargetKind, target
     Proposal {
         id: new_id(), tier, op, structural: None, state: ProposalState::Pending, candidate_id: None, rule_ids: vec![], target_kind,
         target_path: target_path.to_owned(), cwd: None, delta: Delta::default(), rule: None, quote: String::new(), diff: String::new(),
-        rationale: None, evidence: vec![], eval: None, inbox_item_id: None, branch: None, commit: None, error: None, created_at: now(), decided_at: None,
+        rationale: None, evidence: vec![], eval: None, branch: None, commit: None, error: None, created_at: now(), decided_at: None, undo: None,
     }
 }
 
 fn file_backed(kind: TargetKind) -> bool {
     matches!(kind, TargetKind::Profile | TargetKind::AgentsMd | TargetKind::Skill)
+}
+
+/// A proposal as the Learnings page shows it: names, not paths.
+fn change(p: &Proposal) -> Change {
+    let path = Path::new(&p.target_path);
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let skill = || path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let bare = |line: &String| line.trim_start_matches("- ").trim_matches('*').to_owned();
+    let target = match p.target_kind {
+        TargetKind::Lessons => "lessons".to_owned(),
+        TargetKind::Skill | TargetKind::NewSkill => skill(),
+        TargetKind::Hook => file.trim_start_matches("hookify.").trim_end_matches(".local.md").to_owned(),
+        TargetKind::Profile | TargetKind::AgentsMd => file.clone(),
+    };
+    let rule = p.rule.as_ref().map(|r| r.rule.clone());
+    let title = match (p.structural, p.target_kind) {
+        (Some(StructuralKind::RewriteSkill), _) => format!("Rewrite {target}"),
+        (Some(StructuralKind::RetireSkill), _) => format!("Retire {target}"),
+        (Some(StructuralKind::MergeSkills), _) => format!("Merge skills into {target}"),
+        (Some(StructuralKind::SplitSkill), _) => format!("Split {target}"),
+        (Some(StructuralKind::NewSkill), _) | (None, TargetKind::NewSkill) => format!("New skill {target}"),
+        // The hook file carries its rule as a bold line.
+        (Some(StructuralKind::RuleToHook), _) | (None, TargetKind::Hook) => format!("Hook: {}", rule.or_else(|| p.delta.new.iter().find(|l| l.starts_with("**")).map(bare)).unwrap_or_else(|| target.clone())),
+        (None, _) => match (p.op, rule) {
+            (Op::Add | Op::Edit | Op::Merge, Some(rule)) => rule,
+            _ => format!("Remove: {}", p.delta.old.first().map(bare).unwrap_or_default()),
+        },
+    };
+    let diff = if p.structural == Some(StructuralKind::RetireSkill) {
+        format!("rename {file} -> {file}.retired\n")
+    } else {
+        p.diff.lines().skip_while(|l| l.starts_with("--- ") || l.starts_with("+++ ")).map(|l| format!("{l}\n")).collect()
+    };
+    let quote = if p.quote.is_empty() { p.evidence.last().map(|e| e.quote.clone()).unwrap_or_default() } else { p.quote.clone() };
+    Change {
+        id: p.id.clone(), title, quote, rationale: p.rationale.clone(), diff, target, target_path: p.target_path.clone(), tier: p.tier, error: p.error.clone(),
+        branch: p.branch.clone(), at: p.decided_at.clone().unwrap_or_else(|| p.created_at.clone()),
+    }
 }
 
 impl<'a> LearnService<'a> {
@@ -143,7 +180,8 @@ impl<'a> LearnService<'a> {
         self.store.save_candidate(c)
     }
 
-    /// Drains the queue: dedupe without a model first, then one distiller call per candidate.
+    /// Drains the queue: dedupe without a model first, then one distiller call per candidate. Each
+    /// accepted correction becomes a proposal, applied at once when the `auto_apply` policy covers it.
     /// A distiller failure stops the run and leaves the candidate queued.
     pub fn process(&self, distiller: &dyn Distiller, limit: usize) -> Result<ProcessReport> {
         let mut report = ProcessReport::default();
@@ -210,7 +248,9 @@ impl<'a> LearnService<'a> {
                 }
                 None => (Op::Add, route::route(&self.paths, &c, &draft, &d), vec![]),
             };
-            let mut p = blank_proposal(Tier::Delta, op, routed.target_kind, &routed.target_path);
+            // A whole new file (skill, hook) is not a one-rule change.
+            let tier = if matches!(routed.target_kind, TargetKind::NewSkill | TargetKind::Hook) { Tier::Structural } else { Tier::Delta };
+            let mut p = blank_proposal(tier, op, routed.target_kind, &routed.target_path);
             p.candidate_id = Some(c.id.clone());
             p.rule_ids = rule_ids;
             p.cwd = c.cwd.clone();
@@ -226,44 +266,22 @@ impl<'a> LearnService<'a> {
         Ok(report)
     }
 
-    // ---- 4. approve -----------------------------------------------------------------------
+    // ---- 4. apply and undo ----------------------------------------------------------------
 
-    /// Stores a proposal with its diff and mirrors it into the inbox. Writes nothing else.
+    /// Stores a proposal with its diff, and applies it right away when the `auto_apply` policy
+    /// covers its tier. One that cannot be applied (profile over budget, file moved on) waits
+    /// with the error recorded on it, like any proposal the policy leaves for the user.
     pub(crate) fn propose(&self, mut p: Proposal) -> Result<Proposal> {
         p.diff = apply::preview(&p)?;
-        let what = p.structural.map(|s| s.to_string()).unwrap_or_else(|| p.op.to_string());
-        let name = Path::new(&p.target_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.target_path.clone());
-        let summary = p.rule.as_ref().map(|r| r.rule.clone()).or_else(|| p.rationale.clone()).unwrap_or_default();
-        let inbox_id = InboxService::new(self.db).create(NewInboxItem {
-            kind: InboxKind::Learning,
-            session_id: p.evidence.first().and_then(|e| e.session_id.clone()),
-            work_item_id: None,
-            title: format!("Learn: {what} → {name}"),
-            body: format!("{summary}\n\nTriggered by: \"{}\"", p.quote),
-            payload: json!({
-                "proposal_id": p.id, "tier": p.tier, "op": p.op, "structural": p.structural, "target_kind": p.target_kind, "target_path": p.target_path,
-                "diff": p.diff, "quote": p.quote, "rule": p.rule, "rationale": p.rationale, "evidence": p.evidence, "eval": p.eval,
-                "answer": {"decision": "approve | reject", "text": "optional: edited rule text"},
-            }),
-        })?;
-        p.inbox_item_id = Some(inbox_id);
         self.store.save_proposal(&p)?;
-        Ok(p)
-    }
-
-    /// Answers the mirrored inbox item if the decision was made here and not in the app.
-    fn close_inbox(&self, p: &Proposal, answer: &InboxAnswer) -> Result<()> {
-        let inbox = InboxService::new(self.db);
-        if let Some(id) = &p.inbox_item_id {
-            if inbox.get(id)?.is_some_and(|item| item.state == InboxState::Open) {
-                inbox.answer(id, &serde_json::to_value(answer)?)?;
-            }
+        if !self.paths.auto_apply.covers(p.tier) {
+            return Ok(p);
         }
-        Ok(())
+        self.approve(&p.id, None).or_else(|_| self.store.proposal(&p.id))
     }
 
-    /// Approves and applies a pending proposal. `text` replaces the proposed rule line (approve
-    /// with edit). If applying fails the proposal stays pending with the error recorded.
+    /// Applies a pending proposal. `text` replaces the proposed rule line (approve with edit).
+    /// If applying fails the proposal stays pending with the error recorded.
     pub fn approve(&self, id: &str, text: Option<&str>) -> Result<Proposal> {
         let mut p = self.store.proposal(id)?;
         ensure!(p.state == ProposalState::Pending, "proposal {} is {}, not pending", p.id, p.state);
@@ -291,10 +309,13 @@ impl<'a> LearnService<'a> {
             old.updated_at = now();
             self.store.save_rule(&old)?;
         }
+        let mut undo = UndoInfo { before: applied.before, base: applied.base, rule_id: None };
         if let (Some(draft), true) = (&p.rule, p.op != Op::Delete && p.structural.is_none()) {
             let line = if file_backed(p.target_kind) || p.target_kind == TargetKind::Lessons { p.delta.new[0].clone() } else { String::new() };
+            let id = new_id();
+            undo.rule_id = Some(id.clone());
             self.store.save_rule(&Rule {
-                id: new_id(), state: RuleState::Active, target_kind: p.target_kind, target_path: p.target_path.clone(), target_ref: applied.target_ref.clone(),
+                id, state: RuleState::Active, target_kind: p.target_kind, target_path: p.target_path.clone(), target_ref: applied.target_ref.clone(),
                 cwd: p.cwd.clone(), line, draft: draft.clone(), evidence_count: p.evidence.len().max(1) as u32, created_at: now(), updated_at: now(),
             })?;
         }
@@ -302,10 +323,48 @@ impl<'a> LearnService<'a> {
         p.error = None;
         p.commit = applied.commit;
         p.branch = applied.branch;
+        p.undo = Some(undo);
         p.decided_at = Some(now());
         self.store.save_proposal(&p)?;
-        self.close_inbox(&p, &InboxAnswer { decision: Decision::Approve, text: text.map(str::to_owned) })?;
         Ok(p)
+    }
+
+    /// Takes an applied change back out of its target (`apply::undo`) and out of the registry: the
+    /// rule it wrote is dropped, the rules it replaced or removed are in force again. The
+    /// correction that led to it stays processed, so it is not proposed a second time.
+    pub fn undo(&self, id: &str) -> Result<Proposal> {
+        let mut p = self.store.proposal(id)?;
+        ensure!(p.state == ProposalState::Approved, "proposal {} is {}; only an applied change can be undone", p.id, p.state);
+        let info = p.undo.clone().unwrap_or_default();
+        let written = info.rule_id.as_deref().map(|id| self.store.rule(id)).transpose()?;
+        let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref())).with_context(|| format!("undo proposal {}", p.id))?;
+        if let Some(mut rule) = written {
+            rule.state = RuleState::Deleted;
+            rule.updated_at = now();
+            self.store.save_rule(&rule)?;
+        }
+        for id in &p.rule_ids {
+            let mut old = self.store.rule(id)?;
+            old.state = RuleState::Active;
+            old.target_ref = undone.target_ref.clone().or(old.target_ref);
+            old.updated_at = now();
+            self.store.save_rule(&old)?;
+        }
+        p.state = ProposalState::Undone;
+        p.commit = undone.commit.or(p.commit);
+        p.decided_at = Some(now());
+        self.store.save_proposal(&p)?;
+        Ok(p)
+    }
+
+    /// The Learnings page: what waits for a decision (oldest first) and what was applied (newest first).
+    pub fn learnings(&self) -> Result<Learnings> {
+        let waiting = self.store.proposals(Some(ProposalState::Pending))?.iter().map(change).collect();
+        let mut applied = self.store.proposals(Some(ProposalState::Approved))?;
+        // Timestamps have one-second resolution: within a second, the later row is the newer change.
+        applied.reverse();
+        applied.sort_by(|a, b| b.decided_at.cmp(&a.decided_at));
+        Ok(Learnings { waiting, applied: applied.iter().map(change).collect() })
     }
 
     pub fn reject(&self, id: &str) -> Result<Proposal> {
@@ -314,41 +373,7 @@ impl<'a> LearnService<'a> {
         p.state = ProposalState::Rejected;
         p.decided_at = Some(now());
         self.store.save_proposal(&p)?;
-        self.close_inbox(&p, &InboxAnswer { decision: Decision::Reject, text: None })?;
         Ok(p)
-    }
-
-    /// Applies decisions made in the app's inbox: an answered Learning item approves or rejects
-    /// its proposal, a dismissed one rejects it. Returns (approved, rejected).
-    pub fn apply_answered(&self) -> Result<(usize, usize)> {
-        let inbox = InboxService::new(self.db);
-        let (mut approved, mut rejected, mut errors) = (0, 0, Vec::new());
-        let mut closed = inbox.list(Some(InboxState::Answered), Some(InboxKind::Learning))?;
-        closed.extend(inbox.list(Some(InboxState::Dismissed), Some(InboxKind::Learning))?);
-        for item in closed {
-            let Some(proposal_id) = item.payload.get("proposal_id").and_then(Value::as_str) else { continue };
-            let p = self.store.proposal(proposal_id)?;
-            if p.state != ProposalState::Pending {
-                continue;
-            }
-            let answer = match (&item.state, &item.answer) {
-                (InboxState::Dismissed, _) => Ok(InboxAnswer { decision: Decision::Reject, text: None }),
-                (_, Some(Value::String(word))) => word.parse::<Decision>().map(|decision| InboxAnswer { decision, text: None }).map_err(anyhow::Error::from),
-                (_, Some(value)) => serde_json::from_value::<InboxAnswer>(value.clone()).map_err(anyhow::Error::from),
-                (_, None) => Err(anyhow::anyhow!("answered without an answer")),
-            };
-            let outcome = answer.and_then(|a| match a.decision {
-                Decision::Approve => self.approve(&p.id, a.text.as_deref()).map(|_| approved += 1),
-                Decision::Reject => self.reject(&p.id).map(|_| rejected += 1),
-            });
-            if let Err(e) = outcome {
-                errors.push(format!("inbox item {} (proposal {}): {e:#}", item.id, p.id));
-            }
-        }
-        if !errors.is_empty() {
-            bail!("{approved} approved, {rejected} rejected, {} failed:\n{}", errors.len(), errors.join("\n"));
-        }
-        Ok((approved, rejected))
     }
 
     pub fn render(&self, p: &Proposal) -> String {
@@ -379,7 +404,7 @@ impl<'a> LearnService<'a> {
         out
     }
 
-    /// Terminal review: approve / reject / edit / skip each pending proposal.
+    /// Terminal review of what waits: approve / reject / edit / skip each pending proposal.
     pub fn review(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
         let pending = self.store.proposals(Some(ProposalState::Pending))?;
         if pending.is_empty() {
@@ -422,7 +447,7 @@ impl<'a> LearnService<'a> {
     // ---- 5. prune -------------------------------------------------------------------------
 
     /// Flags duplicates, conflicts, rules contradicted by later corrections and a profile over
-    /// budget, as merge/delete proposals. Changes nothing itself.
+    /// budget, as merge/delete proposals (applied at once when the `auto_apply` policy covers deltas).
     pub fn prune(&self) -> Result<PruneReport> {
         let mut report = PruneReport::default();
         let mut busy: HashSet<String> = self.store.proposals(Some(ProposalState::Pending))?.into_iter().flat_map(|p| p.rule_ids).collect();

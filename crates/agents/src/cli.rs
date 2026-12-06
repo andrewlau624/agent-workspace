@@ -28,6 +28,25 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<McpCmd>,
     },
+    /// Publish a markdown file as an artifact, the way the MCP tool does (under ./.cockpit/artifacts).
+    Artifact {
+        #[command(subcommand)]
+        cmd: ArtifactCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ArtifactCmd {
+    Publish {
+        #[arg(long)]
+        title: String,
+        /// The markdown file to publish.
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// Put it in this work item instead of the current session's.
+        #[arg(long)]
+        item: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -116,6 +135,16 @@ pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
         Cmd::Mcp { cmd: Some(McpCmd::Install { dry_run }) } => {
             anyhow::ensure!(dry_run, "only --dry-run is supported: it prints the commands for you to run");
             print!("{}", crate::mcp::install::instructions(&std::env::current_exe().context("current exe")?));
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::Publish { title, file, item } } => {
+            let markdown = std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+            let tools = crate::mcp::server::Tools::from_env(db.clone())?;
+            let path = match item {
+                Some(item) => tools.publish_artifact_to(&item, &title, &markdown)?,
+                None => tools.publish_artifact(&title, &markdown)?,
+            };
+            println!("{}", path.display());
             Ok(())
         }
         Cmd::Mcp { cmd: None } => runtime()?.block_on(crate::mcp::server::serve(db.clone())),

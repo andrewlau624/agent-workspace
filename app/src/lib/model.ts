@@ -2,7 +2,7 @@
 import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, WorkItem, WorkflowTrigger } from "../types";
 
 export type Route =
-  | { view: "work" | "inbox" | "skills" | "brag" | "workflows" }
+  | { view: "work" | "inbox" | "skills" | "brag" | "workflows" | "learnings" | "archived" }
   | { view: "session"; id: string }
   /** A project page. `tab`: "dashboard" (default), "canvas", "s:<session id>" or "a:<artifact id>". */
   | { view: "item"; id: string; tab?: string };
@@ -11,7 +11,7 @@ export function parseRoute(hash: string): Route {
   const [, view, id, tab] = hash.replace(/^#/, "").split("/");
   if (view === "session" && id) return { view, id: decodeURIComponent(id) };
   if (view === "item" && id) return { view, id: decodeURIComponent(id), tab: tab ? decodeURIComponent(tab) : undefined };
-  if (view === "inbox" || view === "skills" || view === "brag" || view === "workflows") return { view };
+  if (view === "inbox" || view === "skills" || view === "brag" || view === "workflows" || view === "learnings" || view === "archived") return { view };
   return { view: "work" };
 }
 export const routeHash = (r: Route) =>
@@ -105,6 +105,11 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
   }
   return entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
+
+/** The entry a route shows, if any: a project page, or a session on its own. */
+export const entryOf = (entries: Entry[], route: Route) => entries.find((e) => (route.view === "item" ? e.key === `item:${route.id}` : route.view === "session" && e.key === `session:${route.id}`));
+/** "Recent" leaves out a row the user removed, until it changes again. `hidden`: entry key → when it was removed. */
+export const recentEntries = (entries: Entry[], hidden: Record<string, string>) => entries.filter((e) => !(hidden[e.key] && Date.parse(e.updated_at) <= Date.parse(hidden[e.key]!)));
 
 export function relTime(iso: string | null, now = Date.now()): string {
   if (!iso) return "never";

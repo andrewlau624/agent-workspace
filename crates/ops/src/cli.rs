@@ -30,6 +30,27 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: WorkspaceCmd,
     },
+    /// Work items (the app calls them projects).
+    Item {
+        #[command(subcommand)]
+        cmd: ItemCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ItemCmd {
+    /// Create a manual item; prints its id.
+    Create { title: String },
+    /// Live items, or with --archived the archived ones.
+    List {
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Hide the item and its sessions from the board and Recent.
+    Archive { id: String },
+    Unarchive { id: String },
+    /// Delete the item with its canvas and artifact rows. Its sessions stay, unlinked.
+    Remove { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -298,8 +319,26 @@ fn workspace_cmd(db: &Db, cmd: WorkspaceCmd) -> Result<()> {
     Ok(())
 }
 
+fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
+    use cockpit_core::archive::{Archivable, ArchiveService};
+    let svc = crate::work_items::WorkItemService::new(db);
+    match cmd {
+        ItemCmd::Create { title } => println!("{}", svc.create(&title)?.id),
+        ItemCmd::List { archived } => {
+            for item in if archived { svc.list_archived()? } else { svc.list()? } {
+                println!("{}\t{}", item.id, item.title);
+            }
+        }
+        ItemCmd::Archive { id } => ArchiveService::new(db).archive(Archivable::WorkItem, &id)?,
+        ItemCmd::Unarchive { id } => ArchiveService::new(db).unarchive(Archivable::WorkItem, &id)?,
+        ItemCmd::Remove { id } => svc.remove(&id)?,
+    }
+    Ok(())
+}
+
 pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
     match cmd {
+        Cmd::Item { cmd } => item_cmd(db, cmd),
         Cmd::Workflow { cmd } => workflow_cmd(db, cmd),
         Cmd::Github { cmd } => github_cmd(db, cmd),
         Cmd::Workspace { cmd } => workspace_cmd(db, cmd),

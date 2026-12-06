@@ -1,5 +1,5 @@
 # Weekly consolidation of what /learn has written: duplicates, conflicts, stale rules.
-# Proposals land in the inbox's Learnings lane; nothing is changed without approval.
+# Merges and deletes are applied under the `[learn] auto_apply` policy and listed on the Learnings page, where each can be undone.
 name: learn-prune
 description: Weekly /learn consolidation.
 trigger: { at: "10:00", days: [mon] }

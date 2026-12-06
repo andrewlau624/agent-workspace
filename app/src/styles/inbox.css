@@ -15,19 +15,6 @@
 
 .inbox .code-block { display: grid; gap: var(--space-1); min-width: 0; }
 .inbox .code-head { padding: 0 var(--space-1); color: var(--ink-3); font-size: var(--text-xs); }
-.inbox .diff { padding: var(--space-3) 0; }
-.inbox .diff-line { display: flex; gap: var(--space-3); padding: 0 var(--space-4); }
-.inbox .diff-add { background: var(--ok-tint); color: var(--ok-ink); }
-.inbox .diff-del { background: var(--danger-tint); color: var(--danger-ink); }
-.inbox .diff-sign { flex: none; width: 1ch; user-select: none; }
-.inbox .diff-text { min-width: 0; }
-.inbox .diff-edit { height: auto; padding: var(--space-3) var(--space-4); resize: vertical; line-height: 1.6; }
-
-.inbox .quote { display: grid; gap: var(--space-1); color: var(--ink-2); }
-.inbox .quote blockquote { font-size: var(--text-md); overflow-wrap: anywhere; }
-.inbox .quote blockquote::before { content: open-quote; }
-.inbox .quote blockquote::after { content: close-quote; }
-.inbox .quote figcaption { font-size: var(--text-sm); }
 
 .inbox .answers, .inbox .options { display: grid; gap: var(--space-2); }
 .inbox .option { min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--fill); overflow-wrap: anywhere; transition: background var(--dur-1) var(--ease-out); }

@@ -133,6 +133,15 @@ impl Tools {
         Ok(path)
     }
 
+    /// Publishes into a work item directly, for an artifact no session of the item wrote (`cockpit agents artifact publish --item`).
+    pub fn publish_artifact_to(&self, work_item_id: &str, title: &str, markdown: &str) -> Result<PathBuf> {
+        let known: i64 = self.db.conn()?.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [work_item_id], |r| r.get(0))?;
+        anyhow::ensure!(known == 1, "no work item {work_item_id}");
+        let path = self.publish_artifact(title, markdown)?;
+        self.db.conn()?.execute("UPDATE artifacts SET work_item_id = ?2 WHERE path = ?1", rusqlite::params![path.to_string_lossy(), work_item_id])?;
+        Ok(path)
+    }
+
     /// Queues a learning candidate through `cockpit learn add` (the learn crate owns that table).
     pub async fn learn(&self, note: &str, evidence: Option<&str>) -> Result<String> {
         anyhow::ensure!(!note.trim().is_empty(), "note is empty");
@@ -347,6 +356,18 @@ mod tests {
         let second = tools.request_decision("Again?", &[], None).unwrap();
         InboxService::new(&db).dismiss(&second).unwrap();
         assert_eq!(tools.wait_for_decision(&second).await.unwrap(), None);
+    }
+
+    #[test]
+    fn publish_artifact_to_puts_it_in_the_work_item() {
+        let (_dir, db, tools) = tools(None);
+        assert!(tools.publish_artifact_to("w1", "Flow", "# Flow\n").is_err());
+        let now = cockpit_core::now();
+        db.conn().unwrap().execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES ('w1', 'manual', 'Project', 'open', ?1, ?1)", [&now]).unwrap();
+        tools.publish_artifact_to("w1", "Flow", "# Flow\n").unwrap();
+        tools.publish_artifact_to("w1", "Flow", "# Flow 2\n").unwrap();
+        let rows: Vec<Option<String>> = { let conn = db.conn().unwrap(); let mut s = conn.prepare("SELECT work_item_id FROM artifacts").unwrap(); let v = s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect(); v };
+        assert_eq!(rows, [Some("w1".to_owned())]);
     }
 
     #[test]

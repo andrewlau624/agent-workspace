@@ -113,7 +113,7 @@ fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result
 
 /// One scheduler pass for the wall clock as it is now: fails runs a dead process left behind,
 /// then starts every due run on its own thread (one thread per workflow, its runs in order)
-/// and returns without waiting for them. Run failures land in the inbox and the `errors` table.
+/// and returns without waiting for them. Run failures stay on the run (Workflows tab) and in the `errors` table.
 pub fn tick(_app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
     start_due(db)
 }
@@ -332,6 +332,17 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
     shape(WorkItemService::new(&db).promote(&request.session_id, &request.title))
+}
+
+#[tauri::command]
+pub async fn archived_work_items(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
+    shape(WorkItemService::new(&db).list_archived())
+}
+
+/// The item itself when it is a pull request, plus the pull requests on its sessions' and worktrees' branches.
+#[tauri::command]
+pub async fn work_item_pull_requests(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<WorkItem>> {
+    shape(WorkItemService::new(&db).pull_requests(&work_item_id))
 }
 
 /// A pull request's CI checks, each with its latest conclusion.

@@ -1,6 +1,46 @@
 //! Where /learn reads and writes outside the database. Every path has an env override so tests and
 //! dry runs never touch the real `~/.claude`, `~/.agent-profile` or lessons store.
-use std::path::PathBuf;
+use anyhow::Context;
+use cockpit_core::text_enum;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use strum::{Display, EnumString};
+
+text_enum!(
+    /// Which proposals are written the moment they are made, without asking. `[learn] auto_apply`
+    /// in `<cockpit home>/config.toml`: "delta" (one-rule changes; the default), "all" or "none".
+    /// Whatever is not applied waits on the Learnings page. Every applied change can be undone.
+    AutoApply { Delta, All, None }
+);
+
+impl AutoApply {
+    pub fn covers(self, tier: crate::types::Tier) -> bool {
+        match self {
+            AutoApply::All => true,
+            AutoApply::Delta => tier == crate::types::Tier::Delta,
+            AutoApply::None => false,
+        }
+    }
+
+    /// A missing file or key is the default; a malformed file or an unknown value is an error.
+    pub fn load(config: &Path) -> anyhow::Result<Self> {
+        #[derive(Deserialize)]
+        struct File {
+            learn: Option<Section>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Section {
+            auto_apply: Option<AutoApply>,
+        }
+        if !config.exists() {
+            return Ok(AutoApply::Delta);
+        }
+        let text = std::fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
+        let file: File = toml::from_str(&text).with_context(|| format!("parse {}", config.display()))?;
+        Ok(file.learn.and_then(|l| l.auto_apply).unwrap_or(AutoApply::Delta))
+    }
+}
 
 /// Hard line budget for `profile.md` (spec §7: it is loaded into every session).
 pub const PROFILE_BUDGET: usize = 150;
@@ -19,11 +59,12 @@ pub struct Paths {
     pub claude_bin: String,
     /// `$COCKPIT_LEARN_MODEL` or `haiku`.
     pub model: String,
+    pub auto_apply: AutoApply,
 }
 
 impl Paths {
     pub fn from_env() -> anyhow::Result<Self> {
-        let home = PathBuf::from(anyhow::Context::context(std::env::var_os("HOME"), "HOME is not set")?);
+        let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
         let path = |key: &str, default: PathBuf| std::env::var_os(key).map(PathBuf::from).unwrap_or(default);
         let text = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_owned());
         Ok(Paths {
@@ -32,6 +73,7 @@ impl Paths {
             claude_dir: path("COCKPIT_CLAUDE_DIR", home.join(".claude")),
             claude_bin: text("COCKPIT_CLAUDE_BIN", "claude"),
             model: text("COCKPIT_LEARN_MODEL", "haiku"),
+            auto_apply: AutoApply::load(&cockpit_core::paths::home().join("config.toml"))?,
         })
     }
 

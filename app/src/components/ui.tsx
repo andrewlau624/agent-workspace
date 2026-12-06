@@ -53,6 +53,8 @@ const ICONS = {
   note: "M4 4h16v10l-6 6H4zM14 20v-6h6",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  archive: "M3 4h18v5H3zM5 9v11h14V9M10 13h4",
+  restore: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
   "zoom-in": `${c(11, 11, 7.5)}M21 21l-4.6-4.6M11 8v6M8 11h6`,
   "zoom-out": `${c(11, 11, 7.5)}M21 21l-4.6-4.6M8 11h6`,
   fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
@@ -76,6 +78,11 @@ export function Chip({ tone = "neutral", icon, title, children }: { tone?: Tone;
       <span className="chip-text">{children}</span>
     </span>
   );
+}
+
+/** A session is working right now: a small pulsing dot (still under reduced motion). */
+export function Live() {
+  return <span className="live" role="img" aria-label="Running" title="Running" />;
 }
 
 const STATE_ICON: Record<SessionState, IconName> = { waiting: "alert", working: "play", idle: "circle", done: "check-circle", failed: "x-circle" };

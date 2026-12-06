@@ -4,75 +4,34 @@ import { api } from "../api";
 import { Markdown } from "../components/Markdown";
 import { Button, Empty, Icon, Segmented, type IconName } from "../components/ui";
 import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
-import { baseName, KIND_LABEL, relTime, sessionTitle } from "../lib/model";
+import { KIND_LABEL, relTime, sessionTitle } from "../lib/model";
 import "../styles/inbox.css";
-import type { InboxAnswer, InboxItem, InboxKind, LearnOp, LearnProposal, LearningAnswer, Question, StructuralKind } from "../types";
+import type { InboxAnswer, InboxItem, InboxKind, Question } from "../types";
 
-type Lane = "open" | "learnings" | "closed";
+type Lane = "open" | "closed";
 
 /** Every key the inbox answers to. Nothing on screen names them: the command palette lists these. */
 export const INBOX_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "j / k / ↑ / ↓", label: "Move through the list" },
-  { keys: "l", label: "Next lane: Needs you, Learnings, Closed" },
-  { keys: "a", label: "Allow a permission, approve a digest or a learning" },
+  { keys: "l", label: "Next lane: Needs you, Closed" },
+  { keys: "a", label: "Allow a permission" },
   { keys: "d", label: "Deny a permission" },
   { keys: "1–9", label: "Pick that option of a decision or a single-choice question" },
   { keys: "r", label: "Write your own answer" },
-  { keys: "e", label: "Dismiss the item; in Learnings, reword the rule" },
-  { keys: "x", label: "Reject a learning" },
+  { keys: "e", label: "Dismiss the item" },
   { keys: "o", label: "Open the item's session" },
 ];
 
 const KIND_ICON: Record<InboxKind, IconName> = { question: "help", permission: "shield", decision: "fork", learning: "book", notice: "bell", digest: "award" };
-const OP_LABEL: Record<LearnOp, string> = { add: "Add rule", edit: "Edit rule", merge: "Merge", delete: "Delete rule" };
-
-const STRUCTURAL_LABEL: Record<StructuralKind, string> = { rewrite_skill: "Rewrite skill", merge_skills: "Merge skills", split_skill: "Split skill", retire_skill: "Retire skill", new_skill: "New skill", rule_to_hook: "Rule to hook" };
-
-/**
- * A learning in the lane. The pending learn proposal is the source: it also holds the error of an
- * approval that could not be applied. Its Learning inbox item mirrors it (payload.proposal_id, same
- * keys), so an open item is only listed by itself when its proposal row is not in the list.
- */
-interface Learning extends Pick<LearnProposal, "tier" | "op" | "structural" | "target_path" | "diff" | "quote" | "rule" | "rationale" | "evidence" | "eval" | "error" | "created_at"> {
-  /** The proposal id. */
-  id: string;
-  /** The open inbox item that mirrors it: the decision is written there. Null once that item is closed. */
-  inboxId: string | null;
-  title: string;
-  /** The proposed line without its bullet, when the proposal is one line that may be reworded at approval. */
-  editable: string | null;
-}
-
-function toLearnings(proposals: LearnProposal[], openInbox: InboxItem[]): Learning[] {
-  const items = openInbox.filter((i) => i.kind === "learning");
-  const fromLearn = proposals.map<Learning>((p) => ({
-    ...p,
-    inboxId: items.find((i) => i.id === p.inbox_item_id || i.payload.proposal_id === p.id)?.id ?? null,
-    title: p.rule?.rule ?? p.rationale ?? p.quote,
-    editable: !p.structural && p.delta.new.length === 1 ? (p.delta.new[0] ?? "").replace(/^- /, "") : null,
-  }));
-  const listed = new Set(proposals.flatMap((p) => [p.id, p.inbox_item_id]));
-  const fromInbox = items
-    .filter((i) => !listed.has(i.id) && !(i.payload.proposal_id && listed.has(i.payload.proposal_id)))
-    .map<Learning>(({ id, title, payload: l, created_at }) => ({
-      id: l.proposal_id ?? id, inboxId: id, title: l.rule?.rule ?? l.rationale ?? title, editable: null, tier: l.tier ?? "delta", op: l.op ?? "add", structural: l.structural ?? null,
-      target_path: l.target_path ?? "", diff: l.diff ?? "", quote: l.quote ?? "", rule: l.rule ?? null, rationale: l.rationale ?? null, evidence: l.evidence ?? [], eval: l.eval ?? null, error: null, created_at,
-    }));
-  return [...fromLearn, ...fromInbox].sort((a, b) => a.created_at.localeCompare(b.created_at));
-}
 
 export function InboxView() {
   const app = useApp();
   const [lane, setLane] = useState<Lane>("open");
-  // Things an agent is blocked on come first; notices and digests can wait. Oldest first inside each.
-  const open = useMemo(() => {
-    const blocking = (i: InboxItem) => (i.kind === "notice" || i.kind === "digest" ? 1 : 0);
-    return app.openInbox.filter((i) => i.kind !== "learning").sort((a, b) => blocking(a) - blocking(b) || a.created_at.localeCompare(b.created_at));
-  }, [app.openInbox]);
-  const learnings = useMemo(() => toLearnings(app.proposals, app.openInbox), [app.proposals, app.openInbox]);
-  const closed = useQuery(async () => (lane === "closed" ? [...(await api.inboxList("answered")), ...(await api.inboxList("dismissed"))].sort((a, b) => (b.answered_at ?? "").localeCompare(a.answered_at ?? "")) : []), [lane]);
+  // Only what a running session is blocked on. Oldest first, so the longest-waiting item is on top.
+  const open = useMemo(() => app.openInbox.filter(blocksSession).sort((a, b) => a.created_at.localeCompare(b.created_at)), [app.openInbox]);
+  const closed = useQuery(async () => (lane === "closed" ? [...(await api.inboxList("answered")), ...(await api.inboxList("dismissed"))].filter(blocksSession).sort((a, b) => (b.answered_at ?? "").localeCompare(a.answered_at ?? "")) : []), [lane]);
 
-  useKeys({ l: () => setLane(lane === "open" ? "learnings" : lane === "learnings" ? "closed" : "open") });
+  useKeys({ l: () => setLane(lane === "open" ? "closed" : "open") });
 
   return (
     <div className="inbox">
@@ -84,13 +43,11 @@ export function InboxView() {
           onChange={setLane}
           options={[
             { value: "open", label: "Needs you" },
-            { value: "learnings", label: "Learnings" },
             { value: "closed", label: "Closed" },
           ]}
         />
       </header>
       {lane === "open" && <ItemLane items={open} empty="Nothing needs you" />}
-      {lane === "learnings" && <LearningLane items={learnings} />}
       {lane === "closed" && <ItemLane items={closed.data ?? []} empty="Nothing closed" />}
     </div>
   );
@@ -112,7 +69,14 @@ function useScrollSelected(selected: number) {
   return ref;
 }
 
-const blocks = (i: InboxItem) => i.state === "open" && i.kind !== "notice" && i.kind !== "digest";
+/**
+ * True for an item a running agent session is blocked on: a permission, a question, a decision, or the
+ * harness's notice that a session is waiting for input (it carries `notification_type`). The inbox lists
+ * only these, the sidebar badge counts the open ones, and only these get a macOS banner
+ * (`cockpit_ops::notify`, same rule). Anything else in the table is never shown here.
+ */
+export const blocksSession = (i: InboxItem): boolean =>
+  i.kind === "permission" || i.kind === "question" || i.kind === "decision" || (i.kind === "notice" && i.session_id !== null && typeof i.payload.notification_type === "string");
 
 function ItemLane({ items, empty }: { items: InboxItem[]; empty: string }) {
   const app = useApp();
@@ -127,7 +91,7 @@ function ItemLane({ items, empty }: { items: InboxItem[]; empty: string }) {
           const session = app.sessions.find((s) => s.id === i.session_id);
           return (
             <li key={i.id} role="option" aria-selected={n === selected} className="row" onClick={() => setSelected(n)}>
-              <span className={`row-icon ${blocks(i) ? "tone-accent" : ""}`}>
+              <span className={`row-icon ${i.state === "open" ? "tone-accent" : ""}`}>
                 <Icon name={KIND_ICON[i.kind]} />
               </span>
               <span className="row-main">
@@ -153,7 +117,6 @@ function ItemLane({ items, empty }: { items: InboxItem[]; empty: string }) {
 function answerText(answer: InboxAnswer): string {
   if ("type" in answer) return answer.type === "answers" ? Object.values(answer.answers).flat().join(", ") : answer.type === "allow" && answer.always ? "always allow" : answer.type;
   if ("choice" in answer) return answer.choice;
-  if ("decision" in answer) return answer.decision;
   return JSON.stringify(answer);
 }
 
@@ -229,7 +192,6 @@ function ItemDetail({ item }: { item: InboxItem }) {
   if (isOpen && !busy) {
     options.forEach((o, n) => (keys[String(n + 1)] = () => answer({ choice: o })));
     if (item.kind === "permission" && answerable) Object.assign(keys, { a: () => answer({ type: "allow" }), d: () => answer({ type: "deny" }) });
-    if (item.kind === "digest") keys.a = () => answer({ approve: "all" });
     if (item.kind === "decision") keys.r = () => input.current?.focus();
     keys.e = dismiss;
     if (session) keys.o = () => app.go({ view: "session", id: session.id });
@@ -297,11 +259,6 @@ function ItemDetail({ item }: { item: InboxItem }) {
                 </Button>
               </>
             )}
-            {item.kind === "digest" && (
-              <Button variant="primary" busy={busy} onClick={() => answer({ approve: "all" })}>
-                Approve all
-              </Button>
-            )}
             <Button variant="ghost" busy={busy} onClick={dismiss}>
               Dismiss
             </Button>
@@ -314,138 +271,6 @@ function ItemDetail({ item }: { item: InboxItem }) {
           <span>{relTime(item.answered_at)}</span>
         </p>
       )}
-    </article>
-  );
-}
-
-function LearningLane({ items }: { items: Learning[] }) {
-  const [selected, setSelected] = useListNav(items.length);
-  const listRef = useScrollSelected(selected);
-  const item = items[selected];
-  if (!item) return <Empty>No learnings</Empty>;
-  return (
-    <div className="split inbox-body">
-      <ul className="list inbox-list" role="listbox" aria-label="Learning proposals" ref={listRef}>
-        {items.map((l, n) => (
-          <li key={l.id} role="option" aria-selected={n === selected} className="row" onClick={() => setSelected(n)}>
-            <span className={`row-icon ${l.error ? "tone-danger" : ""}`} title={l.error ? "Not applied" : undefined}>
-              <Icon name={l.error ? "alert" : "book"} />
-            </span>
-            <span className="row-main">
-              <span className="row-title">{l.title}</span>
-              <span className="row-meta">
-                {l.structural ? STRUCTURAL_LABEL[l.structural] : OP_LABEL[l.op]}
-                {l.target_path && ` · ${baseName(l.target_path)}`}
-              </span>
-            </span>
-            <span className="row-end">{relTime(l.created_at).replace(" ago", "")}</span>
-          </li>
-        ))}
-      </ul>
-      <div className="inbox-detail">
-        <LearningDetail key={item.id} item={item} />
-      </div>
-    </div>
-  );
-}
-
-/** A unified diff from learn (`--- a/…`, `+++ b/…`, `@@` hunks). The file header is dropped: the path is the block's heading. */
-function Diff({ text }: { text: string }) {
-  const lines = text.replace(/\n$/, "").split("\n");
-  const hunk = lines.findIndex((l) => l.startsWith("@@"));
-  const body = lines.filter((l, n) => !(n < hunk && (l.startsWith("--- ") || l.startsWith("+++ "))));
-  return (
-    <div className="code diff" role="group" aria-label="Proposed change">
-      {body.map((line, n) => {
-        const sign = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "ctx";
-        return (
-          <div key={n} className={`diff-line diff-${sign}`}>
-            <span className="diff-sign" aria-label={sign === "add" ? "added" : sign === "del" ? "removed" : undefined}>
-              {sign === "add" ? "+" : sign === "del" ? "−" : " "}
-            </span>
-            <span className="diff-text">{(line.startsWith("@@") ? line : line.slice(1)) || " "}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function LearningDetail({ item }: { item: Learning }) {
-  const app = useApp();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.editable ?? "");
-  const [run, busy] = useAction(app.fail);
-  const quoteSession = app.sessions.find((s) => s.id === item.evidence[0]?.session_id);
-
-  // The decision goes to the mirrored inbox item (the app then applies it, as `cockpit learn apply-answered`).
-  // Once that item is closed (an approval that failed to apply), the proposal is decided directly.
-  const decide = (answer: LearningAnswer) =>
-    run(() => (item.inboxId ? api.inboxAnswer(item.inboxId, answer) : answer.decision === "approve" ? api.learnApprove(item.id, answer.text) : api.learnReject(item.id)));
-  const approve = (text?: string) => decide(text ? { decision: "approve", text } : { decision: "approve" });
-  const reject = () => decide({ decision: "reject" });
-  const edit = item.editable !== null ? () => setEditing(true) : undefined;
-  const evalTone = item.eval?.status === "passed" ? "tone-ok" : item.eval?.status === "failed" ? "tone-danger" : "";
-  useKeys({ a: busy || editing ? undefined : () => approve(), x: busy || editing ? undefined : reject, e: editing ? undefined : edit });
-
-  return (
-    <article className="detail">
-      <h2 className="detail-title">{item.title}</h2>
-      <p className="detail-meta">
-        <span>{item.structural ? STRUCTURAL_LABEL[item.structural] : OP_LABEL[item.op]}</span>
-        {item.rule && <span>{item.rule.scope === "global" ? "All projects" : "This project"}</span>}
-        {item.eval && <span className={evalTone}>Eval {item.eval.status.replace("_", " ")}</span>}
-      </p>
-
-      {item.quote && (
-        <figure className="quote">
-          <blockquote>{item.quote}</blockquote>
-          {quoteSession && (
-            <figcaption>
-              <button type="button" className="link" onClick={() => app.go({ view: "session", id: quoteSession.id })}>
-                {sessionTitle(quoteSession, app.prompts)}
-              </button>
-            </figcaption>
-          )}
-        </figure>
-      )}
-      {item.rule?.why && <p className="detail-note">{item.rule.why}</p>}
-      {item.rule?.example && <p className="detail-note">{item.rule.example}</p>}
-      {item.rule && item.rationale && <p className="detail-note">{item.rationale}</p>}
-      {item.eval && (item.eval.validation || item.eval.note) && <p className="detail-note">{[item.eval.validation, item.eval.note].filter(Boolean).join(" · ")}</p>}
-      {item.error && <p className="inline-error">{item.error}</p>}
-
-      <div className="code-block">
-        {item.target_path && (
-          <div className="code-head" title={item.target_path}>
-            {baseName(item.target_path)}
-          </div>
-        )}
-        {editing ? <textarea className="input diff-edit" aria-label="Rule text" data-autofocus autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} /> : <Diff text={item.diff} />}
-      </div>
-
-      <div className="answer-row">
-        {editing ? (
-          <>
-            <Button variant="primary" busy={busy} disabled={!draft.trim()} onClick={() => approve(draft.trim())}>
-              Approve
-            </Button>
-            <Button variant="ghost" onClick={() => (setEditing(false), setDraft(item.editable ?? ""))}>
-              Cancel
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="primary" busy={busy} onClick={() => approve()}>
-              Approve
-            </Button>
-            {edit && <Button onClick={edit}>Reword</Button>}
-            <Button variant="danger" busy={busy} onClick={reject}>
-              Reject
-            </Button>
-          </>
-        )}
-      </div>
     </article>
   );
 }

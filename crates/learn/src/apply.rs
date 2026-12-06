@@ -1,4 +1,4 @@
-//! Apply: the only code that writes outside the database, and only for an approved proposal.
+//! Apply and undo: the only code that writes outside the database.
 use crate::config::{Paths, PROFILE_BUDGET, PROFILE_TEMPLATE};
 use crate::route::{LESSONS_GLOBAL, LESSONS_REPO};
 use crate::text::{apply_delta, unified_diff};
@@ -13,6 +13,10 @@ pub struct Applied {
     pub branch: Option<String>,
     /// Id the target store gave the rule (lessons.py `L<n>`).
     pub target_ref: Option<String>,
+    /// The target file's text before the change; `None` when the file did not exist.
+    pub before: Option<String>,
+    /// Branch (or commit) the repo was on before a structural change switched away.
+    pub base: Option<String>,
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
@@ -29,19 +33,21 @@ pub fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     git(existing, &["rev-parse", "--show-toplevel"]).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
-/// Commits `paths` with the user's identity, or a local fallback when git has none configured.
+/// The user's identity, or a local fallback when git has none configured.
+fn identity(repo: &Path) -> Vec<&'static str> {
+    if git(repo, &["config", "user.email"]).is_err() { vec!["-c", "user.name=cockpit learn", "-c", "user.email=cockpit-learn@localhost"] } else { vec![] }
+}
+
 fn commit(repo: &Path, message: &str, paths: &[&str]) -> Result<String> {
-    let mut args = Vec::new();
-    if git(repo, &["config", "user.email"]).is_err() {
-        args.extend(["-c", "user.name=cockpit learn", "-c", "user.email=cockpit-learn@localhost"]);
-    }
+    let mut args = identity(repo);
     args.extend(["commit", "-q", "-m", message, "--"]);
     args.extend(paths);
     git(repo, &args)?;
     git(repo, &["rev-parse", "--short", "HEAD"])
 }
 
-/// Makes the profile directory a git repo with the two-section template on first use.
+/// Makes the profile directory a git repo with the two-section template on first use, and commits
+/// whatever was edited by hand since, so the commit of a learned rule holds that rule and nothing else.
 fn ensure_profile_repo(paths: &Paths) -> Result<()> {
     let dir = &paths.profile_dir;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -49,10 +55,13 @@ fn ensure_profile_repo(paths: &Paths) -> Result<()> {
         git(dir, &["init", "-q", "-b", "main"])?;
     }
     let file = paths.profile_file();
-    if !file.exists() {
+    let created = !file.exists();
+    if created {
         std::fs::write(&file, PROFILE_TEMPLATE)?;
+    }
+    if !git(dir, &["status", "--porcelain", "--", crate::config::PROFILE_FILE])?.is_empty() {
         git(dir, &["add", "--", crate::config::PROFILE_FILE])?;
-        commit(dir, "learn: create profile", &[crate::config::PROFILE_FILE])?;
+        commit(dir, if created { "learn: create profile" } else { "learn: record edits made by hand" }, &[crate::config::PROFILE_FILE])?;
     }
     Ok(())
 }
@@ -105,7 +114,8 @@ pub fn preview(p: &Proposal) -> Result<String> {
     Ok(unified_diff(&p.target_path, &before, &after_text(p, &before, false)?))
 }
 
-fn lessons(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<Applied> {
+/// Runs the lessons store CLI for the store `p` targets and returns what it printed.
+fn lessons_cli(paths: &Paths, p: &Proposal, args: &[&str]) -> Result<String> {
     let global = match p.target_path.as_str() {
         LESSONS_GLOBAL => true,
         LESSONS_REPO => false,
@@ -113,21 +123,7 @@ fn lessons(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<App
     };
     ensure!(paths.lessons_py.is_file(), "lessons store CLI not found at {}", paths.lessons_py.display());
     let mut cmd = Command::new("python3");
-    cmd.arg(&paths.lessons_py);
-    match p.op {
-        Op::Add => {
-            let text = p.delta.new.first().context("lessons add has no text")?;
-            cmd.arg("add");
-            if !p.quote.is_empty() {
-                cmd.args(["--evidence", &p.quote]);
-            }
-            cmd.arg(text);
-        }
-        Op::Delete => {
-            cmd.args(["rm", lessons_ref.context("lessons delete needs the lesson id")?]);
-        }
-        op => bail!("the lessons store supports add and delete, not {op}"),
-    }
+    cmd.arg(&paths.lessons_py).args(args);
     if global {
         cmd.arg("--global");
     }
@@ -143,13 +139,30 @@ fn lessons(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<App
     let out = cmd.output().context("run python3 lessons.py")?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     ensure!(out.status.success(), "lessons.py failed: {stdout} {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(stdout)
+}
+
+/// Adds a lesson and returns the id the store gave it.
+fn lessons_add(paths: &Paths, p: &Proposal, text: &str) -> Result<Option<String>> {
+    let mut args = vec!["add"];
+    if !p.quote.is_empty() {
+        args.extend(["--evidence", &p.quote]);
+    }
+    args.push(text);
+    let stdout = lessons_cli(paths, p, &args)?;
+    let mut words = stdout.split_whitespace();
+    ensure!(matches!(words.next(), Some("added" | "updated")), "unexpected lessons.py output: {stdout}");
+    Ok(words.next().map(str::to_owned))
+}
+
+fn lessons(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<Applied> {
     let target_ref = match p.op {
-        Op::Add => {
-            let mut words = stdout.split_whitespace();
-            ensure!(matches!(words.next(), Some("added" | "updated")), "unexpected lessons.py output: {stdout}");
-            words.next().map(str::to_owned)
+        Op::Add => lessons_add(paths, p, p.delta.new.first().context("lessons add has no text")?)?,
+        Op::Delete => {
+            lessons_cli(paths, p, &["rm", lessons_ref.context("lessons delete needs the lesson id")?])?;
+            None
         }
-        _ => None,
+        op => bail!("the lessons store supports add and delete, not {op}"),
     };
     Ok(Applied { target_ref, ..Default::default() })
 }
@@ -178,6 +191,10 @@ fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
     let path = target.to_string_lossy().into_owned();
     let before = if target.exists() { std::fs::read_to_string(&target)? } else { String::new() };
     let after = after_text(p, &before, true)?;
+    let base = match git(&repo, &["branch", "--show-current"])? {
+        detached if detached.is_empty() => git(&repo, &["rev-parse", "HEAD"])?,
+        current => current,
+    };
     git(&repo, &["switch", "-q", "-c", &branch])?;
     let mut paths = vec![path.clone()];
     match kind {
@@ -196,10 +213,10 @@ fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
     // -f: hookify rule files are `*.local.md`, which projects usually gitignore.
     git(&repo, &[&["add", "-f", "-A", "--"], refs.as_slice()].concat())?;
     let sha = commit(&repo, &message(p), &refs)?;
-    Ok(Applied { commit: Some(sha), branch: Some(branch), target_ref: None })
+    Ok(Applied { commit: Some(sha), branch: Some(branch), base: Some(base), ..Default::default() })
 }
 
-/// Writes an approved proposal to its target.
+/// Writes a proposal to its target.
 pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<Applied> {
     if is_lessons(p) {
         return lessons(paths, p, lessons_ref);
@@ -211,15 +228,105 @@ pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<A
     if profile {
         ensure_profile_repo(paths)?;
     }
+    let existed = Path::new(&p.target_path).exists();
     let before = before_text(p)?;
     let after = after_text(p, &before, true)?;
     ensure!(after != before, "proposal changes nothing in {}", p.target_path);
     write(Path::new(&p.target_path), &after)?;
-    let mut applied = Applied::default();
+    let mut applied = Applied { before: existed.then_some(before), ..Default::default() };
     if profile {
-        // One commit per approval, so each learned rule can be reverted on its own.
+        // One commit per change, so each learned rule can be reverted on its own.
         git(&paths.profile_dir, &["add", "--", crate::config::PROFILE_FILE])?;
         applied.commit = Some(commit(&paths.profile_dir, &message(p), &[crate::config::PROFILE_FILE])?);
     }
     Ok(applied)
+}
+
+/// Takes a structural change back: the repo returns to where it was and the change's branch is deleted.
+fn undo_structural(p: &Proposal, kind: StructuralKind, info: &UndoInfo) -> Result<()> {
+    let (branch, base) = (p.branch.as_deref().context("the change has no branch recorded")?, info.base.as_deref().context("the change was applied before undo was recorded; delete its branch by hand")?);
+    let target = PathBuf::from(&p.target_path);
+    let target = target.canonicalize().unwrap_or(target);
+    let repo = git_toplevel(target.parent().context("target has no parent directory")?).with_context(|| format!("{} is no longer inside a git repo", target.display()))?;
+    ensure!(git(&repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok(), "branch {branch} is gone; revert the change by hand");
+    // A repo without a commit when the change was applied: its branch was never born.
+    let unborn = git(&repo, &["rev-parse", "--verify", "-q", base]).is_err();
+    ensure!(unborn || git(&repo, &["merge-base", "--is-ancestor", branch, base]).is_err(), "branch {branch} is already merged into {base}; revert the merge by hand");
+    // A retired skill that git never tracked exists only as the renamed file: keep its text.
+    let retired = (kind == StructuralKind::RetireSkill).then(|| std::fs::read_to_string(format!("{}.retired", target.display())).ok()).flatten();
+    if git(&repo, &["branch", "--show-current"])? == branch {
+        git(&repo, &if unborn { vec!["switch", "-q", "--orphan", base] } else { vec!["switch", "-q", base] })?;
+    }
+    git(&repo, &["branch", "-q", "-D", branch])?;
+    if let (Some(text), false) = (retired, target.exists()) {
+        write(&target, &text)?;
+    }
+    Ok(())
+}
+
+/// Takes a one-file change back. While the file is still what the change wrote, its previous text
+/// is restored exactly (a file the change created is removed). Once the file has moved on, only the
+/// change's own lines are taken out, so later rules stay.
+fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo) -> Result<Applied> {
+    let profile = p.target_kind == TargetKind::Profile;
+    if let (true, Some(sha)) = (profile, &p.commit) {
+        let dir = &paths.profile_dir;
+        if git(dir, &[identity(dir).as_slice(), &["revert", "--no-edit", sha]].concat()).is_ok() {
+            return Ok(Applied { commit: Some(git(dir, &["rev-parse", "--short", "HEAD"])?), ..Default::default() });
+        }
+        // git cannot revert a line whose neighbours changed since (the next rule sits right below it).
+        let _ = git(dir, &["revert", "--abort"]);
+    }
+    let path = Path::new(&p.target_path);
+    let current = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let written = apply_delta(info.before.as_deref().unwrap_or_default(), p.op, &p.delta).ok();
+    let restored = if written.as_deref() == Some(current.as_str()) {
+        info.before.clone()
+    } else {
+        ensure!(!matches!(p.target_kind, TargetKind::NewSkill | TargetKind::Hook), "{} was edited after it was written; remove it by hand", p.target_path);
+        let inverse = |op, old: &[String], new: &[String]| apply_delta(&current, op, &Delta { section: None, old: old.to_vec(), new: new.to_vec() });
+        Some(match p.op {
+            Op::Add => inverse(Op::Delete, &p.delta.new, &[])?,
+            Op::Edit | Op::Merge => inverse(Op::Edit, &p.delta.new, &p.delta.old)?,
+            Op::Delete => bail!("{} changed after the rule was removed; put the line back by hand: {}", p.target_path, p.delta.old.join(" / ")),
+        })
+    };
+    match restored {
+        Some(text) => write(path, &text)?,
+        None => {
+            std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+            if p.target_kind == TargetKind::NewSkill {
+                // The skill's own directory, when the file was all it held.
+                let _ = path.parent().map(std::fs::remove_dir);
+            }
+        }
+    }
+    let mut undone = Applied::default();
+    if profile {
+        git(&paths.profile_dir, &["add", "--", crate::config::PROFILE_FILE])?;
+        undone.commit = Some(commit(&paths.profile_dir, &format!("learn: undo {}", message(p).trim_start_matches("learn: ")), &[crate::config::PROFILE_FILE])?);
+    }
+    Ok(undone)
+}
+
+/// Takes an applied proposal back out of its target: a git revert in the profile repo, `rm` in
+/// the lessons store, the previous text for any other file, the branch for a structural change.
+/// `lessons_ref` is the id the lessons store gave the rule this proposal added. Returns the revert
+/// commit, and the new id of a lesson that a delete had removed.
+pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&str>) -> Result<Applied> {
+    if is_lessons(p) {
+        let target_ref = match p.op {
+            Op::Add => {
+                lessons_cli(paths, p, &["rm", lessons_ref.context("the lesson's id was not recorded; remove it with lessons.py rm")?])?;
+                None
+            }
+            _ => lessons_add(paths, p, p.delta.old.first().context("lessons delete has no text")?)?,
+        };
+        return Ok(Applied { target_ref, ..Default::default() });
+    }
+    if let Some(kind) = p.structural {
+        undo_structural(p, kind, info)?;
+        return Ok(Applied::default());
+    }
+    undo_file(paths, p, info)
 }

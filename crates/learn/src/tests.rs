@@ -1,5 +1,5 @@
 //! Pipeline tests: fake distiller, fake evaluator, fake lessons CLI, temp dirs only.
-use crate::config::Paths;
+use crate::config::{AutoApply, Paths};
 use crate::distill::Distiller;
 use crate::evaluate::{Evaluator, Validation};
 use crate::service::{LearnService, NewCandidate};
@@ -7,7 +7,7 @@ use crate::types::*;
 use anyhow::Result;
 use cockpit_core::hook::HookEvent;
 use cockpit_core::inbox::InboxService;
-use cockpit_core::types::{Harness, InboxKind, InboxState};
+use cockpit_core::types::Harness;
 use cockpit_core::Db;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -28,6 +28,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 const FAKE_LESSONS: &str = "import sys, json, os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')\nprint('added L7' if sys.argv[1] == 'add' else '')\n";
 
 fn env() -> Env {
+    env_with(AutoApply::Delta)
+}
+
+fn env_with(auto_apply: AutoApply) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let db = Db::open(&root.join("cockpit.db")).unwrap();
@@ -37,7 +41,7 @@ fn env() -> Env {
     }
     git(&root.join("repo"), &["init", "-q", "-b", "main"]);
     std::fs::write(root.join("lessons.py"), FAKE_LESSONS).unwrap();
-    let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into() };
+    let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into(), auto_apply };
     Env { tmp, db, paths }
 }
 
@@ -67,6 +71,9 @@ impl Env {
         let event = HookEvent::parse(Harness::ClaudeCode, &json.to_string()).unwrap();
         event.store(&self.db).unwrap();
         event
+    }
+    fn profile(&self) -> String {
+        std::fs::read_to_string(self.paths.profile_file()).unwrap()
     }
     fn lessons_calls(&self) -> Vec<Vec<String>> {
         let text = std::fs::read_to_string(self.root().join("calls.jsonl")).unwrap_or_default();
@@ -165,39 +172,37 @@ fn hook_queues_a_correction_with_quote_evidence_and_active_skill() {
 }
 
 #[test]
-fn nothing_is_written_until_approval_then_profile_gets_one_commit_per_rule() {
+fn a_correction_is_written_and_committed_without_approval_one_commit_per_rule() {
     let e = env();
     let svc = e.svc();
     e.note("no, use early returns instead of nested ifs", None, false);
     let distiller = fake(vec![accept("Use early returns instead of nesting conditionals", RuleKind::CodeStyle, Scope::Global), accept("Lead with the answer", RuleKind::ExplanationStyle, Scope::Global)]);
     let report = svc.process(&distiller, 10).unwrap();
     assert_eq!(report.proposed.len(), 1);
-    assert!(!e.paths.profile_dir.exists(), "process must not write the target");
 
     let p = svc.store().proposal(&report.proposed[0]).unwrap();
-    assert_eq!((p.tier, p.op, p.target_kind, p.state), (Tier::Delta, Op::Add, TargetKind::Profile, ProposalState::Pending));
+    assert_eq!((p.tier, p.op, p.target_kind, p.state), (Tier::Delta, Op::Add, TargetKind::Profile, ProposalState::Approved));
     assert!(p.diff.contains("+- Use early returns instead of nesting conditionals (why: because; e.g. like so)"), "{}", p.diff);
-    let inbox = InboxService::new(&e.db);
-    let item = inbox.get(p.inbox_item_id.as_deref().unwrap()).unwrap().unwrap();
-    assert_eq!((item.kind, item.state), (InboxKind::Learning, InboxState::Open));
-    assert_eq!(item.payload["proposal_id"], json!(p.id));
-    assert_eq!(item.payload["diff"], json!(p.diff));
-    assert_eq!(item.payload["quote"], json!("no, use early returns instead of nested ifs"));
-
-    let done = svc.approve(&p.id[..8], None).unwrap();
-    let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
-    assert!(profile.contains("## Code\n\n- Use early returns instead of nesting conditionals (why: because; e.g. like so)\n\n## Explanations"), "{profile}");
-    assert_eq!(git(&e.paths.profile_dir, &["rev-list", "--count", "HEAD"]), "2", "template commit + one commit for the approval");
-    assert_eq!(done.commit.as_deref(), Some(git(&e.paths.profile_dir, &["rev-parse", "--short", "HEAD"]).as_str()));
+    assert!(e.profile().contains("## Code\n\n- Use early returns instead of nesting conditionals (why: because; e.g. like so)\n\n## Explanations"), "{}", e.profile());
+    assert_eq!(git(&e.paths.profile_dir, &["rev-list", "--count", "HEAD"]), "2", "template commit + one commit for the rule");
+    assert_eq!(p.commit.as_deref(), Some(git(&e.paths.profile_dir, &["rev-parse", "--short", "HEAD"]).as_str()));
     assert!(git(&e.paths.profile_dir, &["log", "-1", "--format=%B"]).contains("Quote: no, use early returns instead of nested ifs"));
-    assert_eq!(inbox.get(&item.id).unwrap().unwrap().state, InboxState::Answered);
-    assert!(svc.approve(&p.id, None).is_err(), "a decided proposal cannot be approved again");
+    assert!(InboxService::new(&e.db).list(None, None).unwrap().is_empty(), "a learning never goes through the inbox");
+    assert!(svc.approve(&p.id, None).is_err(), "an applied proposal cannot be applied again");
 
     e.note("Explain the answer first", None, false);
-    let second = svc.process(&distiller, 10).unwrap().proposed.remove(0);
-    svc.approve(&second, None).unwrap();
+    svc.process(&distiller, 10).unwrap();
     assert_eq!(git(&e.paths.profile_dir, &["rev-list", "--count", "HEAD"]), "3");
-    assert!(std::fs::read_to_string(e.paths.profile_file()).unwrap().ends_with("## Explanations\n\n- Lead with the answer (why: because; e.g. like so)\n"));
+    assert!(e.profile().ends_with("## Explanations\n\n- Lead with the answer (why: because; e.g. like so)\n"));
+
+    // The page: nothing waits, both are applied, newest first, each with its quote and a diff without paths.
+    let page = svc.learnings().unwrap();
+    assert!(page.waiting.is_empty());
+    assert_eq!(page.applied.iter().map(|c| (c.title.as_str(), c.quote.as_str(), c.target.as_str())).collect::<Vec<_>>(), [
+        ("Lead with the answer", "Explain the answer first", "profile.md"),
+        ("Use early returns instead of nesting conditionals", "no, use early returns instead of nested ifs", "profile.md"),
+    ]);
+    assert!(page.applied[1].diff.starts_with("@@") && page.applied[1].diff.contains("+- Use early returns") && !page.applied[1].diff.contains(&e.root().display().to_string()), "{}", page.applied[1].diff);
 
     // The same correction again costs no model call and raises the rule's confidence.
     e.note("use early returns instead of nesting conditionals!", None, false);
@@ -207,6 +212,100 @@ fn nothing_is_written_until_approval_then_profile_gets_one_commit_per_rule() {
     assert_eq!((rule.evidence_count, rule.draft.confidence), (2, 0.55));
     let dup = svc.store().candidates(Some(CandidateState::Duplicate)).unwrap().remove(0);
     assert_eq!(dup.rule_id.as_deref(), Some(rule.id.as_str()));
+}
+
+fn learn(e: &Env, quote: &str, rule: &str, kind: RuleKind) -> Proposal {
+    e.note(quote, None, false);
+    let id = e.svc().process(&fake(vec![accept(rule, kind, Scope::Global)]), 10).unwrap().proposed.remove(0);
+    e.svc().store().proposal(&id).unwrap()
+}
+
+#[test]
+fn undo_reverts_a_profile_rule_in_the_file_the_git_log_and_the_registry() {
+    let e = env();
+    let svc = e.svc();
+    let dir = e.paths.profile_dir.clone();
+    let log = || git(&dir, &["log", "--format=%s"]);
+    let tabs = learn(&e, "tabs please", "Indent with tabs", RuleKind::CodeStyle);
+    let after_tabs = e.profile();
+    let consts = learn(&e, "prefer const", "Declare bindings const by default", RuleKind::CodeStyle);
+    assert_eq!(svc.store().rules(Some(RuleState::Active)).unwrap().len(), 2);
+
+    // The newest change: a plain git revert of its commit.
+    let undone = svc.undo(&consts.id[..8]).unwrap();
+    assert_eq!(e.profile(), after_tabs);
+    assert_eq!(undone.state, ProposalState::Undone);
+    assert!(log().starts_with("Revert \"learn: add Declare bindings const by default\"\nlearn: add Declare bindings"), "{}", log());
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    assert_eq!(svc.store().rules(Some(RuleState::Active)).unwrap().iter().map(|r| r.draft.rule.as_str()).collect::<Vec<_>>(), ["Indent with tabs"]);
+    assert_eq!(svc.learnings().unwrap().applied.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [tabs.id.as_str()]);
+    assert!(svc.undo(&consts.id).is_err(), "a change is undone once");
+
+    // An older change with a later rule right below it (git cannot revert that hunk): only its own line goes.
+    let names = learn(&e, "booleans start with is", "Name booleans with an is prefix", RuleKind::CodeStyle);
+    svc.undo(&tabs.id).unwrap();
+    assert!(e.profile().contains("## Code\n\n- Name booleans with an is prefix (why: because; e.g. like so)\n\n## Explanations"), "{}", e.profile());
+    assert!(log().starts_with("learn: undo add Indent with tabs\n"), "{}", log());
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "no half-done revert is left behind");
+    assert_eq!(svc.learnings().unwrap().applied.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [names.id.as_str()]);
+
+    // An undone correction is not learned a second time behind the user's back.
+    e.note("tabs please", None, false);
+    assert_eq!(svc.process(&fake(vec![]), 10).unwrap().duplicate, 1);
+    assert!(!e.profile().contains("tabs"));
+}
+
+#[test]
+fn undo_of_a_reversal_puts_the_old_rule_back() {
+    let e = env();
+    let svc = e.svc();
+    let old = learn(&e, "tabs please", "Indent with tabs", RuleKind::CodeStyle);
+    let before = e.profile();
+    let old_rule = svc.store().rules(None).unwrap().remove(0);
+    e.note("actually I want four spaces now", None, false);
+    let mut reversal = accept("Indent with four spaces", RuleKind::CodeStyle, Scope::Global);
+    reversal.contradicts = Some(old_rule.id.clone());
+    let id = svc.process(&fake(vec![reversal]), 10).unwrap().proposed.remove(0);
+    assert!(e.profile().contains("four spaces") && !e.profile().contains("tabs"));
+
+    svc.undo(&id).unwrap();
+    assert_eq!(e.profile(), before);
+    let active = svc.store().rules(Some(RuleState::Active)).unwrap();
+    assert_eq!(active.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [old_rule.id.as_str()]);
+    assert_eq!(svc.store().proposal(&old.id).unwrap().state, ProposalState::Approved);
+}
+
+#[test]
+fn auto_apply_policy_decides_what_waits() {
+    // none: nothing is written until the user applies it.
+    let e = env_with(AutoApply::None);
+    let waiting = learn(&e, "tabs please", "Indent with tabs", RuleKind::CodeStyle);
+    assert_eq!(waiting.state, ProposalState::Pending);
+    assert!(!e.paths.profile_dir.exists(), "a waiting proposal writes nothing");
+    let page = e.svc().learnings().unwrap();
+    assert_eq!((page.waiting.len(), page.applied.len(), page.waiting[0].title.as_str()), (1, 0, "Indent with tabs"));
+    e.svc().reject(&waiting.id).unwrap();
+    assert!(e.svc().learnings().unwrap().waiting.is_empty());
+    assert!(InboxService::new(&e.db).list(None, None).unwrap().is_empty());
+
+    // all: a new skill is written without asking, too.
+    let e = env_with(AutoApply::All);
+    let mut procedure = accept("Release with the tag script", RuleKind::Workflow, Scope::Global);
+    procedure.steps = vec!["bump version".into(), "tag".into(), "push".into()];
+    e.note("releases go: bump, tag, push", None, false);
+    let id = e.svc().process(&fake(vec![procedure]), 10).unwrap().proposed.remove(0);
+    assert_eq!(e.svc().store().proposal(&id).unwrap().state, ProposalState::Approved);
+    assert!(e.paths.claude_dir.join("skills/release-with-the-tag-script/SKILL.md").is_file());
+
+    // The setting: `[learn] auto_apply` in config.toml; missing means delta, a typo is an error.
+    let config = e.root().join("config.toml");
+    assert_eq!(AutoApply::load(&config).unwrap(), AutoApply::Delta);
+    for (text, policy) in [("[github]\nrepos = []\n", AutoApply::Delta), ("[learn]\nauto_apply = \"all\"\n", AutoApply::All), ("[learn]\nauto_apply = \"none\"\n", AutoApply::None), ("[learn]\nauto_apply = \"delta\"\n", AutoApply::Delta)] {
+        std::fs::write(&config, text).unwrap();
+        assert_eq!(AutoApply::load(&config).unwrap(), policy, "{text}");
+    }
+    std::fs::write(&config, "[learn]\nauto_apply = \"sometimes\"\n").unwrap();
+    assert!(AutoApply::load(&config).is_err());
 }
 
 #[test]
@@ -220,7 +319,7 @@ fn rejects_one_offs_and_dedupes_distilled_rules() {
     let brief = accept("Keep summaries under five lines", RuleKind::ExplanationStyle, Scope::Global);
     let distiller = fake(vec![one_off, brief.clone(), brief]);
     let report = svc.process(&distiller, 10).unwrap();
-    assert_eq!((report.proposed.len(), report.rejected, report.duplicate), (1, 1, 1), "the third matches the pending proposal");
+    assert_eq!((report.proposed.len(), report.rejected, report.duplicate), (1, 1, 1), "the third matches the rule the second wrote");
     assert_eq!(svc.store().candidates(Some(CandidateState::Rejected)).unwrap()[0].note.as_deref(), Some("situational"));
 
     // A distiller failure is loud and leaves the candidate queued.
@@ -251,57 +350,63 @@ fn routes_each_kind_to_its_target() {
         forbidden,
     ]);
     let ids = svc.process(&distiller, 10).unwrap().proposed;
-    let kinds: Vec<TargetKind> = ids.iter().map(|id| svc.store().proposal(id).unwrap().target_kind).collect();
-    assert_eq!(kinds, [TargetKind::AgentsMd, TargetKind::Lessons, TargetKind::Skill, TargetKind::NewSkill, TargetKind::Hook]);
-    for id in &ids {
+    let made: Vec<(TargetKind, Tier, ProposalState)> = ids.iter().map(|id| svc.store().proposal(id).unwrap()).map(|p| (p.target_kind, p.tier, p.state)).collect();
+    // One-rule changes are written at once; a new skill and a new hook wait to be applied.
+    assert_eq!(made, [
+        (TargetKind::AgentsMd, Tier::Delta, ProposalState::Approved),
+        (TargetKind::Lessons, Tier::Delta, ProposalState::Approved),
+        (TargetKind::Skill, Tier::Delta, ProposalState::Approved),
+        (TargetKind::NewSkill, Tier::Structural, ProposalState::Pending),
+        (TargetKind::Hook, Tier::Structural, ProposalState::Pending),
+    ]);
+    let repo = e.root().join("repo");
+    let new_skill_file = e.paths.claude_dir.join("skills/release-with-the-tag-script/SKILL.md");
+    let hook_file = repo.join(".claude/hookify.never-run-npm-install-in.local.md");
+    assert!(!new_skill_file.exists() && !hook_file.exists());
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.waiting.iter().map(|c| (c.title.as_str(), c.target.as_str())).collect::<Vec<_>>(), [("New skill release-with-the-tag-script", "release-with-the-tag-script"), ("Hook: Never run npm install in this repo", "never-run-npm-install-in")]);
+    assert_eq!(page.applied.iter().map(|c| c.target.as_str()).collect::<Vec<_>>(), ["deploy", "lessons", "AGENTS.md"]);
+    assert!(InboxService::new(&e.db).list(None, None).unwrap().is_empty(), "a waiting proposal is not an inbox item");
+    for id in &ids[3..] {
         svc.approve(id, None).unwrap();
     }
-    let repo = e.root().join("repo");
     assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "## Conventions\n\n- Use pnpm for every package command (why: because; e.g. like so)\n");
     assert_eq!(e.lessons_calls(), [["add", "--evidence", "run the tests before you say done", "Run the tests before reporting done (why: because)", "--global"]]);
     assert!(std::fs::read_to_string(&skill_file).unwrap().ends_with("# Deploy\n\n## Learned corrections\n\n- Run the smoke test after deploying (why: because; e.g. like so)\n"));
-    let new_skill = std::fs::read_to_string(e.paths.claude_dir.join("skills/release-with-the-tag-script/SKILL.md")).unwrap();
+    let new_skill = std::fs::read_to_string(&new_skill_file).unwrap();
     assert!(new_skill.starts_with("---\nname: release-with-the-tag-script\ndescription: ") && new_skill.contains("1. bump version\n2. tag\n3. push"), "{new_skill}");
-    let hook = std::fs::read_to_string(repo.join(".claude/hookify.never-run-npm-install-in.local.md")).unwrap();
+    let hook = std::fs::read_to_string(&hook_file).unwrap();
     assert!(hook.contains("event: bash\npattern: npm\\s+install\naction: block\n---"), "{hook}");
     let lesson = svc.store().rules(Some(RuleState::Active)).unwrap().into_iter().find(|r| r.target_kind == TargetKind::Lessons).unwrap();
     assert_eq!(lesson.target_ref.as_deref(), Some("L7"));
+
+    // Undo, per target: the file the change created is removed, the skill gets its text back, the lesson is rm'd.
+    for id in &ids {
+        svc.undo(id).unwrap();
+    }
+    assert!(!repo.join("AGENTS.md").exists() && !new_skill_file.exists() && !new_skill_file.parent().unwrap().exists() && !hook_file.exists());
+    assert_eq!(std::fs::read_to_string(&skill_file).unwrap(), "---\nname: deploy\ndescription: d\n---\n\n# Deploy\n");
+    assert_eq!(e.lessons_calls()[1], ["rm", "L7", "--global"]);
+    assert!(svc.store().rules(Some(RuleState::Active)).unwrap().is_empty());
+    let page = svc.learnings().unwrap();
+    assert!(page.applied.is_empty() && page.waiting.is_empty());
 }
 
 #[test]
-fn inbox_answers_have_the_same_effect_as_the_cli() {
+fn undo_in_a_file_that_moved_on_takes_out_only_its_own_line() {
     let e = env();
     let svc = e.svc();
-    let inbox = InboxService::new(&e.db);
-    for quote in ["shorter answers", "stop using emojis", "tabs not spaces", "prefer const"] {
-        e.note(quote, None, false);
-    }
-    let distiller = fake(vec![
-        accept("Keep answers short", RuleKind::ExplanationStyle, Scope::Global),
-        accept("Write without emojis", RuleKind::ExplanationStyle, Scope::Global),
-        accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global),
-        accept("Declare bindings const by default", RuleKind::CodeStyle, Scope::Global),
-    ]);
+    e.note("we use pnpm in this repo", None, true);
+    e.note("migrations live in db/migrate", None, true);
+    let distiller = fake(vec![accept("Use pnpm for every package command", RuleKind::ProjectConvention, Scope::Project), accept("Put migrations in db/migrate", RuleKind::ProjectConvention, Scope::Project)]);
     let ids = svc.process(&distiller, 10).unwrap().proposed;
-    let item = |i: usize| svc.store().proposal(&ids[i]).unwrap().inbox_item_id.unwrap();
-    inbox.answer(&item(0), &json!({"decision": "approve", "text": "Keep answers under ten lines"})).unwrap();
-    inbox.answer(&item(1), &json!("reject")).unwrap();
-    inbox.dismiss(&item(2)).unwrap();
-    assert_eq!(svc.apply_answered().unwrap(), (1, 2));
-    assert_eq!(svc.apply_answered().unwrap(), (0, 0), "draining twice does nothing");
-    let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
-    assert!(profile.contains("- Keep answers under ten lines\n") && !profile.contains("emojis") && !profile.contains("tabs"), "{profile}");
-    let states: Vec<ProposalState> = ids.iter().map(|id| svc.store().proposal(id).unwrap().state).collect();
-    assert_eq!(states, [ProposalState::Approved, ProposalState::Rejected, ProposalState::Rejected, ProposalState::Pending]);
-    assert_eq!(svc.store().rules(None).unwrap()[0].draft.rule, "Keep answers under ten lines");
-
-    inbox.answer(&item(3), &json!({"verdict": "yes"})).unwrap();
-    assert!(svc.apply_answered().is_err(), "an answer this crate cannot read is an error, not a silent skip");
+    svc.undo(&ids[0]).unwrap();
+    assert_eq!(std::fs::read_to_string(e.root().join("repo/AGENTS.md")).unwrap(), "## Conventions\n\n- Put migrations in db/migrate (why: because; e.g. like so)\n");
 }
 
 #[test]
 fn terminal_review_approves_edits_rejects_and_skips() {
-    let e = env();
+    let e = env_with(AutoApply::None);
     let svc = e.svc();
     for quote in ["shorter answers", "stop using emojis", "tabs not spaces"] {
         e.note(quote, None, false);
@@ -326,8 +431,7 @@ fn a_reversing_correction_edits_the_old_line_and_budget_is_enforced() {
     let e = env();
     let svc = e.svc();
     e.note("tabs please", None, false);
-    let first = svc.process(&fake(vec![accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global)]), 10).unwrap().proposed.remove(0);
-    svc.approve(&first, None).unwrap();
+    svc.process(&fake(vec![accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global)]), 10).unwrap();
     let old = svc.store().rules(None).unwrap().remove(0);
 
     e.note("actually I want four spaces now", None, false);
@@ -337,20 +441,21 @@ fn a_reversing_correction_edits_the_old_line_and_budget_is_enforced() {
     let p = svc.store().proposal(&id).unwrap();
     assert_eq!((p.op, &p.rule_ids), (Op::Edit, &vec![old.id.clone()]));
     assert!(p.diff.contains("-- Indent with tabs") && p.diff.contains("+- Indent with four spaces"), "{}", p.diff);
-    svc.approve(&id, None).unwrap();
+    assert_eq!(p.state, ProposalState::Approved);
     let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
     assert!(profile.contains("four spaces") && !profile.contains("tabs"));
     assert_eq!(svc.store().rule(&old.id).unwrap().state, RuleState::Deleted);
 
-    // Hard budget: an add that would push the profile past 150 lines is shown but cannot be applied.
+    // Hard budget: an add that would push the profile past 150 lines is not written; it waits with the reason.
     let padded = format!("{profile}{}", "filler\n".repeat(150 - profile.lines().count()));
     std::fs::write(e.paths.profile_file(), padded).unwrap();
     e.note("prefer const", None, false);
     let id = svc.process(&fake(vec![accept("Declare bindings const by default", RuleKind::CodeStyle, Scope::Global)]), 10).unwrap().proposed.remove(0);
-    let error = svc.approve(&id, None).unwrap_err();
-    assert!(format!("{error:#}").contains("over the 150-line budget"), "{error:#}");
     let stuck = svc.store().proposal(&id).unwrap();
     assert!(stuck.state == ProposalState::Pending && stuck.error.is_some_and(|e| e.contains("budget")));
+    assert_eq!(svc.learnings().unwrap().waiting.iter().map(|c| (c.id.as_str(), c.error.is_some())).collect::<Vec<_>>(), [(id.as_str(), true)]);
+    let error = svc.approve(&id, None).unwrap_err();
+    assert!(format!("{error:#}").contains("over the 150-line budget"), "{error:#}");
     assert!(!std::fs::read_to_string(e.paths.profile_file()).unwrap().contains("const"));
 }
 
@@ -365,8 +470,8 @@ fn rule(e: &Env, text: &str, confidence: f64, created_at: &str) -> Rule {
 }
 
 #[test]
-fn prune_proposes_merges_and_deletes_without_touching_files() {
-    let e = env();
+fn prune_proposes_merges_and_deletes_without_touching_files_when_nothing_is_auto_applied() {
+    let e = env_with(AutoApply::None);
     let svc = e.svc();
     let a = rule(&e, "Use early returns instead of nested conditionals", 0.5, "2026-01-01T00:00:00Z");
     let b = rule(&e, "Use early returns instead of nested conditionals always", 0.7, "2026-01-02T00:00:00Z");
@@ -413,6 +518,28 @@ fn skill_use(e: &Env, skill: &str, ts: &str) {
         "INSERT INTO events (ts, harness, session_id, name, payload) VALUES (?1, 'claude_code', 's', 'PreToolUse', ?2)",
         rusqlite::params![ts, json!({"tool_name": "Skill", "tool_input": {"skill": skill}}).to_string()],
     ).unwrap();
+}
+
+#[test]
+fn prune_applies_its_merges_and_undo_puts_both_lines_back() {
+    let e = env();
+    let svc = e.svc();
+    let a = rule(&e, "Use early returns instead of nested conditionals", 0.5, "2026-01-01T00:00:00Z");
+    let b = rule(&e, "Use early returns instead of nested conditionals always", 0.7, "2026-01-02T00:00:00Z");
+    let before = format!("# Agent profile\n\n## Code\n\n{}\n{}\n", a.line, b.line);
+    std::fs::create_dir_all(&e.paths.profile_dir).unwrap();
+    std::fs::write(e.paths.profile_file(), &before).unwrap();
+
+    let id = svc.prune().unwrap().proposed.remove(0);
+    let merge = svc.store().proposal(&id).unwrap();
+    assert_eq!((merge.op, merge.state), (Op::Merge, ProposalState::Approved));
+    assert_eq!(e.profile(), format!("# Agent profile\n\n## Code\n\n{}\n", b.line));
+    assert_eq!(git(&e.paths.profile_dir, &["log", "--format=%s"]), "learn: merge Use early returns instead of nested conditionals always\nlearn: record edits made by hand");
+
+    svc.undo(&id).unwrap();
+    assert_eq!(e.profile(), before, "the revert removes the merge, not the file it found");
+    let active: Vec<String> = svc.store().rules(Some(RuleState::Active)).unwrap().into_iter().map(|r| r.id).collect();
+    assert_eq!(active, [a.id, b.id]);
 }
 
 #[test]
@@ -464,7 +591,10 @@ fn structural_review_rewrites_promotes_and_retires_on_branches() {
     let eval = rewrite.eval.clone().unwrap();
     assert_eq!((eval.status, eval.validation.as_str()), (EvalStatus::NotRun, "valid"));
     assert!(rewrite.diff.contains("+Run ./deploy.sh, then ./smoke.sh"));
-    assert_eq!(InboxService::new(&e.db).get(rewrite.inbox_item_id.as_deref().unwrap()).unwrap().unwrap().payload["eval"]["status"], json!("not_run"));
+    assert_eq!(rewrite.state, ProposalState::Pending, "a structural proposal waits");
+    assert!(InboxService::new(&e.db).list(None, None).unwrap().is_empty());
+    let row = svc.learnings().unwrap().waiting.into_iter().find(|c| c.id == rewrite.id).unwrap();
+    assert_eq!((row.title.as_str(), row.quote.as_str(), row.target.as_str()), ("Rewrite deploy", "still not running the smoke test", "deploy"));
 
     // Eval before, approve onto a branch, eval after.
     std::env::set_var("COCKPIT_HOME", e.root());
@@ -477,6 +607,12 @@ fn structural_review_rewrites_promotes_and_retires_on_branches() {
     assert!(git(&claude, &["show", "main:skills/deploy/SKILL.md"]).ends_with("Run ./deploy.sh"), "main is untouched");
     let after = svc.eval(&rewrite.id, &ev).unwrap().eval.unwrap();
     assert_eq!((after.status, after.after.is_some(), ev.evals.get()), (EvalStatus::Passed, true, 2));
+
+    // Undo: back on main with the old text, the branch gone.
+    svc.undo(&rewrite.id).unwrap();
+    assert_eq!(git(&claude, &["branch", "--show-current"]), "main");
+    assert!(std::fs::read_to_string(&deploy).unwrap().ends_with("Run ./deploy.sh\n"));
+    assert_eq!(git(&claude, &["branch", "--list", "learn/*"]), "");
 
     // The first run (failed validation) already proposed the hook and the retirement; they were rejected above
     // and are not proposed again inside the window.
@@ -518,6 +654,16 @@ fn structural_apply_creates_hook_and_retires_skill_on_branches() {
     assert!(retire.branch.unwrap().starts_with("learn/retire-skill-"));
     assert_eq!(git(&claude, &["status", "--porcelain"]), "", "the rename is committed");
     assert!(git(&claude, &["show", "main:skills/dusty/SKILL.md"]).contains("name: dusty"));
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.applied.iter().map(|c| (c.title.as_str(), c.diff.as_str())).collect::<Vec<_>>(), [("Retire dusty", "rename SKILL.md -> SKILL.md.retired\n"), ("Hook: Use pnpm, never npm install", "@@ -0,0 +1,9 @@\n+---\n+name: use-pnpm-never-npm-install\n+enabled: true\n+event: bash\n+pattern: npm\\s+install\n+action: block\n+---\n+\n+**Use pnpm, never npm install**\n")]);
+
+    svc.undo(&ids[1]).unwrap();
+    assert!(dusty.exists() && !dusty.with_extension("md.retired").exists());
+    assert_eq!((git(&claude, &["branch", "--show-current"]).as_str(), git(&claude, &["status", "--porcelain"]).as_str()), ("main", ""));
+    // The hook went into a repo that had no commit yet: undo returns it to that state.
+    svc.undo(&ids[0]).unwrap();
+    assert!(!repo.join(".claude/hookify.use-pnpm-never-npm-install.local.md").exists());
+    assert_eq!((git(&repo, &["branch", "--show-current"]).as_str(), git(&repo, &["branch", "--list"]).as_str()), ("main", ""));
 }
 
 #[test]

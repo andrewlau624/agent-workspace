@@ -18,12 +18,13 @@ import type {
   Check,
   BragPeriod,
   BragStatus,
+  BragWeek,
   CreateWorktreeRequest,
   InboxAnswer,
   InboxItem,
   InboxKind,
   InboxState,
-  LearnProposal,
+  Learnings,
   Message,
   ItemWorktreeRequest,
   PromoteRequest,
@@ -82,6 +83,13 @@ export interface Backend {
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
   /** First prompts of the sessions that have no title, by session id: what such a session is called. */
   sessionPrompts(): Promise<Record<string, string>>;
+  /** Archives or restores a session or a project. Archived things leave the default lists. */
+  archiveSet(kind: "session" | "item", id: string, archived: boolean): Promise<void>;
+  archivedSessions(): Promise<Session[]>;
+  archivedWorkItems(): Promise<WorkItem[]>;
+  /** Rows removed from "Recent": entry key → when. */
+  recentsHidden(): Promise<Record<string, string>>;
+  recentHide(key: string): Promise<void>;
 
   /** Terminals started in `cwd` (null = the home directory, where a session without a folder gets its terminals). */
   terminalsList(cwd: string | null): Promise<TerminalInfo[]>;
@@ -97,6 +105,8 @@ export interface Backend {
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
   /** A pull request's CI checks, each with its latest conclusion. */
   workItemChecks(workItemId: string): Promise<Check[]>;
+  /** The project itself when it is a pull request, plus the pull requests on its sessions' branches. */
+  workItemPullRequests(workItemId: string): Promise<WorkItem[]>;
   githubSync(): Promise<SyncReport>;
   workspacesList(workItemId?: string): Promise<Workspace[]>;
   workspaceCreate(request: CreateWorktreeRequest): Promise<Workspace>;
@@ -111,11 +121,14 @@ export interface Backend {
   workflowRuns(name: string): Promise<WorkflowRun[]>;
 
   /** Pending proposals, oldest first. */
-  learnProposals(): Promise<LearnProposal[]>;
-  learnProposal(id: string): Promise<LearnProposal>;
-  /** Approves and applies. `text` replaces the proposed rule line (one-line delta proposals only). */
-  learnApprove(id: string, text?: string): Promise<LearnProposal>;
-  learnReject(id: string): Promise<LearnProposal>;
+  /** The Learnings page: proposals that wait (oldest first) and applied changes (newest first). */
+  learnList(): Promise<Learnings>;
+  /** Applies a proposal that waits. */
+  learnApply(id: string): Promise<void>;
+  /** Drops a proposal that waits. */
+  learnDismiss(id: string): Promise<void>;
+  /** Takes an applied change back out of its target. */
+  learnUndo(id: string): Promise<void>;
 
   skillsReport(): Promise<SkillsReport>;
   /** Recent invocations, newest first. */
@@ -129,10 +142,10 @@ export interface Backend {
   bragEdit(id: string, edit: BragEdit): Promise<BragEntry>;
   /** A manual entry, stored approved. */
   bragAdd(entry: BragAdd): Promise<BragEntry>;
-  /** Puts this week's entries in the inbox as one Digest item. Null when the week has no entries. */
-  bragDigestWeek(): Promise<string | null>;
-  /** The brag document (markdown) for the period containing today: approved entries, plus candidates when asked. */
-  bragExport(period: BragPeriod, includeCandidates?: boolean): Promise<string>;
+  /** This week's entries, hidden ones left out: the Brag tab's weekly rollup. Reads only. */
+  bragDigestWeek(): Promise<BragWeek>;
+  /** The brag document (markdown) for the period containing today; hidden entries are left out. */
+  bragExport(period: BragPeriod): Promise<string>;
 
   artifactsList(subject: { session_id?: string; work_item_id?: string }): Promise<Artifact[]>;
   artifactRead(id: string): Promise<ArtifactContent>;
@@ -173,6 +186,11 @@ const real: Backend = {
   },
   sessionSend: (sessionId, text) => invoke("session_send", { sessionId, text }),
   sessionPrompts: () => invoke("session_prompts"),
+  archiveSet: (kind, id, archived) => invoke("archive_set", { kind, id, archived }),
+  archivedSessions: () => invoke("archived_sessions"),
+  archivedWorkItems: () => invoke("archived_work_items"),
+  recentsHidden: () => invoke("recents_hidden"),
+  recentHide: (key) => invoke("recent_hide", { key }),
   sessionStart: (request) => invoke("session_start", { request }),
   sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
   sessionFork: (sessionId) => invoke("session_fork", { sessionId }),
@@ -201,6 +219,7 @@ const real: Backend = {
   terminalClose: (id) => invoke("terminal_close", { id }),
   workItemsList: () => invoke("work_items_list"),
   workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
+  workItemPullRequests: (workItemId) => invoke("work_item_pull_requests", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
   githubSync: () => invoke("github_sync"),
   workspacesList: (workItemId) => invoke("workspaces_list", { workItemId: workItemId ?? null }),
@@ -212,10 +231,10 @@ const real: Backend = {
   workflowRuns: (name) => invoke("workflow_runs", { name, limit: null }),
 
   // ── learn (src-tauri/src/learn.rs) ──
-  learnProposals: () => invoke("learn_proposals", { all: false }),
-  learnProposal: (id) => invoke("learn_proposal", { id }),
-  learnApprove: (id, text) => invoke("learn_approve", { id, text: text ?? null }),
-  learnReject: (id) => invoke("learn_reject", { id }),
+  learnList: () => invoke("learn_list"),
+  learnApply: (id) => invoke("learn_apply", { id }),
+  learnDismiss: (id) => invoke("learn_dismiss", { id }),
+  learnUndo: (id) => invoke("learn_undo", { id }),
 
   // ── insight (src-tauri/src/insight.rs) ──
   skillsReport: () => invoke("skills_report"),
@@ -226,7 +245,7 @@ const real: Backend = {
   bragEdit: (id, edit) => invoke("brag_edit", { id, edit }),
   bragAdd: (entry) => invoke("brag_add", { entry }),
   bragDigestWeek: () => invoke("brag_digest_week"),
-  bragExport: (period, includeCandidates) => invoke("brag_export", { period, includeCandidates: includeCandidates ?? false }),
+  bragExport: (period) => invoke("brag_export", { period }),
 };
 
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */

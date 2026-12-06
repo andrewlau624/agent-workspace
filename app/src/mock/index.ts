@@ -17,7 +17,7 @@ const state = {
   inbox: [...data.inboxItems],
   workItems: [...data.workItems],
   workspaces: [...data.workspaces],
-  proposals: [...data.proposals],
+  learnings: structuredClone(data.learnings),
   brag: [...data.bragEntries],
   invocations: [...data.skillInvocations],
   workflows: [...data.workflows],
@@ -60,16 +60,16 @@ function brag(bid: string): BragEntry {
 }
 
 /** A stand-in for the real export (cockpit_insight::brag::export::render_md), which groups by section. */
-function bragDocument(period: BragPeriod, includeCandidates = false): string {
+function bragDocument(period: BragPeriod): string {
   const cutoff = Date.now() - PERIOD_DAYS[period] * 86_400_000;
-  const entries = state.brag.filter((e) => (e.status === "approved" || (includeCandidates && e.status === "candidate")) && Date.parse(e.date) >= cutoff);
-  const line = (e: BragEntry) => `- **${e.title}** (${e.date}). ${[e.problem, e.action, e.result].filter(Boolean).join(" ")}${e.status === "candidate" ? " _(unreviewed)_" : ""}${e.links.length ? " " + e.links.map((l) => `<${l}>`).join(", ") : ""}`;
+  const entries = state.brag.filter((e) => e.status === "approved" && Date.parse(e.date) >= cutoff);
+  const line = (e: BragEntry) => `- **${e.title}** (${e.date}). ${[e.problem, e.action, e.result].filter(Boolean).join(" ")}${e.links.length ? " " + e.links.map((l) => `<${l}>`).join(", ") : ""}`;
   const mine = entries.filter((e) => e.credited === "own");
   const delegated = entries.filter((e) => e.credited === "delegated");
   const parts = [`# ${PERIOD_LABEL[period]}`, "", `${entries.length} ${entries.length === 1 ? "entry" : "entries"}: ${mine.length} mine, ${delegated.length} delegated.`];
   if (mine.length) parts.push("", "## My work", "", ...mine.map(line));
   if (delegated.length) parts.push("", "## Delegated to agents", "", ...delegated.map(line));
-  if (!entries.length) parts.push("", "Nothing approved in this period yet.");
+  if (!entries.length) parts.push("", "Nothing recorded in this period yet.");
   return parts.join("\n");
 }
 
@@ -110,12 +110,16 @@ function canvasOf(workItemId: string): Canvas {
   for (const a of state.artifacts.filter((a) => a.work_item_id === workItemId || (a.session_id && nodeOfSession.has(a.session_id)))) ensure("artifact", a.id, (a.session_id && nodeOfSession.get(a.session_id)) || item);
   return c;
 }
+/** Archived ids (sessions and work items) and rows removed from Recent; the first is seeded so the Archived page has content. */
+const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now() - 3 * 86_400_000).toISOString()]]);
+const hiddenRecents: Record<string, string> = {};
+const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
 const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
 
-  sessionsList: (s) => delay(state.sessions.filter((x) => !s || x.state === s).sort((a, b) => b.updated_at.localeCompare(a.updated_at))),
+  sessionsList: (s) => delay(state.sessions.filter((x) => (!s || x.state === s) && live("session", x.id) && (!x.work_item_id || live("item", x.work_item_id))).sort((a, b) => b.updated_at.localeCompare(a.updated_at))),
   sessionsGet: (sid) => delay(state.sessions.find((x) => x.id === sid) ?? null),
   inboxList: (s, kind) => delay(state.inbox.filter((x) => (!s || x.state === s) && (!kind || x.kind === kind)).sort((a, b) => a.created_at.localeCompare(b.created_at))),
   inboxAnswer: async (iid, answer) => {
@@ -265,7 +269,20 @@ export const mock: Backend = {
     state.termLogs.delete(tid);
   },
 
-  workItemsList: () => delay(state.workItems),
+  workItemsList: () => delay(state.workItems.filter((w) => live("item", w.id))),
+  archivedWorkItems: () => delay(state.workItems.filter((w) => !live("item", w.id))),
+  archivedSessions: () => delay(state.sessions.filter((x) => !live("session", x.id))),
+  archiveSet: async (kind, id, on) => {
+    if (on) archived.set(`${kind}:${id}`, new Date().toISOString());
+    else archived.delete(`${kind}:${id}`);
+    changed();
+  },
+  recentsHidden: () => delay({ ...hiddenRecents }),
+  recentHide: async (key) => {
+    hiddenRecents[key] = new Date().toISOString();
+    changed();
+  },
+  workItemPullRequests: (wid) => delay(state.workItems.filter((w) => w.kind === "pr" && (w.id === wid || data.prOf[w.id] === wid))),
   workItemChecks: (wid) => delay(data.checks[wid] ?? []),
   workItemCreateWorktree: async (req) => {
     const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
@@ -315,26 +332,22 @@ export const mock: Backend = {
     );
   },
 
-  learnProposals: () => delay(state.proposals.filter((p) => p.state === "pending")),
-  learnProposal: (pid) => delay(need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`)),
-  learnApprove: async (pid, text) => {
-    const p = need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`);
-    if (text?.trim()) {
-      if (p.structural || p.delta.new.length !== 1) throw new Error("only a one-line rule can be edited at approval; approve, then edit the file");
-      const before = p.delta.new[0];
-      p.delta.new[0] = `- ${text.trim()}`;
-      p.diff = p.diff.replace(`+${before}`, `+${p.delta.new[0]}`);
-      if (p.rule) p.rule.rule = text.trim();
-    }
-    Object.assign(p, { state: "approved", decided_at: nowIso() });
+  learnList: () => delay(state.learnings),
+  learnApply: async (cid) => {
+    const c = need(state.learnings.waiting.find((x) => x.id === cid), `proposal ${cid}`);
+    state.learnings.waiting = state.learnings.waiting.filter((x) => x !== c);
+    state.learnings.applied.unshift({ ...c, error: null, at: nowIso() });
     changed();
-    return structuredClone(p);
   },
-  learnReject: async (pid) => {
-    const p = need(state.proposals.find((x) => x.id === pid), `proposal ${pid}`);
-    Object.assign(p, { state: "rejected", decided_at: nowIso() });
+  learnDismiss: async (cid) => {
+    need(state.learnings.waiting.find((x) => x.id === cid), `proposal ${cid}`);
+    state.learnings.waiting = state.learnings.waiting.filter((x) => x.id !== cid);
     changed();
-    return structuredClone(p);
+  },
+  learnUndo: async (cid) => {
+    need(state.learnings.applied.find((x) => x.id === cid), `proposal ${cid}`);
+    state.learnings.applied = state.learnings.applied.filter((x) => x.id !== cid);
+    changed();
   },
 
   skillsReport: () =>
@@ -373,18 +386,12 @@ export const mock: Backend = {
     changed();
     return structuredClone(entry);
   },
-  bragDigestWeek: async () => {
-    const week = state.brag.filter((e) => e.status !== "hidden" && Date.parse(e.date) >= Date.now() - 7 * 86_400_000);
-    if (!week.length) return null;
-    const item: InboxItem = {
-      id: id("in"), kind: "digest", state: "open", session_id: null, work_item_id: null, title: `Brag digest: week of ${nowIso().slice(0, 10)}`, body: week.map((e) => `- ${e.title}`).join("\n"),
-      payload: {}, answer: null, notified_at: null, created_at: nowIso(), answered_at: null,
-    };
-    state.inbox.push(item);
-    changed();
-    return item.id;
+  // A stand-in for the real week (Monday to Sunday): the last seven days.
+  bragDigestWeek: () => {
+    const from = new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10);
+    return delay({ from, to: nowIso().slice(0, 10), entries: state.brag.filter((e) => e.status === "approved" && e.date >= from).sort((a, b) => a.date.localeCompare(b.date)) });
   },
-  bragExport: (period, includeCandidates) => delay(bragDocument(period, includeCandidates)),
+  bragExport: (period) => delay(bragDocument(period)),
 
   artifactsList: (subject) =>
     delay(

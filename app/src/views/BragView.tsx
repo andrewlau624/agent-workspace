@@ -6,12 +6,11 @@ import { Markdown } from "../components/Markdown";
 import { Button, Dialog, Empty, Icon, Menu, Page, Segmented } from "../components/ui";
 import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
 import { baseName } from "../lib/model";
-import type { BragEdit, BragEntry, BragPeriod, BragStatus, BragTag } from "../types";
+import type { BragEdit, BragEntry, BragPeriod, BragTag } from "../types";
 
 export const BRAG_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "j / k", label: "Select an entry" },
   { keys: "↵", label: "Open or close the selected entry" },
-  { keys: "a", label: "Approve the selected entry" },
   { keys: "h", label: "Hide the selected entry" },
   { keys: "e", label: "Edit the selected entry" },
 ];
@@ -19,7 +18,10 @@ export const BRAG_SHORTCUTS: { keys: string; label: string }[] = [
 const TAGS: BragTag[] = ["feature", "reliability", "perf", "mentoring", "review", "infra", "docs", "learning"];
 const STATEMENT = ["problem", "action", "result"] as const;
 const STATEMENT_LABEL: Record<(typeof STATEMENT)[number], string> = { problem: "Problem", action: "What you did", result: "Result" };
-const EMPTY: Record<BragStatus, string> = { candidate: "Nothing to review", approved: "No approved entries", hidden: "No hidden entries" };
+/** What the list shows: everything recorded, this week's rollup, or what the user hid. */
+type Show = "all" | "week" | "hidden";
+const EMPTY: Record<Show, string> = { all: "Nothing recorded yet", week: "Nothing this week", hidden: "No hidden entries" };
+const newestFirst = (a: BragEntry, b: BragEntry) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at);
 const day = (date: string) => new Date(`${date}T00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
 /** "PR #128" or "Issue #12" for GitHub, otherwise the site's name. The address itself is the tooltip. */
@@ -81,7 +83,7 @@ function Detail({ entry }: { entry: BragEntry }) {
   );
 }
 
-/** An entry in your own words. It is stored approved, dated today unless a date is given. */
+/** An entry in your own words, dated today unless a date is given. */
 function AddDialog({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const [text, setText] = useState({ title: "", problem: "", action: "", result: "", links: "", repo: "", date: "" });
@@ -147,7 +149,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The brag document for the period containing today: approved entries only, as the export writes it. */
+/** The brag document for the period containing today, as the export writes it. */
 function ExportDialog({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const [period, setPeriod] = useState<BragPeriod>("week");
@@ -186,7 +188,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
       <div className="lib-export">
         <Segmented label="Period" value={period} onChange={setPeriod} options={[{ value: "week", label: "Week" }, { value: "month", label: "Month" }, { value: "quarter", label: "Quarter" }]} />
         {rollup.error && <p className="inline-error">{rollup.error}</p>}
-        {rollup.data !== undefined && (rollup.data.trim() ? <Markdown source={rollup.data} /> : <Empty>Nothing approved yet</Empty>)}
+        {rollup.data !== undefined && (rollup.data.trim() ? <Markdown source={rollup.data} /> : <Empty>Nothing recorded yet</Empty>)}
       </div>
     </Dialog>
   );
@@ -195,27 +197,35 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
 export function BragView() {
   const app = useApp();
   const entries = useQuery(() => api.bragEntries(), []);
-  const [filter, setFilter] = useState<BragStatus>("candidate");
+  const week = useQuery(() => api.bragDigestWeek(), []);
+  const [show, setShow] = useState<Show>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"add" | "export" | null>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
   const [run, busy] = useAction(app.fail);
-  const rows = (entries.data ?? []).filter((e) => e.status === filter).sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at));
+  // The week is a rollup: your own work first, then what agents did for you. The other lists are one plain group.
+  const groups: { label: string | null; rows: BragEntry[] }[] =
+    show === "week"
+      ? [
+          { label: null, rows: (week.data?.entries ?? []).filter((e) => e.credited === "own").sort(newestFirst) },
+          { label: "Delegated to agents", rows: (week.data?.entries ?? []).filter((e) => e.credited === "delegated").sort(newestFirst) },
+        ].filter((g) => g.rows.length > 0)
+      : [{ label: null, rows: (entries.data ?? []).filter((e) => e.status === (show === "hidden" ? "hidden" : "approved")).sort(newestFirst) }];
+  const rows = groups.flatMap((g) => g.rows);
+  const loaded = show === "week" ? week : entries;
   const toggle = (id: string) => (setEditing(null), setOpen((o) => (o === id ? null : id)));
-  const [selected, setSelected] = useListNav(rows.length, (i) => toggle(rows[i]!.id), !editing);
+  const [selected, setSelected] = useListNav(rows.length, (i) => toggle(rows[i]!.id), !editing, -1);
   const current = rows[selected];
   useEffect(() => document.querySelector(".brag-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
 
-  const set = (e: BragEntry, status: BragStatus) => run(() => api.bragSetStatus(e.id, status));
+  const hide = (e: BragEntry) => run(() => api.bragSetStatus(e.id, "hidden"));
   const edit = (e: BragEntry) => (setOpen(e.id), setEditing(e.id));
   const live = current && !editing && !busy;
   useKeys({
-    a: live && current.status !== "approved" ? () => set(current, "approved") : undefined,
-    h: live && current.status !== "hidden" ? () => set(current, "hidden") : undefined,
+    h: live && current.status !== "hidden" ? () => hide(current) : undefined,
     e: live ? () => edit(current) : undefined,
   });
-  const sendDigest = () => run(async () => void ((await api.bragDigestWeek()) ?? app.fail("No entries this week")));
 
   return (
     <Page
@@ -225,45 +235,47 @@ export function BragView() {
           <Button icon="plus" onClick={() => setDialog("add")}>
             Add entry
           </Button>
-          <Menu
-            items={[
-              { label: "Export", icon: "download", onSelect: () => setDialog("export") },
-              { label: "Send this week to the inbox", icon: "inbox", onSelect: sendDigest },
-            ]}
-          />
+          <Menu items={[{ label: "Export", icon: "download", onSelect: () => setDialog("export") }]} />
         </>
       }
     >
-      <Segmented label="Entries" value={filter} onChange={(f) => (setFilter(f), setOpen(null), setEditing(null))} options={[{ value: "candidate", label: "To review" }, { value: "approved", label: "Approved" }, { value: "hidden", label: "Hidden" }]} />
-      {entries.error && <p className="inline-error">{entries.error}</p>}
-      {entries.data && rows.length === 0 && <Empty>{EMPTY[filter]}</Empty>}
-      <ul className="list">
-        {rows.map((e, i) => (
-          <li key={e.id}>
-            <div className="row brag-row" aria-selected={i === selected} aria-expanded={open === e.id} onClick={() => (setSelected(i), toggle(e.id))}>
-              <span className="row-icon lib-chevron">
-                <Icon name={open === e.id ? "chevron-down" : "chevron-right"} size={14} />
-              </span>
-              <span className="row-main">
-                <span className="row-title brag-title">{e.title}</span>
-                <span className="row-meta brag-meta" title={e.repo ?? undefined}>
-                  {[day(e.date), e.repo && baseName(e.repo)].filter(Boolean).join(" · ")}
-                </span>
-              </span>
-              <span className="row-end">
-                <Menu
-                  items={[
-                    e.status !== "approved" && { label: "Approve", icon: "check" as const, disabled: busy, onSelect: () => void set(e, "approved") },
-                    { label: "Edit", icon: "edit" as const, onSelect: () => edit(e) },
-                    e.status !== "hidden" ? { label: "Hide", icon: "eye-off" as const, disabled: busy, onSelect: () => void set(e, "hidden") } : { label: "Restore", disabled: busy, onSelect: () => void set(e, "candidate") },
-                  ]}
-                />
-              </span>
-            </div>
-            {open === e.id && <div className="lib-detail">{editing === e.id ? <EditForm entry={e} onDone={() => setEditing(null)} /> : <Detail entry={e} />}</div>}
-          </li>
-        ))}
-      </ul>
+      <Segmented label="Entries" value={show} onChange={(v) => (setShow(v), setSelected(-1), setOpen(null), setEditing(null))} options={[{ value: "all", label: "All" }, { value: "week", label: "This week" }, { value: "hidden", label: "Hidden" }]} />
+      {loaded.error && <p className="inline-error">{loaded.error}</p>}
+      {loaded.data && rows.length === 0 && <Empty>{EMPTY[show]}</Empty>}
+      {groups.map((g, n) => {
+        const offset = groups.slice(0, n).reduce((sum, x) => sum + x.rows.length, 0);
+        return (
+          <section key={g.label ?? "own"} className={g.label ? "lib-section" : undefined}>
+            {g.label && <h2 className="label">{g.label}</h2>}
+            <ul className="list">
+              {g.rows.map((e, k) => (
+                <li key={e.id}>
+                  <div className="row brag-row" aria-selected={offset + k === selected} aria-expanded={open === e.id} onClick={() => (setSelected(offset + k), toggle(e.id))}>
+                    <span className="row-icon lib-chevron">
+                      <Icon name={open === e.id ? "chevron-down" : "chevron-right"} size={14} />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title brag-title">{e.title}</span>
+                      <span className="row-meta brag-meta" title={e.repo ?? undefined}>
+                        {[day(e.date), e.repo && baseName(e.repo)].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    <span className="row-end">
+                      <Menu
+                        items={[
+                          { label: "Edit", icon: "edit", onSelect: () => edit(e) },
+                          e.status === "hidden" ? { label: "Restore", disabled: busy, onSelect: () => void run(() => api.bragSetStatus(e.id, "approved")) } : { label: "Hide", icon: "eye-off", disabled: busy, onSelect: () => void hide(e) },
+                        ]}
+                      />
+                    </span>
+                  </div>
+                  {open === e.id && <div className="lib-detail">{editing === e.id ? <EditForm entry={e} onDone={() => setEditing(null)} /> : <Detail entry={e} />}</div>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
       {dialog === "add" && <AddDialog onClose={closeDialog} />}
       {dialog === "export" && <ExportDialog onClose={closeDialog} />}
     </Page>

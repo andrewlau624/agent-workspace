@@ -7,7 +7,7 @@ Primary harness is Claude Code. OpenCode is secondary (cheap/simple tasks, sched
 
 ```
 crates/core      shared: Db + migrations, enums (types.rs), SessionService, InboxService, HookEvent, paths
-crates/learn     /learn: capture, distill, route, approve, prune, structural proposals
+crates/learn     /learn: capture, distill, route, apply (small at once, big on request), undo, prune
 crates/insight   skill telemetry + brag sheet
 crates/agents    AgentAdapter trait, Claude Code + OpenCode adapters, transcripts, MCP server
 crates/ops       workspaces/worktrees, terminals (PTY), GitHub polling, scheduler, workflows, notifications

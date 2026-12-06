@@ -34,11 +34,13 @@ fn from_row(r: &Row) -> rusqlite::Result<BragEntry> {
     })
 }
 
-/// Inserts, or refreshes an entry that is still an untouched candidate.
+/// Inserts, or refreshes an entry the user has neither reworded nor hidden.
 pub fn upsert_entry(conn: &Connection, e: &NewBragEntry) -> Result<(String, Upserted)> {
     let now = cockpit_core::now();
     let (links, tags) = (serde_json::to_string(&e.links)?, serde_json::to_string(&e.tags)?);
-    let existing: Option<(String, BragStatus)> = conn.query_row("SELECT id, status FROM brag_entries WHERE source_ref = ?1", [&e.source_ref], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let existing: Option<(String, bool)> = conn
+        .query_row("SELECT id, status = ?2 AND edited_at IS NULL FROM brag_entries WHERE source_ref = ?1", params![e.source_ref, BragStatus::Approved], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
     match existing {
         None => {
             let id = cockpit_core::new_id();
@@ -48,14 +50,14 @@ pub fn upsert_entry(conn: &Connection, e: &NewBragEntry) -> Result<(String, Upse
             )?;
             Ok((id, Upserted::Inserted))
         }
-        Some((id, BragStatus::Candidate)) => {
+        Some((id, true)) => {
             conn.execute(
                 "UPDATE brag_entries SET date = ?2, title = ?3, problem = ?4, action = ?5, result = ?6, links = ?7, tags = ?8, repo = ?9, confidence = ?10, credited = ?11, updated_at = ?12 WHERE id = ?1",
                 params![id, e.date, e.title, e.problem, e.action, e.result, links, tags, e.repo, e.confidence, e.credited, now],
             )?;
             Ok((id, Upserted::Refreshed))
         }
-        Some((id, _)) => Ok((id, Upserted::Kept)),
+        Some((id, false)) => Ok((id, Upserted::Kept)),
     }
 }
 
@@ -83,11 +85,11 @@ pub fn set_status(conn: &Connection, id: &str, status: BragStatus) -> Result<()>
     Ok(())
 }
 
-/// Sets one of the text columns a digest answer may edit.
+/// Sets one of the text columns the user may reword, and marks the entry as edited.
 pub fn set_text(conn: &Connection, id: &str, column: &str, value: &str) -> Result<()> {
     const ALLOWED: &[&str] = &["title", "problem", "action", "result"];
     anyhow::ensure!(ALLOWED.contains(&column), "brag_entries.{column} is not editable");
-    conn.execute(&format!("UPDATE brag_entries SET {column} = ?2, updated_at = ?3 WHERE id = ?1"), params![id, value, cockpit_core::now()])?;
+    conn.execute(&format!("UPDATE brag_entries SET {column} = ?2, updated_at = ?3, edited_at = ?3 WHERE id = ?1"), params![id, value, cockpit_core::now()])?;
     Ok(())
 }
 
@@ -135,27 +137,4 @@ pub fn job_stats(conn: &Connection, state: JobState) -> Result<(u32, Option<Stri
 /// Where a session came from, read from core's `sessions` table (never written here).
 pub fn session_origin(conn: &Connection, session_id: &str) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT origin FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).optional()?)
-}
-
-/// Remembers the inbox item of a period's digest. Returns the item it replaces, if any.
-pub fn record_digest(conn: &Connection, inbox_id: &str, period_start: &str, entry_ids: &[String]) -> Result<Option<String>> {
-    let old: Option<String> = conn.query_row("SELECT inbox_id FROM brag_digests WHERE period_start = ?1", [period_start], |r| r.get(0)).optional()?;
-    conn.execute("DELETE FROM brag_digests WHERE period_start = ?1", [period_start])?;
-    conn.execute(
-        "INSERT INTO brag_digests (inbox_id, period_start, entry_ids, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![inbox_id, period_start, serde_json::to_string(entry_ids)?, cockpit_core::now()],
-    )?;
-    Ok(old)
-}
-
-/// Digests whose inbox answer has not been applied yet: `(inbox_id, entry_ids)`.
-pub fn open_digests(conn: &Connection) -> Result<Vec<(String, Vec<String>)>> {
-    let mut stmt = conn.prepare("SELECT inbox_id, entry_ids FROM brag_digests WHERE applied_at IS NULL ORDER BY period_start")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, json_list(r, 1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-pub fn mark_digest_applied(conn: &Connection, inbox_id: &str) -> Result<()> {
-    conn.execute("UPDATE brag_digests SET applied_at = ?2 WHERE inbox_id = ?1", params![inbox_id, cockpit_core::now()])?;
-    Ok(())
 }

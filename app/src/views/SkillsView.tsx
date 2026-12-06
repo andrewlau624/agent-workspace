@@ -78,7 +78,7 @@ export function SkillsView() {
   const skills = [...(report.data?.skills ?? [])].sort((a, b) => (sort === "uses" ? b.uses_per_week - a.uses_per_week || b.uses - a.uses : (b.correction_rate ?? -1) - (a.correction_rate ?? -1)));
   const unused = report.data?.unused_30_days ?? [];
   const toggle = (name: string) => setOpen((o) => (o === name ? null : name));
-  const [selected, setSelected] = useListNav(skills.length, (i) => toggle(skills[i]!.skill));
+  const [selected, setSelected] = useListNav(skills.length, (i) => toggle(skills[i]!.skill), true, -1);
   useEffect(() => document.querySelector(".skill-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
 
   return (

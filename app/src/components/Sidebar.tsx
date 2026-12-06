@@ -1,9 +1,9 @@
 import { useApp } from "../App";
 import { useStored } from "../lib/hooks";
 import { routeHash, type Entry, type Route } from "../lib/model";
-import { Icon, IconButton, Menu, type IconName } from "./ui";
+import { Icon, IconButton, Live, Menu, type IconName } from "./ui";
 
-type Tab = Extract<Route, { view: "work" | "inbox" | "skills" | "brag" | "workflows" }>["view"];
+type Tab = Exclude<Route, { id: string }>["view"];
 const MAIN: [Tab, string, IconName][] = [
   ["work", "Work", "board"],
   ["inbox", "Inbox", "inbox"],
@@ -12,6 +12,8 @@ const MORE: [Tab, string, IconName][] = [
   ["skills", "Skills", "activity"],
   ["brag", "Brag sheet", "award"],
   ["workflows", "Workflows", "clock"],
+  ["learnings", "Learnings", "book"],
+  ["archived", "Archived", "archive"],
 ];
 const RECENT = 30;
 
@@ -20,6 +22,7 @@ function Recent({ entry, active }: { entry: Entry; active: boolean }) {
   const session = entry.sessions[0];
   return (
     <a className="recent-row" href={routeHash(entry.route)} aria-current={active ? "page" : undefined} title={entry.title}>
+      {entry.state === "working" && <Live />}
       <span className="recent-title">{entry.title}</span>
       <Menu
         items={[
@@ -27,6 +30,8 @@ function Recent({ entry, active }: { entry: Entry; active: boolean }) {
           entry.item?.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(entry.item!.url!, "_blank", "noreferrer") },
           !entry.item && session && { label: "Make it a project", icon: "layout", onSelect: () => app.promote(session) },
           !entry.item && session && { label: "Fork", icon: "fork", onSelect: () => app.fork(session) },
+          { label: "Remove from recents", icon: "x", onSelect: () => app.hideRecent(entry) },
+          { label: "Archive", icon: "archive", onSelect: () => app.archive(entry) },
         ]}
       />
     </a>
@@ -50,7 +55,6 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="side-head">
-        <span className="wordmark">Cockpit</span>
         <IconButton icon="sidebar" label="Hide sidebar" onClick={app.toggleSidebar} />
       </div>
       <nav className="side-nav" aria-label="Main">
@@ -71,7 +75,7 @@ export function Sidebar() {
       </nav>
       <h2 className="label side-label">Recent</h2>
       <div className="side-recent">
-        {app.entries.slice(0, RECENT).map((e) => (
+        {app.recent.slice(0, RECENT).map((e) => (
           <Recent key={e.key} entry={e} active={routeHash(e.route) === current} />
         ))}
       </div>

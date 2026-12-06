@@ -1,4 +1,4 @@
-//! Typed records for /learn. Everything stored in SQLite or sent to the inbox is one of these.
+//! Typed records for /learn. Everything stored in SQLite or handed to the app is one of these.
 use cockpit_core::text_enum;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
@@ -11,7 +11,11 @@ text_enum!(
     /// continuous-learning-v2 (MIT, https://github.com/affaan-m/everything-claude-code).
     Scope { Project, Global }
 );
-text_enum!(Tier { Delta, Structural });
+text_enum!(
+    /// Delta: one rule added, edited, merged or deleted in a file that exists. Structural: a skill
+    /// rewritten, merged, split or retired, a new skill, a new hook.
+    Tier { Delta, Structural }
+);
 text_enum!(
     /// Curator delta operations, ported from kayba-ai/agentic-context-engine (Apache-2.0,
     /// https://github.com/kayba-ai/agentic-context-engine): a target is only ever changed by
@@ -19,7 +23,7 @@ text_enum!(
     Op { Add, Edit, Merge, Delete }
 );
 text_enum!(TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook });
-text_enum!(ProposalState { Pending, Approved, Rejected, Failed });
+text_enum!(ProposalState { Pending, Approved, Rejected, Failed, Undone });
 text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, NewSkill, RuleToHook });
 text_enum!(RuleState { Active, Deleted });
 text_enum!(Verdict { Accept, OneOff, AlreadyCovered });
@@ -203,20 +207,55 @@ pub struct Proposal {
     pub rationale: Option<String>,
     pub evidence: Vec<EvidenceRef>,
     pub eval: Option<EvalInfo>,
-    pub inbox_item_id: Option<String>,
     pub branch: Option<String>,
     pub commit: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
     pub decided_at: Option<String>,
+    /// Recorded when the proposal is applied.
+    #[serde(default)]
+    pub undo: Option<UndoInfo>,
 }
 
-/// The answer the app writes to a Learning inbox item.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct InboxAnswer {
-    pub decision: Decision,
-    /// Edited rule text (approve with edit).
-    #[serde(default)]
-    pub text: Option<String>,
+/// What `LearnService::undo` needs to take an applied proposal back.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UndoInfo {
+    /// The target file's text before the change; `None` when the file did not exist.
+    pub before: Option<String>,
+    /// Branch (or commit) the target's repo was on before a structural change switched to its own branch.
+    pub base: Option<String>,
+    /// Registry rule the change created.
+    pub rule_id: Option<String>,
 }
-text_enum!(Decision { Approve, Reject });
+
+/// One row of the Learnings page: a proposal without paths in its text or file snapshots.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Change {
+    pub id: String,
+    /// What changed, in plain words.
+    pub title: String,
+    /// The words that triggered it ("" when it came from a pattern, not from one correction).
+    pub quote: String,
+    pub rationale: Option<String>,
+    /// Unified diff without its file header.
+    pub diff: String,
+    /// File or skill name; the full path is `target_path`.
+    pub target: String,
+    pub target_path: String,
+    pub tier: Tier,
+    /// Why the last attempt to apply it failed.
+    pub error: Option<String>,
+    /// Applied on this branch of the target's repo (structural changes).
+    pub branch: Option<String>,
+    /// When it was applied, or proposed while it waits.
+    pub at: String,
+}
+
+/// What the Learnings page shows.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Learnings {
+    /// Proposals waiting to be applied or dismissed, oldest first.
+    pub waiting: Vec<Change>,
+    /// Applied changes, newest first.
+    pub applied: Vec<Change>,
+}

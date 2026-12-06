@@ -1,7 +1,7 @@
 //! Tauri commands backed by `cockpit_insight`: parse → service → shape. No logic here.
 use chrono::{NaiveDate, Utc};
 use cockpit_core::Db;
-use cockpit_insight::brag::types::{BragEdit, BragEntry, BragSource, BragStatus, BragTag, Credited, ExportFormat, NewBragEntry, Period, ProcessOptions};
+use cockpit_insight::brag::types::{BragEdit, BragEntry, BragSource, BragStatus, BragTag, Credited, ExportFormat, NewBragEntry, Period, ProcessOptions, WeekDigest};
 use cockpit_insight::brag::BragService;
 use cockpit_insight::gh::GhCli;
 use cockpit_insight::model::ClaudeCli;
@@ -41,13 +41,7 @@ fn all(steps: Vec<(&str, anyhow::Result<()>)>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `cockpit brag digest --apply` does: applies answered (or dismissed) Digest inbox items to the
-/// entries. Local and fast; call it after a Digest item is answered.
-pub fn apply_digests(db: &Db) -> anyhow::Result<()> {
-    BragService::new(db).apply_digests().map(|_| ())
-}
-
-/// The local drains, in CLI terms: `brag digest --apply`, `skills ingest` (new transcript lines and
+/// The local drains, in CLI terms: `skills ingest` (new transcript lines and
 /// the skill inventory the report needs) and `brag process` (calls a model, blocking, may take a
 /// minute). The background loop runs it on a blocking thread, one drain at a time.
 pub fn process(db: &Db) -> anyhow::Result<()> {
@@ -60,7 +54,7 @@ pub fn process(db: &Db) -> anyhow::Result<()> {
         anyhow::ensure!(failed.is_empty(), "{}", failed.join("\n"));
         Ok(())
     });
-    all(vec![("brag digest --apply", apply_digests(db)), ("skills ingest", ingest), ("brag process", summarized)])
+    all(vec![("skills ingest", ingest), ("brag process", summarized)])
 }
 
 /// The GitHub drains, in CLI terms: `brag collect` and `skills outcomes`. Both call `gh` (network),
@@ -129,7 +123,7 @@ pub async fn brag_entries(db: State<'_, Db>, status: Option<BragStatus>) -> CmdR
     blocking(db, move |db| BragService::new(db).list(status, None, None)).await
 }
 
-/// Approve, hide, or put back to candidate.
+/// Hide an entry, or bring a hidden one back (`approved`).
 #[tauri::command]
 pub async fn brag_set_status(db: State<'_, Db>, id: String, status: BragStatus) -> CmdResult<()> {
     blocking(db, move |db| BragService::new(db).set_status(&[id], status).map(|_| ())).await
@@ -140,7 +134,7 @@ pub async fn brag_edit(db: State<'_, Db>, id: String, edit: BragEdit) -> CmdResu
     blocking(db, move |db| BragService::new(db).edit(&id, &edit)).await
 }
 
-/// A manual entry: the user's own words, approved as written (as `cockpit brag add`).
+/// A manual entry: the user's own words (as `cockpit brag add`).
 #[tauri::command]
 pub async fn brag_add(db: State<'_, Db>, entry: BragAdd) -> CmdResult<BragEntry> {
     blocking(db, move |db| {
@@ -164,16 +158,15 @@ pub async fn brag_add(db: State<'_, Db>, entry: BragAdd) -> CmdResult<BragEntry>
     .await
 }
 
-/// Puts this week's entries in the inbox as one digest. Returns the inbox item id, or `None` when
-/// the week has no entries.
+/// This week's entries (Monday to Sunday, hidden ones left out): the Brag tab's weekly rollup.
+/// Reads only; nothing goes to the inbox.
 #[tauri::command]
-pub async fn brag_digest_week(db: State<'_, Db>) -> CmdResult<Option<String>> {
+pub async fn brag_digest_week(db: State<'_, Db>) -> CmdResult<WeekDigest> {
     blocking(db, |db| BragService::new(db).digest_week(today())).await
 }
 
-/// The brag document (markdown) for the period containing today. Approved entries only, unless
-/// candidates are asked for.
+/// The brag document (markdown) for the period containing today. Hidden entries are left out.
 #[tauri::command]
-pub async fn brag_export(db: State<'_, Db>, period: Period, include_candidates: Option<bool>) -> CmdResult<String> {
-    blocking(db, move |db| BragService::new(db).export(period, ExportFormat::Md, today(), include_candidates.unwrap_or(false), today())).await
+pub async fn brag_export(db: State<'_, Db>, period: Period) -> CmdResult<String> {
+    blocking(db, move |db| BragService::new(db).export(period, ExportFormat::Md, today(), today())).await
 }

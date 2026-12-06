@@ -10,7 +10,10 @@ cockpit_core::text_enum!(
     /// Whose work it was: the user's own, or an autonomous workflow run they delegated.
     Credited { Own, Delegated }
 );
-cockpit_core::text_enum!(BragStatus { Candidate, Approved, Hidden });
+cockpit_core::text_enum!(
+    /// There is no review step: an entry is recorded as approved and stays so until the user hides it.
+    BragStatus { Approved, Hidden }
+);
 cockpit_core::text_enum!(JobState { Pending, Done, Skipped, Failed });
 cockpit_core::text_enum!(Period { Week, Month, Quarter });
 cockpit_core::text_enum!(ExportFormat { Md });
@@ -64,8 +67,17 @@ pub struct BragEdit {
 pub enum Upserted {
     Inserted,
     Refreshed,
-    /// The user already approved, hid or wrote it: left alone.
+    /// The user reworded or hid it: left alone.
     Kept,
+}
+
+/// One week's entries (Monday to Sunday), hidden ones left out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WeekDigest {
+    /// `YYYY-MM-DD`.
+    pub from: String,
+    pub to: String,
+    pub entries: Vec<BragEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

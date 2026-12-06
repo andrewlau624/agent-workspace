@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Chip, Icon, Menu, Page } from "../components/ui";
+import { Chip, Icon, Live, Menu, Page } from "../components/ui";
 import { useAction, useKeys, useQuery } from "../lib/hooks";
 import { GROUPS, KIND_LABEL, type Entry } from "../lib/model";
 import type { Workspace } from "../types";
@@ -21,7 +21,10 @@ function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; s
   const settled = sessions.every((s) => s.state === "done" || s.state === "failed");
   return (
     <li className="card" role="option" aria-selected={selected} tabIndex={0} onClick={() => app.go(entry.route)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && app.go(entry.route)}>
-      <span className="card-title">{entry.title}</span>
+      <span className="card-title">
+        {entry.state === "working" && <Live />}
+        {entry.title}
+      </span>
       <span className="card-chips">
         {entry.place && (
           <Chip icon={item ? (item.kind === "pr" ? "pr" : item.kind === "issue" ? "issue" : "layout") : "folder"} title={entry.placeFull}>
@@ -29,7 +32,7 @@ function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; s
             {item?.number ? ` #${item.number}` : ""}
           </Chip>
         )}
-        {waiting ? <Chip tone="accent">{KIND_LABEL[waiting.kind]}</Chip> : entry.state === "failed" ? <Chip tone="danger">Failed</Chip> : null}
+        {waiting ? <Chip tone="accent">{KIND_LABEL[waiting.kind]}</Chip> : entry.state === "failed" ? <Chip>Failed</Chip> : null}
       </span>
       <Menu
         items={[
@@ -39,6 +42,7 @@ function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; s
           item && worktree && item.status !== "open" && settled && { label: "Remove worktree", icon: "trash", danger: true, title: worktree.path ?? undefined, onSelect: () => act(async () => (await api.workspaceRemove(worktree.id, false), onWorktreeChange())) },
           !item && session && { label: "Make it a project", icon: "layout", onSelect: () => app.promote(session) },
           !item && session && { label: "Fork", icon: "fork", onSelect: () => app.fork(session) },
+          { label: "Archive", icon: "archive", onSelect: () => app.archive(entry) },
         ]}
       />
     </li>
@@ -63,7 +67,7 @@ export function WorkView() {
     <Page title="Work" wide>
       <div className="board" ref={board}>
         {lanes.map((lane) => (
-          <section key={lane.key} className={`lane lane-${lane.key}`} aria-label={lane.label}>
+          <section key={lane.key} className="lane" data-lane={lane.key} aria-label={lane.label}>
             <h2 className="lane-head">
               <span className="lane-pill">{lane.label}</span>
               <span className="lane-count">{app.loaded ? lane.entries.length : ""}</span>

@@ -34,13 +34,13 @@ function runLine(r: WorkflowRun): string {
   return r.error ?? (last || (r.status === "running" ? "Running…" : "No output"));
 }
 
-/** The one quiet line of a workflow: when it runs, and when it last did. */
+/** The one quiet line of a workflow: when it runs, and when it last did (or failed). */
 function summary(e: WorkflowEntry): string {
   const w = e.workflow!;
   const parts = [triggerText(w.trigger).replace(" · ", " ")];
   if (!w.enabled) parts.push("paused");
   if (e.state?.running_run_id) parts.push("running");
-  else if (e.last_run) parts.push(`ran ${relTime(e.last_run.started_at)}`);
+  else if (e.last_run) parts.push(`${e.last_run.status === "failed" ? "failed" : "ran"} ${relTime(e.last_run.started_at)}`);
   return parts.join(" · ");
 }
 
@@ -93,7 +93,7 @@ export function WorkflowsView() {
   const list = workflows.data ?? [];
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (path: string) => setOpen((o) => (o === path ? null : path));
-  const [selected, setSelected] = useListNav(list.length, (i) => toggle(list[i]!.path));
+  const [selected, setSelected] = useListNav(list.length, (i) => toggle(list[i]!.path), true, -1);
   const current = list[selected];
   const currentName = current?.workflow?.name;
   useEffect(() => document.querySelector(".workflow-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);

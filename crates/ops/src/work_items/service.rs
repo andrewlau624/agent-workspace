@@ -18,9 +18,33 @@ impl<'a> WorkItemService<'a> {
         Self { db, store: WorkItemStore { db } }
     }
 
-    /// Most recently updated first.
+    /// Most recently updated first, without the archived ones.
     pub fn list(&self) -> Result<Vec<WorkItem>> {
-        self.store.list()
+        self.store.list(false)
+    }
+
+    pub fn list_archived(&self) -> Result<Vec<WorkItem>> {
+        self.store.list(true)
+    }
+
+    /// The item itself when it is a pull request, plus the pull requests opened from its sessions' or worktrees' branches.
+    pub fn pull_requests(&self, id: &str) -> Result<Vec<WorkItem>> {
+        self.store.pull_requests(id)
+    }
+
+    /// A manual item with no session yet.
+    pub fn create(&self, title: &str) -> Result<WorkItem> {
+        let title = title.trim();
+        ensure!(!title.is_empty(), "a work item needs a title");
+        let now = cockpit_core::now();
+        let item = WorkItem { id: cockpit_core::new_id(), source: WorkItemSource::Manual, kind: None, title: title.to_owned(), url: None, repo: None, number: None, status: WorkItemStatus::Open, created_at: now.clone(), updated_at: now };
+        self.store.insert(&item)?;
+        Ok(item)
+    }
+
+    /// Deletes the item with its canvas and artifact rows; its sessions stay, unlinked.
+    pub fn remove(&self, id: &str) -> Result<()> {
+        self.store.remove(id)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorkItem>> {
@@ -144,5 +168,45 @@ mod tests {
         let checks = svc.checks("pr1").unwrap();
         assert_eq!(checks.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect::<Vec<_>>(), [("lint", "success"), ("test", "success")]);
         assert_eq!(checks[0].url.as_deref(), Some("https://x/run"));
+    }
+
+    #[test]
+    fn items_can_be_archived_matched_to_pull_requests_and_removed() {
+        use cockpit_core::archive::{Archivable, ArchiveService};
+        let (_dir, db) = test_db();
+        let svc = WorkItemService::new(&db);
+        let sessions = SessionService::new(&db);
+        assert!(svc.create(" ").is_err());
+        let item = svc.create("Keyset pagination").unwrap();
+        sessions.seen(&SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        sessions.set_field("s1", "work_item_id", Some(&item.id)).unwrap();
+
+        // A pull request belongs to the item once a session of the item works on its head branch.
+        let now = cockpit_core::now();
+        let pr = |id: &str, n: i64| WorkItem { id: id.into(), source: WorkItemSource::Github, kind: Some(WorkItemKind::Pr), title: id.into(), url: None, repo: Some("o/n".into()), number: Some(n), status: WorkItemStatus::Open, created_at: now.clone(), updated_at: now.clone() };
+        for (id, n, head) in [("pr-ours", 7, "feat/keyset"), ("pr-other", 8, "feat/else")] {
+            svc.store.insert(&pr(id, n)).unwrap();
+            db.conn().unwrap().execute("INSERT INTO github_events (key, kind, repo, number, work_item_id, payload, occurred_at, created_at) VALUES (?1, 'pr_review', 'o/n', ?2, ?1, ?3, ?4, ?4)", rusqlite::params![id, n, serde_json::json!({ "head_ref": head }).to_string(), now]).unwrap();
+        }
+        let prs = |id: &str| svc.pull_requests(id).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert!(prs(&item.id).is_empty());
+        sessions.set_field("s1", "branch", Some("feat/keyset")).unwrap();
+        assert_eq!(prs(&item.id), ["pr-ours"]);
+        assert_eq!(prs("pr-other"), ["pr-other"], "a pull request item lists itself");
+
+        let archive = ArchiveService::new(&db);
+        archive.archive(Archivable::WorkItem, &item.id).unwrap();
+        assert!(!svc.list().unwrap().contains(&item));
+        assert_eq!(svc.list_archived().unwrap(), vec![item.clone()]);
+        archive.unarchive(Archivable::WorkItem, &item.id).unwrap();
+        assert!(svc.list().unwrap().contains(&item) && svc.list_archived().unwrap().is_empty());
+
+        db.conn().unwrap().execute("INSERT INTO artifacts (id, work_item_id, title, kind, path, created_at) VALUES ('a1', ?1, 'Flow', 'markdown', '/x.md', ?2)", [&item.id, &now]).unwrap();
+        cockpit_core::canvas::CanvasService::new(&db).load(&item.id).unwrap();
+        svc.remove(&item.id).unwrap();
+        assert!(svc.get(&item.id).unwrap().is_none() && svc.remove(&item.id).is_err());
+        assert_eq!(sessions.get("s1").unwrap().unwrap().work_item_id, None, "the session outlives the item");
+        let left: i64 = db.conn().unwrap().query_row("SELECT (SELECT COUNT(*) FROM artifacts) + (SELECT COUNT(*) FROM canvas_nodes)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 }

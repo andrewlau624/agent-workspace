@@ -46,16 +46,18 @@ pub struct NotifyService<'a> {
     notifier: &'a dyn Notifier,
 }
 
-fn heading(item: &InboxItem) -> String {
+/// The banner's title for an item a running session is blocked on; `None` for everything else.
+/// The same rule as the app's inbox (`blocksSession` in `InboxView.tsx`): a permission, a question,
+/// a decision, or a harness notice that a session is waiting for input (it carries `notification_type`).
+fn heading(item: &InboxItem) -> Option<String> {
     let lead = match item.kind {
         InboxKind::Question => "Question",
         InboxKind::Permission => "Permission needed",
         InboxKind::Decision => "Decision needed",
-        InboxKind::Learning => "Learning to review",
-        InboxKind::Notice => "Notice",
-        InboxKind::Digest => "Digest ready",
+        InboxKind::Notice if item.session_id.is_some() && item.payload.get("notification_type").is_some_and(|t| t.is_string()) => return Some(item.title.clone()),
+        InboxKind::Notice | InboxKind::Learning | InboxKind::Digest => return None,
     };
-    format!("{lead}: {}", item.title)
+    Some(format!("{lead}: {}", item.title))
 }
 
 impl<'a> NotifyService<'a> {
@@ -73,13 +75,17 @@ impl<'a> NotifyService<'a> {
         Ok(())
     }
 
-    /// Notifies every open inbox item that has not been announced yet. Returns how many were sent.
+    /// Notifies every open inbox item a session is blocked on that has not been announced yet.
+    /// Anything else in the table never gets a banner. Returns how many were sent.
     pub fn drain(&self) -> Result<usize> {
-        let pending = InboxService::new(self.db).unnotified()?;
-        for item in &pending {
-            self.send(&heading(item), &item.body, Some(&item.id))?;
+        let mut sent = 0;
+        for item in InboxService::new(self.db).unnotified()? {
+            if let Some(title) = heading(&item) {
+                self.send(&title, &item.body, Some(&item.id))?;
+                sent += 1;
+            }
         }
-        Ok(pending.len())
+        Ok(sent)
     }
 }
 
@@ -112,8 +118,32 @@ mod tests {
             }
         }
         let (_dir, db) = test_db();
-        InboxService::new(&db).create(NewInboxItem { kind: InboxKind::Notice, session_id: None, work_item_id: None, title: "t".into(), body: String::new(), payload: serde_json::json!({}) }).unwrap();
+        InboxService::new(&db).create(NewInboxItem { kind: InboxKind::Question, session_id: None, work_item_id: None, title: "t".into(), body: String::new(), payload: serde_json::json!({}) }).unwrap();
         assert!(NotifyService::new(&db, &Broken).drain().is_err());
         assert_eq!(InboxService::new(&db).unnotified().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_items_a_session_is_blocked_on_get_a_banner() {
+        let (_dir, db) = test_db();
+        let inbox = InboxService::new(&db);
+        let new = |kind, session: Option<&str>, title: &str, payload| {
+            inbox.create(NewInboxItem { kind, session_id: session.map(str::to_owned), work_item_id: None, title: title.into(), body: String::new(), payload }).unwrap()
+        };
+        new(InboxKind::Permission, Some("s1"), "Bash in app", serde_json::json!({}));
+        new(InboxKind::Question, Some("s1"), "Which one?", serde_json::json!({}));
+        new(InboxKind::Notice, Some("s1"), "Waiting for you in app", serde_json::json!({"source": "hook", "notification_type": "idle_prompt"}));
+        new(InboxKind::Notice, Some("s1"), "Build finished", serde_json::json!({"source": "mcp", "level": "info"}));
+        new(InboxKind::Notice, None, "Workflow nightly failed", serde_json::json!({"workflow": "nightly"}));
+        new(InboxKind::Learning, None, "A rule to review", serde_json::json!({}));
+        new(InboxKind::Digest, None, "Brag digest", serde_json::json!({}));
+        let fake = FakeNotifier::default();
+        let svc = NotifyService::new(&db, &fake);
+        assert_eq!(svc.drain().unwrap(), 3);
+        assert_eq!(svc.drain().unwrap(), 0);
+        // Items created in the same second come in id order, so compare as a set.
+        let mut titles: Vec<String> = fake.sent.lock().unwrap().iter().map(|n| n.title.clone()).collect();
+        titles.sort();
+        assert_eq!(titles, vec!["Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app"]);
     }
 }

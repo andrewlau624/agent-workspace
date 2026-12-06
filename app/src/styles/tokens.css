@@ -59,15 +59,16 @@
   --accent: oklch(56% 0.15 45);
   --accent-tint: oklch(94.5% 0.03 55);
   --accent-ink: oklch(44% 0.12 45);
-  --run-tint: oklch(94.5% 0.025 240);
+  --run-tint: oklch(94% 0.028 240);
   --run-ink: oklch(44% 0.1 245);
+  --needs-tint: oklch(93.5% 0.05 85); /* warm amber: it wants you */
+  --needs-ink: oklch(44% 0.085 70);
+  --idle-tint: oklch(92.5% 0.006 80);
+  --idle-ink: oklch(42% 0.01 60);
   --ok-tint: oklch(94.5% 0.035 150);
   --ok-ink: oklch(41% 0.08 150);
   --danger-tint: oklch(94.5% 0.03 25);
   --danger-ink: oklch(48% 0.16 27);
-  --idle-tint: oklch(92.5% 0.006 80);
-  --idle-ink: oklch(42% 0.01 60);
-  --lane: oklch(95.4% 0.006 80); /* a board column's own ground */
 
   --shadow-1: 0 1px 2px oklch(25% 0.01 60 / 0.06), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
   --shadow-2: 0 8px 28px oklch(25% 0.01 60 / 0.1), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
@@ -94,15 +95,16 @@
   --accent: oklch(70% 0.14 50);
   --accent-tint: oklch(30% 0.045 50);
   --accent-ink: oklch(84% 0.09 55);
-  --run-tint: oklch(29% 0.04 245);
+  --run-tint: oklch(30% 0.04 245);
   --run-ink: oklch(82% 0.07 240);
+  --needs-tint: oklch(32% 0.045 80);
+  --needs-ink: oklch(86% 0.08 85);
+  --idle-tint: oklch(28% 0.006 70);
+  --idle-ink: oklch(78% 0.007 80);
   --ok-tint: oklch(29% 0.04 150);
   --ok-ink: oklch(82% 0.08 150);
   --danger-tint: oklch(29% 0.05 25);
   --danger-ink: oklch(78% 0.12 25);
-  --idle-tint: oklch(28% 0.006 70);
-  --idle-ink: oklch(78% 0.007 80);
-  --lane: oklch(21.5% 0.005 70);
 
   --shadow-1: 0 1px 2px oklch(0% 0 0 / 0.3), 0 0 0 1px oklch(100% 0 0 / 0.05);
   --shadow-2: 0 10px 32px oklch(0% 0 0 / 0.45), 0 0 0 1px oklch(100% 0 0 / 0.06);

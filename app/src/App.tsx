@@ -5,10 +5,12 @@ import { PromoteDialog } from "./components/dialogs";
 import { Sidebar } from "./components/Sidebar";
 import { Icon, IconButton } from "./components/ui";
 import { useQuery, useStored } from "./lib/hooks";
-import { buildEntries, parseRoute, routeHash, sessionRoute, type Entry, type Prompts, type Route } from "./lib/model";
-import type { Harness, InboxItem, LearnProposal, Session, WorkItem } from "./types";
+import { buildEntries, parseRoute, recentEntries, routeHash, sessionRoute, type Entry, type Prompts, type Route } from "./lib/model";
+import type { Harness, InboxItem, Session, WorkItem } from "./types";
+import { ArchivedView } from "./views/ArchivedView";
 import { BragView } from "./views/BragView";
-import { InboxView } from "./views/InboxView";
+import { blocksSession, InboxView } from "./views/InboxView";
+import { LearningsView } from "./views/LearningsView";
 import { ProjectView } from "./views/project/ProjectView";
 import { SessionView } from "./views/SessionView";
 import { SkillsView } from "./views/SkillsView";
@@ -22,8 +24,13 @@ export interface AppState {
   sessions: Session[];
   items: WorkItem[];
   openInbox: InboxItem[];
-  proposals: LearnProposal[];
   entries: Entry[];
+  /** `entries` without the rows the user removed from Recent. */
+  recent: Entry[];
+  /** Puts a project or a loose session away: off the board and out of Recent, restorable from Archived. */
+  archive: (entry: Pick<Entry, "key" | "route" | "item"> & { sessions?: Session[] }) => void;
+  /** Hides the row from Recent until it changes again. Archives nothing. */
+  hideRecent: (entry: Entry) => void;
   /** First prompts of untitled sessions: what `sessionTitle` calls them. */
   prompts: Prompts;
   loaded: boolean;
@@ -46,7 +53,8 @@ export function useApp(): AppState {
   return v;
 }
 
-const GO_KEYS: Record<string, Route> = { w: { view: "work" }, i: { view: "inbox" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "workflows" } };
+const GO_KEYS: Record<string, Route> = { w: { view: "work" }, i: { view: "inbox" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "workflows" }, l: { view: "learnings" }, a: { view: "archived" } };
+const NOT_HIDDEN: Record<string, string> = {};
 const EMPTY: never[] = [];
 const NO_PROMPTS: Prompts = {};
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -102,11 +110,29 @@ export function App() {
   const sessions = useQuery(() => api.sessionsList(), []);
   const inbox = useQuery(() => api.inboxList("open"), []);
   const items = useQuery(() => api.workItemsList(), []);
-  const proposals = useQuery(() => api.learnProposals(), []);
   const prompts = useQuery(() => api.sessionPrompts(), []);
+  const hidden = useQuery(() => api.recentsHidden(), []);
 
-  const loadError = sessions.error ?? inbox.error ?? items.error ?? proposals.error ?? prompts.error;
-  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, inbox.data ?? EMPTY, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, inbox.data, prompts.data]);
+  const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error;
+  // Only a session blocked on the user waits for them: that is the inbox, its count, and "Needs you".
+  const waiting = useMemo(() => (inbox.data ?? EMPTY).filter(blocksSession), [inbox.data]);
+  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, waiting, prompts.data]);
+
+  const recent = useMemo(() => recentEntries(entries, hidden.data ?? NOT_HIDDEN), [entries, hidden.data]);
+  const archive = useCallback(
+    (entry: Parameters<AppState["archive"]>[0]) => {
+      const [kind, id] = entry.item ? (["item", entry.item.id] as const) : (["session", entry.sessions![0]!.id] as const);
+      void api.archiveSet(kind, id, true).then(
+        () => {
+          // The page of something archived is gone; the lists reload on the database change.
+          if (location.hash.startsWith(routeHash(entry.route))) go({ view: "work" });
+        },
+        (e) => fail(message(e)),
+      );
+    },
+    [go, fail],
+  );
+  const hideRecent = useCallback((entry: Entry) => void api.recentHide(entry.key).then(hidden.reload, (e) => fail(message(e))), [hidden.reload, fail]);
 
   // Global keys: ⌘K palette, ⌘B sidebar, "g" then a letter to switch screen, "c" for a new session.
   const gAt = useRef(0);
@@ -149,9 +175,11 @@ export function App() {
     fail,
     sessions: sessions.data ?? EMPTY,
     items: items.data ?? EMPTY,
-    openInbox: inbox.data ?? EMPTY,
-    proposals: proposals.data ?? EMPTY,
+    openInbox: waiting,
     entries,
+    recent,
+    archive,
+    hideRecent,
     prompts: prompts.data ?? NO_PROMPTS,
     loaded: sessions.data !== undefined && items.data !== undefined && inbox.data !== undefined,
     startSession: (workItemId, harness) => void startSession(workItemId, harness),
@@ -193,6 +221,8 @@ export function App() {
           {route.view === "skills" && <SkillsView />}
           {route.view === "brag" && <BragView />}
           {route.view === "workflows" && <WorkflowsView />}
+          {route.view === "learnings" && <LearningsView />}
+          {route.view === "archived" && <ArchivedView />}
           {route.view === "item" && <ProjectView key={route.id} itemId={route.id} tab={route.tab ?? "dashboard"} />}
           {route.view === "session" && (inProject ? <ProjectView key={inProject} itemId={inProject} tab={`s:${route.id}`} /> : <SessionView key={route.id} sessionId={route.id} />)}
         </main>

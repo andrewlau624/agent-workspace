@@ -126,16 +126,31 @@ const steps: Record<string, () => Promise<void>> = {
     detach();
   },
 
-  /** 4. A learn proposal made by the CLI shows in the Learnings lane; Approve writes the profile. */
+  /**
+   * 4. Learnings page. A one-rule change that `cockpit learn process` wrote (seeded, or made by the app's own
+   * drain from a queued correction, hence the long wait) is listed as applied: open it for its diff, Undo takes it
+   * back. A structural proposal waits: Apply writes it and it moves to the applied list.
+   */
   async learning() {
-    await go("#/inbox");
-    press("l");
-    const listed = await until(() => all(".inbox-list .row").length > 0, 15_000);
+    await go("#/learnings");
+    const applied = () => texts(".learn-applied .learn-row .row-title");
+    const waiting = () => texts(".learn-waiting .learn-row .row-title");
+    const listed = await until(() => applied().length > 0, 100_000);
+    const before = applied();
+    click(".learn-applied .learn-row");
     await sleep(300);
-    await report("learning listed", { listed, lane: texts(".inbox .seg [aria-selected='true']"), rows: texts(".inbox-list .row"), title: texts(".inbox-detail .detail-title"), target: texts(".inbox-detail .code-head"), diff: texts(".diff-line").slice(0, 12), buttons: texts(".answer-row .btn") });
-    click(".answer-row .btn", "Approve");
-    const cleared = await until(() => all(".inbox-list .row").length === 0, 30_000);
-    await report("learning approved", { cleared, rows: texts(".inbox-list .row"), empty: texts(".inbox .empty"), banner: texts(".banner-text") });
+    const target = document.querySelector<HTMLElement>(".learn-applied .lib-detail .lib-line span");
+    await report("learning applied", { listed, heading: texts(".page-title"), applied: texts(".learn-applied .learn-row"), waiting: texts(".learn-waiting .learn-row"), target: target?.textContent, targetTooltip: target?.title, diff: texts(".learn-applied .diff-line").slice(0, 12) });
+    const menuOpened = await menu(".learn-applied li", "Undo");
+    const undone = await until(() => applied().length === before.length - 1, 30_000);
+    await report("learning undone", { menuOpened, undone, applied: applied(), inbox: (await api.inboxList("open")).filter((i) => i.kind === "learning").length, banner: texts(".banner-text") });
+    const proposed = waiting();
+    click(".learn-waiting .learn-row");
+    await sleep(300);
+    const waitingDiff = texts(".learn-waiting .diff-line").slice(0, 12);
+    const clicked = click(".learn-waiting .btn", "Apply");
+    const moved = await until(() => waiting().length === proposed.length - 1 && applied().includes(proposed[0] ?? ""), 30_000);
+    await report("learning structural applied", { proposed, buttons: [...new Set(texts(".learn-waiting .btn"))], waitingDiff, clicked, moved, waiting: waiting(), applied: applied(), banner: texts(".banner-text") });
   },
 
   /** 5a. Skills tab over real telemetry: the list, then the first skill opened on its runs. */
@@ -316,6 +331,63 @@ Object.assign(steps, {
     const cleared = await until(() => !texts(".inbox-list .row-meta").some((t) => t.startsWith("Question")), 10_000);
     const answered = (await api.inboxList("answered")).filter((i) => i.kind === "question");
     await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), count: texts(".nav-count"), banner: texts(".banner-text") });
+  },
+});
+
+const rowMenu = async (row: Element | undefined, item: string) => {
+  row?.querySelector<HTMLElement>(".menu > .icon-btn")?.click();
+  await sleep(150);
+  const found = [...(row?.querySelectorAll<HTMLElement>(".menu-item") ?? [])].find((b) => b.textContent?.trim() === item);
+  found?.click();
+  await sleep(600);
+  return Boolean(found);
+};
+const recentRow = (title: string) => all(".recent-row").find((r) => r.textContent?.includes(title));
+const cards = () => texts(".card .card-title");
+
+Object.assign(steps, {
+  /** Archive and restore a loose session and a project, remove a row from Recent, and close project tabs. Uses the seeded rows. */
+  async archive() {
+    const itemId = env.VITE_COCKPIT_SELFTEST_ITEM ?? "";
+    const project = (await api.workItemsList()).find((i) => i.id === itemId)?.title ?? "";
+    await go("#/work");
+    await until(() => cards().length > 0, 10_000);
+    const before = { recent: texts(".recent-title"), cards: cards() };
+
+    const archivedSession = await rowMenu(recentRow("Rebase onto main"), "Archive");
+    const sessionGone = await until(() => !recentRow("Rebase onto main") && !cards().includes("Rebase onto main"), 5000);
+    const removed = await rowMenu(recentRow("Bisect flaky upload test"), "Remove from recents");
+    const hiddenOnly = await until(() => !recentRow("Bisect flaky upload test"), 5000) && cards().includes("Bisect flaky upload test");
+    const archivedProject = await rowMenu(recentRow(project), "Archive");
+    const projectGone = await until(() => !recentRow(project) && !cards().includes(project), 5000);
+    await report("archived", { before, archivedSession, sessionGone, removed, hiddenOnly, hidden: Object.keys(await api.recentsHidden()), archivedProject, projectGone, recent: texts(".recent-title"), cards: cards(), sessionsListed: (await api.sessionsList()).length });
+
+    await go("#/archived");
+    await until(() => all(".archived-row").length >= 2, 5000);
+    const listed = texts(".archived-row .row-title");
+    for (const title of [project, "Rebase onto main"]) await rowMenu(all(".archived-row").find((r) => r.textContent?.includes(title)), "Restore");
+    const emptied = await until(() => all(".archived-row").length === 0, 5000);
+    await go("#/work");
+    const back = await until(() => cards().includes(project) && cards().includes("Rebase onto main"), 5000);
+    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".recent-title"), stillHidden: !recentRow("Bisect flaky upload test"), banner: texts(".banner-text") });
+
+    // Tabs: open two sessions of the project, close the current one, then the other.
+    await go(`#/item/${encodeURIComponent(itemId)}`);
+    await until(() => all(".dash-session").length >= 2, 10_000);
+    for (const n of [0, 1]) {
+      click(".tabstrip .tab", "Dashboard");
+      await sleep(300);
+      all(".dash-session")[n]?.click();
+      await until(() => Boolean(document.querySelector(".session")), 5000);
+    }
+    await sleep(400);
+    const open = { tabs: tabs(), hash: location.hash };
+    document.querySelector<HTMLElement>('.tabstrip .tab[aria-selected="true"] .tab-close')?.click();
+    await sleep(600);
+    const one = { tabs: tabs(), hash: location.hash, stored: localStorage.getItem(`cockpit.tabs.${itemId}`) };
+    document.querySelector<HTMLElement>(".tabstrip .tab-close")?.click();
+    await sleep(600);
+    await report("tabs closed", { open, afterClosingCurrent: one, afterClosingBoth: { tabs: tabs(), hash: location.hash, stored: localStorage.getItem(`cockpit.tabs.${itemId}`) } });
   },
 });
 

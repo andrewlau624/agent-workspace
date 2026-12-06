@@ -1,0 +1,9 @@
+/* Learnings: the diff of a change, shown when its row is opened. Tokens only. */
+
+.learn-diff { padding: var(--space-3) 0; }
+.learn-diff .diff-line { display: flex; gap: var(--space-3); padding: 0 var(--space-4); }
+.learn-diff .diff-add { background: var(--ok-tint); color: var(--ok-ink); }
+.learn-diff .diff-del { background: var(--danger-tint); color: var(--danger-ink); }
+.learn-diff .diff-hunk { color: var(--ink-3); }
+.learn-diff .diff-sign { flex: none; width: 1ch; user-select: none; }
+.learn-diff .diff-text { min-width: 0; }

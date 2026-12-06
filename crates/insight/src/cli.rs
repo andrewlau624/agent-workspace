@@ -132,26 +132,23 @@ pub enum BragCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Approve entries (ids or unique prefixes).
-    Approve {
-        #[arg(required = true)]
-        ids: Vec<String>,
-    },
-    /// Hide entries from digests and exports.
+    /// Hide entries from digests and exports (ids or unique prefixes).
     Hide {
         #[arg(required = true)]
         ids: Vec<String>,
     },
-    /// Put this week's entries in the inbox as one digest to edit and approve.
+    /// Bring hidden entries back.
+    Unhide {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Print this week's entries. Nothing is sent to the inbox.
     Digest {
         /// The current week, Monday to Sunday (the only period for digests).
         #[arg(long)]
         week: bool,
-        /// Apply answered digests to the entries instead of creating one.
-        #[arg(long)]
-        apply: bool,
     },
-    /// Export a brag document (approved entries; Julia Evans' sections).
+    /// Export a brag document (Julia Evans' sections; hidden entries left out).
     Export {
         #[arg(long, default_value = "week")]
         period: Period,
@@ -160,9 +157,6 @@ pub enum BragCmd {
         /// Any day inside the period (default: today).
         #[arg(long)]
         date: Option<NaiveDate>,
-        /// Include entries not approved yet, marked as unreviewed.
-        #[arg(long)]
-        include_candidates: bool,
         /// Write to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -339,21 +333,15 @@ fn brag(db: &Db, cmd: BragCmd) -> Result<()> {
             entries.iter().for_each(print_entry);
             println!("{} entries", entries.len());
         }
-        BragCmd::Approve { ids } => svc.set_status(&ids, BragStatus::Approved)?.iter().for_each(|e| println!("approved {}  {}", short(&e.id), e.entry.title)),
         BragCmd::Hide { ids } => svc.set_status(&ids, BragStatus::Hidden)?.iter().for_each(|e| println!("hid {}  {}", short(&e.id), e.entry.title)),
-        BragCmd::Digest { week, apply } => {
-            if apply {
-                println!("{} changes applied from answered digests", svc.apply_digests()?);
-                return Ok(());
-            }
+        BragCmd::Unhide { ids } => svc.set_status(&ids, BragStatus::Approved)?.iter().for_each(|e| println!("unhid {}  {}", short(&e.id), e.entry.title)),
+        BragCmd::Digest { week } => {
             anyhow::ensure!(week, "say which digest: `cockpit brag digest --week`");
-            match svc.digest_week(today)? {
-                Some(id) => println!("weekly digest is in the inbox as {id}"),
-                None => println!("no entries this week: nothing to digest"),
-            }
+            let (from, to) = crate::brag::export::period_range(Period::Week, today);
+            print!("{}", crate::brag::export::digest_body(from, to, &svc.digest_week(today)?.entries));
         }
-        BragCmd::Export { period, format, date, include_candidates, out } => {
-            let doc = svc.export(period, format, date.unwrap_or(today), include_candidates, today)?;
+        BragCmd::Export { period, format, date, out } => {
+            let doc = svc.export(period, format, date.unwrap_or(today), today)?;
             match out {
                 Some(path) => {
                     std::fs::write(&path, doc)?;

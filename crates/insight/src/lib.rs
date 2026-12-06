@@ -13,7 +13,10 @@ use cockpit_core::Db;
 use std::path::PathBuf;
 
 /// This crate's own tables. Add `migrations/NNN_name.sql` files and list them here.
-pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_insight.sql") }];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, sql: include_str!("../migrations/001_insight.sql") },
+    Migration { version: 2, sql: include_str!("../migrations/002_brag_no_review.sql") },
+];
 
 /// Set on the `claude -p` child this crate spawns, so the hooks that child fires are ignored
 /// here (otherwise every summary would enqueue a summary of itself).

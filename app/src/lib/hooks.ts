@@ -87,9 +87,12 @@ export function useKeys(map: Record<string, (() => void) | undefined>, enabled =
   }, [enabled]);
 }
 
-/** j/k (and arrows) selection over a list of `count` rows; Enter opens. */
-export function useListNav(count: number, onOpen?: (index: number) => void, enabled = true) {
-  const [index, setIndex] = useState(0);
+/**
+ * j/k (and arrows) selection over a list of `count` rows; Enter opens. With `start` -1 no row is
+ * selected until the user moves or picks one (lists whose rows open in place); the first move selects the first row.
+ */
+export function useListNav(count: number, onOpen?: (index: number) => void, enabled = true, start: 0 | -1 = 0) {
+  const [index, setIndex] = useState<number>(start);
   const clamped = count === 0 ? 0 : Math.min(index, count - 1);
   const move = (d: number) => setIndex(Math.max(0, Math.min(count - 1, clamped + d)));
   useKeys(
@@ -98,7 +101,7 @@ export function useListNav(count: number, onOpen?: (index: number) => void, enab
       k: () => move(-1),
       ArrowDown: () => move(1),
       ArrowUp: () => move(-1),
-      Enter: onOpen && count > 0 ? () => onOpen(clamped) : undefined,
+      Enter: onOpen && count > 0 && clamped >= 0 ? () => onOpen(clamped) : undefined,
     },
     enabled,
   );

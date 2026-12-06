@@ -43,33 +43,16 @@ pub async fn inbox_list(db: State<'_, Db>, state: Option<InboxState>, kind: Opti
 }
 
 /// Answers an inbox item. A pending agent permission/question is forwarded to the waiting agent
-/// by `AgentService::answer_inbox`; an answered Learning or Digest item is applied right away.
+/// by `AgentService::answer_inbox`.
 #[tauri::command]
-pub async fn inbox_answer(db: State<'_, Db>, agents: State<'_, Agents>, id: String, answer: Value) -> CmdResult<()> {
-    let kind = shape(InboxService::new(&db).get(&id))?.map(|item| item.kind);
-    shape(agents.answer_inbox(&id, &answer).await)?;
-    // Learning and Digest answers are applied by their own crates (blocking: git, files).
-    let apply: fn(&Db) -> anyhow::Result<()> = match kind {
-        Some(InboxKind::Learning) => crate::learn::apply_answered,
-        Some(InboxKind::Digest) => crate::insight::apply_digests,
-        _ => return Ok(()),
-    };
-    let db = db.inner().clone();
-    shape(tauri::async_runtime::spawn_blocking(move || apply(&db)).await.map_err(anyhow::Error::from).and_then(|r| r))
+pub async fn inbox_answer(agents: State<'_, Agents>, id: String, answer: Value) -> CmdResult<()> {
+    shape(agents.answer_inbox(&id, &answer).await)
 }
 
-/// A dismissed item that an agent is waiting on is cancelled for it by the agents bridge;
-/// a dismissed Learning item rejects its proposal.
+/// A dismissed item that an agent is waiting on is cancelled for it by the agents bridge.
 #[tauri::command]
 pub async fn inbox_dismiss(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    let inbox = InboxService::new(&db);
-    let kind = shape(inbox.get(&id))?.map(|item| item.kind);
-    shape(inbox.dismiss(&id))?;
-    if kind != Some(InboxKind::Learning) {
-        return Ok(());
-    }
-    let db = db.inner().clone();
-    shape(tauri::async_runtime::spawn_blocking(move || crate::learn::apply_answered(&db)).await.map_err(anyhow::Error::from).and_then(|r| r))
+    shape(InboxService::new(&db).dismiss(&id))
 }
 
 // ───────── a work item's canvas (cockpit_core::canvas) ─────────
@@ -116,4 +99,33 @@ pub async fn canvas_disconnect(db: State<'_, Db>, edge_id: String) -> CmdResult<
 pub async fn dev_log(line: String) -> CmdResult<()> {
     eprintln!("[selftest] {line}");
     Ok(())
+}
+
+/// Archives or restores a session (`kind` = "session") or a work item ("item").
+#[tauri::command]
+pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: bool) -> CmdResult<()> {
+    use cockpit_core::archive::{Archivable, ArchiveService};
+    let kind = match kind.as_str() {
+        "session" => Archivable::Session,
+        "item" => Archivable::WorkItem,
+        other => return Err(format!("cannot archive a {other}")),
+    };
+    let svc = ArchiveService::new(&db);
+    shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })
+}
+
+#[tauri::command]
+pub async fn archived_sessions(db: State<'_, Db>) -> CmdResult<Vec<Session>> {
+    shape(SessionService::new(&db).list_archived())
+}
+
+/// Rows hidden from "Recent": key → when it was hidden.
+#[tauri::command]
+pub async fn recents_hidden(db: State<'_, Db>) -> CmdResult<std::collections::BTreeMap<String, String>> {
+    shape(cockpit_core::archive::ArchiveService::new(&db).hidden_recents())
+}
+
+#[tauri::command]
+pub async fn recent_hide(db: State<'_, Db>, key: String) -> CmdResult<()> {
+    shape(cockpit_core::archive::ArchiveService::new(&db).hide_recent(&key))
 }

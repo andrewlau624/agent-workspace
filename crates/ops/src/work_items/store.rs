@@ -27,12 +27,45 @@ impl WorkItemStore<'_> {
         Ok(())
     }
 
-    /// Most recently updated first.
-    pub fn list(&self) -> Result<Vec<WorkItem>> {
+    /// Most recently updated first; `archived` picks the archived items instead of the live ones.
+    pub fn list(&self, archived: bool) -> Result<Vec<WorkItem>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM work_items ORDER BY updated_at DESC, id"))?;
+        let filter = if archived { "IS NOT NULL" } else { "IS NULL" };
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM work_items WHERE archived_at {filter} ORDER BY COALESCE(archived_at, updated_at) DESC, id"))?;
         let rows = stmt.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The pull requests of an item: the item itself when it is one, and every pull request of the same repo
+    /// whose head branch (as GitHub events reported it) is a branch of the item's sessions or worktrees.
+    pub fn pull_requests(&self, work_item_id: &str) -> Result<Vec<WorkItem>> {
+        let conn = self.db.conn()?;
+        let cols = COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {cols} FROM work_items p WHERE p.kind = 'pr' AND (p.id = ?1 OR EXISTS (
+               SELECT 1 FROM github_events e WHERE e.work_item_id = p.id AND json_extract(e.payload, '$.head_ref') IN (
+                 SELECT branch FROM sessions WHERE work_item_id = ?1 AND branch IS NOT NULL AND (repo IS NULL OR p.repo IS NULL OR repo = p.repo)
+                 UNION SELECT branch FROM workspaces WHERE work_item_id = ?1 AND branch IS NOT NULL AND (repo IS NULL OR p.repo IS NULL OR repo = p.repo))))
+             ORDER BY p.updated_at DESC, p.id"
+        ))?;
+        let rows = stmt.query_map([work_item_id], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Deletes an item and what hangs off it alone: its canvas and its artifact rows. Its sessions stay, unlinked.
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM canvas_edges WHERE work_item_id = ?1", [id])?;
+        tx.execute("DELETE FROM canvas_nodes WHERE work_item_id = ?1", [id])?;
+        tx.execute("DELETE FROM artifacts WHERE work_item_id = ?1", [id])?;
+        tx.execute("UPDATE sessions SET work_item_id = NULL WHERE work_item_id = ?1", [id])?;
+        tx.execute("UPDATE workspaces SET work_item_id = NULL WHERE work_item_id = ?1", [id])?;
+        tx.execute("UPDATE inbox_items SET work_item_id = NULL WHERE work_item_id = ?1", [id])?;
+        let n = tx.execute("DELETE FROM work_items WHERE id = ?1", [id])?;
+        anyhow::ensure!(n == 1, "no work item {id}");
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorkItem>> {

@@ -68,10 +68,9 @@ impl<'a> Store<'a> {
 
     pub fn save_proposal(&self, p: &Proposal) -> Result<()> {
         self.db.conn()?.execute(
-            "INSERT INTO learn_proposals (id, state, tier, target_kind, target_path, inbox_item_id, created_at, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET state = ?2, inbox_item_id = ?6, body = ?8",
-            params![p.id, p.state, p.tier, p.target_kind, p.target_path, p.inbox_item_id, p.created_at, serde_json::to_string(p)?],
+            "INSERT INTO learn_proposals (id, state, tier, target_kind, target_path, created_at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET state = ?2, tier = ?3, body = ?7",
+            params![p.id, p.state, p.tier, p.target_kind, p.target_path, p.created_at, serde_json::to_string(p)?],
         )?;
         Ok(())
     }

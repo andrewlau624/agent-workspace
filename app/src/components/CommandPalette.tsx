@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { baseName, KIND_LABEL, recentFolders, type Route } from "../lib/model";
+import { baseName, entryOf, KIND_LABEL, recentFolders, type Route } from "../lib/model";
 import { toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
 import { INBOX_SHORTCUTS } from "../views/InboxView";
+import { LEARNINGS_SHORTCUTS } from "../views/LearningsView";
 import { CANVAS_SHORTCUTS } from "../views/project/Canvas";
 import { SESSION_SHORTCUTS } from "../views/SessionView";
 import { SKILLS_SHORTCUTS } from "../views/SkillsView";
@@ -32,6 +33,8 @@ const TABS: [Route, string, IconName, string][] = [
   [{ view: "skills" }, "Go to Skills", "activity", "g s"],
   [{ view: "brag" }, "Go to Brag sheet", "award", "g b"],
   [{ view: "workflows" }, "Go to Workflows", "clock", "g f"],
+  [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
+  [{ view: "archived" }, "Go to Archived", "archive", "g a"],
 ];
 /** Every key the app answers to. This list is the only place they are written down. */
 const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
@@ -43,6 +46,7 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   ["Skills", SKILLS_SHORTCUTS],
   ["Brag sheet", BRAG_SHORTCUTS],
   ["Workflows", WORKFLOWS_SHORTCUTS],
+  ["Learnings", LEARNINGS_SHORTCUTS],
 ];
 const MAX_RESULTS = 12;
 
@@ -55,11 +59,18 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   const commands = useMemo<Command[]>(() => {
     if (keys) return SHORTCUTS.flatMap(([where, list]) => list.map((s) => ({ id: `${where}:${s.keys}:${s.label}`, label: `${where}: ${s.label}`, hint: s.keys, icon: "chevron-right" as const })));
+    const open = entryOf(app.entries, app.route);
     const out: Command[] = [
       { id: "new", label: "New session…", hint: "c", icon: "plus", run: () => app.startSession() },
       ...recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New session in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => void app.startSessionIn(path) })),
       { id: "new-opencode", label: "New OpenCode session…", icon: "plus", run: () => app.startSession(undefined, "opencode") },
       ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),
+      ...(open
+        ? [
+            { id: "archive", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
+            { id: "unrecent", label: `Remove ${open.title} from recents`, icon: "x" as const, run: () => app.hideRecent(open) },
+          ]
+        : []),
       { id: "sync", label: "Sync GitHub", icon: "refresh", run: () => void api.githubSync().catch((e) => app.fail(String(e))) },
       { id: "theme", label: "Switch theme", icon: "theme", run: toggleTheme },
       { id: "sidebar", label: "Show or hide the sidebar", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
