@@ -1,0 +1,21 @@
+[package]
+name = "cockpit-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Agent Cockpit desktop app (Tauri v2 shell)"
+
+[lib]
+name = "cockpit_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Phase 1: core only. learn/insight/agents/ops are wired in phase 2 (see app/WIRING.md).
+cockpit-core = { path = "../../crates/core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"

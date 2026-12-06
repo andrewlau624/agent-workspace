@@ -1,0 +1,222 @@
+//! Typed records for /learn. Everything stored in SQLite or sent to the inbox is one of these.
+use cockpit_core::text_enum;
+use serde::{Deserialize, Serialize};
+use strum::{Display, EnumString};
+
+text_enum!(CandidateSource { Hook, Explicit, PrReview });
+text_enum!(CandidateState { Queued, Proposed, Rejected, Duplicate });
+text_enum!(RuleKind { CodeStyle, ExplanationStyle, ProjectConvention, Workflow, NeverDo });
+text_enum!(
+    /// Project/global scope, ported from the "instinct" model of affaan-m/everything-claude-code
+    /// continuous-learning-v2 (MIT, https://github.com/affaan-m/everything-claude-code).
+    Scope { Project, Global }
+);
+text_enum!(Tier { Delta, Structural });
+text_enum!(
+    /// Curator delta operations, ported from kayba-ai/agentic-context-engine (Apache-2.0,
+    /// https://github.com/kayba-ai/agentic-context-engine): a target is only ever changed by
+    /// small add/edit/merge/delete steps, never rewritten whole (that causes "context collapse").
+    Op { Add, Edit, Merge, Delete }
+);
+text_enum!(TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook });
+text_enum!(ProposalState { Pending, Approved, Rejected, Failed });
+text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, NewSkill, RuleToHook });
+text_enum!(RuleState { Active, Deleted });
+text_enum!(Verdict { Accept, OneOff, AlreadyCovered });
+text_enum!(EvalStatus { NotRun, Passed, Failed, Unavailable });
+
+/// Instinct confidence band (ECC continuous-learning-v2): 0.3 tentative … 0.9 near certain.
+pub const CONFIDENCE_MIN: f64 = 0.3;
+pub const CONFIDENCE_MAX: f64 = 0.9;
+/// Added to a rule's confidence each time a later correction repeats it.
+pub const CONFIDENCE_STEP: f64 = 0.05;
+
+/// One captured correction waiting to be distilled.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Candidate {
+    pub id: String,
+    pub source: CandidateSource,
+    pub state: CandidateState,
+    pub session_id: Option<String>,
+    pub cwd: Option<String>,
+    /// The user's words (or the reviewer's comment).
+    pub quote: String,
+    /// What was being corrected: tail of the last assistant message, or the diff hunk.
+    pub evidence: String,
+    /// Skill that was active in the session when the correction was made.
+    pub skill: Option<String>,
+    pub source_ref: Option<String>,
+    /// Existing rule this correction repeats.
+    pub rule_id: Option<String>,
+    /// Existing rule this correction reverses.
+    pub contradicts_rule_id: Option<String>,
+    /// Why it was rejected or marked duplicate.
+    pub note: Option<String>,
+    pub created_at: String,
+    pub processed_at: Option<String>,
+}
+
+/// A hookify rule (https://github.com/anthropics/claude-plugins-official, plugins/hookify).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HookSpec {
+    /// hookify event: bash | file | prompt | stop
+    pub event: String,
+    pub pattern: String,
+    /// warn | block
+    pub action: String,
+}
+
+/// What the distiller returns for one candidate.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Distilled {
+    pub verdict: Verdict,
+    #[serde(default)]
+    pub rule: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub example: Option<String>,
+    #[serde(default)]
+    pub kind: Option<RuleKind>,
+    #[serde(default)]
+    pub scope: Option<Scope>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    /// Set when the correction describes a multi-step procedure to repeat (→ new skill).
+    #[serde(default)]
+    pub steps: Vec<String>,
+    #[serde(default)]
+    pub hook: Option<HookSpec>,
+    #[serde(default)]
+    pub covered_by: Option<String>,
+    #[serde(default)]
+    pub contradicts: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The distilled rule carried by a proposal and, once approved, by the registry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuleDraft {
+    pub rule: String,
+    pub why: String,
+    pub example: String,
+    pub kind: RuleKind,
+    pub scope: Scope,
+    pub confidence: f64,
+}
+
+impl RuleDraft {
+    /// The one line written to profile.md / AGENTS.md / SKILL.md.
+    pub fn line(&self) -> String {
+        let mut extra = Vec::new();
+        if !self.why.is_empty() {
+            extra.push(format!("why: {}", self.why));
+        }
+        if !self.example.is_empty() {
+            extra.push(format!("e.g. {}", self.example));
+        }
+        let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if extra.is_empty() {
+            format!("- {}", one_line(&self.rule))
+        } else {
+            format!("- {} ({})", one_line(&self.rule), one_line(&extra.join("; ")))
+        }
+    }
+}
+
+/// A rule that an approved proposal wrote somewhere.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Rule {
+    pub id: String,
+    pub state: RuleState,
+    pub target_kind: TargetKind,
+    pub target_path: String,
+    /// Id inside the target store (lessons.py `L<n>`).
+    pub target_ref: Option<String>,
+    pub cwd: Option<String>,
+    /// The exact line in the target file ("" when the rule is a whole file: new skill, hook).
+    pub line: String,
+    pub draft: RuleDraft,
+    /// Corrections that led to or repeated this rule.
+    pub evidence_count: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One delta step against a text file. `old` lines must each occur exactly once; `new` lines are
+/// inserted where the first `old` line was (edit/merge) or at the end of `section` (add).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Delta {
+    pub section: Option<String>,
+    pub old: Vec<String>,
+    pub new: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EvidenceRef {
+    pub session_id: Option<String>,
+    pub quote: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EvalRun {
+    pub exit_code: i32,
+    pub json_path: String,
+    pub at: String,
+}
+
+/// Evaluation state of a structural proposal: validation before it is shown, eval runs before/after.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EvalInfo {
+    pub status: EvalStatus,
+    /// Command that produces the before/after numbers.
+    pub command: String,
+    /// `skills-ref validate` output, or why it did not run.
+    pub validation: String,
+    pub before: Option<EvalRun>,
+    pub after: Option<EvalRun>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Proposal {
+    pub id: String,
+    pub tier: Tier,
+    pub op: Op,
+    pub structural: Option<StructuralKind>,
+    pub state: ProposalState,
+    pub candidate_id: Option<String>,
+    /// Registry rules this proposal replaces or removes.
+    pub rule_ids: Vec<String>,
+    pub target_kind: TargetKind,
+    /// File path, or `lessons:global` / `lessons:repo` for the lessons store.
+    pub target_path: String,
+    /// Directory the correction was made in (lessons.py resolves the repo from it).
+    pub cwd: Option<String>,
+    pub delta: Delta,
+    pub rule: Option<RuleDraft>,
+    /// The words that triggered it.
+    pub quote: String,
+    pub diff: String,
+    pub rationale: Option<String>,
+    pub evidence: Vec<EvidenceRef>,
+    pub eval: Option<EvalInfo>,
+    pub inbox_item_id: Option<String>,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+}
+
+/// The answer the app writes to a Learning inbox item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InboxAnswer {
+    pub decision: Decision,
+    /// Edited rule text (approve with edit).
+    #[serde(default)]
+    pub text: Option<String>,
+}
+text_enum!(Decision { Approve, Reject });

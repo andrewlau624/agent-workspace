@@ -1,0 +1,137 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../api";
+
+export interface Query<T> {
+  data: T | undefined;
+  error: string | null;
+  reload: () => void;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Loads `fn` and reloads it whenever the backend reports a change. Keeps the previous
+ * data while reloading and keeps the same reference when nothing changed, so a poll
+ * that finds no difference re-renders nothing.
+ */
+export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[]): Query<T> {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState<string | null>(null);
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const lastJson = useRef("");
+
+  const reload = useCallback(() => {
+    let live = true;
+    fnRef.current().then(
+      (next) => {
+        if (!live) return;
+        const json = JSON.stringify(next);
+        if (json !== lastJson.current) {
+          lastJson.current = json;
+          setData(next);
+        }
+        setError(null);
+      },
+      (e) => live && setError(message(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancel = reload();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = api.onChange(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        cancel();
+        cancel = reload();
+      }, 80);
+    });
+    return () => {
+      cancel();
+      clearTimeout(timer);
+      off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+
+  return { data, error, reload };
+}
+
+const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+
+/**
+ * Single-key shortcuts for the view that is on screen. Ignored while typing, while a
+ * modifier is held, and while a dialog is open (dialogs own the keyboard).
+ */
+export function useKeys(map: Record<string, (() => void) | undefined>, enabled = true) {
+  const ref = useRef(map);
+  ref.current = map;
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || document.querySelector("[data-modal]")) return;
+      // Enter on a focused button or link belongs to that control, not to the list.
+      if (e.key === "Enter" && e.target instanceof HTMLElement && e.target.closest("button, a")) return;
+      const handler = ref.current[e.key];
+      if (handler) {
+        e.preventDefault();
+        handler();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [enabled]);
+}
+
+/** j/k (and arrows) selection over a list of `count` rows; Enter opens. */
+export function useListNav(count: number, onOpen?: (index: number) => void, enabled = true) {
+  const [index, setIndex] = useState(0);
+  const clamped = count === 0 ? 0 : Math.min(index, count - 1);
+  const move = (d: number) => setIndex(Math.max(0, Math.min(count - 1, clamped + d)));
+  useKeys(
+    {
+      j: () => move(1),
+      k: () => move(-1),
+      ArrowDown: () => move(1),
+      ArrowUp: () => move(-1),
+      Enter: onOpen && count > 0 ? () => onOpen(clamped) : undefined,
+    },
+    enabled,
+  );
+  return [clamped, setIndex] as const;
+}
+
+/** Runs an action, surfaces a failure through `onError`, and reports busy state. */
+export function useAction(onError: (message: string) => void) {
+  const [busy, setBusy] = useState(false);
+  const run = useCallback(
+    async (fn: () => Promise<unknown>) => {
+      setBusy(true);
+      try {
+        await fn();
+      } catch (e) {
+        onError(message(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onError],
+  );
+  return [run, busy] as const;
+}
+
+/** Calls the notify command once for every open inbox item that has not been announced. */
+export function useInboxNotifier(open: { id: string; title: string; body: string; notified_at: string | null }[] | undefined) {
+  const sent = useRef(new Set<string>());
+  useEffect(() => {
+    for (const item of open ?? []) {
+      if (item.notified_at || sent.current.has(item.id)) continue;
+      sent.current.add(item.id);
+      api.notify({ item_id: item.id, title: item.title, body: item.body.slice(0, 200) }).catch((e) => console.error("notify failed", e));
+    }
+  }, [open]);
+}

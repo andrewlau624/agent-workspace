@@ -1,0 +1,25 @@
+# Investigates a failed CI check on one of your pull requests and fixes it.
+name: ci-fix
+description: Fix failing CI checks on my pull requests.
+trigger: { github: ci_failed }
+missed: run_once
+agent: claude_code
+workspace: item_worktree
+checkin: before_push
+timeout: 30m
+prompt: |
+  The check "{{check.name}}" finished with "{{check.conclusion}}" on {{pr.url}} ("{{pr.title}}").
+  Check run: {{event.url}}
+
+  You are in a worktree of the PR's branch `{{pr.branch}}`.
+  1. `git pull --ff-only`. If the failing commit is no longer the head of the branch, check
+     `gh pr checks {{pr.number}}` first: if the check passes on the new head, stop and say so.
+  2. Read the failure: `gh run list --branch {{pr.branch}} --limit 5`, then
+     `gh run view <run-id> --log-failed`. Find the first real error, not the last line.
+  3. Reproduce it locally with the same command CI runs.
+  4. Fix the cause. Never weaken, skip or delete a test to make the check pass. If the failure
+     is flaky or caused by infrastructure rather than this PR, do not change code: re-run the
+     job once with `gh run rerun <run-id> --failed` and report that.
+  5. Run the failing command again locally until it passes, then commit and push.
+
+  Report the root cause in one sentence, what you changed, and whether the check is green.

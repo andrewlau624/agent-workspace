@@ -1,0 +1,8 @@
+# Friday afternoon: collect the week's shipped work and build the brag-sheet digest.
+# A `run` step is a plain shell command; no agent or model is involved.
+name: brag-digest
+description: Weekly brag-sheet digest.
+trigger: { at: "16:00", days: [fri] }
+missed: run_once        # laptop closed on Friday afternoon: build it at the next wake
+timeout: 10m
+run: cockpit brag collect && cockpit brag digest --week

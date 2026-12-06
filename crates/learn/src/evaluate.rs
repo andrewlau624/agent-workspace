@@ -1,0 +1,57 @@
+//! Evaluator: validation and eval runs for structural proposals, behind a trait so tests fake it.
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Validation {
+    /// False when no validator is installed; `ok` is then true and `output` says so.
+    pub ran: bool,
+    pub ok: bool,
+    pub output: String,
+}
+
+pub trait Evaluator {
+    /// Validates a skill directory (one that holds `SKILL.md`).
+    fn validate_skill(&self, skill_dir: &Path) -> Result<Validation>;
+    /// Runs the eval suite of the plugin at `plugin_dir`, writing the full result JSON to
+    /// `json_out`. Returns the exit code (0: every case at or above threshold).
+    fn eval(&self, plugin_dir: &Path, json_out: &Path) -> Result<i32>;
+    /// The command line `eval` runs, for display.
+    fn eval_command(&self, plugin_dir: &Path) -> String;
+}
+
+/// Real implementation: `skills-ref validate` (https://github.com/agentskills/agentskills, when on
+/// PATH) and `claude plugin eval <dir> --json <file>` (flags checked against its `--help`).
+pub struct CliEvaluator {
+    pub claude_bin: String,
+}
+
+fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
+}
+
+impl Evaluator for CliEvaluator {
+    fn validate_skill(&self, skill_dir: &Path) -> Result<Validation> {
+        let Some(bin) = on_path("skills-ref") else {
+            return Ok(Validation { ran: false, ok: true, output: "skills-ref is not on PATH; SKILL.md was not validated".to_owned() });
+        };
+        let out = Command::new(bin).arg("validate").arg(skill_dir).output().context("run skills-ref validate")?;
+        let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_owned();
+        Ok(Validation { ran: true, ok: out.status.success(), output })
+    }
+
+    fn eval(&self, plugin_dir: &Path, json_out: &Path) -> Result<i32> {
+        let status = Command::new(&self.claude_bin).args(["plugin", "eval"]).arg(plugin_dir).arg("--json").arg(json_out).status().with_context(|| format!("run {}", self.eval_command(plugin_dir)))?;
+        status.code().context("claude plugin eval was killed by a signal")
+    }
+
+    fn eval_command(&self, plugin_dir: &Path) -> String {
+        format!("{} plugin eval {} --json <file>", self.claude_bin, plugin_dir.display())
+    }
+}
+
+/// Nearest ancestor of a skill file that holds an `evals/` suite (the default eval dir).
+pub fn plugin_dir_with_evals(skill_file: &Path) -> Option<PathBuf> {
+    skill_file.ancestors().skip(1).take(4).find(|dir| dir.join("evals").is_dir()).map(Path::to_path_buf)
+}

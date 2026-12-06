@@ -1,0 +1,8 @@
+# Weekly consolidation of what /learn has written: duplicates, conflicts, stale rules.
+# Proposals land in the inbox's Learnings lane; nothing is changed without approval.
+name: learn-prune
+description: Weekly /learn consolidation.
+trigger: { at: "10:00", days: [mon] }
+missed: run_once
+timeout: 20m
+run: cockpit learn prune

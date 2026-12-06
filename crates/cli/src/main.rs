@@ -40,6 +40,9 @@ fn open_db() -> Result<Db> {
     Ok(db)
 }
 
+/// Set by a crate on the `claude -p` children it spawns for its own model calls.
+const INTERNAL_ENV: &[&str] = &["COCKPIT_INTERNAL", "COCKPIT_LEARN_CHILD", "COCKPIT_INSIGHT_INTERNAL"];
+
 /// The session state a hook event implies, if any.
 fn state_for(event: &str) -> Option<SessionState> {
     match event {
@@ -54,6 +57,11 @@ fn state_for(event: &str) -> Option<SessionState> {
 /// A hook must never break the session it runs in: every failure is logged to the
 /// `errors` table and the process still exits 0.
 fn hook(harness: Harness) -> Result<()> {
+    // Model calls cockpit itself makes (distill, summarize) run `claude -p`, which fires these
+    // same hooks. Those child sessions are not the user's work: record nothing.
+    if INTERNAL_ENV.iter().any(|k| std::env::var_os(k).is_some()) {
+        return Ok(());
+    }
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let db = open_db()?;

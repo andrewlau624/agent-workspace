@@ -1,0 +1,59 @@
+# Works through review feedback on one of your pull requests whenever a new inline review
+# comment arrives (from a person, Greptile or CodeRabbit).
+#
+# The prompt follows the loop of the `greploop` skill by Greptile AI (MIT):
+# https://github.com/greptileai/skills/blob/main/skills/greploop/SKILL.md
+# Changes from the original: GitHub only, reviewers of any kind, and publishing is gated by
+# `checkin: before_push` instead of pushing on every iteration.
+#
+# Needs a local clone for the repo in ~/.cockpit/config.toml:
+#   [workspaces.repos]
+#   "owner/name" = "~/code/name"
+name: pr-feedback
+description: Address new review comments on my pull requests.
+trigger: { github: pr_review_comment }   # add `repos: [owner/*]` to limit it
+missed: run_once
+agent: claude_code
+workspace: item_worktree                 # the PR's own worktree, on its head branch
+checkin: before_push
+timeout: 45m
+prompt: |
+  A new review comment by {{event.author}} arrived on {{pr.url}} ("{{pr.title}}", {{repo}}):
+
+  {{event.body}}
+
+  You are in a worktree of the PR's branch `{{pr.branch}}`. Bring the PR to a state where every
+  review comment is addressed. Repeat this cycle at most 5 times:
+
+  A. Sync. `git pull --ff-only`, then confirm with `gh pr view {{pr.number}} --json number,headRefName,headRefOid`
+     that you are on the PR's head branch.
+
+  B. Fetch the review state from every place it can live:
+     - the PR description: `gh pr view {{pr.number}} --json body -q .body`
+     - general comments: `gh api --paginate "repos/{{repo}}/issues/{{pr.number}}/comments?per_page=100"`.
+       A review bot edits one comment per cycle, so read the most recently *updated* one.
+     - reviews: `gh api repos/{{repo}}/pulls/{{pr.number}}/reviews`
+     - inline comments: `gh api repos/{{repo}}/pulls/{{pr.number}}/comments`
+     - unresolved threads, through GraphQL `reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { body path author { login } } } } }`
+     If Greptile reviewed, note its confidence score (a pattern like `3/5`) and carry forward the
+     items in its "Prompt to fix all with AI" section even when no inline thread is open.
+
+  C. Stop when there are no unresolved threads and, if Greptile scored the PR, the score is 5/5.
+     Also stop after the fifth cycle and report where things stand.
+
+  D. For each unresolved comment: read the file, understand the comment in context, and decide
+     whether it asks for a code change or is informational or a false positive. Make the change
+     when one is needed. When you disagree with a human reviewer, do not change the code: say
+     why in a reply and leave the thread open for me.
+
+  E. Run the project's tests and linters for what you touched.
+
+  F. Commit with a message like "address review feedback (cycle N)". Then publish: push, reply
+     briefly on each thread you handled, and resolve the threads you addressed with the GraphQL
+     `resolveReviewThread` mutation. If a Greptile check is not already pending for the new
+     commit, request one with a PR comment `@greptile review` and wait for the check run to
+     finish (poll `gh api repos/{{repo}}/commits/<sha>/check-runs`, 10 minutes at most) before
+     the next cycle.
+
+  Report: cycles used, comments resolved, comments left open and why, final Greptile score if any.
+  If I approved or agreed with a comment that reflects how I like code written, call /learn on it.

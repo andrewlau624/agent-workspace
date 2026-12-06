@@ -1,0 +1,262 @@
+use super::store::SchedulerStore;
+use super::types::{Day, Due, DueReason, Missed, Schedule, Trigger, WorkflowState};
+use crate::github::store::GithubStore;
+use anyhow::{Context, Result};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use cockpit_core::Db;
+
+/// A scheduled run this late or less still counts as on time (ticks come every ~30 s).
+pub const GRACE_SECONDS: i64 = 120;
+/// `missed: run_all` replays at most this many occurrences, the newest ones.
+pub const MAX_CATCH_UP: usize = 50;
+const MAX_EVENTS_PER_TICK: u32 = 20;
+
+pub struct SchedulerService<'a> {
+    store: SchedulerStore<'a>,
+    events: GithubStore<'a>,
+}
+
+fn rfc3339(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The first occurrence strictly after `after`. `None` for triggers that have no clock schedule.
+/// `at` times are read in `after`'s time zone, so they follow the wall clock across DST.
+pub fn next_after<Tz: TimeZone>(trigger: &Trigger, after: &DateTime<Tz>) -> Option<DateTime<Utc>> {
+    match trigger {
+        Trigger::Every { seconds } => Some(after.with_timezone(&Utc) + Duration::seconds(i64::from(*seconds))),
+        Trigger::At { hour, minute, days } => {
+            let start = after.date_naive();
+            (0..=7).find_map(|offset| {
+                let date = start + Duration::days(offset);
+                if !days.contains(&Day::of(date.weekday())) {
+                    return None;
+                }
+                // A time skipped by a DST jump does not occur that day.
+                let local = after.timezone().from_local_datetime(&date.and_hms_opt(*hour, *minute, 0)?).earliest()?;
+                (local > *after).then(|| local.with_timezone(&Utc))
+            })
+        }
+        Trigger::Github { .. } | Trigger::Manual => None,
+    }
+}
+
+/// Which occurrences to run now, given that `next_run` has come due, and when the next one is.
+/// Depends only on its arguments: `now` is the wall clock, which keeps moving while the Mac sleeps.
+pub fn plan<Tz: TimeZone>(trigger: &Trigger, missed: Missed, next_run: DateTime<Utc>, now: &DateTime<Tz>) -> (Vec<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let now_utc = now.with_timezone(&Utc);
+    let mut due: std::collections::VecDeque<DateTime<Utc>> = Default::default();
+    let next = match trigger {
+        Trigger::Every { seconds } => {
+            let step = i64::from(*seconds);
+            let count = (now_utc - next_run).num_seconds() / step + 1;
+            for i in (count - (MAX_CATCH_UP as i64).min(count))..count {
+                due.push_back(next_run + Duration::seconds(i * step));
+            }
+            Some(next_run + Duration::seconds(count * step))
+        }
+        _ => {
+            let mut t = Some(next_run);
+            while let Some(at) = t.filter(|at| *at <= now_utc) {
+                due.push_back(at);
+                if due.len() > MAX_CATCH_UP {
+                    due.pop_front();
+                }
+                t = next_after(trigger, &at.with_timezone(&now.timezone()));
+            }
+            t
+        }
+    };
+    let last = *due.back().expect("next_run is due, so there is at least one occurrence");
+    let on_time = (now_utc - last).num_seconds() <= GRACE_SECONDS;
+    let runs = match missed {
+        Missed::Skip if on_time => vec![last],
+        Missed::Skip => vec![],
+        Missed::RunOnce => vec![last],
+        Missed::RunAll => due.into_iter().collect(),
+    };
+    (runs, next)
+}
+
+impl<'a> SchedulerService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { store: SchedulerStore { db }, events: GithubStore { db } }
+    }
+
+    /// Returns the runs that are due at `now` and advances the persisted schedule past them.
+    /// A workflow whose previous run is still going is left untouched until it finishes.
+    pub fn tick<Tz: TimeZone>(&self, now: &DateTime<Tz>, schedules: &[Schedule]) -> Result<Vec<Due>> {
+        let now_utc = now.with_timezone(&Utc);
+        let mut out = vec![];
+        for schedule in schedules {
+            let state = self.store.ensure(&schedule.name, self.events.max_event_id()?)?;
+            if state.running_run_id.is_some() {
+                continue;
+            }
+            match &schedule.trigger {
+                Trigger::Manual => {}
+                Trigger::Github { kind, repos } => {
+                    let events = self.events.events_after(state.event_cursor, Some(*kind), MAX_EVENTS_PER_TICK)?;
+                    if let Some(last) = events.last() {
+                        self.store.set_cursor(&schedule.name, last.id)?;
+                    }
+                    out.extend(events.iter().filter(|e| Trigger::matches_repo(repos, &e.repo)).map(|e| Due { workflow: schedule.name.clone(), reason: DueReason::Github { event_id: e.id } }));
+                }
+                trigger => {
+                    let sig = serde_json::to_string(trigger)?;
+                    let stored = match (&state.next_run, state.trigger_sig.as_deref() == Some(sig.as_str())) {
+                        (Some(next_run), true) => Some(next_run.parse::<DateTime<Utc>>().with_context(|| format!("bad next_run for {}", schedule.name))?),
+                        _ => None,
+                    };
+                    let next = match stored {
+                        // New workflow or edited trigger: start counting from now.
+                        None => next_after(trigger, now),
+                        Some(next_run) if next_run > now_utc => continue,
+                        Some(next_run) => {
+                            let (runs, next) = plan(trigger, schedule.missed, next_run, now);
+                            out.extend(runs.into_iter().map(|at| Due { workflow: schedule.name.clone(), reason: DueReason::Scheduled { at: rfc3339(at) } }));
+                            next
+                        }
+                    };
+                    self.store.set_schedule(&schedule.name, next.map(rfc3339).as_deref(), &sig)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn state(&self, name: &str) -> Result<Option<WorkflowState>> {
+        self.store.get(name)
+    }
+
+    pub fn states(&self) -> Result<Vec<WorkflowState>> {
+        self.store.all()
+    }
+
+    /// Takes the per-workflow lock; false when a run is already going.
+    pub fn try_lock(&self, name: &str, run_id: &str) -> Result<bool> {
+        self.store.ensure(name, self.events.max_event_id()?)?;
+        self.store.try_lock(name, run_id)
+    }
+
+    pub fn unlock(&self, name: &str, run_id: &str) -> Result<()> {
+        self.store.unlock(name, run_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::types::{GithubEventKind, NewGithubEvent};
+    use crate::test_db;
+    use chrono::FixedOffset;
+
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    fn every(name: &str, seconds: u32, missed: Missed) -> Schedule {
+        Schedule { name: name.into(), trigger: Trigger::Every { seconds }, missed }
+    }
+
+    fn times(due: &[Due]) -> Vec<String> {
+        due.iter().map(|d| match &d.reason { DueReason::Scheduled { at } => at[11..16].to_owned(), other => format!("{other:?}") }).collect()
+    }
+
+    #[test]
+    fn runs_on_schedule_and_never_twice() {
+        let (_dir, db) = test_db();
+        let svc = SchedulerService::new(&db);
+        let s = [every("a", 300, Missed::Skip)];
+        assert!(svc.tick(&at("2026-06-01T10:00:00Z"), &s).unwrap().is_empty(), "first sighting only schedules");
+        assert_eq!(svc.state("a").unwrap().unwrap().next_run.as_deref(), Some("2026-06-01T10:05:00Z"));
+        assert!(svc.tick(&at("2026-06-01T10:04:59Z"), &s).unwrap().is_empty());
+        assert_eq!(times(&svc.tick(&at("2026-06-01T10:05:10Z"), &s).unwrap()), ["10:05"]);
+        assert!(svc.tick(&at("2026-06-01T10:05:40Z"), &s).unwrap().is_empty());
+        assert_eq!(times(&svc.tick(&at("2026-06-01T10:10:00Z"), &s).unwrap()), ["10:10"]);
+    }
+
+    #[test]
+    fn catches_up_after_sleep_per_policy() {
+        let (_dir, db) = test_db();
+        let svc = SchedulerService::new(&db);
+        let s = [every("skip", 300, Missed::Skip), every("once", 300, Missed::RunOnce), every("all", 300, Missed::RunAll)];
+        svc.tick(&at("2026-06-01T10:00:00Z"), &s).unwrap();
+        // The lid closes at 10:01 and opens at 10:22: 10:05, 10:10, 10:15 and 10:20 were missed.
+        let due = svc.tick(&at("2026-06-01T10:22:30Z"), &s).unwrap();
+        let of = |name: &str| times(&due.iter().filter(|d| d.workflow == name).cloned().collect::<Vec<_>>());
+        assert!(of("skip").is_empty());
+        assert_eq!(of("once"), ["10:20"]);
+        assert_eq!(of("all"), ["10:05", "10:10", "10:15", "10:20"]);
+        for name in ["skip", "once", "all"] {
+            assert_eq!(svc.state(name).unwrap().unwrap().next_run.as_deref(), Some("2026-06-01T10:25:00Z"), "{name} stays on its grid");
+        }
+        assert!(svc.tick(&at("2026-06-01T10:23:00Z"), &s).unwrap().is_empty(), "the catch-up happens once");
+        // Waking right on an occurrence: skip still runs the one that is on time.
+        let due = svc.tick(&at("2026-06-01T10:40:20Z"), &s).unwrap();
+        assert_eq!(times(&due.iter().filter(|d| d.workflow == "skip").cloned().collect::<Vec<_>>()), ["10:40"]);
+        // A very long sleep is capped.
+        let due = svc.tick(&at("2026-06-11T10:40:20Z"), &[every("all", 300, Missed::RunAll)]).unwrap();
+        assert_eq!(due.len(), MAX_CATCH_UP);
+    }
+
+    #[test]
+    fn at_triggers_use_local_wall_clock() {
+        let tz = FixedOffset::west_opt(8 * 3600).unwrap();
+        let weekdays = Trigger::At { hour: 9, minute: 0, days: Day::ALL[..5].to_vec() };
+        // Friday 2026-06-05 10:00 local → Monday 09:00 local = 17:00 UTC.
+        let friday = tz.with_ymd_and_hms(2026, 6, 5, 10, 0, 0).unwrap();
+        assert_eq!(next_after(&weekdays, &friday).unwrap(), at("2026-06-08T17:00:00Z"));
+        let early = tz.with_ymd_and_hms(2026, 6, 5, 8, 59, 0).unwrap();
+        assert_eq!(next_after(&weekdays, &early).unwrap(), at("2026-06-05T17:00:00Z"));
+
+        let (_dir, db) = test_db();
+        let svc = SchedulerService::new(&db);
+        let s = [Schedule { name: "digest".into(), trigger: Trigger::At { hour: 16, minute: 0, days: vec![Day::Fri] }, missed: Missed::RunOnce }];
+        svc.tick(&tz.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(), &s).unwrap();
+        assert_eq!(svc.state("digest").unwrap().unwrap().next_run.as_deref(), Some("2026-06-06T00:00:00Z"));
+        // Asleep all Friday afternoon, opened Monday: run_once fires the one missed digest.
+        let due = svc.tick(&tz.with_ymd_and_hms(2026, 6, 8, 9, 0, 0).unwrap(), &s).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(svc.state("digest").unwrap().unwrap().next_run.as_deref(), Some("2026-06-13T00:00:00Z"));
+    }
+
+    #[test]
+    fn one_run_at_a_time_and_trigger_edits_reschedule() {
+        let (_dir, db) = test_db();
+        let svc = SchedulerService::new(&db);
+        let s = [every("a", 300, Missed::RunOnce)];
+        svc.tick(&at("2026-06-01T10:00:00Z"), &s).unwrap();
+        assert!(svc.try_lock("a", "run1").unwrap());
+        assert!(!svc.try_lock("a", "run2").unwrap());
+        assert!(svc.tick(&at("2026-06-01T10:05:00Z"), &s).unwrap().is_empty(), "busy workflows do not fire");
+        svc.unlock("a", "run2").unwrap();
+        assert!(!svc.try_lock("a", "run2").unwrap(), "only the holder can unlock");
+        svc.unlock("a", "run1").unwrap();
+        assert_eq!(svc.tick(&at("2026-06-01T10:07:00Z"), &s).unwrap().len(), 1, "the occurrence that came due while busy runs afterwards");
+
+        let edited = [every("a", 3600, Missed::RunOnce)];
+        assert!(svc.tick(&at("2026-06-01T10:30:00Z"), &edited).unwrap().is_empty());
+        assert_eq!(svc.state("a").unwrap().unwrap().next_run.as_deref(), Some("2026-06-01T11:30:00Z"));
+    }
+
+    #[test]
+    fn github_events_fire_once_for_matching_repos() {
+        let (_dir, db) = test_db();
+        let svc = SchedulerService::new(&db);
+        let events = GithubStore { db: &db };
+        let add = |key: &str, kind: GithubEventKind, repo: &str| {
+            events.insert_event(&NewGithubEvent { key: key.into(), kind, repo: repo.into(), number: Some(1), work_item_id: None, url: None, author: None, title: String::new(), body: String::new(), payload: serde_json::json!({}), occurred_at: cockpit_core::now() }).unwrap();
+        };
+        add("old", GithubEventKind::CiFailed, "o/n");
+        let s = [Schedule { name: "ci".into(), trigger: Trigger::Github { kind: GithubEventKind::CiFailed, repos: vec!["o/*".into()] }, missed: Missed::Skip }, Schedule { name: "m".into(), trigger: Trigger::Manual, missed: Missed::Skip }];
+        let now = at("2026-06-01T10:00:00Z");
+        assert!(svc.tick(&now, &s).unwrap().is_empty(), "events from before the workflow existed are not replayed");
+        add("k1", GithubEventKind::CiFailed, "o/n");
+        add("k2", GithubEventKind::CiFailed, "other/x");
+        add("k3", GithubEventKind::IssueComment, "o/n");
+        let due = svc.tick(&now, &s).unwrap();
+        assert_eq!(due, [Due { workflow: "ci".into(), reason: DueReason::Github { event_id: 2 } }]);
+        assert!(svc.tick(&now, &s).unwrap().is_empty());
+    }
+}

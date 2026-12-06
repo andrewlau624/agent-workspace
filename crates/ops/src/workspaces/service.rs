@@ -1,0 +1,332 @@
+use super::store::WorkspaceStore;
+use super::types::{CreateWorktree, WorkItemRef, Workspace};
+use crate::exec;
+use anyhow::{bail, ensure, Context, Result};
+use cockpit_core::types::WorkspaceKind;
+use cockpit_core::Db;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// File at the repo root listing untracked files to copy into every new worktree
+/// (idea: kbwo/ccmanager, MIT, https://github.com/kbwo/ccmanager).
+pub const WORKTREE_INCLUDE: &str = ".worktreeinclude";
+const NODE_MODULES: &str = "node_modules";
+
+pub struct WorkspaceService<'a> {
+    store: WorkspaceStore<'a>,
+    root: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    exec::run_ok(Command::new("git").arg("-C").arg(dir).args(args))
+}
+
+fn git_succeeds(dir: &Path, args: &[&str]) -> bool {
+    exec::run(Command::new("git").arg("-C").arg(dir).args(args), None).is_ok_and(|o| o.success())
+}
+
+/// Lowercase words joined by `-`, at most 40 characters.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+pub fn branch_for(item: &WorkItemRef) -> String {
+    let words = slug(&item.title);
+    match item.number {
+        Some(n) if words.is_empty() => format!("cockpit/{n}"),
+        Some(n) => format!("cockpit/{n}-{words}"),
+        None if words.is_empty() => format!("cockpit/{}", &item.id[..item.id.len().min(8)]),
+        None => format!("cockpit/{words}"),
+    }
+}
+
+/// `owner/name` from a GitHub remote URL (ssh or https).
+pub fn repo_slug(remote_url: &str) -> Option<String> {
+    let rest = remote_url.trim().split("github.com").nth(1)?;
+    let rest = rest.trim_start_matches([':', '/']).trim_end_matches('/').trim_end_matches(".git");
+    (rest.split('/').count() == 2).then(|| rest.to_owned())
+}
+
+/// The base a new branch starts from: origin's default branch, else `main`/`master`, else HEAD's branch.
+pub fn detect_base(repo: &Path) -> Result<String> {
+    if let Ok(head) = git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        return Ok(head);
+    }
+    for name in ["main", "master"] {
+        if git_succeeds(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]) {
+            return Ok(name.to_owned());
+        }
+    }
+    git(repo, &["symbolic-ref", "--short", "HEAD"]).context("cannot detect a base branch (detached HEAD and no main/master); pass one")
+}
+
+/// The patterns in `.worktreeinclude`, validated to stay inside the repo.
+fn include_patterns(repo_root: &Path) -> Result<Vec<String>> {
+    let file = repo_root.join(WORKTREE_INCLUDE);
+    if !file.exists() {
+        return Ok(vec![]);
+    }
+    let mut patterns = vec![];
+    for line in std::fs::read_to_string(&file)?.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let escapes = Path::new(line).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
+        ensure!(!escapes, "{}: `{line}` must be a relative path inside the repo", file.display());
+        patterns.push(line.trim_end_matches('/').to_owned());
+    }
+    Ok(patterns)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() && !to.exists() {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from, to).with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+    }
+    Ok(())
+}
+
+/// Copies `.worktreeinclude` matches and symlinks `node_modules` (idea: johannesjo/parallel-code,
+/// MIT, https://github.com/johannesjo/parallel-code). Returns the repo-relative paths it placed.
+pub fn provision(repo_root: &Path, worktree: &Path) -> Result<Vec<PathBuf>> {
+    let mut placed = vec![];
+    for pattern in include_patterns(repo_root)? {
+        let full = repo_root.join(&pattern);
+        let matches = glob::glob(&full.to_string_lossy()).with_context(|| format!("bad pattern `{pattern}` in {WORKTREE_INCLUDE}"))?;
+        for source in matches {
+            let source = source?;
+            let rel = source.strip_prefix(repo_root)?.to_path_buf();
+            copy_tree(&source, &worktree.join(&rel))?;
+            placed.push(rel);
+        }
+    }
+    let modules = repo_root.join(NODE_MODULES);
+    let link = worktree.join(NODE_MODULES);
+    if modules.is_dir() && std::fs::symlink_metadata(&link).is_err() {
+        std::os::unix::fs::symlink(&modules, &link).with_context(|| format!("symlink {}", link.display()))?;
+        placed.push(PathBuf::from(NODE_MODULES));
+    }
+    Ok(placed)
+}
+
+/// The main checkout a worktree belongs to, and its shared git dir.
+fn main_checkout(worktree: &Path) -> Result<(PathBuf, PathBuf)> {
+    let common = PathBuf::from(git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let root = common.parent().context("git common dir has no parent")?.to_path_buf();
+    Ok((root, common))
+}
+
+impl<'a> WorkspaceService<'a> {
+    /// `root` is where worktrees live (`Config::worktree_root()`).
+    pub fn new(db: &'a Db, root: PathBuf) -> Self {
+        Self { store: WorkspaceStore { db }, root }
+    }
+
+    pub fn list(&self, work_item_id: Option<&str>) -> Result<Vec<Workspace>> {
+        self.store.list(work_item_id)
+    }
+
+    pub fn get(&self, id_or_path: &str) -> Result<Option<Workspace>> {
+        self.store.find(id_or_path)
+    }
+
+    /// Creates a worktree (or returns the work item's existing one) and records it.
+    pub fn create(&self, req: &CreateWorktree) -> Result<Workspace> {
+        let item = match &req.work_item_id {
+            Some(id) => Some(self.store.work_item(id)?.with_context(|| format!("no work item {id}"))?),
+            None => None,
+        };
+        if let Some(item) = &item {
+            if let Some(existing) = self.store.worktree_for_item(&item.id)? {
+                if existing.path.as_deref().is_some_and(|p| Path::new(p).is_dir()) {
+                    return Ok(existing);
+                }
+                self.store.delete(&existing.id)?;
+            }
+        }
+        let branch = match (&req.branch, &item) {
+            (Some(b), _) => b.clone(),
+            (None, Some(item)) => branch_for(item),
+            (None, None) => bail!("a worktree needs a branch name or a work item to derive one from"),
+        };
+        let repo_root = PathBuf::from(git(&req.repo_path, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not a git checkout", req.repo_path.display()))?);
+        if req.fetch {
+            git(&repo_root, &["fetch", "origin", "--quiet"])?;
+        }
+        // Reject a bad include file before anything is created.
+        include_patterns(&repo_root)?;
+        let dir_name = repo_root.file_name().context("repo has no directory name")?;
+        let path = self.root.join(dir_name).join(branch.replace('/', "-"));
+        ensure!(!path.exists(), "{} already exists", path.display());
+        std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
+        let path_str = path.to_string_lossy().into_owned();
+        let remote_ref = format!("origin/{branch}");
+        if git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+            git(&repo_root, &["worktree", "add", &path_str, &branch])?;
+        } else if git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{remote_ref}")]) {
+            git(&repo_root, &["worktree", "add", "--track", "-b", &branch, &path_str, &remote_ref])?;
+        } else {
+            let base = match &req.base {
+                Some(b) => b.clone(),
+                None => detect_base(&repo_root)?,
+            };
+            git(&repo_root, &["worktree", "add", "--no-track", "-b", &branch, &path_str, &base]).with_context(|| format!("create branch {branch} from {base}"))?;
+        }
+        provision(&repo_root, &path)?;
+        let repo = git(&repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| repo_slug(&u)).unwrap_or_else(|| dir_name.to_string_lossy().into_owned());
+        let workspace = Workspace {
+            id: cockpit_core::new_id(),
+            kind: WorkspaceKind::Worktree,
+            path: Some(std::fs::canonicalize(&path)?.to_string_lossy().into_owned()),
+            repo: Some(repo),
+            branch: Some(branch),
+            work_item_id: item.map(|i| i.id),
+            created_at: cockpit_core::now(),
+        };
+        self.store.insert(&workspace)?;
+        Ok(workspace)
+    }
+
+    /// Changes in the worktree that removing it would lose, ignoring what `provision` placed.
+    pub fn dirty_paths(&self, worktree: &Path) -> Result<Vec<String>> {
+        let (main_root, _) = main_checkout(worktree)?;
+        let mut placed: Vec<PathBuf> = include_patterns(&main_root)?.iter().flat_map(|p| glob::glob(&worktree.join(p).to_string_lossy()).into_iter().flatten().flatten()).filter_map(|p| p.strip_prefix(worktree).ok().map(Path::to_path_buf)).collect();
+        placed.push(PathBuf::from(NODE_MODULES));
+        // Not `git()`: trimming would eat the leading status column of the first line.
+        let status = exec::run(Command::new("git").arg("-C").arg(worktree).args(["status", "--porcelain", "--untracked-files=all"]), None)?;
+        ensure!(status.success(), "git status failed in {}: {}", worktree.display(), status.stderr.trim());
+        Ok(status.stdout.lines().filter(|line| line.len() > 3).map(|line| line[3..].trim_matches('"').to_owned()).filter(|file| !placed.iter().any(|p| Path::new(file).starts_with(p))).collect())
+    }
+
+    /// Removes the worktree and its row. A worktree with uncommitted work is refused unless `force`.
+    pub fn remove(&self, id_or_path: &str, force: bool) -> Result<Workspace> {
+        let canonical = std::fs::canonicalize(id_or_path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| id_or_path.to_owned());
+        let workspace = match self.store.find(id_or_path)? {
+            Some(w) => w,
+            None => self.store.find(&canonical)?.with_context(|| format!("no workspace {id_or_path}"))?,
+        };
+        ensure!(workspace.kind == WorkspaceKind::Worktree, "workspace {} is a {}, not a worktree; cockpit does not delete folders", workspace.id, workspace.kind);
+        let path = PathBuf::from(workspace.path.as_deref().context("worktree row has no path")?);
+        if path.is_dir() {
+            let dirty = self.dirty_paths(&path)?;
+            if !dirty.is_empty() && !force {
+                bail!("{} has uncommitted changes ({}{}); commit them or pass --force", path.display(), dirty.iter().take(5).cloned().collect::<Vec<_>>().join(", "), if dirty.len() > 5 { ", ..." } else { "" });
+            }
+            let (_, common) = main_checkout(&path)?;
+            // Our own check passed (or was overridden); --force lets git drop the provisioned untracked files.
+            exec::run_ok(Command::new("git").arg("--git-dir").arg(&common).args(["worktree", "remove", "--force"]).arg(&path))?;
+        }
+        self.store.delete(&workspace.id)?;
+        Ok(workspace)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::test_db;
+
+    pub(crate) fn temp_repo(dir: &Path) -> PathBuf {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "T"], &["config", "commit.gpgsign", "false"]] {
+            git(&repo, args).unwrap();
+        }
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), ".env\nnode_modules\n").unwrap();
+        git(&repo, &["add", "."]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "init"]).unwrap();
+        repo
+    }
+
+    fn add_item(db: &Db, id: &str, title: &str, number: Option<i64>) {
+        db.conn().unwrap().execute("INSERT INTO work_items (id, source, title, number, status, created_at, updated_at) VALUES (?1, 'manual', ?2, ?3, 'open', ?4, ?4)", params_for(id, title, number)).unwrap();
+    }
+
+    fn params_for(id: &str, title: &str, number: Option<i64>) -> (String, String, Option<i64>, String) {
+        (id.into(), title.into(), number, cockpit_core::now())
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(slug("Fix: the  Login/redirect bug!"), "fix-the-login-redirect-bug");
+        assert_eq!(branch_for(&WorkItemRef { id: "abc".into(), title: "Add CI".into(), number: Some(12) }), "cockpit/12-add-ci");
+        assert_eq!(branch_for(&WorkItemRef { id: "abcdefghij".into(), title: "".into(), number: None }), "cockpit/abcdefgh");
+        assert_eq!(repo_slug("git@github.com:o/n.git").as_deref(), Some("o/n"));
+        assert_eq!(repo_slug("https://github.com/o/n").as_deref(), Some("o/n"));
+        assert_eq!(repo_slug("/tmp/x"), None);
+    }
+
+    #[test]
+    fn creates_provisions_and_guards_removal() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        std::fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::create_dir_all(repo.join("config/local")).unwrap();
+        std::fs::write(repo.join("config/local/a.json"), "{}").unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), "# secrets\n.env\nconfig/local/*.json\nmissing.txt\n").unwrap();
+        std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+        add_item(&db, "w1", "Fix login", Some(7));
+        let svc = WorkspaceService::new(&db, dir.path().join("worktrees"));
+
+        let ws = svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w1".into()), ..Default::default() }).unwrap();
+        let path = PathBuf::from(ws.path.clone().unwrap());
+        assert_eq!(ws.branch.as_deref(), Some("cockpit/7-fix-login"));
+        assert_eq!(ws.repo.as_deref(), Some("repo"));
+        assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "SECRET=1\n");
+        assert!(path.join("config/local/a.json").exists());
+        assert!(std::fs::symlink_metadata(path.join("node_modules")).unwrap().file_type().is_symlink());
+        assert_eq!(git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "cockpit/7-fix-login");
+        // Asking again for the same item returns the same worktree.
+        assert_eq!(svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w1".into()), ..Default::default() }).unwrap().id, ws.id);
+        assert_eq!(svc.list(Some("w1")).unwrap().len(), 1);
+
+        // Provisioned files alone are not "dirty"; real edits are.
+        assert!(svc.dirty_paths(&path).unwrap().is_empty());
+        std::fs::write(path.join("README.md"), "changed\n").unwrap();
+        std::fs::write(path.join("new.txt"), "x").unwrap();
+        let err = svc.remove(&ws.id, false).unwrap_err().to_string();
+        assert!(err.contains("uncommitted") && err.contains("README.md") && err.contains("new.txt"), "{err}");
+        assert!(path.exists());
+        svc.remove(path.to_str().unwrap(), true).unwrap();
+        assert!(!path.exists());
+        assert!(svc.list(None).unwrap().is_empty());
+        assert!(repo.join("node_modules/pkg").exists(), "the shared node_modules must survive");
+    }
+
+    #[test]
+    fn branch_and_base_rules() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        let svc = WorkspaceService::new(&db, dir.path().join("worktrees"));
+        assert_eq!(detect_base(&repo).unwrap(), "trunk");
+        assert!(svc.create(&CreateWorktree { repo_path: repo.clone(), ..Default::default() }).unwrap_err().to_string().contains("branch name"));
+        assert!(svc.create(&CreateWorktree { repo_path: dir.path().to_path_buf(), branch: Some("x".into()), ..Default::default() }).unwrap_err().to_string().contains("not a git checkout"));
+        // An existing local branch is checked out, not recreated.
+        git(&repo, &["branch", "feature/a"]).unwrap();
+        let ws = svc.create(&CreateWorktree { repo_path: repo.clone(), branch: Some("feature/a".into()), ..Default::default() }).unwrap();
+        assert!(ws.path.unwrap().ends_with("worktrees/repo/feature-a"));
+        std::fs::write(repo.join(".worktreeinclude"), "../outside\n").unwrap();
+        assert!(svc.create(&CreateWorktree { repo_path: repo.clone(), branch: Some("b".into()), ..Default::default() }).unwrap_err().to_string().contains("inside the repo"));
+    }
+}

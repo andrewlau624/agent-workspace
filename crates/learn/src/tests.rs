@@ -1,0 +1,558 @@
+//! Pipeline tests: fake distiller, fake evaluator, fake lessons CLI, temp dirs only.
+use crate::config::Paths;
+use crate::distill::Distiller;
+use crate::evaluate::{Evaluator, Validation};
+use crate::service::{LearnService, NewCandidate};
+use crate::types::*;
+use anyhow::Result;
+use cockpit_core::hook::HookEvent;
+use cockpit_core::inbox::InboxService;
+use cockpit_core::types::{Harness, InboxKind, InboxState};
+use cockpit_core::Db;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+struct Env {
+    tmp: TempDir,
+    db: Db,
+    paths: Paths,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    crate::apply::git(dir, args).unwrap()
+}
+
+const FAKE_LESSONS: &str = "import sys, json, os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')\nprint('added L7' if sys.argv[1] == 'add' else '')\n";
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = Db::open(&root.join("cockpit.db")).unwrap();
+    crate::init(&db).unwrap();
+    for dir in ["repo", "claude/skills"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    git(&root.join("repo"), &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("lessons.py"), FAKE_LESSONS).unwrap();
+    let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into() };
+    Env { tmp, db, paths }
+}
+
+impl Env {
+    fn root(&self) -> PathBuf {
+        self.tmp.path().canonicalize().unwrap()
+    }
+    fn svc(&self) -> LearnService<'_> {
+        LearnService::new(&self.db, self.paths.clone())
+    }
+    fn repo(&self) -> String {
+        self.root().join("repo").display().to_string()
+    }
+    fn note(&self, quote: &str, skill: Option<&str>, in_repo: bool) -> Candidate {
+        let repo = self.repo();
+        self.svc()
+            .enqueue(NewCandidate { source: CandidateSource::Explicit, quote, evidence: "agent output", session_id: Some("s1"), cwd: in_repo.then_some(repo.as_str()), skill, source_ref: None })
+            .unwrap()
+    }
+    fn skill(&self, name: &str, body: &str) -> PathBuf {
+        let dir = self.paths.claude_dir.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        dir.join("SKILL.md")
+    }
+    fn event(&self, json: serde_json::Value) -> HookEvent {
+        let event = HookEvent::parse(Harness::ClaudeCode, &json.to_string()).unwrap();
+        event.store(&self.db).unwrap();
+        event
+    }
+    fn lessons_calls(&self) -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(self.root().join("calls.jsonl")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+}
+
+#[derive(Default)]
+struct FakeDistiller {
+    replies: RefCell<VecDeque<Distilled>>,
+    calls: Cell<usize>,
+    rewrite: String,
+}
+
+fn accept(rule: &str, kind: RuleKind, scope: Scope) -> Distilled {
+    Distilled {
+        verdict: Verdict::Accept, rule: Some(rule.into()), why: Some("because".into()), example: Some("like so".into()), kind: Some(kind), scope: Some(scope),
+        confidence: Some(0.5), steps: vec![], hook: None, covered_by: None, contradicts: None, reason: None,
+    }
+}
+
+fn fake(replies: Vec<Distilled>) -> FakeDistiller {
+    FakeDistiller { replies: RefCell::new(replies.into()), ..Default::default() }
+}
+
+impl Distiller for FakeDistiller {
+    fn distill(&self, _: &Candidate, _: &[Rule]) -> Result<Distilled> {
+        self.calls.set(self.calls.get() + 1);
+        self.replies.borrow_mut().pop_front().ok_or_else(|| anyhow::anyhow!("fake distiller has no reply left"))
+    }
+    fn rewrite_skill(&self, _: &str, corrections: &[String]) -> Result<String> {
+        assert!(corrections.len() >= 3);
+        Ok(self.rewrite.clone())
+    }
+    fn draft_hook(&self, _: &str, _: &[String]) -> Result<HookSpec> {
+        Ok(HookSpec { event: "bash".into(), pattern: r"npm\s+install".into(), action: "block".into() })
+    }
+}
+
+struct FakeEvaluator {
+    valid: bool,
+    evals: Cell<usize>,
+}
+
+impl Evaluator for FakeEvaluator {
+    fn validate_skill(&self, dir: &Path) -> Result<Validation> {
+        assert!(dir.join("SKILL.md").is_file(), "validator is given a skill directory");
+        Ok(Validation { ran: true, ok: self.valid, output: if self.valid { "valid".into() } else { "missing description".into() } })
+    }
+    fn eval(&self, _: &Path, json_out: &Path) -> Result<i32> {
+        self.evals.set(self.evals.get() + 1);
+        std::fs::write(json_out, "{}")?;
+        Ok(0)
+    }
+    fn eval_command(&self, dir: &Path) -> String {
+        format!("fake eval {}", dir.display())
+    }
+}
+
+fn evaluator(valid: bool) -> FakeEvaluator {
+    FakeEvaluator { valid, evals: Cell::new(0) }
+}
+
+#[test]
+fn hook_queues_a_correction_with_quote_evidence_and_active_skill() {
+    let e = env();
+    let transcript = e.root().join("t.jsonl");
+    let prompt = |text: &str| json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": e.repo(), "transcript_path": transcript, "prompt": text});
+
+    // First prompt of a session: nothing to correct yet.
+    std::fs::write(&transcript, "").unwrap();
+    assert_eq!(crate::on_hook(&e.db, &e.event(prompt("no, use pnpm not npm"))).unwrap(), None);
+    assert!(e.svc().store().candidates(None).unwrap().is_empty());
+
+    std::fs::write(&transcript, format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "I ran npm install."}]}}))).unwrap();
+    e.event(json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Skill", "tool_input": {"skill": "deploy"}}));
+    crate::on_hook(&e.db, &e.event(prompt("add a login page"))).unwrap();
+    assert!(e.svc().store().candidates(None).unwrap().is_empty(), "an ordinary task is not a correction");
+
+    let started = std::time::Instant::now();
+    assert_eq!(crate::on_hook(&e.db, &e.event(prompt("no, use pnpm not npm"))).unwrap(), None, "capture adds nothing to the context");
+    assert!(started.elapsed().as_millis() < 500);
+    let queue = e.svc().store().candidates(Some(CandidateState::Queued)).unwrap();
+    assert_eq!(queue.len(), 1);
+    let c = &queue[0];
+    assert_eq!((c.source, c.quote.as_str(), c.evidence.as_str(), c.session_id.as_deref()), (CandidateSource::Hook, "no, use pnpm not npm", "I ran npm install.", Some("s1")));
+    assert_eq!(c.skill.as_deref(), None, "the Skill use was two prompts ago, not in the corrected turn");
+
+    e.event(json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Skill", "tool_input": {"skill": "deploy"}}));
+    crate::on_hook(&e.db, &e.event(prompt("you forgot the smoke test"))).unwrap();
+    assert_eq!(e.svc().store().candidates(None).unwrap()[1].skill.as_deref(), Some("deploy"));
+
+    // Other events and a missing transcript are not this crate's business / are reported as errors.
+    assert_eq!(crate::on_hook(&e.db, &e.event(json!({"hook_event_name": "Stop", "session_id": "s1"}))).unwrap(), None);
+    assert!(crate::on_hook(&e.db, &e.event(json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": "/nonexistent/t.jsonl", "prompt": "no, wrong file"}))).is_err());
+}
+
+#[test]
+fn nothing_is_written_until_approval_then_profile_gets_one_commit_per_rule() {
+    let e = env();
+    let svc = e.svc();
+    e.note("no, use early returns instead of nested ifs", None, false);
+    let distiller = fake(vec![accept("Use early returns instead of nesting conditionals", RuleKind::CodeStyle, Scope::Global), accept("Lead with the answer", RuleKind::ExplanationStyle, Scope::Global)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!(report.proposed.len(), 1);
+    assert!(!e.paths.profile_dir.exists(), "process must not write the target");
+
+    let p = svc.store().proposal(&report.proposed[0]).unwrap();
+    assert_eq!((p.tier, p.op, p.target_kind, p.state), (Tier::Delta, Op::Add, TargetKind::Profile, ProposalState::Pending));
+    assert!(p.diff.contains("+- Use early returns instead of nesting conditionals (why: because; e.g. like so)"), "{}", p.diff);
+    let inbox = InboxService::new(&e.db);
+    let item = inbox.get(p.inbox_item_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!((item.kind, item.state), (InboxKind::Learning, InboxState::Open));
+    assert_eq!(item.payload["proposal_id"], json!(p.id));
+    assert_eq!(item.payload["diff"], json!(p.diff));
+    assert_eq!(item.payload["quote"], json!("no, use early returns instead of nested ifs"));
+
+    let done = svc.approve(&p.id[..8], None).unwrap();
+    let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
+    assert!(profile.contains("## Code\n\n- Use early returns instead of nesting conditionals (why: because; e.g. like so)\n\n## Explanations"), "{profile}");
+    assert_eq!(git(&e.paths.profile_dir, &["rev-list", "--count", "HEAD"]), "2", "template commit + one commit for the approval");
+    assert_eq!(done.commit.as_deref(), Some(git(&e.paths.profile_dir, &["rev-parse", "--short", "HEAD"]).as_str()));
+    assert!(git(&e.paths.profile_dir, &["log", "-1", "--format=%B"]).contains("Quote: no, use early returns instead of nested ifs"));
+    assert_eq!(inbox.get(&item.id).unwrap().unwrap().state, InboxState::Answered);
+    assert!(svc.approve(&p.id, None).is_err(), "a decided proposal cannot be approved again");
+
+    e.note("Explain the answer first", None, false);
+    let second = svc.process(&distiller, 10).unwrap().proposed.remove(0);
+    svc.approve(&second, None).unwrap();
+    assert_eq!(git(&e.paths.profile_dir, &["rev-list", "--count", "HEAD"]), "3");
+    assert!(std::fs::read_to_string(e.paths.profile_file()).unwrap().ends_with("## Explanations\n\n- Lead with the answer (why: because; e.g. like so)\n"));
+
+    // The same correction again costs no model call and raises the rule's confidence.
+    e.note("use early returns instead of nesting conditionals!", None, false);
+    let again = svc.process(&distiller, 10).unwrap();
+    assert_eq!((again.duplicate, distiller.calls.get()), (1, 2));
+    let rule = svc.store().rules(Some(RuleState::Active)).unwrap().remove(0);
+    assert_eq!((rule.evidence_count, rule.draft.confidence), (2, 0.55));
+    let dup = svc.store().candidates(Some(CandidateState::Duplicate)).unwrap().remove(0);
+    assert_eq!(dup.rule_id.as_deref(), Some(rule.id.as_str()));
+}
+
+#[test]
+fn rejects_one_offs_and_dedupes_distilled_rules() {
+    let e = env();
+    let svc = e.svc();
+    e.note("no, the other file", None, false);
+    e.note("too long, shorten your summaries", None, false);
+    e.note("keep summaries brief please", None, false);
+    let one_off = Distilled { verdict: Verdict::OneOff, reason: Some("situational".into()), ..accept("", RuleKind::Workflow, Scope::Global) };
+    let brief = accept("Keep summaries under five lines", RuleKind::ExplanationStyle, Scope::Global);
+    let distiller = fake(vec![one_off, brief.clone(), brief]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((report.proposed.len(), report.rejected, report.duplicate), (1, 1, 1), "the third matches the pending proposal");
+    assert_eq!(svc.store().candidates(Some(CandidateState::Rejected)).unwrap()[0].note.as_deref(), Some("situational"));
+
+    // A distiller failure is loud and leaves the candidate queued.
+    e.note("always run the linter", None, false);
+    assert!(svc.process(&fake(vec![]), 10).is_err());
+    assert_eq!(svc.store().candidates(Some(CandidateState::Queued)).unwrap().len(), 1);
+}
+
+#[test]
+fn routes_each_kind_to_its_target() {
+    let e = env();
+    let svc = e.svc();
+    let skill_file = e.skill("deploy", "---\nname: deploy\ndescription: d\n---\n\n# Deploy\n");
+    let mut procedure = accept("Release with the tag script", RuleKind::Workflow, Scope::Global);
+    procedure.steps = vec!["bump version".into(), "tag".into(), "push".into()];
+    let mut forbidden = accept("Never run npm install in this repo", RuleKind::NeverDo, Scope::Project);
+    forbidden.hook = Some(HookSpec { event: "bash".into(), pattern: r"npm\s+install".into(), action: "block".into() });
+    e.note("we use pnpm in this repo", None, true);
+    e.note("run the tests before you say done", None, true);
+    e.note("you forgot the smoke test", Some("deploy"), true);
+    e.note("releases go: bump, tag, push", None, true);
+    e.note("never npm install here", None, true);
+    let distiller = fake(vec![
+        accept("Use pnpm for every package command", RuleKind::ProjectConvention, Scope::Project),
+        accept("Run the tests before reporting done", RuleKind::Workflow, Scope::Global),
+        accept("Run the smoke test after deploying", RuleKind::Workflow, Scope::Global),
+        procedure,
+        forbidden,
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let kinds: Vec<TargetKind> = ids.iter().map(|id| svc.store().proposal(id).unwrap().target_kind).collect();
+    assert_eq!(kinds, [TargetKind::AgentsMd, TargetKind::Lessons, TargetKind::Skill, TargetKind::NewSkill, TargetKind::Hook]);
+    for id in &ids {
+        svc.approve(id, None).unwrap();
+    }
+    let repo = e.root().join("repo");
+    assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "## Conventions\n\n- Use pnpm for every package command (why: because; e.g. like so)\n");
+    assert_eq!(e.lessons_calls(), [["add", "--evidence", "run the tests before you say done", "Run the tests before reporting done (why: because)", "--global"]]);
+    assert!(std::fs::read_to_string(&skill_file).unwrap().ends_with("# Deploy\n\n## Learned corrections\n\n- Run the smoke test after deploying (why: because; e.g. like so)\n"));
+    let new_skill = std::fs::read_to_string(e.paths.claude_dir.join("skills/release-with-the-tag-script/SKILL.md")).unwrap();
+    assert!(new_skill.starts_with("---\nname: release-with-the-tag-script\ndescription: ") && new_skill.contains("1. bump version\n2. tag\n3. push"), "{new_skill}");
+    let hook = std::fs::read_to_string(repo.join(".claude/hookify.never-run-npm-install-in.local.md")).unwrap();
+    assert!(hook.contains("event: bash\npattern: npm\\s+install\naction: block\n---"), "{hook}");
+    let lesson = svc.store().rules(Some(RuleState::Active)).unwrap().into_iter().find(|r| r.target_kind == TargetKind::Lessons).unwrap();
+    assert_eq!(lesson.target_ref.as_deref(), Some("L7"));
+}
+
+#[test]
+fn inbox_answers_have_the_same_effect_as_the_cli() {
+    let e = env();
+    let svc = e.svc();
+    let inbox = InboxService::new(&e.db);
+    for quote in ["shorter answers", "stop using emojis", "tabs not spaces", "prefer const"] {
+        e.note(quote, None, false);
+    }
+    let distiller = fake(vec![
+        accept("Keep answers short", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Write without emojis", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global),
+        accept("Declare bindings const by default", RuleKind::CodeStyle, Scope::Global),
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let item = |i: usize| svc.store().proposal(&ids[i]).unwrap().inbox_item_id.unwrap();
+    inbox.answer(&item(0), &json!({"decision": "approve", "text": "Keep answers under ten lines"})).unwrap();
+    inbox.answer(&item(1), &json!("reject")).unwrap();
+    inbox.dismiss(&item(2)).unwrap();
+    assert_eq!(svc.apply_answered().unwrap(), (1, 2));
+    assert_eq!(svc.apply_answered().unwrap(), (0, 0), "draining twice does nothing");
+    let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
+    assert!(profile.contains("- Keep answers under ten lines\n") && !profile.contains("emojis") && !profile.contains("tabs"), "{profile}");
+    let states: Vec<ProposalState> = ids.iter().map(|id| svc.store().proposal(id).unwrap().state).collect();
+    assert_eq!(states, [ProposalState::Approved, ProposalState::Rejected, ProposalState::Rejected, ProposalState::Pending]);
+    assert_eq!(svc.store().rules(None).unwrap()[0].draft.rule, "Keep answers under ten lines");
+
+    inbox.answer(&item(3), &json!({"verdict": "yes"})).unwrap();
+    assert!(svc.apply_answered().is_err(), "an answer this crate cannot read is an error, not a silent skip");
+}
+
+#[test]
+fn terminal_review_approves_edits_rejects_and_skips() {
+    let e = env();
+    let svc = e.svc();
+    for quote in ["shorter answers", "stop using emojis", "tabs not spaces"] {
+        e.note(quote, None, false);
+    }
+    let distiller = fake(vec![
+        accept("Keep answers short", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Write without emojis", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global),
+    ]);
+    svc.process(&distiller, 10).unwrap();
+    let mut out = Vec::new();
+    svc.review(&mut "x\ne\nKeep answers under ten lines\nr\ns\n".as_bytes(), &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("quote: \"shorter answers\"") && out.contains("+- Keep answers short") && out.contains("approved") && out.contains("rejected"), "{out}");
+    let states: Vec<ProposalState> = svc.store().proposals(None).unwrap().iter().map(|p| p.state).collect();
+    assert_eq!(states, [ProposalState::Approved, ProposalState::Rejected, ProposalState::Pending]);
+    assert!(std::fs::read_to_string(e.paths.profile_file()).unwrap().contains("- Keep answers under ten lines\n"));
+}
+
+#[test]
+fn a_reversing_correction_edits_the_old_line_and_budget_is_enforced() {
+    let e = env();
+    let svc = e.svc();
+    e.note("tabs please", None, false);
+    let first = svc.process(&fake(vec![accept("Indent with tabs", RuleKind::CodeStyle, Scope::Global)]), 10).unwrap().proposed.remove(0);
+    svc.approve(&first, None).unwrap();
+    let old = svc.store().rules(None).unwrap().remove(0);
+
+    e.note("actually I want four spaces now", None, false);
+    let mut reversal = accept("Indent with four spaces", RuleKind::CodeStyle, Scope::Global);
+    reversal.contradicts = Some(old.id.clone());
+    let id = svc.process(&fake(vec![reversal]), 10).unwrap().proposed.remove(0);
+    let p = svc.store().proposal(&id).unwrap();
+    assert_eq!((p.op, &p.rule_ids), (Op::Edit, &vec![old.id.clone()]));
+    assert!(p.diff.contains("-- Indent with tabs") && p.diff.contains("+- Indent with four spaces"), "{}", p.diff);
+    svc.approve(&id, None).unwrap();
+    let profile = std::fs::read_to_string(e.paths.profile_file()).unwrap();
+    assert!(profile.contains("four spaces") && !profile.contains("tabs"));
+    assert_eq!(svc.store().rule(&old.id).unwrap().state, RuleState::Deleted);
+
+    // Hard budget: an add that would push the profile past 150 lines is shown but cannot be applied.
+    let padded = format!("{profile}{}", "filler\n".repeat(150 - profile.lines().count()));
+    std::fs::write(e.paths.profile_file(), padded).unwrap();
+    e.note("prefer const", None, false);
+    let id = svc.process(&fake(vec![accept("Declare bindings const by default", RuleKind::CodeStyle, Scope::Global)]), 10).unwrap().proposed.remove(0);
+    let error = svc.approve(&id, None).unwrap_err();
+    assert!(format!("{error:#}").contains("over the 150-line budget"), "{error:#}");
+    let stuck = svc.store().proposal(&id).unwrap();
+    assert!(stuck.state == ProposalState::Pending && stuck.error.is_some_and(|e| e.contains("budget")));
+    assert!(!std::fs::read_to_string(e.paths.profile_file()).unwrap().contains("const"));
+}
+
+fn rule(e: &Env, text: &str, confidence: f64, created_at: &str) -> Rule {
+    let draft = RuleDraft { rule: text.into(), why: String::new(), example: String::new(), kind: RuleKind::CodeStyle, scope: Scope::Global, confidence };
+    let rule = Rule {
+        id: cockpit_core::new_id(), state: RuleState::Active, target_kind: TargetKind::Profile, target_path: e.paths.profile_file().display().to_string(), target_ref: None,
+        cwd: None, line: draft.line(), draft, evidence_count: 1, created_at: created_at.into(), updated_at: created_at.into(),
+    };
+    e.svc().store().save_rule(&rule).unwrap();
+    rule
+}
+
+#[test]
+fn prune_proposes_merges_and_deletes_without_touching_files() {
+    let e = env();
+    let svc = e.svc();
+    let a = rule(&e, "Use early returns instead of nested conditionals", 0.5, "2026-01-01T00:00:00Z");
+    let b = rule(&e, "Use early returns instead of nested conditionals always", 0.7, "2026-01-02T00:00:00Z");
+    let c = rule(&e, "Always use tabs for indentation", 0.5, "2026-01-03T00:00:00Z");
+    let d = rule(&e, "Never use tabs for indentation", 0.5, "2026-01-04T00:00:00Z");
+    let f = rule(&e, "Name booleans with an is prefix", 0.5, "2026-01-05T00:00:00Z");
+    let gone = rule(&e, "A line the user deleted by hand", 0.5, "2026-01-06T00:00:00Z");
+    let weak = rule(&e, "Sort imports alphabetically", 0.3, "2026-01-07T00:00:00Z");
+    let lines: Vec<String> = [&a, &b, &c, &d, &f, &weak].iter().map(|r| r.line.clone()).collect();
+    let before = format!("# Agent profile\n\n## Code\n\n{}\n{}", lines.join("\n"), "pad\n".repeat(144));
+    std::fs::create_dir_all(&e.paths.profile_dir).unwrap();
+    std::fs::write(e.paths.profile_file(), &before).unwrap();
+    assert_eq!(before.lines().count(), 154, "four over budget; the merge and two deletes free three");
+    let mut contra = e.note("actually booleans need no prefix", None, false);
+    contra.contradicts_rule_id = Some(f.id.clone());
+    svc.store().save_candidate(&contra).unwrap();
+
+    let report = svc.prune().unwrap();
+    assert_eq!(report.stale, 1);
+    assert_eq!(svc.store().rule(&gone.id).unwrap().state, RuleState::Deleted);
+    let proposals: Vec<Proposal> = report.proposed.iter().map(|id| svc.store().proposal(id).unwrap()).collect();
+    let summary: Vec<(Op, Vec<String>)> = proposals.iter().map(|p| (p.op, p.rule_ids.clone())).collect();
+    assert_eq!(summary, [
+        (Op::Merge, vec![a.id.clone(), b.id.clone()]),
+        (Op::Delete, vec![c.id.clone()]),
+        (Op::Delete, vec![f.id.clone()]),
+        (Op::Delete, vec![weak.id.clone()]),
+    ]);
+    assert_eq!(proposals[0].delta.new, std::slice::from_ref(&b.line), "the higher-confidence duplicate survives");
+    assert!(proposals[1].rationale.as_deref().unwrap().contains("conflicts with the later rule"));
+    assert_eq!(proposals[2].quote, "actually booleans need no prefix");
+    assert!(proposals[3].rationale.as_deref().unwrap().contains("154 lines"));
+    assert_eq!(std::fs::read_to_string(e.paths.profile_file()).unwrap(), before, "prune only proposes");
+    assert!(svc.prune().unwrap().proposed.is_empty(), "rules with a pending proposal are not flagged twice");
+
+    svc.approve(&proposals[0].id, None).unwrap();
+    let after = std::fs::read_to_string(e.paths.profile_file()).unwrap();
+    assert!(!after.lines().any(|l| l == a.line) && after.lines().filter(|l| *l == b.line).count() == 1);
+    assert_eq!(svc.store().rules(Some(RuleState::Active)).unwrap().iter().filter(|r| r.line == b.line).count(), 1);
+}
+
+fn skill_use(e: &Env, skill: &str, ts: &str) {
+    e.db.conn().unwrap().execute(
+        "INSERT INTO events (ts, harness, session_id, name, payload) VALUES (?1, 'claude_code', 's', 'PreToolUse', ?2)",
+        rusqlite::params![ts, json!({"tool_name": "Skill", "tool_input": {"skill": skill}}).to_string()],
+    ).unwrap();
+}
+
+#[test]
+fn structural_review_rewrites_promotes_and_retires_on_branches() {
+    let e = env();
+    let svc = e.svc();
+    let claude = e.paths.claude_dir.clone();
+    let deploy = e.skill("deploy", "---\nname: deploy\ndescription: d\n---\n\nRun ./deploy.sh\n");
+    e.skill("dusty", "---\nname: dusty\ndescription: d\n---\n");
+    std::fs::create_dir_all(claude.join("skills/deploy/evals")).unwrap();
+    git(&claude, &["init", "-q", "-b", "main"]);
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    let now = cockpit_core::now();
+    skill_use(&e, "dusty", "2026-01-01T00:00:00Z");
+    for _ in 0..5 {
+        skill_use(&e, "deploy", &now);
+    }
+    for (i, quote) in ["you forgot the smoke test", "no smoke test again", "still not running the smoke test"].iter().enumerate() {
+        let mut c = e.note(quote, Some("deploy"), false);
+        c.session_id = Some(format!("s{i}"));
+        c.state = CandidateState::Rejected;
+        svc.store().save_candidate(&c).unwrap();
+    }
+    // A rule that three later corrections repeated.
+    let pnpm = rule(&e, "Use pnpm, never npm install", 0.7, "2026-01-01T00:00:00Z");
+    for i in 0..3 {
+        let mut c = e.note(&format!("no, pnpm not npm ({i})"), None, true);
+        c.state = CandidateState::Duplicate;
+        c.rule_id = Some(pnpm.id.clone());
+        svc.store().save_candidate(&c).unwrap();
+    }
+    let distiller = FakeDistiller { rewrite: "---\nname: deploy\ndescription: d\n---\n\nRun ./deploy.sh, then ./smoke.sh\n".into(), ..Default::default() };
+
+    // A rewrite that fails validation is never shown.
+    let rejected = svc.review_structure(&distiller, &evaluator(false)).unwrap();
+    assert!(rejected.notes.iter().any(|n| n.contains("failed validation") && n.contains("missing description")), "{:?}", rejected.notes);
+    for id in &rejected.proposed {
+        svc.reject(id).unwrap();
+    }
+    assert!(svc.store().proposals(None).unwrap().iter().all(|p| p.structural != Some(StructuralKind::RewriteSkill)));
+
+    let ev = evaluator(true);
+    let report = svc.review_structure(&distiller, &ev).unwrap();
+    assert!(report.notes[0].contains("events (skill_invocations does not exist yet)"), "{:?}", report.notes);
+    let rewrite = svc.store().proposal(&report.proposed[0]).unwrap();
+    assert_eq!((rewrite.tier, rewrite.structural, rewrite.evidence.len()), (Tier::Structural, Some(StructuralKind::RewriteSkill), 3));
+    assert!(rewrite.rationale.as_deref().unwrap().contains("3 corrections in 3 sessions over 5 invocations (rate 60%"), "{:?}", rewrite.rationale);
+    let eval = rewrite.eval.clone().unwrap();
+    assert_eq!((eval.status, eval.validation.as_str()), (EvalStatus::NotRun, "valid"));
+    assert!(rewrite.diff.contains("+Run ./deploy.sh, then ./smoke.sh"));
+    assert_eq!(InboxService::new(&e.db).get(rewrite.inbox_item_id.as_deref().unwrap()).unwrap().unwrap().payload["eval"]["status"], json!("not_run"));
+
+    // Eval before, approve onto a branch, eval after.
+    std::env::set_var("COCKPIT_HOME", e.root());
+    assert!(svc.eval(&rewrite.id, &ev).unwrap().eval.unwrap().before.is_some());
+    let applied = svc.approve(&rewrite.id, None).unwrap();
+    let branch = applied.branch.clone().unwrap();
+    assert!(branch.starts_with("learn/rewrite-skill-"));
+    assert_eq!(git(&claude, &["branch", "--show-current"]), branch);
+    assert!(std::fs::read_to_string(&deploy).unwrap().contains("smoke.sh"));
+    assert!(git(&claude, &["show", "main:skills/deploy/SKILL.md"]).ends_with("Run ./deploy.sh"), "main is untouched");
+    let after = svc.eval(&rewrite.id, &ev).unwrap().eval.unwrap();
+    assert_eq!((after.status, after.after.is_some(), ev.evals.get()), (EvalStatus::Passed, true, 2));
+
+    // The first run (failed validation) already proposed the hook and the retirement; they were rejected above
+    // and are not proposed again inside the window.
+    assert_eq!(report.proposed.len(), 1);
+    let earlier: Vec<Proposal> = rejected.proposed.iter().map(|id| svc.store().proposal(id).unwrap()).collect();
+    assert_eq!(earlier.iter().map(|p| p.structural.unwrap()).collect::<Vec<_>>(), [StructuralKind::RuleToHook, StructuralKind::RetireSkill]);
+    assert!(earlier[0].target_path.ends_with("repo/.claude/hookify.use-pnpm-never-npm-install.local.md"));
+    assert!(earlier[0].diff.contains("+pattern: npm\\s+install") && earlier[0].rationale.as_deref().unwrap().contains("repeated as a correction 3 times"));
+    assert!(earlier[1].target_path.ends_with("skills/dusty/SKILL.md") && earlier[1].rationale.as_deref().unwrap().contains("last use: 2026-01-01"));
+}
+
+#[test]
+fn structural_apply_creates_hook_and_retires_skill_on_branches() {
+    let e = env();
+    let svc = e.svc();
+    let claude = e.paths.claude_dir.clone();
+    let dusty = e.skill("dusty", "---\nname: dusty\ndescription: d\n---\n");
+    git(&claude, &["init", "-q", "-b", "main"]);
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    skill_use(&e, "other", "2026-01-01T00:00:00Z");
+    let pnpm = rule(&e, "Use pnpm, never npm install", 0.7, "2026-01-01T00:00:00Z");
+    for i in 0..3 {
+        let mut c = e.note(&format!("no, pnpm not npm ({i})"), None, true);
+        c.state = CandidateState::Duplicate;
+        c.rule_id = Some(pnpm.id.clone());
+        svc.store().save_candidate(&c).unwrap();
+    }
+    let ids = svc.review_structure(&FakeDistiller::default(), &evaluator(true)).unwrap().proposed;
+    assert_eq!(ids.len(), 2);
+
+    let hook = svc.approve(&ids[0], None).unwrap();
+    let repo = e.root().join("repo");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), hook.branch.unwrap());
+    assert!(git(&repo, &["show", "--stat", "--format=", "HEAD"]).contains("hookify.use-pnpm-never-npm-install.local.md"));
+
+    let retire = svc.approve(&ids[1], None).unwrap();
+    assert!(!dusty.exists() && dusty.with_extension("md.retired").exists());
+    assert!(retire.branch.unwrap().starts_with("learn/retire-skill-"));
+    assert_eq!(git(&claude, &["status", "--porcelain"]), "", "the rename is committed");
+    assert!(git(&claude, &["show", "main:skills/dusty/SKILL.md"]).contains("name: dusty"));
+}
+
+#[test]
+fn telemetry_prefers_the_insight_tables_when_they_exist() {
+    let e = env();
+    let conn = e.db.conn().unwrap();
+    skill_use(&e, "from-events", "2026-01-01T00:00:00Z");
+    assert_eq!(crate::structure::telemetry(&conn).unwrap().skills.keys().collect::<Vec<_>>(), ["from-events"]);
+    conn.execute_batch(
+        "CREATE TABLE skill_invocations (id INTEGER PRIMARY KEY, skill TEXT, started_at TEXT);
+         INSERT INTO skill_invocations (skill, started_at) VALUES ('deploy', '2026-02-01T00:00:00Z'), ('deploy', '2026-03-01T00:00:00Z');
+         CREATE TABLE quality_signals (id INTEGER PRIMARY KEY, skill TEXT, kind TEXT);
+         INSERT INTO quality_signals (skill, kind) VALUES ('deploy', 'correction');",
+    ).unwrap();
+    let t = crate::structure::telemetry(&conn).unwrap();
+    assert_eq!((t.source.as_str(), t.earliest.as_deref()), ("skill_invocations", Some("2026-02-01T00:00:00Z")));
+    assert_eq!(t.skills["deploy"], crate::structure::Usage { uses: 2, last_used: Some("2026-03-01T00:00:00Z".into()) });
+    assert_eq!(t.signals["deploy"], 1);
+    conn.execute_batch("DROP TABLE skill_invocations; CREATE TABLE skill_invocations (id INTEGER PRIMARY KEY, name TEXT);").unwrap();
+    assert!(crate::structure::telemetry(&conn).unwrap().source.starts_with("events (skill_invocations has no"));
+}
+
+#[test]
+fn pull_reviews_queues_each_comment_once() {
+    struct Gh;
+    impl crate::capture::Gh for Gh {
+        fn graphql(&self, _: &str, _: &[(&str, String)]) -> Result<serde_json::Value> {
+            Ok(json!({"data": {"viewer": {"login": "me"}, "search": {"nodes": [{"reviewThreads": {"nodes": [{"isResolved": true, "comments": {"nodes": [
+                {"author": {"login": "rev"}, "body": "Return the error instead of unwrapping", "path": "a.rs", "diffHunk": "+x.unwrap()", "url": "https://github.com/o/n/pull/1#r1"}]}}]}}]}}}))
+        }
+    }
+    let e = env();
+    let svc = e.svc();
+    assert_eq!(svc.pull_reviews(&Gh, "o/n", false, None).unwrap(), 1);
+    assert_eq!(svc.pull_reviews(&Gh, "o/n", false, None).unwrap(), 0);
+    let c = svc.store().candidates(None).unwrap().remove(0);
+    assert_eq!((c.source, c.quote.as_str(), c.source_ref.as_deref()), (CandidateSource::PrReview, "Return the error instead of unwrapping", Some("https://github.com/o/n/pull/1#r1")));
+}
