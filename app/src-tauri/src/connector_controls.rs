@@ -41,6 +41,13 @@ pub fn connector_tools(db: State<'_, Db>, name: String) -> CmdResult<Option<Conn
     shape(usage::get_tools(&db, &name))
 }
 
+/// Pauses (or resumes) one connector everywhere: new and reopened sessions get it in `deniedMcpServers`. Running
+/// sessions keep it until they hibernate or restart. Returns the global policy, whose `off` is the paused list.
+#[tauri::command]
+pub fn connector_pause(db: State<'_, Db>, name: String, paused: bool) -> CmdResult<ConnectorPolicy> {
+    shape(policy::set_paused(&db, &name, paused))
+}
+
 #[tauri::command]
 pub fn connector_policy_get(db: State<'_, Db>, target: PolicyTarget) -> CmdResult<ConnectorPolicy> {
     shape(policy::get(&db, &target))

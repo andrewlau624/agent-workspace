@@ -5,7 +5,7 @@
 //! folder start without the server until it is toggled on again. A session that is not hosted is
 //! changed in the app database only and gets `deniedMcpServers` when it is reopened.
 use super::memory::{copies, marker, session_pid, ProcTable};
-use super::policy::{kind_of, known, of_session, record_session, ConnectorKind, COCKPIT_SERVER};
+use super::policy::{kind_of, known, of_session, record_session, with_paused, ConnectorKind, COCKPIT_SERVER};
 use super::usage::{record_tools, session_calls};
 use crate::inspect::types::{Applied, SettingChange};
 use crate::service::AgentService;
@@ -41,7 +41,7 @@ fn kind_for(name: &str, known: &[(String, String, super::types::ConnectorTranspo
 /// Builds the list from an `mcpServerStatus()` answer (`None`: the session is not open here).
 pub fn shape(db: &Db, session_id: &str, servers: Option<&Value>, procs: &dyn ProcTable) -> Result<Vec<SessionConnector>> {
     let known = known(db)?;
-    let (off, _) = of_session(db, session_id)?;
+    let off = with_paused(db, &of_session(db, session_id)?.0)?;
     let mut out: Vec<SessionConnector> = Vec::new();
     let row = |name: &str, state: SessionConnectorState, rss_mb: Option<f64>| -> Result<SessionConnector> {
         let calls = session_calls(db, session_id, name)?;

@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn each_need_gets_a_state_and_the_step_that_fixes_it() {
         let signed_in = GithubConnector { installed: true, authenticated: true, ..Default::default() };
-        let mut list = ConnectorList { connectors: vec![], github: GithubConnector::default(), cwd: None, checked_at: String::new() };
+        let mut list = ConnectorList { connectors: vec![], github: GithubConnector::default(), catalog: vec![], cwd: None, checked_at: String::new() };
         let known = catalog().into_iter().find(|e| e.kind == CatalogKind::Mcp).unwrap();
         // Not there, then needing sign-in, then ready.
         let missing = item(&known.id, &list, &[]);

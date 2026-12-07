@@ -6,6 +6,7 @@ use super::types::*;
 use anyhow::{bail, Context, Result};
 use cockpit_core::Db;
 use regex::Regex;
+use rusqlite::OptionalExtension;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -301,6 +302,23 @@ pub fn add_args(req: &AddConnector) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// The last list, kept in a file (not the database, whose every write wakes the app's watcher) so the Connectors
+/// page draws at once on the next start while `claude mcp list` (10 to 30 s with many servers) runs behind it.
+pub fn save_cache(path: &Path, list: &ConnectorList) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(list)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// The list `save_cache` kept; `None` when there is none or it no longer reads.
+pub fn load_cache(path: &Path) -> Option<ConnectorList> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 pub struct ConnectorService<'a> {
     db: &'a Db,
     cli: &'a dyn CliRunner,
@@ -349,13 +367,24 @@ impl<'a> ConnectorService<'a> {
             }
         }
         self.remember(&connectors)?;
-        Ok(ConnectorList { connectors, github: self.github(), cwd: cwd.map(|c| c.to_string_lossy().into_owned()), checked_at: cockpit_core::now() })
+        let github = self.github();
+        let catalog = self.catalog(&connectors, &github);
+        Ok(ConnectorList { connectors, github, catalog, cwd: cwd.map(|c| c.to_string_lossy().into_owned()), checked_at: cockpit_core::now() })
     }
 
-    /// Keeps the names for profiles ("only these servers" needs to know the others).
+    /// Keeps the names for profiles ("only these servers" needs to know the others). Only a new name or a changed
+    /// target is written: every write wakes the app's database watcher, and a list that wrote each time made every open
+    /// view read again, the Connectors page included, which then never finished its own slow list.
     fn remember(&self, connectors: &[Connector]) -> Result<()> {
         let conn = self.db.conn()?;
         for c in connectors {
+            let same: bool = conn
+                .query_row("SELECT target = ?2 AND transport = ?3 FROM connector_names WHERE name = ?1", rusqlite::params![c.name, c.target, c.transport], |r| r.get(0))
+                .optional()?
+                .unwrap_or(false);
+            if same {
+                continue;
+            }
             conn.execute(
                 "INSERT INTO connector_names (name, seen_at, target, transport) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO UPDATE SET seen_at = excluded.seen_at, target = excluded.target, transport = excluded.transport",
                 rusqlite::params![c.name, cockpit_core::now(), c.target, c.transport],
@@ -479,6 +508,60 @@ mod tests {
         assert_eq!((row(3), list[3].target.as_str(), list[3].catalog_id.as_deref()), (("sentry", ConnectorTransport::Http, ConnectorHealth::NeedsAuth, "Needs authentication"), "https://mcp.sentry.dev/mcp", Some("sentry")));
         assert_eq!((row(4).2, list[4].target.as_str()), (ConnectorHealth::Pending, "node ./a - b.js"));
         assert!(parse_list("No MCP servers configured. Use `claude mcp add` to add a server.\n").is_empty());
+    }
+
+    /// Captured from `claude mcp list` 2.1.x (Dec 2026), hosts, ids and query values replaced.
+    const REAL: &str = "Checking MCP server health…\n\nclaude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected\nclaude.ai Pacific Dev: https://example.ngrok-free.dev - ✘ Failed to connect — HTTP 404: Error POSTing to endpoint: {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"No MCP endpoint was found at the URL provided.\",\"details\":{\"error_code\":\"mcp_endpoint_not_found\"}},\"request_id\":\"req_x\"}\nclaude.ai Ramp: https://ramp-mcp-remote.ramp.com/mcp - ! Needs authentication\nclaude.ai Linear: https://mcp.linear.app/mcp - ✔ Connected\nclaude.ai Notion: https://mcp.notion.com/mcp - ! Needs authentication\nclaude.ai Asana: https://mcp.asana.com/sse - ✘ Failed to connect — HTTP 410: Error POSTing to endpoint: {\"type\":\"error\"}\ncontext7: npx -y @upstash/context7-mcp - - Not checked (folder not trusted; run `claude` here)\nmcp-unframer-co: npx -y mcp-remote@latest https://mcp.unframer.co/mcp?id=abc&secret=s3 - - Not checked (folder not trusted; run `claude` here)\ncockpit: /Users/me/.local/bin/cockpit mcp - - Not checked (folder not trusted; run `claude` here)\n";
+
+    #[test]
+    fn real_cli_output_gives_every_server() {
+        let list = parse_list(REAL);
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["claude.ai Gmail", "claude.ai Pacific Dev", "claude.ai Ramp", "claude.ai Linear", "claude.ai Notion", "claude.ai Asana", "context7", "mcp-unframer-co", "cockpit"]);
+        let health: Vec<ConnectorHealth> = list.iter().map(|c| c.health).collect();
+        use ConnectorHealth::*;
+        assert_eq!(health, [Connected, Failed, NeedsAuth, Connected, NeedsAuth, Failed, NotChecked, NotChecked, NotChecked]);
+        assert_eq!((list[1].target.as_str(), list[1].transport), ("https://example.ngrok-free.dev", ConnectorTransport::Http));
+        assert!(list[1].status_text.starts_with("Failed to connect — HTTP 404"), "{}", list[1].status_text);
+        assert_eq!((list[6].transport, list[6].catalog_id.as_deref()), (ConnectorTransport::Stdio, Some("context7")));
+        assert_eq!(list[7].target, "npx -y mcp-remote@latest https://mcp.unframer.co/mcp?id=•••&secret=•••");
+        // claude.ai's own connectors are matched to the catalogue by their URL.
+        assert_eq!((list[3].catalog_id.as_deref(), list[4].catalog_id.as_deref()), (Some("linear"), Some("notion")));
+    }
+
+    #[test]
+    fn a_list_that_finds_nothing_new_writes_nothing() {
+        let (dir, db) = db();
+        let cli = FakeCli::default();
+        let svc = ConnectorService::new(&db, &cli);
+        svc.list(Some(dir.path()), false).unwrap();
+        db.conn().unwrap().execute("UPDATE connector_names SET seen_at = 'before'", []).unwrap();
+        db.conn().unwrap().execute("UPDATE connector_names SET target = 'old' WHERE name = 'sentry'", []).unwrap();
+        let list = svc.list(Some(dir.path()), false).unwrap();
+        let seen: Vec<(String, String)> = {
+            let conn = db.conn().unwrap();
+            let mut stmt = conn.prepare("SELECT name, seen_at FROM connector_names WHERE seen_at != 'before'").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            rows
+        };
+        assert_eq!(seen.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["sentry"], "only the changed row is written");
+        // The catalogue comes with the list, so the page needs no second CLI run.
+        assert!(list.catalog.iter().any(|c| c.entry.id == "sentry" && c.installed));
+    }
+
+    #[test]
+    fn the_cache_round_trips_and_a_bad_file_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("connectors.json");
+        assert!(load_cache(&path).is_none());
+        let list = ConnectorList { connectors: parse_list(REAL), github: GithubConnector::default(), catalog: vec![], cwd: None, checked_at: "t".into() };
+        save_cache(&path, &list).unwrap();
+        assert_eq!(load_cache(&path), Some(list));
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(load_cache(&path).is_none());
+        // A cache written before the catalogue was part of the list still reads.
+        std::fs::write(&path, r#"{"connectors":[],"github":{"installed":false,"authenticated":false,"account":null,"host":null,"scopes":[],"accounts":[],"message":""},"cwd":null,"checked_at":"t"}"#).unwrap();
+        assert!(load_cache(&path).is_some());
     }
 
     #[test]

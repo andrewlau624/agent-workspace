@@ -145,6 +145,8 @@ export interface ConnectorControlsBackend {
   connectorPolicyGet(target: PolicyTarget): Promise<ConnectorPolicy>;
   /** Replaces the level's switches. Applies to sessions started afterwards. The cockpit's own connector is dropped from it. */
   connectorPolicySet(target: PolicyTarget, policy: ConnectorPolicy): Promise<ConnectorPolicy>;
+  /** Pauses or resumes one connector everywhere (new and reopened sessions get it in `deniedMcpServers`). Answers the global policy: its `off` is the paused list. */
+  connectorPause(name: string, paused: boolean): Promise<ConnectorPolicy>;
   /** What a session started this way would get and which level switched off what. One `claude mcp list` (seconds). */
   connectorsResolve(request: ResolveRequest): Promise<ResolvedConnectors>;
   sessionConnectors(sessionId: string): Promise<SessionConnector[]>;
@@ -171,6 +173,7 @@ export const connectorControlsReal: ConnectorControlsBackend = {
   connectorTools: (name) => invoke("connector_tools", { name }),
   connectorPolicyGet: (target) => invoke("connector_policy_get", { target }),
   connectorPolicySet: (target, policy) => invoke("connector_policy_set", { target, policy }),
+  connectorPause: (name, paused) => invoke("connector_pause", { name, paused }),
   connectorsResolve: (request) => invoke("connectors_resolve", { request }),
   sessionConnectors: (sessionId) => invoke("session_connectors", { sessionId }),
   sessionConnectorSet: (sessionId, name, enabled) => invoke("session_connector_set", { sessionId, name, enabled }),

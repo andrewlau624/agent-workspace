@@ -1,5 +1,7 @@
 // The work of a turn: one folded line, the calls inside it, and what each call did.
 import { memo, useEffect, useState, type ReactNode } from "react";
+import { BrandMark } from "../../components/BrandMark";
+import { connectorCall, connectorPhrase } from "../../components/brandMarks";
 import { Markdown } from "../../components/Markdown";
 import { Icon, Live as LiveDot } from "../../components/ui";
 import type { DiffHunk, Message, TodoItem } from "../../types";
@@ -196,10 +198,12 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   const isOpen = open.has(step.key);
   const task = step.kind === "call" ? tasks[step.id] : undefined;
   const failed = step.kind === "call" && step.failed;
+  const connector = step.kind === "call" ? connectorCall(step.name) : null;
   const head = (name: string, summary: ReactNode, title?: string, extra?: ReactNode) => (
     <div className="tool-line">
       <button type="button" className="tool-head" aria-expanded={isOpen} onClick={() => onToggle(step.key)}>
         <Icon name={failed ? "x-circle" : isOpen ? "chevron-down" : "chevron-right"} size={13} />
+        {connector && <BrandMark name={connector.server} />}
         <span className="tool-name">{name}</span>
         <span className="tool-summary" title={title}>
           {summary}
@@ -232,7 +236,7 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   return (
     <div className="tool" data-failed={failed || undefined} data-step={step.name}>
       {head(
-        step.name === "Agent" ? (task?.subagent_type ?? str(step.input, "subagent_type") ?? "Agent") : step.name,
+        step.name === "Agent" ? (task?.subagent_type ?? str(step.input, "subagent_type") ?? "Agent") : connector ? `${connector.name} · ${connector.tool.replace(/[_-]+/g, " ")}` : step.name,
         // While it runs the task says what it is doing now; afterwards the call's own description stands.
         step.name === "Agent" ? (task?.status === "running" ? task.description || step.summary : step.summary || task?.description) : step.summary,
         step.title,
@@ -260,7 +264,7 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   );
 }
 
-type Phase = "explore" | "implement" | "test" | "command" | "agent" | "plan" | "other" | "think";
+type Phase = "explore" | "implement" | "test" | "command" | "agent" | "plan" | "connector" | "other" | "think";
 const TESTS = /\b(test|tests|pytest|jest|vitest|playwright|mocha|rspec|tsc|typecheck|lint|eslint|clippy|check|verify|build)\b/;
 function phaseOf(step: Step): Phase {
   if (step.kind !== "call") return "think";
@@ -269,6 +273,7 @@ function phaseOf(step: Step): Phase {
   if (/^(Bash|BashOutput|KillShell)$/.test(step.name)) return TESTS.test(str(step.input, "command") ?? "") ? "test" : "command";
   if (step.name === "Agent") return "agent";
   if (step.name === "Checklist" || step.name === "Plan") return "plan";
+  if (connectorCall(step.name)) return "connector";
   return "other";
 }
 interface Group {
@@ -326,11 +331,25 @@ function describe(g: Group, running: boolean): { phrase: string; add?: number; d
       return { phrase: `${running ? "Running" : "Ran"} ${many(calls.length, "subagent")}` };
     case "plan":
       return { phrase: running ? "Planning" : "Planned" };
+    case "connector":
+      return { phrase: connectorPhrase(calls.flatMap((c) => connectorCall(c.name) ?? []), running) };
     case "think":
       return { phrase: running ? "Thinking" : "Thought" };
     default:
       return { phrase: `Used ${[...new Set(calls.map((c) => c.name))].slice(0, 2).join(", ")}` };
   }
+}
+
+/** Up to three marks of the connectors a folded line used, overlapped. */
+function ConnectorMarks({ steps }: { steps: Step[] }) {
+  const servers = [...new Set(steps.flatMap((s) => (s.kind === "call" ? (connectorCall(s.name)?.server ?? []) : [])))].slice(0, 3);
+  return (
+    <span className="work-marks" aria-hidden>
+      {servers.map((s) => (
+        <BrandMark key={s} name={s} />
+      ))}
+    </span>
+  );
 }
 
 /**
@@ -369,6 +388,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
           <div key={g.key} className="work-group" data-phase={g.phase} data-open={isOpen || undefined}>
             <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(g.key)}>
               <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+              {g.phase === "connector" && <ConnectorMarks steps={g.steps} />}
               <span className="work-label">{d.phrase}</span>
               {d.add !== undefined && <Counts add={d.add} del={d.del ?? 0} />}
               {d.result && (

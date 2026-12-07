@@ -139,6 +139,8 @@ export interface GithubConnector {
 export interface ConnectorList {
   connectors: Connector[];
   github: GithubConnector;
+  /** The well-known connectors, each marked when the user has it (no second CLI run). */
+  catalog: CatalogEntry[];
   cwd: string | null;
   checked_at: string;
 }
@@ -258,6 +260,8 @@ export interface AgentsBackend {
   // ── connectors (src-tauri/src/connectors.rs) ──
   /** `claude mcp list` from `cwd` (null = the user's own servers) plus GitHub. Takes seconds: the CLI checks each server. */
   connectorsList(cwd?: string | null, scopes?: boolean): Promise<ConnectorList>;
+  /** The user's own servers as the last `connectorsList(null)` found them: a file read, no CLI. null before the first list. */
+  connectorsCached(): Promise<ConnectorList | null>;
   connectorGet(name: string, cwd?: string | null): Promise<ConnectorDetail>;
   connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>;
   /** Runs `claude mcp add`. Project and local scope need `cwd`. Rejects with the CLI's own message. */
@@ -293,6 +297,7 @@ export const agentsReal: AgentsBackend = {
   sessionProfile: (sessionId) => invoke("session_profile", { sessionId }),
 
   connectorsList: (cwd, scopes) => invoke("connectors_list", { cwd: cwd ?? null, scopes: scopes ?? null }),
+  connectorsCached: () => invoke("connectors_cached"),
   connectorGet: (name, cwd) => invoke("connector_get", { name, cwd: cwd ?? null }),
   connectorsCatalog: (cwd) => invoke("connectors_catalog", { cwd: cwd ?? null }),
   connectorAdd: (request, cwd) => invoke("connector_add", { request, cwd: cwd ?? null }),
