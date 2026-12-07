@@ -21,7 +21,8 @@ export type GlyphKind =
   | "step-running"
   | "step-pending"
   | "recording"
-  | "analysis";
+  | "analysis"
+  | "server";
 
 const dot = (r: number) => <circle cx="8" cy="8" r={r} fill="currentColor" stroke="none" />;
 const SHAPES: Record<GlyphKind, ReactNode> = {
@@ -70,6 +71,14 @@ const SHAPES: Record<GlyphKind, ReactNode> = {
   "step-pending": <circle cx="8" cy="8" r="6.25" strokeDasharray="2 2.4" />,
   recording: <path d="M2.5 4.5h8v7h-8zM10.5 7l3-1.8v5.6l-3-1.8" />,
   analysis: <path d="M2.5 4h8M2.5 8h5M2.5 12h7M12.5 6.5v4M10.5 8.5h4" />,
+  // The neutral connector mark: two stacked servers. For any connector without a licensed brand mark.
+  server: (
+    <>
+      <rect x="2.5" y="2.5" width="11" height="4.5" rx="1.5" />
+      <rect x="2.5" y="9" width="11" height="4.5" rx="1.5" />
+      <path d="M5 4.75h.01M5 11.25h.01" />
+    </>
+  ),
 };
 const LABEL: Partial<Record<GlyphKind, string>> = { needs: "Needs you", failed: "Failed", working: "Working", unread: "New since you last looked", branch: "On a branch" };
 const PR_LABEL: Record<PrTone, string> = { open: "Pull request open", attention: "Pull request needs you", failed: "Pull request closed", merged: "Pull request merged", draft: "Draft pull request" };
