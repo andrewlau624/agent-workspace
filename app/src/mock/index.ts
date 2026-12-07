@@ -1,6 +1,7 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import type { Backend } from "../api";
+import { rrwMock } from "../rrw/mock";
 import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
@@ -772,4 +773,7 @@ export const mock: Backend = {
     delete bodies[aid];
     changed();
   },
+
+  // ── reviews, recordings, wiki (src/rrw/mock.ts) ──
+  ...rrwMock,
 };

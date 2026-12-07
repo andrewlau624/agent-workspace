@@ -4,6 +4,7 @@ pub mod cli;
 pub mod config;
 pub mod exec;
 pub mod github;
+pub mod headless;
 pub mod notify;
 pub mod repos;
 pub mod scheduler;
@@ -11,6 +12,10 @@ pub mod terminals;
 pub mod workflows;
 pub mod work_items;
 pub mod workspaces;
+pub mod recordings;
+pub mod reviews;
+pub mod rrw_cli;
+pub mod wiki;
 
 use anyhow::Result;
 use cockpit_core::db::Migration;
@@ -22,7 +27,8 @@ pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
 pub fn init(db: &Db) -> Result<()> {
-    db.migrate(NAMESPACE, MIGRATIONS)
+    db.migrate(NAMESPACE, MIGRATIONS)?;
+    db.migrate(RRW_NAMESPACE, RRW_MIGRATIONS)
 }
 
 /// Called by `cockpit hook` for every harness hook event, after the event is stored and the
@@ -33,6 +39,10 @@ pub fn on_hook(_db: &Db, _event: &HookEvent) -> Result<Option<String>> {
 }
 
 const NAMESPACE: &str = "ops";
+
+/// Reviews, recordings and wiki keep their own migration namespace, so their versions never collide with `ops`.
+const RRW_NAMESPACE: &str = "ops_rrw";
+const RRW_MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/rrw/001_init.sql") }];
 
 #[cfg(test)]
 pub(crate) fn test_db() -> (tempfile::TempDir, Db) {

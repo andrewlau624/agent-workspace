@@ -10,6 +10,7 @@ mod inspect;
 mod learn;
 mod menu;
 mod ops;
+mod rrw;
 mod types;
 mod watch;
 
@@ -28,6 +29,7 @@ pub fn run() {
             ops::init(app, &db)?;
             learn::init(app, &db)?;
             insight::init(app, &db)?;
+            rrw::init(app, &db)?;
             watch::spawn(app.handle().clone(), db.clone());
             background::spawn(app.handle().clone(), db);
             Ok(())
@@ -158,6 +160,34 @@ pub fn run() {
             insight::brag_add,
             insight::brag_digest_week,
             insight::brag_export,
+            // reviews, recordings, wiki
+            rrw::review_run,
+            rrw::reviews_list,
+            rrw::review_findings,
+            rrw::review_dismiss,
+            rrw::review_reopen,
+            rrw::review_send_to_agent,
+            rrw::review_post,
+            rrw::pr_details,
+            rrw::verify_start,
+            rrw::verify_stop,
+            rrw::verify_active,
+            rrw::recordings_list,
+            rrw::recording_get,
+            rrw::recording_step_image_path,
+            rrw::recording_step_image,
+            rrw::recording_delete,
+            rrw::verify_settings_get,
+            rrw::verify_settings_set,
+            rrw::recording_settings_get,
+            rrw::recording_settings_set,
+            rrw::wiki_generate,
+            rrw::wiki_status,
+            rrw::wiki_list,
+            rrw::wiki_tree,
+            rrw::wiki_page,
+            rrw::wiki_search,
+            rrw::wiki_ask,
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Cockpit")

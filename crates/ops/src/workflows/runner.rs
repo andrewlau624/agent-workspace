@@ -33,6 +33,9 @@ pub fn mcp_config(cockpit: &std::path::Path, run_id: &str, session_id: &str) -> 
     .to_string()
 }
 
+/// Put this in `AgentRequest::env` (any value) and the Claude Code run saves no session file.
+pub const EPHEMERAL_ENV: &str = "COCKPIT_EPHEMERAL";
+
 /// Runs agents through their command-line programs, on the user's own logins.
 #[derive(Default)]
 pub struct CliAgentRunner;
@@ -68,6 +71,10 @@ impl CliAgentRunner {
         }
         if !req.disallowed_tools.is_empty() {
             cmd.arg("--disallowedTools").args(&req.disallowed_tools);
+        }
+        // One-off runs (reviews, wiki pages) ask for no transcript on disk.
+        if req.env.iter().any(|(k, _)| k == EPHEMERAL_ENV) {
+            cmd.arg("--no-session-persistence");
         }
         cmd.current_dir(&req.cwd).envs(req.env.iter().cloned());
         let out = exec::run_with_input(&mut cmd, Some(&req.prompt), Some(req.timeout))?;

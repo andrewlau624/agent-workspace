@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { MOCK_MODE } from "./mock/flag";
 import { mock } from "./mock";
+import { rrwReal, type RrwBackend } from "./rrw/api";
 import type {
   AccountInfo,
   Attachment,
@@ -475,7 +476,14 @@ const real: Backend = {
   bragAdd: (entry) => invoke("brag_add", { entry }),
   bragDigestWeek: () => invoke("brag_digest_week"),
   bragExport: (period) => invoke("brag_export", { period }),
+
+  // ── reviews, recordings, wiki (src-tauri/src/rrw.rs) ──
+  ...rrwReal,
 };
 
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
 export const api: Backend = MOCK_MODE === "all" ? mock : real;
+
+/** Reviews, recordings and wiki (src/rrw/api.ts) are part of the contract. */
+export interface Backend extends RrwBackend {}
+export type * from "./rrw/types";

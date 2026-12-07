@@ -53,6 +53,21 @@ pub enum Cmd {
     },
     /// Record that you have seen everything up to now.
     MarkSeen,
+    /// Reviews of pull requests and local branches as findings. Posts nothing unless `post` is called.
+    Review {
+        #[command(subcommand)]
+        cmd: crate::rrw_cli::ReviewCmd,
+    },
+    /// Verify runs: test the app in a headless browser and keep a step recording.
+    Verify {
+        #[command(subcommand)]
+        cmd: crate::rrw_cli::VerifyCmd,
+    },
+    /// The generated wiki of a repository.
+    Wiki {
+        #[command(subcommand)]
+        cmd: crate::rrw_cli::WikiCmd,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -647,5 +662,8 @@ pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
         Cmd::Workflow { cmd } => workflow_cmd(db, cmd),
         Cmd::Github { cmd } => github_cmd(db, cmd),
         Cmd::Workspace { cmd } => workspace_cmd(db, cmd),
+        Cmd::Review { cmd } => crate::rrw_cli::review(db, cmd),
+        Cmd::Verify { cmd } => crate::rrw_cli::verify(db, cmd),
+        Cmd::Wiki { cmd } => crate::rrw_cli::wiki(db, cmd),
     }
 }
