@@ -92,11 +92,16 @@ and failures go to the `errors` table.
 
 - `PATH`: a GUI app starts with launchd's PATH, so `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and
   `/usr/local/bin` are appended before anything runs (`claude`, `gh`, `git`, `bun`). A tool installed elsewhere is not found.
-- Claude sidecar: `tauri dev` uses the repo's `sidecar/claude` (found by the agents crate). The built `.app` carries only
-  `index.ts`, `package.json` and `bun.lock` (`Contents/Resources/claude-sidecar`); on start it copies them to
-  `<cockpit home>/sidecar/claude`, runs `bun install --production --frozen-lockfile` there in the background if the SDK is
-  missing (about 450 MB, mostly the SDK's Claude Code binary), and sets `COCKPIT_SIDECAR_DIR`. `COCKPIT_SIDECAR_DIR` set by
-  the user wins. Starting a session before that install finishes fails with "sidecar dependencies are not installed".
+- Claude sidecar: `tauri dev` runs the repo's `sidecar/claude/index.ts` under bun (found by the agents crate). The built
+  `.app` carries it compiled into one executable, `Contents/MacOS/cockpit-sidecar` (`bun build --compile`,
+  `app/scripts/build-binaries.sh`, `bundle.externalBin`), and sets `COCKPIT_SIDECAR_BIN` to it; it needs no bun and no
+  `node_modules`. It does not carry the Agent SDK's own Claude Code binary: `COCKPIT_CLAUDE_PATH` is set to the user's
+  `claude` found on that PATH. Either variable set by the user wins.
+- `cockpit` CLI (`cli_sync.rs`): the bundle also carries `Contents/MacOS/cockpit`; on launch it replaces
+  `~/.local/bin/cockpit` (copy beside it, rename over) when that is older or does not answer `--version`, or is missing
+  while the Claude Code hooks name it. Failures go to the errors table (origin `cli-sync`).
+- Updates (`updates.rs`): checked on launch and every six hours in a release build; state in Settings › About
+  (`update_state`, `update_check`, `update_install`, event `cockpit://update`).
 - The sidecar is stopped on app exit; its sessions stay resumable.
 
 ## New in audit round

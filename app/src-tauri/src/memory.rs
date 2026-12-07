@@ -71,7 +71,7 @@ pub fn attribute(procs: &[Proc], app: i32, app_responsible: i32) -> MemoryUsage 
     };
     let mut usage = MemoryUsage::default();
     let mut mine: HashSet<i32> = HashSet::from([app]);
-    let sidecars: Vec<i32> = children.get(&app).into_iter().flatten().filter(|p| matches!(p.name.as_str(), "bun" | "node")).map(|p| p.pid).collect();
+    let sidecars: Vec<i32> = children.get(&app).into_iter().flatten().filter(|p| matches!(p.name.as_str(), "bun" | "node" | "cockpit-sidecar")).map(|p| p.pid).collect();
     let mut by_sidecar: HashSet<i32> = HashSet::new();
     for sidecar in &sidecars {
         by_sidecar.extend(descendants(*sidecar).iter().map(|p| p.pid));

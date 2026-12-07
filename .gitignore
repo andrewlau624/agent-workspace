@@ -6,3 +6,6 @@ dist/
 *.db-wal
 *.db-shm
 .claude/worktrees/
+*.key
+app/src-tauri/binaries/
+*.bun-build

@@ -21,6 +21,7 @@ const SCREENS = [
   ["settings", "#/settings"],
   ["settings-appearance", "#/settings/appearance"],
   ["settings-memory", "#/settings/memory"],
+  ["settings-about", "#/settings/about"],
   ["connectors", "#/settings/connectors"],
   ["agents", "#/agents"],
   ["skills", "#/skills"],

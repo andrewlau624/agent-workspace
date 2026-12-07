@@ -7,6 +7,7 @@ import type { ModelInfo, SessionInspection, SettingChange, Unavailable, Activity
 import * as data from "./data";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
+import { createUpdateMock } from "../updateApi";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -592,6 +593,8 @@ export const mock: Backend = {
   },
   projectAddRepo: (wid, folder) => mock.projectResourceAdd(wid, "repo", folder, folder.split("/").slice(-2).join("/")),
   // ── connected sources and Generate (./sourcesApi.ts): nothing runs gh or a model here ──
+  // ── app updates (../updateApi.ts) ──
+  ...createUpdateMock(),
   sourceCandidates: (service) => delay(service === "github" ? GITHUB_OPEN : LINEAR_OPEN, service === "github" ? 300 : 900),
   projectSourceAdd: async (wid, url, title, sourceState) => {
     const linear = linearOf(url);

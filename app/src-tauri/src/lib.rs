@@ -4,6 +4,7 @@
 mod agents;
 mod background;
 mod boot;
+mod cli_sync;
 mod commands;
 mod insight;
 mod inspect;
@@ -14,6 +15,7 @@ mod menu;
 mod ops;
 mod rrw;
 mod types;
+mod updates;
 mod watch;
 // Profiles, connectors, children (app/WIRING.md).
 mod children;
@@ -28,6 +30,7 @@ pub fn run() {
     let db = Db::open_default().expect("open cockpit database");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(db.clone())
         .setup(move |app| {
             menu::init(app)?;
@@ -39,12 +42,17 @@ pub fn run() {
             insight::init(app, &db)?;
             watch::spawn(app.handle().clone(), db.clone());
             children::init(app, &db);
+            updates::init(app);
+            cli_sync::spawn(db.clone());
             background::spawn(app.handle().clone(), db);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // core
             commands::app_info,
+            updates::update_state,
+            updates::update_check,
+            updates::update_install,
             commands::sessions_list,
             commands::sessions_get,
             commands::archive_set,

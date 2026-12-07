@@ -36,7 +36,12 @@ impl SidecarConfig {
     /// Script: `$COCKPIT_SIDECAR_DIR`, else `sidecar/claude` next to an ancestor of the running
     /// executable (dev builds and a bundled app), else this crate's source checkout.
     /// Runtime: `$COCKPIT_SIDECAR_RUNTIME`, else `bun`, else `node` (>= 22.6, type stripping).
+    /// `$COCKPIT_SIDECAR_BIN` names a sidecar compiled into one executable (`bun build --compile`,
+    /// what the app bundle carries) and wins over both: it needs neither a script nor a runtime.
     pub fn discover() -> Result<Self> {
+        if let Some(bin) = std::env::var_os("COCKPIT_SIDECAR_BIN") {
+            return Ok(SidecarConfig { program: PathBuf::from(bin), args: Vec::new(), env: Vec::new() });
+        }
         let script = sidecar_dir()?.join("index.ts");
         let (program, mut args) = runtime()?;
         args.push(script.to_string_lossy().into_owned());

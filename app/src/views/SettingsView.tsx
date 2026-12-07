@@ -10,6 +10,7 @@ import { useAction, useQuery } from "../lib/hooks";
 import { ago, modelName } from "../lib/model";
 import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
+import { checkNow, install, putOff, useUpdate } from "../lib/update";
 import type { LinkedRepo, MemoryUsage } from "../types";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
@@ -87,16 +88,18 @@ export const SECTIONS: [string, string][] = [
   ["connectors", "Connectors"],
   ["usage", "Usage"],
   ["memory", "Memory"],
+  ["about", "About"],
 ];
 
 export function SettingsPane() {
   const app = useApp();
+  const { offered } = useUpdate();
   const at = app.route.view === "settings" ? (app.route.section ?? "new") : "";
   return (
     <ListPane title="Settings">
       <div className="pane-list">
         {SECTIONS.map(([id, label]) => (
-          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} />
+          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} unread={id === "about" && offered} />
         ))}
       </div>
     </ListPane>
@@ -118,6 +121,62 @@ function UsageSection() {
         <span>This session window</span>
         <span className="set-value">{share(usage.session)}</span>
       </div>
+    </section>
+  );
+}
+
+/** The version, and the update when one is waiting. Quiet: one row, and only it shows what went wrong. */
+function AboutSection() {
+  const { state, offered } = useUpdate();
+  const busy = state?.phase === "downloading" || state?.phase === "installing";
+  const percent = state?.total ? Math.min(100, Math.round((state.downloaded / state.total) * 100)) : null;
+  return (
+    <section className="set-section set-group" aria-label="About">
+      <div className="set-row">
+        <span>Version</span>
+        <span className="set-value">{state?.current ?? "…"}</span>
+      </div>
+      {state && (offered || busy) ? (
+        <div className="set-row" data-testid="update-row">
+          {busy ? (
+            <span>{state.phase === "installing" ? `Installing ${state.available}` : `Downloading ${state.available}`}</span>
+          ) : state.error ? (
+            <span className="set-bad">{state.error}</span>
+          ) : (
+            <span>Version {state.available} is available</span>
+          )}
+          {busy ? (
+            <span className="set-value">{state.phase === "installing" ? "Restarting soon" : percent === null ? "Starting" : `${percent}%`}</span>
+          ) : (
+            <span className="set-actions">
+              <Button variant="ghost" onClick={putOff}>
+                Later
+              </Button>
+              <Button variant="primary" onClick={install}>
+                {state.error ? "Try again" : "Install and restart"}
+              </Button>
+            </span>
+          )}
+        </div>
+      ) : (
+        state && (
+          <div className="set-row">
+            {state.error ? <span className="set-bad">{state.error}</span> : <span>Updates</span>}
+            {!state.enabled ? (
+              <span className="set-value">Not checked in a dev build</span>
+            ) : state.phase === "checking" ? (
+              <span className="set-value">Checking</span>
+            ) : (
+              <span className="set-actions">
+                {!state.error && <span className="set-value">{state.available ? `Version ${state.available} put off` : "Up to date"}</span>}
+                <button type="button" className="link" onClick={checkNow}>
+                  Check now
+                </button>
+              </span>
+            )}
+          </div>
+        )
+      )}
     </section>
   );
 }
@@ -211,6 +270,7 @@ export function SettingsView({ section = "new" }: { section?: string }) {
       )}
       {section === "memory" && <MemorySection fail={app.fail} />}
       {section === "usage" && <UsageSection />}
+      {section === "about" && <AboutSection />}
       {section === "connectors" && <ConnectorsSection />}
       {section === "repositories" && (
       <section className="set-section" aria-label="Repositories">

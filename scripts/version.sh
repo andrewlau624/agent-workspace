@@ -1,0 +1,67 @@
+#!/bin/bash
+# Bumps the version everywhere it lives, writes the CHANGELOG section, commits "Release vX.Y.Z" and
+# creates the local annotated tag vX.Y.Z. Pushing the tag (`git push origin main vX.Y.Z`) starts the
+# release build (.github/workflows/release.yml).
+#
+#   scripts/version.sh patch | minor | major | X.Y.Z
+#
+# The version lives in Cargo.toml ([workspace.package], inherited by every crate, the `cockpit` CLI and
+# the app; tauri.conf.json has none, so Tauri reads it from there) and in the two package.json files.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+[ $# -eq 1 ] || { echo "usage: scripts/version.sh patch|minor|major|X.Y.Z" >&2; exit 2; }
+[ -z "$(git status --porcelain)" ] || { echo "version.sh: commit or stash your changes first" >&2; exit 1; }
+
+current="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+IFS=. read -r major minor patch <<<"${current%%-*}"
+case "$1" in
+  major) next="$((major + 1)).0.0" ;;
+  minor) next="$major.$((minor + 1)).0" ;;
+  patch) next="$major.$minor.$((patch + 1))" ;;
+  [0-9]*.[0-9]*.[0-9]*) next="$1" ;;
+  *) echo "version.sh: '$1' is not patch, minor, major or X.Y.Z" >&2; exit 2 ;;
+esac
+git rev-parse -q --verify "refs/tags/v$next" >/dev/null && { echo "version.sh: tag v$next exists" >&2; exit 1; }
+echo "$current -> $next"
+
+# Cargo: the workspace version, and the path dependencies that pin it (`version = "X.Y.Z", path = ...`).
+sed -i '' "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$next\"/" Cargo.toml
+grep -rl --include=Cargo.toml "version = \"$current\", path = " crates app/src-tauri 2>/dev/null | while read -r f; do
+  sed -i '' "s/version = \"$current\", path = /version = \"$next\", path = /g" "$f"
+done
+for f in app/package.json sidecar/claude/package.json; do
+  sed -i '' "1,/\"version\": \"[^\"]*\"/s/\"version\": \"[^\"]*\"/\"version\": \"$next\"/" "$f"
+done
+cargo update --workspace --offline -q 2>/dev/null || cargo update --workspace -q
+
+# CHANGELOG: the commits since the last tag, grouped by their conventional prefix when they have one.
+last="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+range="${last:+$last..}HEAD"
+section="$(mktemp)"
+{
+  echo "## $next ($(date +%Y-%m-%d))"
+  echo
+  for group in "feat:Added" "fix:Fixed" "perf:Faster" "refactor:Changed" "docs:Docs"; do
+    prefix="${group%%:*}"
+    lines="$(git log --no-merges --format=%s "$range" | grep -E "^$prefix(\([^)]*\))?!?: " | sed -E "s/^$prefix(\([^)]*\))?!?: /- /" || true)"
+    [ -n "$lines" ] && printf '### %s\n\n%s\n\n' "${group#*:}" "$lines"
+  done
+  other="$(git log --no-merges --format=%s "$range" | grep -vE '^(feat|fix|perf|refactor|docs|chore|ci|test|build|style)(\([^)]*\))?!?: ' | grep -v '^Release v' | sed 's/^/- /' || true)"
+  [ -n "$other" ] && printf '### Other\n\n%s\n\n' "$other"
+} >"$section"
+if [ -f CHANGELOG.md ]; then
+  { sed -n '1,/^## /{/^## /!p;}' CHANGELOG.md; cat "$section"; sed -n '/^## /,$p' CHANGELOG.md; } >CHANGELOG.md.new
+else
+  { printf '# Changelog\n\n'; cat "$section"; } >CHANGELOG.md.new
+fi
+mv CHANGELOG.md.new CHANGELOG.md
+rm -f "$section"
+
+git add Cargo.toml Cargo.lock crates app/src-tauri/Cargo.toml app/package.json sidecar/claude/package.json CHANGELOG.md
+git commit -q -m "Release v$next"
+git tag -a "v$next" -m "Release v$next"
+echo "Committed and tagged v$next (local only)."
+echo "To reword the notes first: edit CHANGELOG.md, git commit --amend -a --no-edit, git tag -fa v$next -m \"Release v$next\""
+echo "Then: git push origin main v$next"

@@ -1,0 +1,38 @@
+# Tests and type checks on every push and pull request to main. ui-check (Playwright screenshots of
+# every screen) is not run here: it needs a browser and takes minutes; run it locally before UI changes.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Sidecar dependencies (some agents tests read the SDK's types)
+        run: cd sidecar/claude && bun install --frozen-lockfile
+      - name: Frontend (the app crate embeds app/dist)
+        run: cd app && bun install --frozen-lockfile && bun run build
+      - run: cargo test --workspace --locked
+
+  sidecar:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: sidecar/claude
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test

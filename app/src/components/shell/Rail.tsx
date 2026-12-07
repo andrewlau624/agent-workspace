@@ -6,6 +6,7 @@ import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
 import { routeHash, type RailItem, type Route } from "../../lib/model";
+import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
 import { SessionRow, useLivePhrases } from "./HomePane";
@@ -44,6 +45,7 @@ function UsageRing({ ratio }: { ratio: number }) {
 }
 
 export function Rail() {
+  const update = useUpdate();
   const app = useApp();
   const at = app.rail;
   const open = app.paneOpen;
@@ -136,7 +138,7 @@ export function Rail() {
         </div>
       )}
       <div className="rail-group rail-foot">
-        {entry("settings", "Settings", "settings", { href: "#/settings", active: at === "settings" })}
+        {entry("settings", "Settings", "settings", { href: update.offered ? "#/settings/about" : "#/settings", active: at === "settings", dot: update.offered ? "unread" : undefined })}
         {week !== null && (
           <a className="rail-btn" href="#/settings/usage" aria-label={`Usage this week: ${Math.round(week * 100)}%`} title={`Usage this week: ${Math.round(week * 100)}%`} data-rail="usage" data-warn={week >= 0.8 || undefined}>
             <UsageRing ratio={week} />
