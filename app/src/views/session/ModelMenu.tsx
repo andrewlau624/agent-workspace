@@ -4,6 +4,7 @@ import { Menu, type MenuItem } from "../../components/ui";
 import { useActive, useQuery } from "../../lib/hooks";
 import type { Effort, ModelInfo, PermissionMode, SessionInspection } from "../../types";
 import { api } from "../../api";
+import { modelName } from "../../lib/model";
 import { bypassConfirmed, confirmBypass, CYCLE, CYCLE_EVENT, MODES, modeLabel } from "../../lib/modes";
 
 const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
@@ -61,7 +62,7 @@ export function useModelControl({ sessionId, inspection, choice, onChoice }: { s
 
   const items: MenuItem[] = [
     ...list.map((m, n) => ({
-      label: m.display_name,
+      label: modelName(m),
       title: m.description || undefined,
       section: n === 0 ? "Model" : undefined,
       checked: m === current || (!current && !model && m.value === "default"),
@@ -76,7 +77,7 @@ export function useModelControl({ sessionId, inspection, choice, onChoice }: { s
         }))
       : []),
   ];
-  return { label: current?.display_name ?? (model ? short(model) : "Auto"), items, effort: effort && effort in EFFORT_LABEL ? EFFORT_LABEL[effort as Effort] : null };
+  return { label: current ? modelName(current) : model ? short(model) : "Auto", items, effort: effort && effort in EFFORT_LABEL ? EFFORT_LABEL[effort as Effort] : null };
 }
 
 /**

@@ -255,3 +255,14 @@ export function recentFolders(sessions: Session[]): string[] {
   for (const s of sessions) if (s.origin === "app" && s.cwd && seen.size < RECENT_FOLDERS) seen.add(s.cwd);
   return [...seen];
 }
+
+/** A model's plain name for chips and menus: the model itself ("Opus 5.5"), never "Default (recommended)". */
+export function modelName(m: { value: string; display_name: string; description?: string; resolved_model?: string | null }): string {
+  const bare = m.display_name.replace(/\s*\((recommended|default)\)\s*$/i, "").trim();
+  if (m.value !== "default" && bare.toLowerCase() !== "default") return bare;
+  const fromDescription = m.description?.split("·")[0]?.trim();
+  if (fromDescription && /\d/.test(fromDescription)) return fromDescription;
+  const r = m.resolved_model?.match(/claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
+  if (r) return `${r[1]![0]!.toUpperCase()}${r[1]!.slice(1)} ${r[2]}${r[3] && r[3].length < 3 ? `.${r[3]}` : ""}`;
+  return bare || "Default";
+}

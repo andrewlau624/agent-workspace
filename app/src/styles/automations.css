@@ -8,11 +8,6 @@
 .auto-scope { max-width: var(--measure-sm); height: var(--ctl-md); padding: 0 var(--space-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--text-sm); text-overflow: ellipsis; cursor: pointer; appearance: none; }
 .auto-scope:hover, .auto-scope:focus-visible { background: var(--fill-2); color: var(--ink); }
 
-.switch { position: relative; flex: none; width: var(--ctl-lg); height: var(--icon-lg); border-radius: var(--r-full); background: color-mix(in oklch, var(--ink-3) 40%, transparent); transition: background var(--dur-1) var(--ease-out); }
-.switch::after { content: ""; position: absolute; top: var(--space-0); left: var(--space-0); width: var(--icon-sm); height: var(--icon-sm); border-radius: 50%; background: var(--surface); box-shadow: var(--shadow-1); transition: transform var(--dur-1) var(--ease-out); }
-.switch[aria-checked="true"] { background: var(--needs); }
-.switch[aria-checked="true"]::after { transform: translateX(var(--space-3)); }
-.switch:disabled { opacity: 0.5; }
 
 .auto-detail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: 0 var(--space-2) var(--space-4); color: var(--ink-3); font-size: var(--text-sm); }
 .auto-detail .input { width: var(--measure-xs); height: var(--ctl-md); }

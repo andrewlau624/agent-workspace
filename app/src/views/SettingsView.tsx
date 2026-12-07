@@ -8,7 +8,7 @@ import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
 import { optimistic } from "../lib/cache";
-import { ago } from "../lib/model";
+import { ago, modelName } from "../lib/model";
 import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import type { LinkedRepo, MemoryUsage } from "../types";
@@ -209,8 +209,8 @@ export function SettingsView({ section = "new" }: { section?: string }) {
             <span>Model</span>
                           <Menu
                 label="Default model"
-                trigger={popup(models.data?.find((m) => m.value === (start.model ?? "default"))?.display_name ?? start.model ?? "Default")}
-                items={(models.data ?? []).map((m) => ({ label: m.display_name, checked: m.value === (start.model ?? "default"), onSelect: () => (defaults.setModel(m.value), setStart({ ...start, model: defaults.model() })) }))}
+                trigger={popup((() => { const m = models.data?.find((x) => x.value === (start.model ?? "default")); return m ? modelName(m) : (start.model ?? "Default"); })())}
+                items={(models.data ?? []).map((m) => ({ label: modelName(m), checked: m.value === (start.model ?? "default"), onSelect: () => (defaults.setModel(m.value), setStart({ ...start, model: defaults.model() })) }))}
               />
           </div>
           <div className="set-row">

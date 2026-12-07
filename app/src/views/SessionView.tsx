@@ -196,11 +196,6 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 <Glyph kind="pr" tone={prTone(pr)} />#{pr.number}
               </button>
             )}
-            {changes && (
-              <button type="button" className="crumb-chip" aria-label={`Changes: ${changes.insertions} added, ${changes.deletions} removed`} title="Changes" data-top="changes" onClick={() => toggle("changes")}>
-                <Counts add={changes.insertions} del={changes.deletions} />
-              </button>
-            )}
           </span>
           <span className="crumb-end">
             <Menu
@@ -213,6 +208,11 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
               ]}
             />
+            {changes && (
+              <button type="button" className="crumb-chip" aria-label={`Changes: ${changes.insertions} added, ${changes.deletions} removed`} title="Changes" data-top="changes" onClick={() => toggle("changes")}>
+                <Counts add={changes.insertions} del={changes.deletions} />
+              </button>
+            )}
             <IconButton icon="panel" label={ws.open ? "Close the panel" : "Open the panel"} active={ws.open} data-top="panel" onClick={() => setWs({ open: !ws.open })} />
           </span>
     </>
@@ -229,12 +229,12 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
               {project ? (
                 <a className="crumb-project" href={routeHash({ view: "item", id: project.id })}>
                   <Icon name="layout" />
-                  {project.title}
+                  <span className="crumb-project-name">{project.title}</span>
                 </a>
               ) : (
                 <span className="crumb-project">
                   <Icon name="chat" />
-                  Chats
+                  <span className="crumb-project-name">Chats</span>
                 </span>
               )}
               <Icon name="chevron-right" size="sm" />

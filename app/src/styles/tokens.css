@@ -126,6 +126,7 @@
   --ink-2: #5c5c5c;
   --ink-3: #6c6c6c;
   --on-ink: #ffffff;
+  --knob: #ffffff; /* a switch's knob: light in both themes, as on macOS */
   --button: #303030;
   --button-hover: #454545;
 

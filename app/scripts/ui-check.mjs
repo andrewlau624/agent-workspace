@@ -36,6 +36,8 @@ const STATES = [
   ["menu-session-row", "#/item/wi-431", ".side-lists .pane-row-wrap .menu > .icon-btn"],
   ["dialog-add-source", "#/item/wi-431", "[aria-label='Add a source']"],
   ["palette", "#/home", "[data-rail=search]"],
+  ["menu-agents-restore", "#/agents", "text:Restore the starters"],
+  ["menu-composer-chip", "#/home", ".composer .menu-trigger"],
 ];
 
 // Run inside the page: every check over what is on screen now. `phase` names the state in each message.
@@ -53,15 +55,22 @@ function inspect(phase) {
     const text = (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 28);
     return `${el.tagName.toLowerCase()}${cls ? "." + cls : ""}${text ? ` "${text}"` : ""}`;
   }
+  // The most lines any one run of text in `el` takes (a title above a meta line is two runs, not a wrap).
   const textLines = (el) => {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const tops = [];
-    for (const r of range.getClientRects()) {
-      if (r.width < 1 || r.height < 1) continue;
-      if (!tops.some((t) => Math.abs(t - r.top) < r.height / 2)) tops.push(r.top);
+    let most = 0;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.textContent.trim() || !visible(n.parentElement)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const tops = [];
+      for (const r of range.getClientRects()) {
+        if (r.width < 1 || r.height < 1) continue;
+        if (!tops.some((t) => Math.abs(t - r.top) < r.height / 2)) tops.push(r.top);
+      }
+      most = Math.max(most, tops.length);
     }
-    return tops.length;
+    return most;
   };
   const textBox = (el) => {
     const range = document.createRange();
@@ -76,7 +85,7 @@ function inspect(phase) {
   const mid = (r) => (r.top + r.bottom) / 2;
 
   // 1. Single-line roles: a control, chip, tab, pop-up or row title never wraps.
-  const SINGLE = "button, .btn, .menu-trigger, .popup, .composer-chip, .crumb-tag, .tag, [role=tab], .tab, .seg-item, .row-title, .side-label, .tab-title, .pane-row-title, .menu-item, .page-title, .section-title";
+  const SINGLE = "button, a, summary, label, .btn, .crumb-project, .crumb-title, .menu-trigger, .popup, .composer-chip, .crumb-tag, .tag, [role=tab], .tab, .seg-item, .row-title, .side-label, .tab-title, .pane-row-title, .menu-item, .page-title, .section-title";
   for (const el of document.querySelectorAll(SINGLE)) {
     if (!visible(el) || el.closest("[data-multiline], .md, .ask-option, .dialog-body textarea")) continue;
     if (!el.textContent.trim()) continue;
@@ -84,7 +93,8 @@ function inspect(phase) {
     // An icon and its label share a line: the icon's box sits below or above the text line.
     const icon = el.querySelector(":scope > svg, :scope > .glyph, :scope > span > svg:first-child");
     const t = textBox(el);
-    if (icon && t && visible(icon)) {
+    const twoLine = [...el.querySelectorAll(".row-meta, .pane-row-phrase")].some(visible);
+    if (icon && t && visible(icon) && !twoLine) {
       const ir = icon.getBoundingClientRect();
       if (ir.top >= t.bottom - 1 || ir.bottom <= t.top + 1) bad("wraps", el, "icon and label on different lines");
       else if (Math.abs(mid(ir) - mid(t)) > 1.5) bad("centre", el, `icon ${Math.round(mid(ir) - mid(t))}px off the label's centre`);
@@ -93,7 +103,7 @@ function inspect(phase) {
   // 2. Clipped content: wider than its box with no ellipsis, unless it scrolls on purpose.
   for (const el of document.querySelectorAll(".stage *, .rail *, .menu-pop *, .dialog *")) {
     if (el.children.length > 0 && !el.matches("button, a, .row-title, .side-label, .tab-title")) continue;
-    if (!visible(el) || !el.textContent.trim() || el.closest("pre, code, .xterm, .md, svg, textarea, input, .canvas")) continue;
+    if (!visible(el) || !el.textContent.trim() || el.closest("pre, code, .xterm, .md, svg, textarea, input, .canvas, .sr-only")) continue;
     const cs = getComputedStyle(el);
     if (el.scrollWidth <= el.clientWidth + 1 || el.clientWidth === 0) continue;
     if (cs.textOverflow === "ellipsis" || /auto|scroll/.test(cs.overflowX) || cs.webkitLineClamp !== "none") continue;
@@ -147,6 +157,28 @@ function inspect(phase) {
     const owned = inner.parentElement.clientWidth;
     const left = r.left - page.left, right = owned - (r.right - page.left);
     if (Math.abs(left - right) > 2) bad("centre", inner, `column off-centre: left ${Math.round(left)} right ${Math.round(right)}`);
+  }
+  // 8. A menu sits wholly inside the window, and its labels are never cut.
+  for (const pop of document.querySelectorAll(".menu-pop")) {
+    if (!visible(pop)) continue;
+    const r = pop.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) bad("clip", pop, "menu runs past the window edge");
+    for (const l of pop.querySelectorAll(".menu-label")) if (l.scrollWidth > l.clientWidth + 1) bad("clip", l, "menu label cut");
+  }
+  // 7. The conversation and its composer are centred in what the session owns (left of the panel when there is room),
+  // and never sit under the panel.
+  for (const main of document.querySelectorAll(".session-main")) {
+    if (!visible(main)) continue;
+    const m = main.getBoundingClientRect();
+    const panel = document.querySelector(".panel");
+    const pr = panel && visible(panel) ? panel.getBoundingClientRect() : null;
+    for (const el of main.querySelectorAll(".session-col, .composer")) {
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      const left = r.left - m.left, right = m.right - r.right;
+      if (Math.abs(left - right) > 2) bad("centre", el, `off-centre in the session: left ${Math.round(left)} right ${Math.round(right)}`);
+      if (pr && r.right > pr.left + 1 && m.right <= pr.left + 1) bad("centre", el, "sits under the panel");
+    }
   }
   return out;
 }
@@ -211,12 +243,13 @@ async function main() {
             await page.evaluate((x) => (location.hash = x), hash);
             await page.waitForTimeout(700);
             const clicked = await page.evaluate((what) => {
-              const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim() === what.slice(5)) : document.querySelector(what);
+              const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim().startsWith(what.slice(5))) : document.querySelector(what);
               const target = el?.closest("button, a") ?? el;
               if (!target) return false;
               target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
               return true;
             }, what);
+            if (!clicked && side === "closed" && what.includes("side-lists")) continue;
             if (!clicked) { found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${what}` }); continue; }
             await page.waitForTimeout(500);
             for (const v of await page.evaluate(inspect, `${w}x${h} ${theme} side-${side} ${name}`)) found.push(v);

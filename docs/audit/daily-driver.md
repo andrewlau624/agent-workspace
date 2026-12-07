@@ -89,3 +89,31 @@ Negative test: with the three owner-reported bugs put back it reports 232 hover,
 Result on this commit: **0 defects** (full run).
 
 Spend round 2: 0 real turns.
+
+## Round 3
+
+Owner reports this round, each fixed as a class at the shared component, with a ui-check assertion where one fits:
+- **Agents page "not efficient"** (major): rebuilt as a compact editor. Avatar (emoji and colour from its menu) and an
+  inline name; a one-line description; one row of the composer's chips (model · effort · mode · harness); the
+  instructions as the main field; Read-only, Thinking, Starts, Skills and tool lists behind one "Advanced". No Save:
+  edits save 0.6 s after the last keystroke, the first save of a burst offers Undo. "Use" opens Home with the agent
+  picked. Removed: "Not used yet · starter" meta, last-session card, colour palette row, Revert/Save.
+- **Switch** (minor): one `.switch` in app.css, macOS proportions: light knob (`--knob`) inset evenly, token track,
+  accent when on.
+- **Menus clipped by a pane edge** ("Restore the starters", major): every menu now places itself against the window
+  (fixed, kept inside it, flipped above when there is no room; corrected under a transformed ancestor such as the
+  floating message box) and closes on scroll. ui-check: a menu must sit inside the window and its labels never cut.
+- **Focus rings on click** (major): text fields and the composer never show a ring (fill change instead); keyboard
+  focus on other controls is a radius-following halo.
+- **Session header** (major): the actual model name ("Opus 5.5", "Sonnet") everywhere instead of "Default
+  (recommended)" (one `modelName` helper); the strip has the stage's inset on the right; the diff count sits with the
+  panel toggle.
+- **Breadcrumb icon stacked over the project name** (found by screenshot, then added to ui-check): `.crumb-project`
+  is one line now; ui-check's single-line class now includes links, labels and summaries, and counts lines per text
+  run so a two-line row is not a wrap.
+- **A stylesheet with an unclosed block** silently dropped every later rule (found on the agents page): the token
+  check now fails the build on unbalanced braces.
+
+ui-check on this commit (full: 1280×800, 1440×900, 1728×1117 × light/dark × sidebar open/closed × 14 screens, hovers on
+12 rows per screen, 9 click states): 0 defects (one "missing" was the sidebar row menu with the sidebar closed, which
+is not a state; the check now skips it). Spend round 3: 0 real turns.

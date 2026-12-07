@@ -95,7 +95,12 @@ function checkTsx(file, raw) {
 
 for (const file of walk(root)) {
   const raw = readFileSync(file, "utf8");
-  if (file.endsWith(".css")) checkCss(file, raw);
+  if (file.endsWith(".css")) {
+    checkCss(file, raw);
+    // An unclosed block silently swallows every rule after it.
+    const depth = raw.replace(/\/\*[\s\S]*?\*\//g, "").split("").reduce((d, c) => (d < 0 ? d : c === "{" ? d + 1 : c === "}" ? d - 1 : d), 0);
+    if (depth !== 0) violations.push(`src/${relative(root, file)}  unbalanced braces (${depth > 0 ? "a block is never closed" : "a stray }"})`);
+  }
   else checkTsx(file, raw);
 }
 

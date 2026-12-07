@@ -136,7 +136,9 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .crumb { flex: none; display: flex; align-items: center; gap: var(--space-3); height: var(--head-h); min-width: 0; padding: 0 var(--space-3) 0 var(--space-5); }
 .crumb-path { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 0 1 auto; }
 .crumb-path > .icon { flex: none; color: var(--ink-3); }
-.crumb-project { flex: 0 1 auto; min-width: var(--measure-2xs); max-width: var(--measure-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--w-medium); }
+.crumb-project { display: inline-flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: var(--measure-2xs); max-width: var(--measure-md); white-space: nowrap; font-weight: var(--w-medium); }
+.crumb-project > .icon { flex: none; color: var(--ink-3); }
+.crumb-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 a.crumb-project:hover { text-decoration: underline; text-underline-offset: var(--space-1); }
 .crumb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
@@ -283,7 +285,7 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 @media (max-width: 68.75em) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ───────── a project's tab strip, over the whole main column ───────── */
-.tabstrip { flex: none; display: flex; align-items: center; gap: var(--space-0); height: var(--head-h); padding: 0 var(--space-3) 0 var(--space-5); overflow-x: auto; scrollbar-width: none; }
+.tabstrip { flex: none; display: flex; align-items: center; gap: var(--space-0); height: var(--head-h); padding: 0 var(--space-4) 0 var(--space-5); overflow-x: auto; scrollbar-width: none; }
 .tabstrip-name { flex: 0 1 auto; min-width: var(--measure-2xs); max-width: var(--measure-lg); margin-right: var(--space-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: var(--w-medium); }
 .tabstrip .tab { position: relative; display: flex; align-items: center; gap: var(--space-2); flex: 0 1 var(--measure-md); min-width: var(--measure-xs); height: var(--ctl-md); padding: 0 var(--space-2) 0 var(--space-3); border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--text-sm); white-space: nowrap; }
 .tabstrip .tab-fixed { flex: none; min-width: 0; padding-right: var(--space-3); }

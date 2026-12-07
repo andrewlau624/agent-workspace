@@ -1,6 +1,7 @@
 // Small shared pieces. One icon set (24-unit grid, drawn at --icon-sm/md/lg with a 1.5px stroke at every size), drawn here so nothing is fetched.
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useFocusTrap } from "../lib/hooks";
+import { tokenPx } from "../lib/tokens";
 import type { Mark, Tone } from "../lib/model";
 import { Glyph, markGlyph } from "./glyphs";
 
@@ -167,9 +168,12 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
         buttons[(at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
       }
     };
+    const scrolled = (e: Event) => !root.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("scroll", scrolled, true);
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", key, true);
     return () => {
+      window.removeEventListener("scroll", scrolled, true);
       document.removeEventListener("mousedown", away);
       document.removeEventListener("keydown", key, true);
     };
@@ -177,15 +181,31 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
   useLayoutEffect(() => {
     if (!open) return;
     // No room below (the message box sits at the bottom of the window): the menu opens upward.
+    // The pop-up is placed against the window, not its container, so a pane's edge never clips it: below the trigger
+    // (above when there is no room), aligned to its start or end, and kept inside the window.
     const pop = root.current?.querySelector<HTMLElement>(".menu-pop");
-    if (pop) {
-      pop.removeAttribute("data-up");
-      const box = pop.getBoundingClientRect();
-      if (box.bottom > window.innerHeight - 8 && box.top - box.height > 48) pop.setAttribute("data-up", "");
-      if (pop.getBoundingClientRect().left < 8) pop.setAttribute("data-flip", "");
+    const btn = root.current?.querySelector<HTMLElement>(":scope > button");
+    if (pop && btn) {
+      const margin = tokenPx("--space-2");
+      const gap = tokenPx("--space-1");
+      const t = btn.getBoundingClientRect();
+      const w = pop.offsetWidth;
+      const h = pop.offsetHeight;
+      const x = Math.min(Math.max(margin, align === "end" ? t.right - w : t.left), window.innerWidth - w - margin);
+      const below = t.bottom + gap;
+      const y = below + h > window.innerHeight - margin ? Math.max(margin, t.top - gap - h) : below;
+      pop.style.setProperty("--pop-x", `${Math.round(x)}px`);
+      pop.style.setProperty("--pop-y", `${Math.round(y)}px`);
+      pop.setAttribute("data-placed", "");
+      // A transformed ancestor (the floating message box) becomes the fixed box's frame: take its offset back out.
+      const got = pop.getBoundingClientRect();
+      if (Math.abs(got.left - x) > 0.5 || Math.abs(got.top - y) > 0.5) {
+        pop.style.setProperty("--pop-x", `${Math.round(2 * x - got.left)}px`);
+        pop.style.setProperty("--pop-y", `${Math.round(2 * y - got.top)}px`);
+      }
     }
     root.current?.querySelector<HTMLButtonElement>(".menu-item:not(:disabled)")?.focus();
-  }, [open]);
+  }, [open, align]);
   if (list.length === 0) return null;
   return (
     <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => (e.stopPropagation(), e.preventDefault())} onDoubleClick={(e) => e.stopPropagation()}>

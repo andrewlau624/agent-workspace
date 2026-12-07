@@ -27,7 +27,12 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   // undefined: not chosen, so a project's own folder applies. null: no folder, on purpose.
   const [picked, setPicked] = useState<string | null | undefined>(presetFolder);
   const [harness, setHarness] = useState<Harness>("claude_code");
-  const [profileId, setProfileId] = useState<string | null>(null);
+  // An agent's "Use" opens Home with that agent picked.
+  const [profileId, setProfileId] = useState<string | null>(() => {
+    const picked = sessionStorage.getItem("cockpit.start.agent");
+    sessionStorage.removeItem("cockpit.start.agent");
+    return picked;
+  });
   useEffect(() => (setProjectId(presetProject ?? null), setPicked(presetFolder)), [presetProject, presetFolder]);
 
   const project = app.items.find((i) => i.id === projectId) ?? null;

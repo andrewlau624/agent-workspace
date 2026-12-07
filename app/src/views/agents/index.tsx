@@ -1,16 +1,17 @@
 // Agents: named presets a session starts from. The list pane is the library; the main column edits the one named in
 // the route (`#/agents/<id>`). Everything is stored in the app's own database and reaches a session only as the
 // options it starts with; see app/WIRING.md, "Agent profiles".
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import type { Avatar, FolderBehaviour, Profile, ProfileEntry, ProfileInput, ThinkingMode } from "../../agentsApi";
 import { ListPane, PaneEmpty, PaneRow } from "../../components/shell/ListPane";
 import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, Segmented } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
-import { ago, routeHash, type Route } from "../../lib/model";
+import { revalidate } from "../../lib/cache";
+import { modelName as nameOfModel, routeHash, type Route } from "../../lib/model";
 import type { Effort, Harness, ModelInfo, PermissionMode } from "../../types";
-import { DEFAULT_AVATAR, TINTS, emptyProfile, listText, parseList } from "./draft";
+import { TINTS, emptyProfile, listText, parseList } from "./draft";
 import { Page } from "../../components/layout";
 import "../../styles/library.css";
 
@@ -22,6 +23,9 @@ const MODES: [PermissionMode, string, string][] = [
   ["bypass_permissions", "Bypass", "No prompts at all (dangerous)"],
 ];
 const modeLabel = (m: PermissionMode | null) => MODES.find(([v]) => v === m)?.[1] ?? "Default";
+const SAVE_AFTER_MS = 600;
+const UNDO_GAP_MS = 10_000;
+const EMOJI = ["🤖", "🔎", "🛠️", "📝", "🧪", "🎓", "🚀", "🧭"];
 const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 const FOLDERS: [FolderBehaviour, string][] = [
   ["project", "In the project"],
@@ -125,7 +129,7 @@ export function AgentsMain({ route }: { route: Route }) {
 
 function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntry[] }) {
   const app = useApp();
-  const [act, busy] = useAction(app.fail);
+  const [act] = useAction(app.fail);
   const [draft, setDraft] = useState<ProfileInput>(() => ({ ...entry, ...pick(entry) }));
   const [allowed, setAllowed] = useState(() => listText(entry.allowed_tools));
   const [disallowed, setDisallowed] = useState(() => listText(entry.disallowed_tools));
@@ -145,18 +149,30 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
     setDirty(false);
   };
 
-  const save = () =>
-    act(async () => {
-      const input: ProfileInput = {
-        ...draft,
-        allowed_tools: parseList(allowed),
-        disallowed_tools: parseList(disallowed),
-        skills: parseList(skills),
-        mcp_servers: entry.mcp_servers,
-      };
-      const saved = await api.profileUpdate(entry.id, input);
-      reset(saved);
-    });
+  // Autosave: a change is written a moment after the last keystroke, optimistically; the first save of a burst offers Undo.
+  const [saved, setSaved] = useState<Profile>(entry);
+  const lastSave = useRef(0);
+  useEffect(() => {
+    if (!dirty || !draft.name.trim()) return;
+    const t = setTimeout(() => {
+      const input: ProfileInput = { ...draft, allowed_tools: parseList(allowed), disallowed_tools: parseList(disallowed), skills: parseList(skills), mcp_servers: entry.mcp_servers };
+      const before = saved;
+      const burst = Date.now() - lastSave.current > UNDO_GAP_MS;
+      lastSave.current = Date.now();
+      setDirty(false);
+      void api.profileUpdate(entry.id, input).then((next) => {
+        setSaved(next);
+        void revalidate("profiles");
+        if (burst) app.notify(`Saved ${next.name}`, { label: "Undo", run: () => void api.profileUpdate(entry.id, { ...pick(before), mcp_servers: entry.mcp_servers }).then((back) => (reset(back), setSaved(back), void revalidate("profiles")), app.fail) });
+      }, app.fail);
+    }, SAVE_AFTER_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, allowed, disallowed, skills, dirty]);
+  const use = () => {
+    sessionStorage.setItem("cockpit.start.agent", entry.id);
+    app.go({ view: "home" });
+  };
   const duplicate = () =>
     act(async () => {
       const copy = await api.profileDuplicate(entry.id);
@@ -180,28 +196,31 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   };
   const position = list.findIndex((p) => p.id === entry.id);
   const model = models.data?.find((m) => m.value === draft.model);
-  const modelName = draft.model === null ? "Default" : (model?.display_name ?? draft.model);
+  const fallback = models.data?.find((m) => m.value === "default");
+  const modelName = draft.model === null ? (fallback ? nameOfModel(fallback) : "Default model") : model ? nameOfModel(model) : draft.model;
   const efforts = model?.effort_levels?.length ? model.effort_levels : EFFORTS;
 
+  const summary = [draft.harness === "opencode" ? "OpenCode" : null, modelName, draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : null, draft.permission_mode ? modeLabel(draft.permission_mode) : null].filter(Boolean).join(" · ");
   return (
     <Page
-      wide
       data-main="agents"
       title={
         <div className="agent-title">
-          <AvatarMark avatar={draft.avatar} large />
-          <input className="input agent-name" aria-label="Agent name" value={draft.name} onChange={(e) => set("name", e.target.value)} />
+          <Menu
+            label="Avatar"
+            trigger={<AvatarMark avatar={draft.avatar} large />}
+            items={[
+              ...EMOJI.map((e, n) => ({ label: e, section: n === 0 ? "Emoji" : undefined, checked: draft.avatar.emoji === e, onSelect: () => set("avatar", { ...draft.avatar, emoji: e }) })),
+              ...TINTS.map((t, n) => ({ label: t[0]!.toUpperCase() + t.slice(1), section: n === 0 ? "Colour" : undefined, checked: draft.avatar.color === t, onSelect: () => set("avatar", { ...draft.avatar, color: t }) })),
+            ]}
+          />
+          <input className="agent-name" aria-label="Agent name" placeholder="Name" value={draft.name} onChange={(e) => set("name", e.target.value)} autoFocus={entry.session_count === 0 && !entry.builtin_key && !entry.description} />
         </div>
       }
       actions={
         <>
-          {dirty && (
-            <Button variant="ghost" onClick={() => reset()} disabled={busy}>
-              Revert
-            </Button>
-          )}
-          <Button icon="check" onClick={() => void save()} busy={busy} disabled={!dirty || !draft.name.trim()}>
-            Save
+          <Button variant="primary" icon="play" onClick={use}>
+            Use
           </Button>
           <Menu
             label="Agent actions"
@@ -215,89 +234,43 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
         </>
       }
     >
-      <p className="agent-meta">
-        {entry.session_count === 0 ? "Not used yet" : entry.session_count === 1 ? "Used by 1 session" : `Used by ${entry.session_count} sessions`}
-        {entry.last_session && <> · last {ago(entry.last_session.updated_at)}</>}
-        {entry.builtin_key && <> · starter</>}
-      </p>
-      {entry.last_session && (
-        <button type="button" className="agent-last" onClick={() => app.go({ view: "session", id: entry.last_session!.session_id })}>
-          <Icon name="chat" />
-          <span>{entry.last_session.title ?? "Untitled session"}</span>
-          {entry.last_session.line && <span className="agent-last-line">{entry.last_session.line}</span>}
-        </button>
-      )}
-
-      <div className="agent-grid">
-        <section className="set-section" aria-label="What it is">
-          <h2 className="agent-h">What it is</h2>
-          <label className="field">
-            <span className="field-label">Description</span>
-            <input className="input" value={draft.description} placeholder="One line: what this agent is for" onChange={(e) => set("description", e.target.value)} />
+      <input className="agent-desc" aria-label="Description" value={draft.description} placeholder="What this agent is for" onChange={(e) => set("description", e.target.value)} />
+      <div className="agent-chips" aria-label="How it starts">
+        {draft.harness === "claude_code" && <Menu
+          label="Agent model"
+          trigger={<span className="composer-chip">{modelName}</span>}
+          items={[
+            { label: "Harness default", checked: draft.model === null, onSelect: () => set("model", null) },
+            ...(models.data ?? []).map((m: ModelInfo) => ({ label: nameOfModel(m), title: m.description, checked: m.value === draft.model, onSelect: () => (set("model", m.value), m.supports_effort || set("effort", null)) })),
+          ]}
+        />}
+        {draft.harness === "claude_code" && <Menu
+          label="Agent effort"
+          trigger={<span className="composer-chip">{draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : "Default effort"}</span>}
+          items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e[0]!.toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
+        />}
+        <Menu
+          label="Agent permission mode"
+          trigger={<span className="composer-chip">{draft.permission_mode ? modeLabel(draft.permission_mode) : "Ask"}</span>}
+          items={[{ label: "Default", checked: draft.permission_mode === null, onSelect: () => set("permission_mode", null) }, ...MODES.map(([value, label, title]) => ({ label, title, danger: value === "bypass_permissions", checked: draft.permission_mode === value, onSelect: () => set("permission_mode", value) }))]}
+        />
+        <Menu
+          label="Harness"
+          trigger={<span className="composer-chip">{draft.harness === "opencode" ? "OpenCode" : "Claude Code"}</span>}
+          items={[
+            { label: "Claude Code", checked: draft.harness === "claude_code", onSelect: () => set("harness", "claude_code" as Harness) },
+            { label: "OpenCode", checked: draft.harness === "opencode", onSelect: () => set("harness", "opencode" as Harness) },
+          ]}
+        />
+      </div>
+      <textarea className="input agent-text" rows={8} aria-label="Instructions" value={draft.prompt_append} placeholder="How it should work. Added to the system prompt." onChange={(e) => set("prompt_append", e.target.value)} />
+      <details className="agent-advanced">
+        <summary>Advanced</summary>
+        <div className="set-group">
+          <label className="set-row">
+            <span>Read-only</span>
+            <button type="button" role="switch" className="switch" aria-checked={draft.read_only} aria-label="Read-only" onClick={() => set("read_only", !draft.read_only)} />
           </label>
-          <div className="field">
-            <span className="field-label">Avatar</span>
-            <div className="agent-avatar-edit">
-              <input className="input agent-emoji" aria-label="Emoji" value={draft.avatar.emoji} onChange={(e) => set("avatar", { ...draft.avatar, emoji: [...e.target.value].slice(-2).join("") })} />
-              <Segmented
-                label="Tint"
-                value={TINTS.includes(draft.avatar.color) ? draft.avatar.color : DEFAULT_AVATAR.color}
-                onChange={(color) => set("avatar", { ...draft.avatar, color })}
-                options={TINTS.map((t) => ({ value: t, label: <span className="agent-tint" data-tint={t} /> }))}
-              />
-            </div>
-          </div>
-          <label className="field">
-            <span className="field-label">Appended to the system prompt</span>
-            <textarea className="input agent-text" rows={5} value={draft.prompt_append} placeholder="How it should work. Skills named here are also preferred." onChange={(e) => set("prompt_append", e.target.value)} />
-          </label>
-          <label className="field">
-            <span className="field-label">Skills to prefer</span>
-            <input className="input" value={skills} placeholder="explain, review" onChange={(e) => (setSkills(e.target.value), setDirty(true))} />
-          </label>
-          <label className="field agent-check">
-            <input type="checkbox" checked={draft.read_only} onChange={(e) => set("read_only", e.target.checked)} />
-            <span>
-              Read-only
-              <span className="field-label"> Edit tools are removed and Bash cannot write in the session's folders.</span>
-            </span>
-          </label>
-        </section>
-
-        <section className="set-section" aria-label="How it starts">
-          <h2 className="agent-h">How it starts</h2>
-          <div className="field">
-            <span className="field-label">Harness</span>
-            <Segmented<Harness>
-              label="Harness"
-              value={draft.harness}
-              onChange={(h) => set("harness", h)}
-              options={[
-                { value: "claude_code", label: "Claude Code" },
-                { value: "opencode", label: "OpenCode" },
-              ]}
-            />
-            {draft.harness === "opencode" && <span className="set-note">Only the model applies for OpenCode; the appended prompt opens the first message.</span>}
-          </div>
-          <div className="set-row">
-            <span>Model</span>
-            <Menu
-              label="Agent model"
-              trigger={<span className="model-name">{modelName}</span>}
-              items={[
-                { label: "Harness default", checked: draft.model === null, onSelect: () => set("model", null) },
-                ...(models.data ?? []).map((m: ModelInfo) => ({ label: m.display_name, title: m.description, checked: m.value === draft.model, section: m === models.data?.[0] ? "Model" : undefined, onSelect: () => (set("model", m.value), set("effort", m.effort_levels.includes(draft.effort as Effort) ? draft.effort : null)) })),
-              ]}
-            />
-          </div>
-          <div className="set-row">
-            <span>Effort</span>
-            <Menu
-              label="Agent effort"
-              trigger={<span className="model-name">{draft.effort ?? "Default"}</span>}
-              items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e.slice(0, 1).toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
-            />
-          </div>
           <div className="set-row">
             <span>Thinking</span>
             <Segmented<ThinkingMode | "default">
@@ -312,35 +285,28 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
             />
           </div>
           <div className="set-row">
-            <span>Permissions</span>
-            <Menu
-              label="Agent permission mode"
-              trigger={<span className="model-name">{modeLabel(draft.permission_mode)}</span>}
-              items={[{ label: "Default", checked: draft.permission_mode === null, onSelect: () => set("permission_mode", null) }, ...MODES.map(([value, label, title]) => ({ label, title, danger: value === "bypass_permissions", checked: draft.permission_mode === value, onSelect: () => set("permission_mode", value) }))]}
-            />
-          </div>
-          <div className="set-row">
             <span>Starts</span>
             <Menu
               label="Where it starts"
-              trigger={<span className="model-name">{FOLDERS.find(([v]) => v === draft.folder)?.[1] ?? "In the project"}</span>}
+              trigger={<span className="popup"><span className="model-name">{FOLDERS.find(([v]) => v === draft.folder)?.[1] ?? "In the project"}</span><Icon name="updown" size="sm" /></span>}
               items={FOLDERS.map(([value, label]) => ({ label, checked: draft.folder === value, onSelect: () => set("folder", value) }))}
             />
           </div>
-        </section>
-
-        <section className="set-section" aria-label="Tools">
-          <h2 className="agent-h">Tools</h2>
-          <label className="field">
-            <span className="field-label">Allowed without asking</span>
-            <input className="input" value={allowed} placeholder="Read, Bash(git status:*)" onChange={(e) => (setAllowed(e.target.value), setDirty(true))} />
+          <label className="set-row">
+            <span>Skills to prefer</span>
+            <input className="input agent-inline" value={skills} placeholder="explain, review" onChange={(e) => (setSkills(e.target.value), setDirty(true))} />
           </label>
-          <label className="field">
-            <span className="field-label">Removed</span>
-            <input className="input" value={disallowed} placeholder="Edit, Write, mcp__linear" onChange={(e) => (setDisallowed(e.target.value), setDirty(true))} />
+          <label className="set-row">
+            <span>Allowed without asking</span>
+            <input className="input agent-inline" value={allowed} placeholder="Read, Bash(git status:*)" onChange={(e) => (setAllowed(e.target.value), setDirty(true))} />
           </label>
-        </section>
-      </div>
+          <label className="set-row">
+            <span>Removed tools</span>
+            <input className="input agent-inline" value={disallowed} placeholder="Edit, Write" onChange={(e) => (setDisallowed(e.target.value), setDirty(true))} />
+          </label>
+        </div>
+      </details>
+      <span className="sr-only">{summary}</span>
 
       {confirmDelete && (
         <Dialog
