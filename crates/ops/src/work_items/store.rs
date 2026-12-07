@@ -52,6 +52,21 @@ pub fn parse_github_url(url: &str) -> Option<(String, i64, WorkItemKind, String)
     (!owner.is_empty() && !name.is_empty()).then(|| (format!("{owner}/{name}"), number, kind, format!("https://github.com/{owner}/{name}/{segment}/{number}")))
 }
 
+/// The identifier (`ENG-123`) and the canonical URL (`https://linear.app/<workspace>/issue/ENG-123`) of a Linear issue URL.
+pub fn parse_linear_url(url: &str) -> Option<(String, String)> {
+    let rest = url.trim().strip_prefix("https://linear.app/").or_else(|| url.trim().strip_prefix("http://linear.app/"))?;
+    let parts: Vec<&str> = rest.split(['/', '?', '#']).collect();
+    let (workspace, what, id) = (parts.first()?, parts.get(1)?, parts.get(2)?);
+    let id = id.to_ascii_uppercase();
+    (*what == "issue" && !workspace.is_empty() && is_linear_identifier(&id)).then(|| (id.clone(), format!("https://linear.app/{workspace}/issue/{id}")))
+}
+
+/// `ENG-123`: a team key (a letter, then letters or digits) and a number.
+pub fn is_linear_identifier(text: &str) -> bool {
+    let Some((team, number)) = text.split_once('-') else { return false };
+    (2..=10).contains(&team.len()) && team.starts_with(|c: char| c.is_ascii_uppercase()) && team.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) && !number.is_empty() && number.len() <= 7 && number.chars().all(|c| c.is_ascii_digit())
+}
+
 pub struct WorkItemStore<'a> {
     pub db: &'a Db,
 }
@@ -313,12 +328,12 @@ impl WorkItemStore<'_> {
         let conn = self.db.conn()?;
         let mut out = vec![];
         if let (WorkItemSource::Github, Some(url)) = (project.source, &project.url) {
-            out.push(ProjectResource { id: format!("self:{}", project.id), work_item_id: project.id.clone(), kind: ResourceKind::Github, value: url.clone(), label: None, is_primary: true, created_at: project.created_at.clone(), item: Self::linked_item(&conn, &project.id)? });
+            out.push(ProjectResource { id: format!("self:{}", project.id), work_item_id: project.id.clone(), kind: ResourceKind::Github, value: url.clone(), label: None, is_primary: true, created_at: project.created_at.clone(), item: Self::linked_item(&conn, &project.id)?, state: None });
         }
         let rows: Vec<(ProjectResource, Option<String>)> = {
-            let mut stmt = conn.prepare("SELECT id, work_item_id, kind, value, label, is_primary, created_at, ref_id FROM project_resources WHERE work_item_id = ?1 ORDER BY created_at, rowid")?;
+            let mut stmt = conn.prepare("SELECT id, work_item_id, kind, value, label, is_primary, created_at, ref_id, state FROM project_resources WHERE work_item_id = ?1 ORDER BY created_at, rowid")?;
             let rows = stmt
-                .query_map([project_id], |r| Ok((ProjectResource { id: r.get(0)?, work_item_id: r.get(1)?, kind: r.get(2)?, value: r.get(3)?, label: r.get(4)?, is_primary: r.get(5)?, created_at: r.get(6)?, item: None }, r.get(7)?)))?
+                .query_map([project_id], |r| Ok((ProjectResource { id: r.get(0)?, work_item_id: r.get(1)?, kind: r.get(2)?, value: r.get(3)?, label: r.get(4)?, is_primary: r.get(5)?, created_at: r.get(6)?, item: None, state: r.get(8)? }, r.get(7)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             rows
         };
@@ -335,8 +350,8 @@ impl WorkItemStore<'_> {
         Ok(self
             .db
             .conn()?
-            .query_row("SELECT id, work_item_id, kind, value, label, is_primary, created_at, ref_id FROM project_resources WHERE id = ?1", [id], |r| {
-                Ok((ProjectResource { id: r.get(0)?, work_item_id: r.get(1)?, kind: r.get(2)?, value: r.get(3)?, label: r.get(4)?, is_primary: r.get(5)?, created_at: r.get(6)?, item: None }, r.get(7)?))
+            .query_row("SELECT id, work_item_id, kind, value, label, is_primary, created_at, ref_id, state FROM project_resources WHERE id = ?1", [id], |r| {
+                Ok((ProjectResource { id: r.get(0)?, work_item_id: r.get(1)?, kind: r.get(2)?, value: r.get(3)?, label: r.get(4)?, is_primary: r.get(5)?, created_at: r.get(6)?, item: None, state: r.get(8)? }, r.get(7)?))
             })
             .optional()?)
     }
@@ -390,6 +405,13 @@ impl WorkItemStore<'_> {
         let id = self.add_resource(project_id, ResourceKind::Github, url, None, false, Some(child_id))?;
         self.recompute_status(project_id)?;
         Ok(id)
+    }
+
+    /// Sets what a source's service says about it: its title (kept as the label) and its state. Absent values stay.
+    pub fn set_resource_detail(&self, id: &str, label: Option<&str>, state: Option<&str>) -> Result<()> {
+        let n = self.db.conn()?.execute("UPDATE project_resources SET label = COALESCE(?2, label), state = COALESCE(?3, state) WHERE id = ?1", params![id, label, state])?;
+        ensure!(n == 1, "no resource {id}");
+        Ok(())
     }
 
     pub fn remove_resource(&self, id: &str) -> Result<()> {

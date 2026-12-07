@@ -55,7 +55,8 @@ export interface InboxItem {
 }
 
 // cockpit_core::canvas: what is laid out on a work item's canvas, and where
-export type CanvasNodeKind = "item" | "session" | "artifact" | "note" | "link";
+/** `source`: a connected source of the project (its `ref_id` is the `ProjectResource` id). */
+export type CanvasNodeKind = "item" | "session" | "artifact" | "note" | "link" | "source";
 export type CanvasEdgeOrigin = "auto" | "user";
 export interface CanvasNode {
   id: string;
@@ -228,7 +229,8 @@ export interface Check {
 }
 
 // cockpit_ops::work_items (projects)
-export type ResourceKind = "folder" | "file" | "url" | "github" | "repo";
+/** `url`, `github` and `linear` are the project's connected sources; the rest are where it works. */
+export type ResourceKind = "folder" | "file" | "url" | "github" | "repo" | "linear";
 export interface LinkedItem {
   id: string;
   kind: WorkItemKind | null;
@@ -252,6 +254,7 @@ export interface ProjectResource {
   is_primary: boolean; // folder or repo: where new sessions start
   created_at: string;
   item: LinkedItem | null; // github: the linked issue or pull request and its state
+  state?: string | null; // linear: the issue's state as last read ("In Progress"); null until read
 }
 export interface ProjectPatch {
   title?: string;

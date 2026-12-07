@@ -513,6 +513,8 @@ const real: Backend = {
   ...agentsReal,
   // ── connector controls (./connectorControlsApi.ts) ──
   ...connectorControlsReal,
+  // ── connected sources and Generate (./sourcesApi.ts) ──
+  ...sourcesReal,
 };
 
 const backend: Backend = MOCK_MODE === "all" ? mock : real;
@@ -556,5 +558,10 @@ export type * from "./agentsApi";
 import { connectorControlsReal, type ConnectorControlsBackend } from "./connectorControlsApi";
 export interface Backend extends ConnectorControlsBackend {}
 export type * from "./connectorControlsApi";
+
+// Connected sources and Generate: the contract and types live in ./sourcesApi.ts and are part of `Backend`.
+import { sourcesReal, type SourcesBackend } from "./sourcesApi";
+export interface Backend extends SourcesBackend {}
+export type * from "./sourcesApi";
 
 // Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.

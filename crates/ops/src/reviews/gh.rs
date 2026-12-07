@@ -41,6 +41,19 @@ impl Gh {
         parse_view(repo, &v)
     }
 
+    /// Open pull requests (`what`: `prs`) or issues (`issues`) the user is involved in, across GitHub. Read only.
+    pub fn search_open(&self, what: &str, limit: u32) -> Result<Vec<Value>> {
+        let fields = if what == "prs" { "number,title,url,repository,state,isDraft" } else { "number,title,url,repository,state" };
+        let raw = self.ok(&["search", what, "--involves", "@me", "--state", "open", "--json", fields, "--limit", &limit.to_string()])?;
+        serde_json::from_str(raw.trim()).with_context(|| format!("gh search {what} did not print a JSON list"))
+    }
+
+    /// The pull requests (any state) whose head branch is `branch`, with the issues they close. Read only.
+    pub fn prs_for_branch(&self, repo: &str, branch: &str) -> Result<Vec<Value>> {
+        let raw = self.ok(&["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,title,url,state,closingIssuesReferences", "--limit", "5"])?;
+        serde_json::from_str(raw.trim()).context("gh pr list did not print a JSON list")
+    }
+
     pub fn pr_diff(&self, repo: &str, number: i64) -> Result<String> {
         self.ok(&["pr", "diff", &number.to_string(), "--repo", repo])
     }

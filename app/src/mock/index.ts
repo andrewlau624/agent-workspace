@@ -1,7 +1,7 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import { createConnectorControlsMock } from "./connectorControls";
-import type { Backend } from "../api";
+import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
 import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
@@ -69,7 +69,25 @@ const bodies: Record<string, string> = { ...data.artifactBodies };
 const resources: ProjectResource[] = [
   { id: "res-1", work_item_id: "wi-m1", kind: "folder", value: "~/notes/on-call", label: null, is_primary: true, created_at: data.ago(4 * 1440), item: null },
   { id: "res-2", work_item_id: "wi-m1", kind: "url", value: "https://wiki.example.com/on-call", label: "Current handbook", is_primary: false, created_at: data.ago(4 * 1440), item: null },
+  { id: "res-3", work_item_id: "wi-431", kind: "linear", value: "https://linear.app/acme/issue/LED-118", label: "Invoices API: keyset pagination", is_primary: false, created_at: data.ago(2 * 1440), item: null, state: "In Progress" },
+  { id: "res-4", work_item_id: "wi-431", kind: "url", value: "https://docs.example.com/api/pagination", label: "Pagination design note", is_primary: false, created_at: data.ago(2 * 1440), item: null },
 ];
+/** What the account has open, for the Add source picker. */
+const GITHUB_OPEN: SourceCandidate[] = [
+  { service: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", identifier: "#88", repo: "acme/console", state: "open", is_draft: false },
+  { service: "github", kind: "issue", title: "Retry queue drops jobs when Redis reconnects", url: "https://github.com/acme/ledger-api/issues/412", identifier: "#412", repo: "acme/ledger-api", state: "open", is_draft: false },
+  { service: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", identifier: "#97", repo: "acme/console", state: "open", is_draft: false },
+];
+const LINEAR_OPEN: SourceCandidate[] = [
+  { service: "linear", kind: "issue", title: "Invoices API: keyset pagination", url: "https://linear.app/acme/issue/LED-118", identifier: "LED-118", repo: null, state: "In Progress", is_draft: false },
+  { service: "linear", kind: "issue", title: "Old clients still page with offsets", url: "https://linear.app/acme/issue/LED-121", identifier: "LED-121", repo: null, state: "Todo", is_draft: false },
+  { service: "linear", kind: "issue", title: "On-call rotation for Q1", url: "https://linear.app/acme/issue/OPS-7", identifier: "OPS-7", repo: null, state: "Backlog", is_draft: false },
+];
+/** `https://linear.app/<ws>/issue/ENG-12/slug` → its identifier and canonical URL. */
+function linearOf(url: string): { identifier: string; url: string } | null {
+  const m = url.trim().match(/^https?:\/\/linear\.app\/([^/]+)\/issue\/([a-z][a-z0-9]*-\d+)/i);
+  return m ? { identifier: m[2].toUpperCase(), url: `https://linear.app/${m[1]}/issue/${m[2].toUpperCase()}` } : null;
+}
 let repos: LinkedRepo[] = [
   { repo: "acme/console", path: "~/code/console", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
   { repo: "acme/ledger-api", path: "~/code/ledger-api", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
@@ -221,13 +239,13 @@ const canvases = new Map<string, Canvas>();
 function canvasOf(workItemId: string): Canvas {
   const c = canvases.get(workItemId) ?? { work_item_id: workItemId, nodes: [], edges: [] };
   canvases.set(workItemId, c);
-  const SIZE = { item: [0, 300, 140], session: [420, 340, 220], artifact: [880, 340, 260] } as const;
-  const ensure = (kind: "item" | "session" | "artifact", ref: string, from: string | null) => {
+  const SIZE = { item: [0, 300, 140, 0], session: [420, 340, 220, 0], artifact: [880, 340, 260, 0], source: [0, 300, 96, 180] } as const;
+  const ensure = (kind: "item" | "session" | "artifact" | "source", ref: string, from: string | null) => {
     let node = c.nodes.find((n) => n.kind === kind && n.ref_id === ref);
     if (!node) {
-      const [x, w, h] = SIZE[kind];
+      const [x, w, h, top] = SIZE[kind];
       const column = c.nodes.filter((n) => n.kind === kind);
-      node = { id: id("cn"), kind, ref_id: ref, text: "", x, y: column.length ? Math.max(...column.map((n) => n.y + n.h)) + 40 : 0, w, h };
+      node = { id: id("cn"), kind, ref_id: ref, text: "", x, y: column.length ? Math.max(...column.map((n) => n.y + n.h)) + 40 : top, w, h };
       c.nodes.push(node);
       if (from) c.edges.push({ id: id("ce"), from_node: from, to_node: node.id, origin: "auto" });
     }
@@ -241,6 +259,21 @@ function canvasOf(workItemId: string): Canvas {
     nodeOfSession.set(s.id, ensure("session", s.id, (parent && nodeOfSession.get(parent)) || item));
   }
   for (const a of state.artifacts.filter((a) => a.work_item_id === workItemId || (a.session_id && nodeOfSession.has(a.session_id)))) ensure("artifact", a.id, (a.session_id && nodeOfSession.get(a.session_id)) || item);
+  // Connected sources: under the item, joined to the sessions on their branch (a PR) or naming them (a Linear issue).
+  const sources = resources.filter((r) => r.work_item_id === workItemId && (r.kind === "github" || r.kind === "linear" || r.kind === "url"));
+  const gone = c.nodes.filter((n) => n.kind === "source" && !sources.some((r) => r.id === n.ref_id)).map((n) => n.id);
+  c.nodes = c.nodes.filter((n) => !gone.includes(n.id));
+  c.edges = c.edges.filter((e) => !gone.includes(e.from_node) && !gone.includes(e.to_node));
+  for (const r of sources) {
+    const ident = linearOf(r.value)?.identifier.toLowerCase();
+    const related = own.filter((s) => (r.item?.head_ref && s.branch === r.item.head_ref) || (ident && (s.branch?.toLowerCase().includes(ident) || s.title?.toLowerCase().includes(ident))));
+    const first = related[0] ? nodeOfSession.get(related[0].id) ?? item : item;
+    const node = ensure("source", r.id, first);
+    for (const s of related.slice(1)) {
+      const from = nodeOfSession.get(s.id);
+      if (from && !c.edges.some((e) => e.from_node === from && e.to_node === node)) c.edges.push({ id: id("ce"), from_node: from, to_node: node, origin: "auto" });
+    }
+  }
   return c;
 }
 /** Archived ids (sessions and work items) and rows removed from Recent; the first is seeded so the Archived page has content. */
@@ -558,6 +591,49 @@ export const mock: Backend = {
     changed();
   },
   projectAddRepo: (wid, folder) => mock.projectResourceAdd(wid, "repo", folder, folder.split("/").slice(-2).join("/")),
+  // ── connected sources and Generate (./sourcesApi.ts): nothing runs gh or a model here ──
+  sourceCandidates: (service) => delay(service === "github" ? GITHUB_OPEN : LINEAR_OPEN, service === "github" ? 300 : 900),
+  projectSourceAdd: async (wid, url, title, sourceState) => {
+    const linear = linearOf(url);
+    if (linear) {
+      const known = resources.find((r) => r.work_item_id === wid && r.kind === "linear" && r.value === linear.url);
+      if (known) return structuredClone(known);
+      const res: ProjectResource = { id: id("res"), work_item_id: wid, kind: "linear", value: linear.url, label: title ?? null, is_primary: false, created_at: nowIso(), item: null, state: sourceState ?? null };
+      resources.push(res);
+      changed();
+      return structuredClone(res);
+    }
+    if (/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/\d+/.test(url)) {
+      const canonical = url.replace(/^(https?:\/\/github\.com\/[^/]+\/[^/]+\/(?:pull|issues)\/\d+).*$/, "$1");
+      const added = await mock.projectResourceAdd(wid, "github", canonical);
+      const tracked = state.workItems.find((w) => w.url === canonical);
+      const row = need(resources.find((r) => r.id === added.id), `resource ${added.id}`);
+      if (tracked && row.item) Object.assign(row.item, { id: tracked.id, title: tracked.title, upstream_state: tracked.upstream_state ?? "open", head_ref: tracked.head_ref, review_decision: tracked.review_decision, unresolved_threads: tracked.unresolved_threads, checks_total: (data.checks[tracked.id] ?? []).length, checks_failed: (data.checks[tracked.id] ?? []).filter((c) => c.failed).length });
+      else if (row.item && title) row.item.title = title;
+      return structuredClone(row);
+    }
+    if (!/^https?:\/\/\S+$/i.test(url.trim())) throw new Error("paste a GitHub, Linear or web link");
+    return mock.projectResourceAdd(wid, "url", url.trim(), title);
+  },
+  projectSourceResolve: async (wid, rid) => {
+    const res = need(resources.find((r) => r.id === rid && r.work_item_id === wid), `resource ${rid}`);
+    const known = LINEAR_OPEN.find((c) => c.url === res.value);
+    if (res.kind === "linear" && known) Object.assign(res, { label: known.title, state: known.state });
+    changed();
+    return delay(res, 700);
+  },
+  projectGenerateIdentity: async (wid) => {
+    const item = itemOf(wid);
+    const said = state.sessions.filter((x) => x.work_item_id === wid).map((x) => x.title).filter(Boolean) as string[];
+    const title = said[0] ? said[0].replace(/^(fix|add|try)\s+/i, "").replace(/^\w/, (ch) => ch.toUpperCase()) : item.title;
+    return delay({ title, description: said.length ? `${said.slice(0, 2).join(". ")}.` : item.description || item.title, cost_usd: 0.004 }, 1400);
+  },
+  projectGenerateLinks: async (wid) => {
+    const added: ProjectResource[] = [];
+    const wanted = LINEAR_OPEN.find((c) => !resources.some((r) => r.work_item_id === wid && r.value === c.url));
+    if (wanted) added.push(await mock.projectSourceAdd(wid, wanted.url, wanted.title, wanted.state ?? undefined));
+    return delay({ added, artifacts: [], skipped: [] }, 1600);
+  },
   projectPlace: async (wid) => {
     const ws = state.workspaces.find((w) => w.work_item_id === wid && w.kind === "worktree");
     const folders = resources.filter((r) => r.work_item_id === wid && r.kind === "folder").sort((a, b) => Number(b.is_primary) - Number(a.is_primary)).map((r) => r.value);

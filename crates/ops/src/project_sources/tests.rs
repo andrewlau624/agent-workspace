@@ -1,0 +1,228 @@
+use super::*;
+use crate::config::Config;
+use crate::workflows::{AgentOutcome, FakeAgentRunner};
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+
+fn structured(v: serde_json::Value) -> Result<AgentOutcome, String> {
+    Ok(AgentOutcome { success: true, structured: Some(v), cost_usd: 0.01, ..Default::default() })
+}
+
+/// A `gh` that answers the read calls this module makes (and logs every call).
+fn fake_gh(dir: &Path) -> Gh {
+    let prs = json!([{ "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7", "repository": { "name": "web", "nameWithOwner": "acme/web" }, "state": "open", "isDraft": true }]);
+    let issues = json!([{ "number": 3, "title": "Login is slow", "url": "https://github.com/acme/web/issues/3", "repository": { "name": "web", "nameWithOwner": "acme/web" }, "state": "open" }]);
+    let branch = json!([{ "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7", "state": "OPEN", "closingIssuesReferences": [{ "number": 3, "repository": { "nameWithOwner": "acme/web" } }] }]);
+    let view = json!({ "number": 7, "title": "Add login", "state": "OPEN", "isDraft": false, "author": { "login": "mona" }, "baseRefName": "main", "headRefName": "andrew/eng-12-login", "headRefOid": "abc", "url": "https://github.com/acme/web/pull/7", "changedFiles": 1, "additions": 1, "deletions": 0, "files": [{ "path": "a.rs", "additions": 1, "deletions": 0 }], "statusCheckRollup": [] });
+    for (name, body) in [("prs.json", prs), ("issues.json", issues), ("branch.json", branch), ("view.json", view)] {
+        std::fs::write(dir.join(name), body.to_string()).unwrap();
+    }
+    let program = dir.join("gh");
+    let script = format!(
+        "#!/bin/sh\nD='{}'\necho \"$*\" >> \"$D/calls.log\"\ncase \"$1 $2\" in\n  'search prs') cat \"$D/prs.json\";;\n  'search issues') cat \"$D/issues.json\";;\n  'pr list') cat \"$D/branch.json\";;\n  'pr view') cat \"$D/view.json\";;\n  'pr diff') echo '+fn login() {{}}';;\n  *) echo \"unexpected: $*\" >&2; exit 2;;\nesac\n",
+        dir.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Gh { program }
+}
+
+fn session(db: &Db, id: &str, project: &str, branch: &str, title: &str) {
+    let now = cockpit_core::now();
+    db.conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO sessions (id, harness, origin, state, work_item_id, repo, branch, title, started_at, updated_at) VALUES (?1, 'claude_code', 'app', 'idle', ?2, 'acme/web', ?3, ?4, ?5, ?5)",
+            params![id, project, branch, title, now],
+        )
+        .unwrap();
+}
+
+#[test]
+fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches_without_look_alikes() {
+    let text = vec!["Fixes ENG-12 and OPS-7; uses UTF-8 and SHA-256, see eng-99 later. ENG-12 again.".to_owned()];
+    let branches = vec!["andrew/eng-40-login".to_owned(), "feature-3-x".to_owned(), "main".to_owned(), "ab-1".to_owned()];
+    assert_eq!(linear_identifiers(&text, &branches), ["ENG-12", "OPS-7", "ENG-40", "AB-1"]);
+    assert_eq!(parse_linear_url("https://linear.app/acme/issue/eng-12/fix-login?x=1"), Some(("ENG-12".into(), "https://linear.app/acme/issue/ENG-12".into())));
+    assert!(parse_linear_url("https://linear.app/acme/project/eng-12").is_none() && parse_linear_url("https://example.com/issue/ENG-1").is_none());
+}
+
+#[test]
+fn a_pasted_link_becomes_the_right_kind_of_source() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+
+    let pr = svc.add(&project.id, "https://github.com/acme/web/pull/7/files", None, None).unwrap();
+    assert_eq!((pr.kind, pr.value.as_str(), pr.item.as_ref().map(|i| i.number)), (ResourceKind::Github, "https://github.com/acme/web/pull/7", Some(Some(7))));
+    let lin = svc.add(&project.id, "https://linear.app/acme/issue/ENG-12/fix-login", None, None).unwrap();
+    assert_eq!((lin.kind, lin.value.as_str(), lin.label.as_deref(), lin.state.as_deref()), (ResourceKind::Linear, "https://linear.app/acme/issue/ENG-12", None, None));
+    let picked = svc.add(&project.id, "https://linear.app/acme/issue/ENG-13", Some("Slow login"), Some("In Progress")).unwrap();
+    assert_eq!((picked.label.as_deref(), picked.state.as_deref()), (Some("Slow login"), Some("In Progress")));
+    let doc = svc.add(&project.id, "https://docs.example.com/spec", None, None).unwrap();
+    assert_eq!(doc.kind, ResourceKind::Url);
+    assert!(svc.add(&project.id, "not a link", None, None).is_err());
+    assert_eq!(runner.requests.lock().unwrap().len(), 0, "adding never calls a model");
+    // The same link twice is one source.
+    assert_eq!(svc.add(&project.id, "https://linear.app/acme/issue/ENG-12", None, None).unwrap().id, lin.id);
+}
+
+#[test]
+fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [
+        { "identifier": "ENG-12", "title": " Fix login ", "url": "https://linear.app/acme/issue/ENG-12/fix-login", "state": "In Progress" },
+        { "identifier": "ENG-13", "title": "Spoofed", "url": "https://evil.example.com/issue/ENG-13" },
+        { "identifier": "ENG-14", "title": "Finished", "url": "https://linear.app/acme/issue/ENG-14", "state": "Duplicate" },
+        { "identifier": "nope", "title": "Bad", "url": "https://linear.app/acme/issue/nope" }
+    ] })));
+    let open = svc.candidates("linear", false).unwrap();
+    assert_eq!(open.iter().map(|c| (c.identifier.as_str(), c.title.as_str(), c.url.as_str(), c.state.as_deref())).collect::<Vec<_>>(), [("ENG-12", "Fix login", "https://linear.app/acme/issue/ENG-12", Some("In Progress"))]);
+    {
+        let requests = runner.requests.lock().unwrap();
+        let r = &requests[0];
+        assert_eq!(r.model.as_deref(), Some("haiku"));
+        assert!(r.max_cost.unwrap() <= 0.20 && r.json_schema.is_some());
+        assert!(r.allowed_tools.iter().all(|t| t.ends_with("__list_issues") || t.ends_with("__get_issue")) && !r.allowed_tools.is_empty());
+        assert!(["mcp__claude_ai_Linear__save_issue", "mcp__claude_ai_Linear__save_comment", "Read", "Bash", "Write"].iter().all(|t| r.disallowed_tools.contains(&t.to_string())));
+    }
+    // Cached: a second look makes no call; refresh does.
+    svc.candidates("linear", false).unwrap();
+    assert_eq!(runner.requests.lock().unwrap().len(), 1);
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [] })));
+    assert!(svc.candidates("linear", true).unwrap().is_empty());
+    assert_eq!(runner.requests.lock().unwrap().len(), 2);
+
+    // ENG-12 was read before: pasting it fills title and state at once, with no call.
+    let known = svc.add(&project.id, "https://linear.app/acme/issue/ENG-12", None, None).unwrap();
+    assert_eq!((known.label.as_deref(), known.state.as_deref()), (Some("Fix login"), Some("In Progress")));
+    // ENG-40 was not: it shows its identifier until resolved (one call), and a failed read leaves it as it is.
+    let pasted = svc.add(&project.id, "https://linear.app/acme/issue/ENG-40/x", None, None).unwrap();
+    assert_eq!(pasted.label, None);
+    runner.outcomes.lock().unwrap().push(Err("claude not found".into()));
+    assert!(svc.resolve(&project.id, &pasted.id).is_err());
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [{ "identifier": "ENG-40", "title": "Session expiry", "url": "https://linear.app/acme/issue/ENG-40", "state": "Todo" }] })));
+    let resolved = svc.resolve(&project.id, &pasted.id).unwrap();
+    assert_eq!((resolved.label.as_deref(), resolved.state.as_deref()), (Some("Session expiry"), Some("Todo")));
+    assert!(runner.requests.lock().unwrap().last().unwrap().prompt.contains("ENG-40"));
+    assert!(svc.candidates("jira", false).is_err());
+}
+
+#[test]
+fn github_candidates_come_from_gh_search() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let found = svc.candidates("github", false).unwrap();
+    assert_eq!(found.iter().map(|c| (c.kind.as_str(), c.identifier.as_str(), c.repo.as_deref(), c.is_draft)).collect::<Vec<_>>(), [("pr", "#7", Some("acme/web"), true), ("issue", "#3", Some("acme/web"), false)]);
+    let calls = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
+    assert!(calls.contains("search prs --involves @me --state open") && calls.contains("search issues --involves @me --state open"));
+}
+
+#[test]
+fn name_and_description_come_from_one_call_without_tools() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let items = WorkItemService::new(&db);
+    let empty = items.create("Untitled").unwrap();
+    assert!(svc.generate_identity(&empty.id).is_err(), "nothing to name it from");
+    assert_eq!(runner.requests.lock().unwrap().len(), 0);
+
+    let repo = tmp.path().join("web");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("README.md"), "# Acme web\n\nThe customer dashboard.").unwrap();
+    let project = items.create_project(&crate::work_items::NewProject { title: "Untitled".into(), folder: Some(repo.to_string_lossy().into()), ..Default::default() }).unwrap();
+    session(&db, "s1", &project.id, "andrew/eng-12-login", "Make login remember the device");
+    runner.outcomes.lock().unwrap().push(structured(json!({ "title": "\"Remembered login.\"", "description": " Login that remembers the device. " })));
+    let made = svc.generate_identity(&project.id).unwrap();
+    assert_eq!((made.title.as_str(), made.description.as_str()), ("Remembered login", "Login that remembers the device."));
+    let requests = runner.requests.lock().unwrap();
+    let r = requests.last().unwrap();
+    assert!(r.prompt.contains("Make login remember the device") && r.prompt.contains("The customer dashboard."));
+    assert!(r.allowed_tools.is_empty() && r.disallowed_tools.contains(&"Read".to_owned()) && r.model.as_deref() == Some("haiku") && r.max_cost.unwrap() <= 0.10);
+    assert_eq!(items.get(&project.id).unwrap().unwrap().title, "Untitled", "nothing is applied");
+}
+
+#[test]
+fn links_and_artifacts_attach_what_the_project_is_missing() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let gh = fake_gh(tmp.path());
+    let svc = ProjectSources::new(&db, &runner, gh.clone()).with_home(tmp.path().into());
+    let reviews = ReviewService::new(&db, &runner, gh, Config::default()).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    session(&db, "s1", &project.id, "andrew/eng-12-login", "Fix ENG-12, see also UTF-8 handling");
+    runner.outcomes.lock().unwrap().extend([
+        // Linear: ENG-12 exists.
+        structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })),
+        // The pull request's summary.
+        structured(json!({ "summary": "Adds a login form.", "risk": "low", "risk_reason": "One new file.", "what_to_check": ["a.rs: the form posts once"] })),
+    ]);
+    let report = svc.generate_links(&project.id, Some(&reviews)).unwrap();
+    let added: Vec<(ResourceKind, &str)> = report.added.iter().map(|r| (r.kind, r.value.as_str())).collect();
+    assert_eq!(added, [(ResourceKind::Github, "https://github.com/acme/web/pull/7"), (ResourceKind::Github, "https://github.com/acme/web/issues/3"), (ResourceKind::Linear, "https://linear.app/acme/issue/ENG-12")]);
+    assert_eq!(report.added[0].item.as_ref().unwrap().title, "Add login", "gh's title until sync reads it");
+    assert_eq!(report.added[2].state.as_deref(), Some("In Progress"));
+    assert_eq!(report.artifacts.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["web #7 summary"]);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    {
+        let requests = runner.requests.lock().unwrap();
+        assert!(requests[0].prompt.contains("ENG-12") && !requests[0].prompt.contains("UTF-8"));
+    }
+    let calls = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
+    assert!(calls.contains("pr list --repo acme/web --head andrew/eng-12-login --state all"));
+    assert!(!calls.lines().any(|l| l.contains("POST") || l.starts_with("pr create") || l.starts_with("issue")), "gh is only read");
+
+    // A second run finds nothing new and makes no model call.
+    let before = runner.requests.lock().unwrap().len();
+    let again = svc.generate_links(&project.id, Some(&reviews)).unwrap();
+    assert!(again.added.is_empty() && again.artifacts.is_empty());
+    assert_eq!(runner.requests.lock().unwrap().len(), before);
+}
+
+#[test]
+fn links_skip_what_linear_cannot_read_and_what_belongs_elsewhere() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let items = WorkItemService::new(&db);
+    let other = items.create("Other").unwrap();
+    items.add_resource(&other.id, ResourceKind::Github, "https://github.com/acme/web/pull/7", None, false).unwrap();
+    let project = items.create("Login").unwrap();
+    session(&db, "s1", &project.id, "andrew/eng-12-login", "Login");
+    runner.outcomes.lock().unwrap().push(Err("Linear is not connected".into()));
+    let report = svc.generate_links(&project.id, None).unwrap();
+    assert_eq!(report.added.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["https://github.com/acme/web/issues/3"], "the pull request stays in the other project");
+    assert!(report.skipped.iter().any(|s| s.starts_with("Linear could not be read")), "{:?}", report.skipped);
+}
+
+/// Real calls, run by hand only: `cargo test -p cockpit-ops live_ -- --ignored --nocapture`. Each is one tiny haiku run on the owner's account.
+#[test]
+#[ignore]
+fn live_linear_open_issues() {
+    let (tmp, db) = crate::test_db();
+    let runner = crate::workflows::runner::CliAgentRunner;
+    let svc = ProjectSources::new(&db, &runner, Gh::default()).with_home(tmp.path().into());
+    let found = svc.candidates("linear", true);
+    println!("{found:#?}");
+    found.unwrap();
+}
+
+#[test]
+#[ignore]
+fn live_identity() {
+    let (tmp, db) = crate::test_db();
+    let runner = crate::workflows::runner::CliAgentRunner;
+    let svc = ProjectSources::new(&db, &runner, Gh::default()).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Untitled").unwrap();
+    session(&db, "s1", &project.id, "andrew/keyset", "Switch invoice listing to keyset pagination");
+    session(&db, "s2", &project.id, "andrew/keyset", "Fix cursor skipping rows with equal created_at");
+    let made = svc.generate_identity(&project.id);
+    println!("{made:#?}");
+    made.unwrap();
+}

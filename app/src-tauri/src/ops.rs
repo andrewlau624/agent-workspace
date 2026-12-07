@@ -7,7 +7,9 @@ use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::types::StartOpts;
 use cockpit_core::types::Harness;
+use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
+use cockpit_ops::reviews::{Gh, ReviewService};
 use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
@@ -577,6 +579,56 @@ pub async fn project_resource_set_primary(db: State<'_, Db>, resource_id: String
 pub async fn project_add_repo(db: State<'_, Db>, work_item_id: String, folder: String) -> CmdResult<ProjectResource> {
     let db = db.inner().clone();
     blocking(move || WorkItemService::new(&db).add_repo(&Config::load()?, &work_item_id, &expand_tilde(&folder))).await
+}
+
+// ───────── connected sources and Generate (cockpit_ops::project_sources) ─────────
+
+fn with_sources<T>(db: &Db, f: impl FnOnce(&ProjectSources) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let runner = CliAgentRunner;
+    f(&ProjectSources::new(db, &runner, Gh::default()))
+}
+
+/// The user's open items to link: `github` (pull requests and issues they are involved in, via
+/// `gh search`) or `linear` (issues assigned to them, via the Linear connector; cached six hours
+/// unless `refresh`). Read only.
+#[tauri::command]
+pub async fn source_candidates(db: State<'_, Db>, service: String, refresh: Option<bool>) -> CmdResult<Vec<SourceCandidate>> {
+    let db = db.inner().clone();
+    blocking(move || with_sources(&db, |s| s.candidates(&service, refresh.unwrap_or(false)))).await
+}
+
+/// Links a pasted or picked URL: a GitHub pull request or issue, a Linear issue, or any web page.
+#[tauri::command]
+pub async fn project_source_add(db: State<'_, Db>, work_item_id: String, url: String, title: Option<String>, state: Option<String>) -> CmdResult<ProjectResource> {
+    let db = db.inner().clone();
+    blocking(move || with_sources(&db, |s| s.add(&work_item_id, &url, title.as_deref(), state.as_deref()))).await
+}
+
+/// Reads a Linear source's title and state (one cheap model run unless cached).
+#[tauri::command]
+pub async fn project_source_resolve(db: State<'_, Db>, work_item_id: String, resource_id: String) -> CmdResult<ProjectResource> {
+    let db = db.inner().clone();
+    blocking(move || with_sources(&db, |s| s.resolve(&work_item_id, &resource_id))).await
+}
+
+/// Generate › Name and description: a proposal, not applied (the app applies it with an undo).
+#[tauri::command]
+pub async fn project_generate_identity(db: State<'_, Db>, work_item_id: String) -> CmdResult<ProjectIdentity> {
+    let db = db.inner().clone();
+    blocking(move || with_sources(&db, |s| s.generate_identity(&work_item_id))).await
+}
+
+/// Generate › Links and artifacts: attaches missing pull requests, issues and Linear issues and
+/// writes a summary artifact for each open pull request that has none.
+#[tauri::command]
+pub async fn project_generate_links(db: State<'_, Db>, work_item_id: String) -> CmdResult<LinksReport> {
+    let db = db.inner().clone();
+    blocking(move || {
+        let runner = CliAgentRunner;
+        let reviews = ReviewService::new(&db, &runner, Gh::default(), Config::load()?);
+        ProjectSources::new(&db, &runner, Gh::default()).generate_links(&work_item_id, Some(&reviews))
+    })
+    .await
 }
 
 /// Where a new session of the project would run, without creating anything.

@@ -1,0 +1,145 @@
+//! Linear, read only, through the Linear connector of the user's Claude Code (`claude mcp list`
+//! shows it, e.g. "claude.ai Linear"). The app holds no Linear token: each read is one cheap,
+//! budgeted `claude -p` run on the small model that may call only the connector's read tools
+//! (`list_issues`, `get_issue`) and answers in a JSON schema. Answers are cached in `kv`.
+use super::types::LinearIssue;
+use crate::headless::{self, Ask, READ_TOOLS};
+use crate::work_items::store::{is_linear_identifier, parse_linear_url};
+use crate::workflows::AgentRunner;
+use anyhow::{Context, Result};
+use cockpit_core::Db;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::Duration;
+
+const MODEL: &str = "haiku";
+const MAX_COST: f64 = 0.20;
+const TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the list of open issues is reused before it is read again.
+const LIST_TTL_SECS: i64 = 6 * 3600;
+const LIST_KEY: &str = "linear.open_issues";
+const ISSUE_KEY: &str = "linear.issue:";
+
+/// The connector's read tools under the names it is registered with: the claude.ai connector, and
+/// a locally added `linear` / `linear-server` server. A name that is not registered is ignored.
+pub const READ: &[&str] = &[
+    "mcp__claude_ai_Linear__list_issues",
+    "mcp__claude_ai_Linear__get_issue",
+    "mcp__linear__list_issues",
+    "mcp__linear__get_issue",
+    "mcp__linear-server__list_issues",
+    "mcp__linear-server__get_issue",
+];
+/// Refused by name as well (every tool not in `READ` is refused anyway: the run does not ask).
+const WRITE: &[&str] = &["save_issue", "save_comment", "delete_comment", "create_attachment", "delete_attachment", "save_document", "save_project", "save_milestone", "save_status_update", "create_issue_label", "mark_notification"];
+
+const SCHEMA: &str = r#"{"type":"object","properties":{"issues":{"type":"array","items":{"type":"object","properties":{"identifier":{"type":"string"},"title":{"type":"string"},"url":{"type":"string"},"state":{"type":"string"}},"required":["identifier","title","url"]}}},"required":["issues"]}"#;
+
+#[derive(Deserialize)]
+struct Answer {
+    issues: Vec<LinearIssue>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    at: String,
+    issues: Vec<LinearIssue>,
+}
+
+pub struct Linear<'a> {
+    pub db: &'a Db,
+    pub runner: &'a dyn AgentRunner,
+}
+
+impl Linear<'_> {
+    /// The open issues assigned to the user, most recently updated first (cached for six hours;
+    /// `refresh` reads them again).
+    pub fn open_issues(&self, cwd: &Path, refresh: bool) -> Result<Vec<LinearIssue>> {
+        if !refresh {
+            if let Some(cached) = self.cached_list()? {
+                return Ok(cached);
+            }
+        }
+        let prompt = "List my open Linear issues: call list_issues once with assignee \"me\", leaving out issues whose state is completed or canceled, at most 25, most recently updated first. Call no other tool and change nothing.\n\
+                      Answer with each issue's identifier (like ENG-123), title, url and state name. If Linear is not available, answer with an empty list.";
+        // The model does not always leave out finished ones (seen live: "Duplicate"); dropped here by state name.
+        let issues: Vec<LinearIssue> = self.ask(prompt, cwd)?.into_iter().filter(|i| !i.state.as_deref().is_some_and(|s| ["done", "completed", "canceled", "cancelled", "duplicate"].contains(&s.to_ascii_lowercase().as_str()))).collect();
+        let entry = Cached { at: cockpit_core::now(), issues: issues.clone() };
+        self.put(LIST_KEY, &serde_json::to_string(&entry)?)?;
+        for issue in &issues {
+            self.put(&format!("{ISSUE_KEY}{}", issue.identifier), &serde_json::to_string(issue)?)?;
+        }
+        Ok(issues)
+    }
+
+    /// The issues with these identifiers (`ENG-123`), from the cache when they were read before,
+    /// else in one run. Identifiers Linear does not know are left out.
+    pub fn issues(&self, cwd: &Path, identifiers: &[String]) -> Result<Vec<LinearIssue>> {
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for id in identifiers.iter().filter(|i| is_linear_identifier(i)) {
+            match self.cached_issue(id)? {
+                Some(issue) => found.push(issue),
+                None => missing.push(id.clone()),
+            }
+        }
+        if !missing.is_empty() {
+            let prompt = format!(
+                "Read these Linear issues, calling get_issue once for each: {}. Call no other tool and change nothing.\n\
+                 Answer with each issue that exists: its identifier, title, url and state name. Leave out the ones that are not found. If Linear is not available, answer with an empty list.",
+                missing.join(", ")
+            );
+            for issue in self.ask(&prompt, cwd)? {
+                if missing.contains(&issue.identifier) {
+                    self.put(&format!("{ISSUE_KEY}{}", issue.identifier), &serde_json::to_string(&issue)?)?;
+                    found.push(issue);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn ask(&self, prompt: &str, cwd: &Path) -> Result<Vec<LinearIssue>> {
+        let mut request = headless::request(&Ask { prompt: prompt.to_owned(), cwd, model: MODEL, max_cost: MAX_COST, schema: Some(SCHEMA), timeout: TIMEOUT });
+        request.allowed_tools = READ.iter().map(|t| (*t).to_owned()).collect();
+        request.disallowed_tools.extend(READ_TOOLS.iter().map(|t| (*t).to_owned()));
+        for prefix in ["mcp__claude_ai_Linear__", "mcp__linear__", "mcp__linear-server__"] {
+            request.disallowed_tools.extend(WRITE.iter().map(|t| format!("{prefix}{t}")));
+        }
+        let (answer, _cost): (Answer, f64) = headless::run_json(self.runner, &request).context("Linear could not be read")?;
+        Ok(answer.issues.into_iter().filter_map(clean).collect())
+    }
+
+    fn cached_list(&self) -> Result<Option<Vec<LinearIssue>>> {
+        let Some(raw) = self.get(LIST_KEY)? else { return Ok(None) };
+        let Ok(entry) = serde_json::from_str::<Cached>(&raw) else { return Ok(None) };
+        let fresh = chrono::DateTime::parse_from_rfc3339(&entry.at).is_ok_and(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds() < LIST_TTL_SECS);
+        Ok(fresh.then_some(entry.issues))
+    }
+
+    fn cached_issue(&self, id: &str) -> Result<Option<LinearIssue>> {
+        Ok(self.get(&format!("{ISSUE_KEY}{id}"))?.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<()> {
+        self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![key, value])?;
+        Ok(())
+    }
+}
+
+/// A model's row made trustworthy: a real identifier, a linear.app issue URL in its canonical form, trimmed text.
+fn clean(issue: LinearIssue) -> Option<LinearIssue> {
+    let identifier = issue.identifier.trim().to_ascii_uppercase();
+    let (from_url, url) = parse_linear_url(&issue.url)?;
+    (is_linear_identifier(&identifier) && from_url == identifier).then(|| LinearIssue {
+        title: if issue.title.trim().is_empty() { identifier.clone() } else { issue.title.trim().to_owned() },
+        state: issue.state.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        identifier,
+        url,
+    })
+}

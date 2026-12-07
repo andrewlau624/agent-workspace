@@ -19,7 +19,8 @@ cockpit_core::text_enum!(
 );
 cockpit_core::text_enum!(
     /// `Repo`: a clone the project works in through a worktree of its own. `Folder`: a folder used as it is.
-    ResourceKind { Folder, File, Url, Github, Repo }
+    /// `Linear`: a Linear issue, by its URL. `Url`, `Github` and `Linear` are the project's connected sources.
+    ResourceKind { Folder, File, Url, Github, Repo, Linear }
 );
 
 /// One `work_items` row: a project. A GitHub issue or pull request is a project too, unless it is
@@ -114,6 +115,9 @@ pub struct ProjectResource {
     pub created_at: String,
     /// GitHub resources: the linked issue or pull request and its state.
     pub item: Option<LinkedItem>,
+    /// Linear: the issue's state as last read ("In Progress"); `None` when not read yet.
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 /// What `project_update` may change. Absent fields stay as they are.
