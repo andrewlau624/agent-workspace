@@ -260,27 +260,134 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   );
 }
 
-/** All the work of a turn behind one quiet line: how long it took and how many lines it changed. */
+type Phase = "explore" | "implement" | "test" | "command" | "agent" | "plan" | "other" | "think";
+const TESTS = /\b(test|tests|pytest|jest|vitest|playwright|mocha|rspec|tsc|typecheck|lint|eslint|clippy|check|verify|build)\b/;
+function phaseOf(step: Step): Phase {
+  if (step.kind !== "call") return "think";
+  if (/^(Read|NotebookRead|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch)$/.test(step.name)) return "explore";
+  if (/^(Edit|Write|NotebookEdit)$/.test(step.name)) return "implement";
+  if (/^(Bash|BashOutput|KillShell)$/.test(step.name)) return TESTS.test(str(step.input, "command") ?? "") ? "test" : "command";
+  if (step.name === "Agent") return "agent";
+  if (step.name === "Checklist" || step.name === "Plan") return "plan";
+  return "other";
+}
+interface Group {
+  key: string;
+  phase: Phase;
+  steps: Step[];
+}
+/** Consecutive steps of one kind are one line. What was thought or said in between stays with the line it led to. */
+function groupsOf(row: WorkRow): Group[] {
+  const groups: Group[] = [];
+  let lead: Step[] = [];
+  for (const step of row.steps) {
+    const phase = phaseOf(step);
+    if (phase === "think") {
+      lead.push(step);
+      continue;
+    }
+    const last = groups[groups.length - 1];
+    if (last && last.phase === phase) last.steps.push(...lead, step);
+    else groups.push({ key: `${row.key}:${step.key}`, phase, steps: [...lead, step] });
+    lead = [];
+  }
+  const last = groups[groups.length - 1];
+  if (lead.length) (last ? last.steps.push(...lead) : groups.push({ key: `${row.key}:t`, phase: "think", steps: lead }));
+  return groups;
+}
+const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+/** The past-tense phrase of a line, and what trails it: lines changed, or how the tests went. */
+function describe(g: Group, running: boolean): { phrase: string; add?: number; del?: number; result?: { text: string; ok: boolean } } {
+  const calls = g.steps.filter((x): x is Extract<Step, { kind: "call" }> => x.kind === "call");
+  const files = new Set(calls.flatMap((c) => filePath(c.input) ?? []));
+  switch (g.phase) {
+    case "explore": {
+      const web = calls.every((c) => /^Web/.test(c.name));
+      return { phrase: web ? (running ? "Browsing" : "Browsed the web") : files.size > 0 ? `${running ? "Exploring" : "Explored"} ${many(files.size, "file")}` : running ? "Searching" : "Searched the code" };
+    }
+    case "implement": {
+      let [add, del] = [0, 0];
+      for (const c of calls) if (c.detail?.kind === "file_change" && !c.failed) ((add += changeSize(c.detail).add), (del += changeSize(c.detail).del));
+      const only = files.size === 1 ? [...files][0]!.split("/").pop()! : null;
+      return { phrase: `${running ? "Editing" : "Edited"} ${only ?? many(files.size || calls.length, "file")}`, add, del };
+    }
+    case "test": {
+      const out = calls.map((c) => (c.detail?.kind === "command" ? `${c.detail.stdout}\n${c.detail.stderr}` : (c.result ?? ""))).join("\n");
+      const failedCount = out.match(/(\d+)\s+(?:tests?\s+)?failed/i);
+      const passed = out.match(/(\d+)\s+(?:tests?\s+)?passed/i);
+      const failed = calls.some((c) => c.failed) || (failedCount !== null && Number(failedCount[1]) > 0);
+      const done = calls.every((c) => c.result !== null || c.failed);
+      const result = !done ? undefined : failed ? { text: failedCount && Number(failedCount[1]) > 0 ? `${many(Number(failedCount[1]), "test")} failed` : "failed", ok: false } : { text: passed ? `${many(Number(passed[1]), "test")} passed` : "passed", ok: true };
+      return { phrase: running && !done ? "Testing" : "Tested", result };
+    }
+    case "command":
+      return { phrase: `${running ? "Running" : "Ran"} ${many(calls.length, "command")}` };
+    case "agent":
+      return { phrase: `${running ? "Running" : "Ran"} ${many(calls.length, "subagent")}` };
+    case "plan":
+      return { phrase: running ? "Planning" : "Planned" };
+    case "think":
+      return { phrase: running ? "Thinking" : "Thought" };
+    default:
+      return { phrase: `Used ${[...new Set(calls.map((c) => c.name))].slice(0, 2).join(", ")}` };
+  }
+}
+
+/**
+ * The work of a turn, folded: one quiet line per kind of work, in order ("Explored 4 files", "Edited 2 files +13 −1",
+ * "Tested · 5 tests passed"). A line opens in place to the steps behind it.
+ */
 export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask }: { row: WorkRow } & FoldProps) {
-  const isOpen = open.has(row.key);
-  const callCount = row.steps.filter((s) => s.kind === "call").length;
-  const failed = row.steps.some((s) => s.kind === "call" && s.failed);
-  const label = row.running ? "Working" : callCount > 0 ? (row.ms !== null && row.ms >= 1000 ? `Worked ${took(row.ms)}` : "Worked") : row.steps.some((s) => s.kind === "thought") ? "Thought" : (row.steps[0] as { name?: string } | undefined)?.name ?? "Context";
+  const groups = groupsOf(row);
+  const took_ = row.ms !== null && row.ms >= 1000 ? `Worked for ${took(row.ms)}` : undefined;
+  if (groups.length === 0) {
+    const label = row.running ? "Working" : ((row.steps[0] as { name?: string } | undefined)?.name ?? "Context");
+    const isOpen = open.has(row.key);
+    return (
+      <div className="work" data-work data-open={isOpen || undefined}>
+        <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(row.key)}>
+          <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+          <span className="work-label">{label}</span>
+        </button>
+        {isOpen && (
+          <div className="work-steps">
+            {row.steps.map((s) => (
+              <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className="work" data-work data-open={isOpen || undefined}>
-      <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(row.key)}>
-        <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={13} />
-        <span className="work-label">{label}</span>
-        <Counts add={row.add} del={row.del} />
-        {failed && !isOpen && <Icon name="alert" size={13} />}
-      </button>
-      {isOpen && (
-        <div className="work-steps">
-          {row.steps.map((s) => (
-            <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} />
-          ))}
-        </div>
-      )}
+    <div className="work" data-work title={took_}>
+      {groups.map((g, n) => {
+        const isOpen = open.has(g.key);
+        const d = describe(g, row.running && n === groups.length - 1);
+        const failed = g.phase !== "test" && g.steps.some((s) => s.kind === "call" && s.failed);
+        return (
+          <div key={g.key} className="work-group" data-phase={g.phase} data-open={isOpen || undefined}>
+            <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(g.key)}>
+              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+              <span className="work-label">{d.phrase}</span>
+              {d.add !== undefined && <Counts add={d.add} del={d.del ?? 0} />}
+              {d.result && (
+                <span className="work-result" data-ok={d.result.ok || undefined}>
+                  {d.result.text}
+                </span>
+              )}
+              {failed && !isOpen && <Icon name="alert" size={13} />}
+            </button>
+            {isOpen && (
+              <div className="work-steps">
+                {g.steps.map((s) => (
+                  <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 });

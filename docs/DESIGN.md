@@ -1,55 +1,63 @@
-# Design direction (from the user, 2026-12-06)
+# Design
 
-Super minimal. The first UI had too much text on screen; most of it goes.
+The structure is this app's own (`docs/audit/ia-decision.md`): projects are the unit of work. The look and the
+components come from the reference screenshots in `docs/design-refs/` (`docs/audit/devin-adoption.md` §1): neutral
+surfaces, Inter for text, the existing mono for code, colour only on state and pull-request glyphs. Dark mode is derived
+from the same tokens. The window carries no product name.
 
-References in `docs/design-refs/`:
-- `5.png` (Copilot) — the overall look. Slim sidebar: New, Search, a few destinations, then a plain
-  "Recent" list. Main area is one centred column with lots of empty space. The chat composer is a
-  floating rounded box at the bottom. Warm off-white background, almost no borders, no cards-in-cards.
-- `3.png` (Notion board) — the Work tab. Columns by status with a soft tinted header pill and a count,
-  cards with a title and a couple of small property chips, "+ New" at the bottom of a column.
-- `4.png` (Slashspace) — the view of one piece of work. An infinite canvas: boxes for the sessions,
-  artifacts and notes that belong together, joined by thin curved lines, with a small floating
-  toolbar at the bottom centre and zoom controls at the edge.
+## Tokens (`app/src/styles/tokens.css`)
 
-Decisions the user made:
-- One board card = one piece of work (a project/ticket holding all its sessions and artifacts).
-  A session attached to nothing is its own card. Columns: Needs you / Running / Idle / Done.
-- A project (piece of work) opens as a full-window page with a tab strip, like browser tabs:
-  - **Dashboard** (always first): the project at a glance — its sessions, its artifacts, its PRs
-    and their check status, anything waiting for the user — each a plain list where a click goes
-    there. No prose, no descriptions.
-  - **Canvas**: the Slashspace-style view of the same things. Starts filled in from real data
-    (item → its sessions → the artifacts each produced; a fork hangs off its parent); the user can
-    drag boxes, add notes and links, and draw their own lines. Positions are saved. Storage and
-    rules: `cockpit_core::canvas::CanvasService` (load / place / add / set_text / remove / connect /
-    disconnect).
-  - **One tab per open session** (and per open artifact). Clicking a session on the dashboard or
-    canvas opens it as a tab; tabs can be closed and reopened; "+" starts a new session in the project.
-- A session is the whole screen, never a chat inside a card: exactly the Copilot reference — one
-  centred column of messages on the page background, no surrounding box, no header bar of stats,
-  the composer floating at the bottom. Terminals and the session's artifacts are reached from small
-  icons at the top right (side panel or tab), not stacked boxes.
-- A session attached to no project opens the same full-screen way, with no tab strip.
-- New session = the native folder picker, straight away. No form. Recent folders one click away.
-  OpenCode is a separate palette command, not a field.
+Every colour, radius, weight and measure is a token; no other stylesheet holds a hex value or a weight number.
+Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised` (cards); fills `--fill`, `--fill-2`; text
+`--ink`, `--ink-2`, `--ink-3` (4.5:1 on `--fill-2`); state `--needs` (amber), `--danger`, `--ok`, `--run` (blue: unseen),
+`--branch` (purple: merged). Radii `--r-xs…--r-2xl`; weights `--w-regular/medium/semibold`; measures `--bar-h` 44,
+`--head-h` 48, `--column` 720.
 
-Text to remove (the user called it slop):
-- Summary sentences under titles ("5 items: 1 from GitHub, 4 plain sessions, 0 manual",
-  "5 waiting for you · 4 learnings to review", "7 messages · 3 tool calls, collapsed").
-- On-screen keyboard legends ("j k move · ↵ open") and key caps on buttons. Shortcuts still work;
-  they are listed in the command palette only.
-- Table chrome: column headers like State / Title / Type / Agent / Updated / Actions, per-row
-  "Promote" buttons, repeated "Claude Code" on every row. Secondary actions live in a row's
-  "…" menu or the palette.
-- Paths, ids and hashes anywhere in the UI (`/private/tmp/claude-501/...`, session ids, shas). Show the
-  folder or project name only; the full path is a tooltip. A session with no title shows its first
-  prompt, never a path or "workflow: x".
-- Counters and status notes about the view itself ("4 messages · 1 tool calls, collapsed"),
-  explanatory captions, helper descriptions, empty-state paragraphs (one short line at most).
-- Labels that restate what an icon or position already says, badges on badges, "mock" tags.
-Rule of thumb: a row is a title plus at most one quiet line of metadata; a screen has one heading
-and no subtitle; anything the user did not ask to see is behind hover, "…" or the palette.
+## Frame
 
-Standing rules still apply: no coloured left-border stripes for state (tint or icon instead);
-cards in a row share a fixed height.
+- **Title bar** (44, overlay, traffic lights): sidebar toggle, back, forward. It drags the window.
+- **Sidebar** (`components/shell/Rail.tsx`), labelled, 232 wide, ⌘B collapses it to icons: New, Search, Home (a dot when
+  something waits for you), Work, Automations, More (Agents, Skills, Learnings, Brag sheet, Archive); then **Projects**
+  by name with a state glyph, the open one listing its open sessions, "+" makes one; then **Chats** (five most recent,
+  "All chats"); Settings and the usage ring at the bottom. It never holds lanes, a Needs-you list, a pull-request group,
+  counts or second lines.
+- **Stage**: the white surface with one rounded corner. Automations and Settings keep a list of their own beside it.
+- **Glyphs** (`components/glyphs.tsx`) are the only colour on a row. One per row: needs you › failed › working › pull
+  request › branch › unseen › idle. Unseen also sets the title in medium weight. No coloured side stripes anywhere.
+
+## Screens
+
+- **Home**: the message box (folder, project, agent chips; send starts a session, a tab in the project when one is
+  picked), then, each only when it has rows, five rows then "Show all": Needs you (answered in place, same card and store
+  as in the session), Finished unseen ("Mark all seen"), Running, Pull requests (state glyph, review state), Tickets with
+  no session ("Start"), Todos (unchecked boxes in project notes; ticking writes the note). No greeting, no stats.
+- **Work**: one card per project in lanes Needs you / Running / Ready / Done. The first three are derived; Done is the
+  shipped log of 14 days. Drag only to Done (mark done) and from Done to Ready (reopen). Board | Table toggle, remembered.
+- **Project**: a tab strip over the main column. Fixed: Overview, Canvas, Wiki. Then one closable tab per open session or
+  note, then "+". Tabs are remembered per project; ⌘1–9 pick a tab, ⌘W closes one, ⌘⇧T reopens. Overview: sessions,
+  resources, notes and artifacts, pull requests, checks, activity, and a message box that starts a session in the
+  project. Wiki is per project (pages left, page right, Generate/Refresh with synced or stale, ask box); its pages are
+  project artifacts and can sit on the canvas.
+- **Session** (a project tab, or a chat on its own): breadcrumb (project › title, quiet model and mode tags, connector
+  and PR chips), one centred column, folded work lines, the PR card, answer cards above the floating message box.
+  The floating panel (radius 20, inset 12) holds facets of that session: Changes, Pull request, Terminal, Recording;
+  a tab shows only when it has content, except Terminal. Notes and Inspector are behind its "…".
+- No Inbox, Reviews or global Wiki screen: `#/inbox`, `#/reviews`, `#/wiki` land on Home or Work.
+
+## Three behaviour rules
+
+1. **Projects organise the work.** Everything is reachable from its project; sessions, notes and links move between
+   projects (drag a session onto a project, or the row menus); a chat becomes a project from its menu.
+2. **Nothing reloads on a revisit.** Up to six sessions stay mounted behind the one on screen
+   (`components/shell/Kept.tsx`): messages, follow subscription, scroll, draft, unfolded rows and panel are kept, the
+   least recently shown is dropped, and a row or tab under the pointer or the arrow keys is warmed. Lists live in a
+   window cache (`lib/cache.ts`): drawn from it on the first frame, read again behind it.
+3. **Every gesture shows at once.** Send, start, create, rename, move, mark done, archive, delete, answer, mark seen,
+   model/mode and automation toggles change the screen in the same frame (`optimistic` in `lib/cache.ts`, stand-in rows
+   with `new:` ids in `lib/starting.ts`) and are taken back with a toast when the backend refuses. In dev,
+   `localStorage["cockpit.dev.delay"]` (ms) and `["cockpit.dev.fail"]` (call-name pattern) prove it.
+
+## Native feel
+
+Default cursor and no text selection on chrome, no overscroll bounce, focus rings only from the keyboard, motion off
+under reduced motion, live-session cap and hibernation, and the Memory line in Settings.

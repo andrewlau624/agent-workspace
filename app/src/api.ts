@@ -508,5 +508,37 @@ const real: Backend = {
   bragExport: (period) => invoke("brag_export", { period }),
 };
 
+const backend: Backend = MOCK_MODE === "all" ? mock : real;
+
+/**
+ * DEV ONLY (never in a build): proves the interface does not wait for the backend. `localStorage["cockpit.dev.delay"]`
+ * holds every call back that many milliseconds; `localStorage["cockpit.dev.fail"]` is a pattern of call names that are
+ * rejected instead. `window.__calls` lists the calls made, so a walk can show a revisit read nothing again.
+ */
+function slowed(b: Backend): Backend {
+  const calls: string[] = ((window as unknown as { __calls?: string[] }).__calls = []);
+  return new Proxy(b, {
+    get(target, name: string) {
+      const f = (target as unknown as Record<string, unknown>)[name];
+      if (typeof f !== "function") return f;
+      return (...args: unknown[]) => {
+        calls.push(name);
+        const delay = Number(localStorage.getItem("cockpit.dev.delay") ?? 0);
+        const fail = localStorage.getItem("cockpit.dev.fail");
+        // Subscriptions answer with their "stop" at once; only calls that answer later can be held back.
+        if ((!delay && !fail) || /^on[A-Z]|Follow$|Attach$/.test(name)) return (f as (...a: unknown[]) => unknown).apply(target, args);
+        return new Promise((r) => setTimeout(r, delay)).then(() => (fail && new RegExp(fail).test(name) ? Promise.reject(new Error("The backend refused (dev switch)")) : (f as (...a: unknown[]) => unknown).apply(target, args)));
+      };
+    },
+  });
+}
+
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
-export const api: Backend = MOCK_MODE === "all" ? mock : real;
+export const api: Backend = import.meta.env.DEV ? slowed(backend) : backend;
+
+// Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.
+export * from "./api/profiles";
+export * from "./api/reviews";
+export * from "./api/wiki";
+export * from "./api/connectors";
+export * from "./api/recordings";

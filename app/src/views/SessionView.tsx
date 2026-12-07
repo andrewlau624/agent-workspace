@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, IconButton, Menu } from "../components/ui";
-import { useQuery, useViewCommands } from "../lib/hooks";
-import { baseName, sessionTitle } from "../lib/model";
+import { Glyph, sessionGlyph } from "../components/glyphs";
+import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
+import { useActive, useQuery, useViewCommands } from "../lib/hooks";
+import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
+import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection } from "../types";
-import type { Place } from "./project/ProjectView";
+import { projectPlaces } from "./project/ProjectView";
+import { ContextMenu } from "./session/Inspector";
 import { useLive } from "./session/live";
-import { ModeMenu, ModelMenu, useInspection } from "./session/ModelMenu";
+import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl } from "./session/ModelMenu";
 import { Transcript } from "./session/Transcript";
 import { Counts } from "./session/Work";
 import { useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
@@ -21,23 +24,27 @@ export const SESSION_SHORTCUTS = [
   { keys: "↑", label: "Earlier prompts" },
   { keys: "esc esc / ⌘.", label: "Stop the run" },
   { keys: "⌘J", label: "Show or hide terminals" },
+  { keys: "⌘W", label: "Close the panel, then the session" },
+  { keys: "esc", label: "Close the panel (with the panel focused)" },
 ];
 
-const DEFAULT_BRANCH = /^(main|master|trunk|develop)$/;
-
-/** A session is the whole screen: the conversation in one centred column, the message box floating below it. */
-export function SessionView({ sessionId, places }: { sessionId: string; /** In a project: every folder its terminals may open in. */ places?: Place[] }) {
+/** A session in the conversation column: a breadcrumb header, the conversation in one centred column, the message box below it, and the floating panel beside it. */
+export function SessionView({ sessionId }: { sessionId: string }) {
   const app = useApp();
   const [ws, setWs] = useWorkspace(sessionId);
   const show = (tab: Tab) => setWs({ open: true, tab });
   const toggle = (tab: Tab) => (ws.open && ws.tab === tab ? setWs({ open: false }) : show(tab));
+  const active = useActive();
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && (e.preventDefault(), toggle("terminal"));
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  useViewCommands({ terminals: () => toggle("terminal"), artifacts: () => toggle("notes"), inspector: () => toggle("inspector") });
+  useViewCommands({ terminals: () => toggle("terminal"), artifacts: () => toggle("notes"), inspector: () => toggle("inspector"), panel: () => setWs({ open: !ws.open }), // ⌘W: the panel first; then the session, which in a project is a tab the project closes.
+    "close-tab": () => (ws.open ? setWs({ open: false }) : !app.sessions.find((x) => x.id === sessionId)?.work_item_id && app.go({ view: "home" })),
+  });
 
   const session = app.sessions.find((s) => s.id === sessionId);
   const live = useLive(sessionId);
@@ -58,55 +65,93 @@ export function SessionView({ sessionId, places }: { sessionId: string; /** In a
     void api.sessionsGet(sessionId).then((row) => live && setGone(row === null), () => live && setGone(true));
     return () => void (live = false);
   }, [session, app.loaded, sessionId]);
+  // The plan's usage, for the rail's ring: asked of a session that is already live here, at most every few minutes.
+  const isLive = !!inspection?.live && session?.harness === "claude_code";
+  useEffect(() => {
+    if (!isLive || usageAge() < 5 * 60_000) return;
+    void api.sessionPlanUsage(sessionId).then(reportUsage, () => {});
+  }, [isLive, sessionId, session?.state]);
 
   if (!session) return <div className="page">{gone && <Empty>This session no longer exists</Empty>}</div>;
-  return <Open session={session} places={places} live={live} inspection={inspection} inTerminal={owner.data?.owner === "terminal"} ws={ws} setWs={setWs} show={show} toggle={toggle} onKeep={keep} />;
+  return <Open session={session} live={live} inspection={inspection} inTerminal={owner.data?.owner === "terminal"} ws={ws} setWs={setWs} show={show} toggle={toggle} onKeep={keep} />;
 }
 
-type OpenProps = { session: Session; places?: Place[]; live: ReturnType<typeof useLive>; inspection: SessionInspection | undefined; inTerminal: boolean; ws: ReturnType<typeof useWorkspace>[0]; setWs: ReturnType<typeof useWorkspace>[1]; show: (tab: Tab) => void; toggle: (tab: Tab) => void; onKeep: (text: string) => void };
-function Open({ session, places, live, inspection, inTerminal, ws, setWs, show, toggle, onKeep }: OpenProps) {
+type OpenProps = { session: Session; live: ReturnType<typeof useLive>; inspection: SessionInspection | undefined; inTerminal: boolean; ws: ReturnType<typeof useWorkspace>[0]; setWs: ReturnType<typeof useWorkspace>[1]; show: (tab: Tab) => void; toggle: (tab: Tab) => void; onKeep: (text: string) => void };
+function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, onKeep }: OpenProps) {
   const app = useApp();
   const changes = useChanges(session, live.messages, live.turns);
   // The pull request on the session's branch.
-  const pr = session.branch && !DEFAULT_BRANCH.test(session.branch) ? app.items.find((i) => i.kind === "pr" && i.head_ref === session.branch && (!session.repo || !i.repo || i.repo === session.repo || baseName(i.repo) === baseName(session.repo))) : undefined;
-  // Tabs appear as the work produces them; the inspector only once it was asked for.
-  const tabs: Tab[] = [...(changes ? (["changes"] as const) : []), ...(pr ? (["pr"] as const) : []), "terminal", "notes", ...(ws.tab === "inspector" ? (["inspector"] as const) : [])];
-  const prState = pr ? (pr.upstream_state ?? "open") : null;
+  const pr = sessionPr(session, app.items);
+  const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
+  // In a project: every folder its terminals may open in.
+  const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id]);
+  const places = project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : undefined;
+  const claude = session.harness === "claude_code";
+  const model = useModelControl({ sessionId: session.id, inspection });
+  const mode = useModeControl({ sessionId: session.id, inspection });
+  const blocked = app.openInbox.some((i) => i.session_id === session.id);
+  const glyph = sessionGlyph(session, blocked, app.items);
+  const servers = inspection?.loaded.mcp_servers ?? [];
+  const title = sessionTitle(session, app.prompts);
 
-  const loose = !session.work_item_id;
   return (
-    <div className={`session ${loose ? "" : "in-project"}`} data-state={session.state} data-workspace-open={ws.open || undefined}>
+    <div className="session" data-state={session.state} data-workspace-open={ws.open || undefined}>
       <div className="session-main">
-        <div className="session-lead">
-          <ModelMenu sessionId={session.id} inspection={inspection} />
-          <ModeMenu sessionId={session.id} inspection={inspection} />
-          {loose && <span className="session-title">{sessionTitle(session, app.prompts)}</span>}
-        </div>
-        <div className="session-top">
-          {/* Open, the workspace's own tabs are the way around: the header keeps only the menu. */}
-          {!ws.open && changes && (
-            <button type="button" className="top-chip" aria-label={`Changes: ${changes.insertions} added, ${changes.deletions} removed`} title="Changes" data-top="changes" onClick={() => toggle("changes")}>
-              <Counts add={changes.insertions} del={changes.deletions} />
-            </button>
-          )}
-          {!ws.open && pr && (
-            <button type="button" className="top-chip" title={`${pr.title} · ${prState}`} aria-label={`Pull request ${pr.number}, ${prState}`} data-top="pr" data-state={pr.needs_attention ? "attention" : prState} onClick={() => toggle("pr")}>
-              <Icon name="pr" size={14} />#{pr.number}
-            </button>
-          )}
-          {!ws.open && <IconButton icon="terminal" label="Terminals" onClick={() => toggle("terminal")} />}
-          {!ws.open && <IconButton icon="file" label="Notes" onClick={() => toggle("notes")} />}
-          <Menu
-            items={[
-              { label: "Inspector", icon: "gauge", onSelect: () => show("inspector") },
-              { label: "Branch from here", icon: "branch", onSelect: () => app.branch(session) },
-              { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
-            ]}
-          />
-        </div>
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} />
+        <header className="crumb" data-crumb>
+          <span className="crumb-path">
+            {project ? (
+              <a className="crumb-project" href={routeHash({ view: "item", id: project.id })}>
+                {project.title}
+              </a>
+            ) : (
+              <span className="crumb-project">Chats</span>
+            )}
+            <Icon name="chevron-right" size={12} />
+            {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
+            <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
+          </span>
+          <span className="crumb-tags">
+            {claude && <TagMenu control={model} label="Model" />}
+            <ContextMenu
+              inspection={inspection}
+              onInspect={() => show("inspector")}
+              onCompact={claude ? () => void api.sessionCompact(session.id).catch(app.fail) : undefined}
+              onCompactWith={() => window.dispatchEvent(new CustomEvent("cockpit:compose", { detail: "/compact " }))}
+            />
+            <TagMenu control={mode} label="Permission mode" mode={mode.mode} />
+          </span>
+          <span className="crumb-chips">
+            {servers.length > 0 && (
+              <button type="button" className="crumb-chip" title={servers.map((m) => m.name).join(", ")} aria-label="Connectors" data-top="connectors" onClick={() => show("inspector")}>
+                <Icon name="plug" size={14} />
+              </button>
+            )}
+            {pr && (
+              <button type="button" className="crumb-chip" title={pr.title} aria-label={`Pull request ${pr.number}`} data-top="pr" onClick={() => toggle("pr")}>
+                <Glyph kind="pr" tone={prTone(pr)} />#{pr.number}
+              </button>
+            )}
+            {changes && (
+              <button type="button" className="crumb-chip" aria-label={`Changes: ${changes.insertions} added, ${changes.deletions} removed`} title="Changes" data-top="changes" onClick={() => toggle("changes")}>
+                <Counts add={changes.insertions} del={changes.deletions} />
+              </button>
+            )}
+          </span>
+          <span className="crumb-end">
+            <Menu
+              items={[
+                { label: "Terminal", icon: "terminal", onSelect: () => show("terminal") },
+                { label: "Notes", icon: "file", onSelect: () => show("notes") },
+                { label: "Inspector", icon: "gauge", onSelect: () => show("inspector") },
+                { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
+              ]}
+            />
+            <IconButton icon="panel" label={ws.open ? "Close the panel" : "Open the panel"} active={ws.open} data-top="panel" onClick={() => setWs({ open: !ws.open })} />
+          </span>
+        </header>
+        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
-      {ws.open && <Workspace session={session} places={places} state={ws} tabs={tabs} onChange={setWs} inspection={inspection} unshaped={live.others} changes={changes} pr={pr} />}
+      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr }} state={ws} onChange={setWs} />}
     </div>
   );
 }

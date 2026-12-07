@@ -414,7 +414,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, parent_session_id: sid,
     };
     state.sessions.unshift(ses);
     data.forkOf[ses.id] = sid;

@@ -144,7 +144,7 @@ function Questions({ questions, busy, onAnswer }: { questions: Question[]; busy:
 
 export function AnswerCard({ item, variant = "inline", source = true, onAnswered }: AnswerCardProps) {
   const app = useApp();
-  const [busy, setBusy] = useState(false);
+  const [busy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [text, setText] = useState("");
   const noteRef = useRef<HTMLInputElement>(null);
@@ -169,12 +169,14 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
     // Inside the session the running mark is the confirmation; elsewhere, say it and offer the way there.
     if (source) app.notify(label, session ? { label: "Open", run: open } : undefined);
   };
+  /** The card leaves as the answer is given; it comes back, with the reason, only if the answer did not get through. */
   const answer = (a: InboxAnswer, label: string, withNote?: string) => {
-    setBusy(true);
-    void api
-      .inboxAnswer(item.id, a, withNote)
-      .then(() => done(label), app.fail)
-      .finally(() => setBusy(false));
+    hold(item.id);
+    done(label);
+    void api.inboxAnswer(item.id, a, withNote).then(
+      () => setTimeout(() => release(item.id), 1500),
+      (e) => (release(item.id), app.fail(e)),
+    );
   };
   /** Refusals are held for five seconds behind Undo: the card leaves now and comes back if undone. */
   const refuse = (label: string, commit: () => Promise<unknown>) => {

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
-import { api } from "../api";
+import { api, connectorsApi } from "../api";
+import { ListPane, PaneRow } from "../components/shell/ListPane";
+import { useUsage } from "../lib/usage";
 import { Button, Empty, Menu, Page, QueryError, Segmented, StateMark } from "../components/ui";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
@@ -31,11 +33,8 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
   }, []);
   const setCap = (cap: number) => api.agentLimitSet(cap).then((max_live) => setUsage((u) => u && { ...u, max_live }), fail);
   return (
-    <section className="set-section" aria-labelledby="set-memory">
+    <section className="set-section" aria-label="Memory">
       <header className="set-head">
-        <h2 className="set-title" id="set-memory">
-          Memory
-        </h2>
         <span className="set-memory-total mono">{usage ? mb(usage.total_mb) : "…"}</span>
       </header>
       <div className="set-row">
@@ -61,7 +60,70 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
 /** Which sync is in flight: one row's, or the retry at the top. */
 const ALL = "*";
 
-export function SettingsView() {
+export const SECTIONS: [string, string][] = [
+  ["new", "New sessions"],
+  ["appearance", "Appearance"],
+  ["repositories", "Repositories"],
+  ["connectors", "Connectors"],
+  ["usage", "Usage"],
+  ["memory", "Memory"],
+];
+
+export function SettingsPane() {
+  const app = useApp();
+  const at = app.route.view === "settings" ? (app.route.section ?? "new") : "";
+  return (
+    <ListPane title="Settings">
+      <div className="pane-list">
+        {SECTIONS.map(([id, label]) => (
+          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} />
+        ))}
+      </div>
+    </ListPane>
+  );
+}
+
+const share = (v: number | null) => (v === null ? "Not reported" : `${Math.round(v * 100)}%`);
+/** The plan's usage windows, as a live session last reported them (lib/usage.ts). */
+function UsageSection() {
+  const usage = useUsage();
+  if (!usage) return <Empty>Usage shows here once a session has run</Empty>;
+  return (
+    <section className="set-section" aria-label="Usage">
+      <div className="set-row">
+        <span>This week</span>
+        <span className="set-memory">{share(usage.week)}</span>
+      </div>
+      <div className="set-row">
+        <span>This session window</span>
+        <span className="set-memory">{share(usage.session)}</span>
+      </div>
+    </section>
+  );
+}
+
+/** Connectors (MCP servers). The list is in place; adding and signing in arrive with their backend (`connectorsApi`, app/src/api/connectors.ts). */
+function ConnectorsSection() {
+  const connectors = useQuery(() => connectorsApi.list(), []);
+  return (
+    <section className="set-section" aria-label="Connectors">
+      <QueryError error={connectors.error} retry={connectors.reload} />
+      <ul className="list">
+        {(connectors.data ?? []).map((c) => (
+          <li key={c.name} className="row row-static">
+            <span className="row-main">
+              <span className="row-title">{c.name}</span>
+              <span className="row-meta">{c.status === "connected" ? "Connected" : c.status === "needs_sign_in" ? "Needs sign-in" : c.status === "on_demand" ? "Starts on demand" : "Failed"}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {connectors.data?.length === 0 && <Empty>No connectors yet</Empty>}
+    </section>
+  );
+}
+
+export function SettingsView({ section = "new" }: { section?: string }) {
   const [look, setLook] = useState(appearance);
   const models = useQuery(() => api.modelsList(), []);
   const [start, setStart] = useState(() => ({ model: defaults.model(), mode: defaults.mode() }));
@@ -110,12 +172,10 @@ export function SettingsView() {
   const overall = status.data?.last_error && !repos.some((r) => r.last_error) ? humanError(status.data.last_error) : null;
 
   return (
-    <Page title="Settings">
-      <section className="set-section" aria-labelledby="set-new">
+    <Page title={SECTIONS.find(([id]) => id === section)?.[1] ?? "Settings"}>
+      {section === "new" && (
+      <section className="set-section" aria-label="New sessions">
         <header className="set-head">
-          <h2 className="set-title" id="set-new">
-            New sessions
-          </h2>
         </header>
           <div className="set-row">
             <span>Model</span>
@@ -134,11 +194,10 @@ export function SettingsView() {
               />
           </div>
       </section>
-      <section className="set-section" aria-labelledby="set-look">
+      )}
+      {section === "appearance" && (
+      <section className="set-section" aria-label="Appearance">
         <header className="set-head">
-          <h2 className="set-title" id="set-look">
-            Appearance
-          </h2>
           <Segmented
             label="Appearance"
             value={look}
@@ -151,12 +210,13 @@ export function SettingsView() {
           />
         </header>
       </section>
-      <MemorySection fail={app.fail} />
-      <section className="set-section" aria-labelledby="set-repos">
+      )}
+      {section === "memory" && <MemorySection fail={app.fail} />}
+      {section === "usage" && <UsageSection />}
+      {section === "connectors" && <ConnectorsSection />}
+      {section === "repositories" && (
+      <section className="set-section" aria-label="Repositories">
         <header className="set-head">
-          <h2 className="set-title" id="set-repos">
-            Repositories
-          </h2>
           <Button icon="plus" busy={adding} onClick={() => void add()}>
             Add repository
           </Button>
@@ -205,6 +265,7 @@ export function SettingsView() {
           })}
         </ul>
       </section>
+      )}
     </Page>
   );
 }

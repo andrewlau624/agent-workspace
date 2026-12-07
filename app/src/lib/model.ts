@@ -1,37 +1,64 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, WorkItem, WorkflowTrigger } from "../types";
 
+/** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
+export type RailItem = "home" | "work" | "automations" | "more";
+export const RAIL: RailItem[] = ["home", "work", "automations"];
+
 export type Route =
-  | { view: "work" | "skills" | "brag" | "workflows" | "learnings" | "archived" | "settings" }
-  /** The inbox, on one item when a link names it. */
-  | { view: "inbox"; item?: string }
-  /** A chat that does not exist yet: the message box alone. `folder`: the folder it will run in; none is a quick chat. */
-  | { view: "new"; folder?: string }
+  /** Home with nothing selected: the composer. `folder` / `project` preset where the new session runs. */
+  | { view: "home"; folder?: string; project?: string }
+  /** Work: every project in its lane. */
+  | { view: "work" | "agents" | "skills" | "brag" | "learnings" | "done" }
+  /** Automations, on one of them when named. */
+  | { view: "automations"; name?: string }
+  /** Settings, on one section. */
+  | { view: "settings"; section?: string }
   | { view: "session"; id: string }
-  /** A project page. `tab`: "dashboard" (default), "canvas", "new", "s:<session id>" or "a:<artifact id>". */
+  /** A project and the tab that is open in it: "dashboard" (default), "canvas", "wiki", "new", a session ("s:<id>") or a note ("a:<id>"). */
   | { view: "item"; id: string; tab?: string };
 
-const PLAIN = new Set(["skills", "brag", "workflows", "learnings", "archived", "settings"]);
+/** The rail item a route belongs to (Settings belongs to none: it sits at the bottom). A session opened from a project stays under Projects: the window decides that (App.tsx). */
+export function railOf(r: Route): RailItem | "settings" {
+  if (r.view === "session") return "home";
+  if (r.view === "item") return "work";
+  if (r.view === "agents") return "more";
+  if (r.view === "skills" || r.view === "brag" || r.view === "learnings" || r.view === "done") return "more";
+  return r.view;
+}
+
+const PLAIN = new Set(["work", "agents", "skills", "brag", "learnings", "done"]);
+/** Old addresses still land somewhere sensible: the board is Home, a project's session tab is that session. */
+const RENAMED: Record<string, string> = { workflows: "automations", archived: "done", wiki: "work", projects: "work", reviews: "home" };
 export function parseRoute(hash: string): Route {
-  const [, view, raw, tab] = hash.replace(/^#/, "").split("/");
+  const [, first, raw, tab] = hash.replace(/^#/, "").split("/");
+  const view = first ? (RENAMED[first] ?? first) : first;
   const id = raw ? decodeURIComponent(raw) : undefined;
+  const sub = tab ? decodeURIComponent(tab) : undefined;
   if (view === "session" && id) return { view, id };
-  if (view === "item" && id) return { view, id, tab: tab ? decodeURIComponent(tab) : undefined };
-  if (view === "inbox") return { view, item: id };
-  if (view === "new") return { view, folder: id };
+  if (view === "item" && id) {
+    return { view, id, tab: sub === "dashboard" || sub === "overview" ? undefined : sub };
+  }
+  // The inbox is Home's "Needs you" now.
+  if (view === "inbox") return { view: "home" };
+  if (view === "automations") return { view, name: id };
+  if (view === "settings") return { view, section: id };
+  if (view === "new") return { view: "home", folder: id };
+  if (view === "home") return { view, folder: first === "home" && raw === "folder" ? sub : undefined, project: raw === "project" ? sub : undefined };
   if (view && PLAIN.has(view)) return { view } as Route;
-  return { view: "work" };
+  return { view: "home" };
 }
 const enc = encodeURIComponent;
 export function routeHash(r: Route): string {
-  if (r.view === "item") return `#/item/${enc(r.id)}${r.tab && r.tab !== "dashboard" ? `/${enc(r.tab)}` : ""}`;
+  if (r.view === "item") return `#/item/${enc(r.id)}${r.tab ? `/${enc(r.tab)}` : ""}`;
   if (r.view === "session") return `#/session/${enc(r.id)}`;
-  if (r.view === "inbox") return r.item ? `#/inbox/${enc(r.item)}` : "#/inbox";
-  if (r.view === "new") return r.folder ? `#/new/${enc(r.folder)}` : "#/new";
+  if (r.view === "automations") return r.name ? `#/automations/${enc(r.name)}` : "#/automations";
+  if (r.view === "settings") return r.section ? `#/settings/${enc(r.section)}` : "#/settings";
+  if (r.view === "home") return r.folder ? `#/home/folder/${enc(r.folder)}` : r.project ? `#/home/project/${enc(r.project)}` : "#/home";
   return `#/${r.view}`;
 }
 
-/** Board lanes answer "what do I do next". Finished work is not a lane: it is the "Done this week" line. */
+/** Where an entry stands: nobody started it, it wants you, it runs, or it is ready for the next message. */
 export type Group = "pickup" | "needs" | "running" | "ready";
 export const GROUPS: { key: Group; label: string }[] = [
   { key: "pickup", label: "To pick up" },
@@ -41,7 +68,7 @@ export const GROUPS: { key: Group; label: string }[] = [
 ];
 
 /**
- * The one state mark, the same on the board, the sidebar, tabs and the dashboard.
+ * The state of a session or project, the same in the list pane, the breadcrumb and the project overview.
  * needs: blocked on the user. failed: the last turn failed (also the user's move). running: an agent is working.
  * unseen: something changed since the user last opened it (a turn finished, an artifact arrived; on a project also
  * a comment, a check result, a merge). ready: nothing to say.
@@ -97,8 +124,27 @@ export function sessionTitle(s: Session, prompts: Prompts): string {
 export const isScratch = (cwd: string | null) => !cwd || /\/scratch\/[^/]+\/?$/.test(cwd);
 export const sessionPlace = (s: Session) => (s.repo ? baseName(s.repo) : s.cwd && !isScratch(s.cwd) ? baseName(s.cwd) : "");
 
-/** Where a session opens: as a tab of its project, or on its own. */
-export const sessionRoute = (s: Session): Route => (s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id });
+/** Where a session opens: always in the conversation column, whether it belongs to a project or not. */
+/** A session in a project is a tab of that project; a loose one stands on its own. */
+export const sessionRoute = (s: Pick<Session, "id" | "work_item_id">): Route => (s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id });
+
+const DEFAULT_BRANCH = /^(main|master|trunk|develop)$/;
+/** The pull request on a session's branch, if there is one. */
+export function sessionPr(s: Session, items: WorkItem[]): WorkItem | undefined {
+  if (!s.branch || DEFAULT_BRANCH.test(s.branch)) return undefined;
+  return items.find((i) => i.kind === "pr" && i.head_ref === s.branch && (!s.repo || !i.repo || i.repo === s.repo || baseName(i.repo) === baseName(s.repo)));
+}
+/** A session on a branch of its own that has no pull request yet. */
+export const onBranch = (s: Session) => !!s.branch && !DEFAULT_BRANCH.test(s.branch);
+
+/** What a pull request's glyph says: its colour is its state. */
+export type PrTone = "open" | "attention" | "failed" | "merged" | "draft";
+export function prTone(pr: WorkItem): PrTone {
+  if (pr.upstream_state === "merged") return "merged";
+  if (pr.upstream_state === "closed") return "failed";
+  if (pr.review_decision === "changes_requested" || pr.review_decision === "review_required" || pr.needs_attention) return "attention";
+  return "open";
+}
 
 const groupOfMark = (m: Mark): Group => (m === "needs" || m === "failed" ? "needs" : m === "running" ? "running" : "ready");
 export const WEEK = 7 * 86_400_000;

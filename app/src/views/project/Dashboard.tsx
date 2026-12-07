@@ -4,6 +4,7 @@ import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { NoteEditor } from "../../components/NoteEditor";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
+import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { ActivityItem, LinkedItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
@@ -120,13 +121,13 @@ function addressPrompt(a: ActivityItem): string {
 }
 
 /** The project at a glance: what waits for you first, then plain lists where a click goes there. */
-export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, children }: { item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
+export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, actions, children }: { actions?: ReactNode; item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
   const app = useApp();
   const project = item;
   const [act, busy] = useAction(app.fail);
-  const resources = useQuery(() => api.projectResources(item.id), [item.id]);
-  const activity = useQuery(() => api.projectActivity(item.id), [item.id]);
-  const checks = useQuery(() => api.workItemChecks(item.id), [item.id]);
+  const resources = useQuery(() => api.projectResources(item.id), [item.id], `resources:${item.id}`);
+  const activity = useQuery(() => api.projectActivity(item.id), [item.id], `activity:${item.id}`);
+  const checks = useQuery(() => api.workItemChecks(item.id), [item.id], `checks:${item.id}`);
   // Only when the resources cannot be read: the pull requests the item itself knows of.
   const fallback = useQuery(() => (resources.error ? api.workItemPullRequests(item.id) : Promise.resolve<WorkItem[]>([])), [item.id, !!resources.error]);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -148,7 +149,12 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const feed = [...(activity.data ?? [])].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
   const loadError = resources.error ?? activity.error ?? checks.error;
 
-  const update = (patch: ProjectPatch) => act(() => api.projectUpdate(item.id, patch));
+  const update = (patch: ProjectPatch) => app.updateProject(item, patch);
+  // A note, an artifact or a link goes to another project: it leaves this list at once.
+  const moveArtifact = (a: Artifact, to: WorkItem) =>
+    void optimistic<Artifact[], unknown>(`artifacts:${item.id}`, (list) => list.filter((x) => x.id !== a.id), api.artifactSetProject(a.id, to.id)).then(() => app.notify(`Moved to ${to.title}`, { label: "Undo", run: () => void api.artifactSetProject(a.id, item.id).catch(app.fail) }), app.fail);
+  const moveResource = (r: ProjectResource, to: WorkItem) =>
+    void optimistic<ProjectResource[], unknown>(`resources:${item.id}`, (list) => list.filter((x) => x.id !== r.id), api.projectResourceAdd(to.id, r.kind, r.value).then(() => api.projectResourceRemove(r.id))).then(() => app.notify(`Moved to ${to.title}`), app.fail);
   const addResource = (kind: ResourceKind, value: string) => act(async () => (await api.projectResourceAdd(item.id, kind, value), resources.reload()));
   const addFolder = (kind: "folder" | "repo" | "file") => act(async () => {
     const path = kind === "file" ? await api.pickFile() : await api.pickFolder();
@@ -188,6 +194,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
         <header className="page-head">
           <InlineEdit as="h1" className="page-title" label="Rename" value={item.title} onSave={(title) => update({ title })} />
           <div className="page-actions">
+            {actions}
             <Menu
               items={[
                 { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
@@ -226,7 +233,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                   </span>
                   <span className="row-main">
                     {renaming === s.id ? (
-                      <Field className="inline-edit-input" label="Rename" initial={s.title ?? ""} placeholder={sessionTitle(s, app.prompts)} onSubmit={(title) => act(() => api.sessionRename(s.id, title))} onClose={() => setRenaming(null)} />
+                      <Field className="inline-edit-input" label="Rename" initial={s.title ?? ""} placeholder={sessionTitle(s, app.prompts)} onSubmit={(title) => app.renameSession(s, title)} onClose={() => setRenaming(null)} />
                     ) : (
                       <span className="row-title">{sessionTitle(s, app.prompts)}</span>
                     )}
@@ -236,10 +243,9 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                   <Menu
                     items={[
                       { label: "Rename", icon: "edit", onSelect: () => setRenaming(s.id) },
-                      { label: "Branch from here", icon: "branch", onSelect: () => app.branch(s) },
-                      { label: "Move out of project", icon: "move", onSelect: () => act(() => api.sessionSetProject(s.id, null)) },
+                      { label: "Move out of project", icon: "move", onSelect: () => app.moveSession(s, null) },
                       { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${s.id}`, route: { view: "session", id: s.id }, item: null, sessions: [s] }) },
-                      ...others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => act(() => api.sessionSetProject(s.id, p.id)) })),
+                      ...others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => app.moveSession(s, p.id) })),
                     ]}
                   />
                 </li>
@@ -279,6 +285,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                         items={[
                           (r.kind === "folder" || r.kind === "repo") && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
                           url && { label: "Open", icon: "external", onSelect: () => open(url) },
+                          ...(r.kind === "url" || r.kind === "github" ? others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveResource(r, p) })) : []),
                           { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
                         ]}
                       />
@@ -296,7 +303,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
 
           <section className="dash-section">
             <div className="dash-head">
-              <h2 className="label">Notes</h2>
+              <h2 className="label">Notes and artifacts</h2>
               {!composing && (
                 <button type="button" className="quiet-add" onClick={() => setComposing(true)}>
                   <Icon name="plus" size={14} />
@@ -311,18 +318,20 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                 busy={busy}
                 onCancel={() => setComposing(false)}
                 onSave={(title, markdown) =>
-                  act(async () => {
-                    const note = await api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown });
+                  {
+                    // The note is listed before it is stored; it opens once it has its id.
+                    const now = new Date().toISOString();
+                    const row = { id: `new:${now}`, work_item_id: item.id, session_id: null, title: title || "Note", kind: "markdown", path: "", origin: "user", created_at: now, updated_at: now } as Artifact;
                     setComposing(false);
-                    onOpen(`a:${note.id}`);
-                  })
+                    optimistic<Artifact[], Artifact>(`artifacts:${item.id}`, (list) => [row, ...list], api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown })).then((note) => onOpen(`a:${note.id}`), app.fail);
+                  }
                 }
               />
             )}
             {artifacts.length > 0 ? (
               <ul className="list">
                 {artifacts.map((a) => (
-                  <li key={a.id} className="row dash-artifact" onClick={() => onOpen(`a:${a.id}`)}>
+                  <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
                     <span className="row-icon">
                       <Icon name="file" size={14} />
                     </span>
@@ -330,6 +339,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                       <span className="row-title">{a.title}</span>
                     </span>
                     <span className="row-end">{ago(a.created_at)}</span>
+                    {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
                   </li>
                 ))}
               </ul>

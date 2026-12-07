@@ -1,23 +1,14 @@
-// The workspace beside the conversation: one panel, a tab per thing the work produced (changes, a pull request)
-// or that you opened (terminals, notes, the inspector). Closed until asked for; its width and tab are remembered per session.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+// The floating panel beside the conversation: a card with its own tabs (views/session/panel/registry.tsx).
+// Closed until asked for; its width and tab are remembered per session. It reserves its width: the conversation
+// reflows beside it and never sits underneath, except in a narrow window where it lies over the conversation.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { Markdown } from "../../components/Markdown";
-import { Empty, Icon, IconButton } from "../../components/ui";
-import { useQuery } from "../../lib/hooks";
-import { ago, baseName } from "../../lib/model";
-import type { FileChange, Message, Session, SessionChanges, SessionInspection, WorkItem } from "../../types";
-import type { Place } from "../project/ProjectView";
-import { Artifacts } from "./Artifacts";
-import { Inspector } from "./Inspector";
+import { IconButton, Menu } from "../../components/ui";
+import type { FileChange, Message, Session, SessionChanges } from "../../types";
+import { PANEL_TAB_IDS, PANEL_TABS, type PanelContext, type PanelTab } from "./panel/registry";
 import { changeSize } from "./rows";
-import { Counts, Diff } from "./Work";
 
-// xterm is fetched the first time a terminal tab opens.
-const Terminals = lazy(() => import("./Terminals").then((m) => ({ default: m.Terminals })));
-
-export type Tab = "changes" | "pr" | "terminal" | "notes" | "inspector";
-export const TAB_LABEL: Record<Tab, string> = { changes: "Changes", pr: "Pull request", terminal: "Terminal", notes: "Notes", inspector: "Inspector" };
+export type Tab = PanelTab;
 
 export interface WorkspaceState {
   open: boolean;
@@ -25,12 +16,12 @@ export interface WorkspaceState {
   width: number;
 }
 const key = (sessionId: string) => `cockpit.workspace.${sessionId}`;
-const [MIN, MAX, START] = [360, 1100, 560];
+const [MIN, MAX, START] = [360, 720, 480];
 export function useWorkspace(sessionId: string) {
   const load = (): WorkspaceState => {
     try {
       const v = JSON.parse(localStorage.getItem(key(sessionId)) ?? "null") as Partial<WorkspaceState> | null;
-      return { open: v?.open === true, tab: v?.tab && v.tab in TAB_LABEL ? v.tab : "changes", width: typeof v?.width === "number" ? Math.min(MAX, Math.max(MIN, v.width)) : START };
+      return { open: v?.open === true, tab: v?.tab && PANEL_TAB_IDS.includes(v.tab) ? v.tab : "changes", width: typeof v?.width === "number" ? Math.min(MAX, Math.max(MIN, v.width)) : START };
     } catch {
       return { open: false, tab: "changes", width: START };
     }
@@ -81,134 +72,38 @@ export function useChanges(session: Session, messages: Message[], turns: number)
   return use.files.length > 0 ? use : null;
 }
 
-const STATUS: Partial<Record<FileChange["status"], string>> = { added: "new", deleted: "deleted", renamed: "renamed" };
-function Changes({ changes }: { changes: SessionChanges | null }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const toggle = (path: string) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(path)) next.add(path);
-      return next;
-    });
-  if (!changes) return <Empty>No changes yet</Empty>;
-  return (
-    <div className="changes">
-      <p className="changes-total" title={changes.base ? `Compared with ${changes.base}` : undefined}>
-        {changes.files.length === 1 ? "1 file" : `${changes.files.length} files`}
-        <Counts add={changes.insertions} del={changes.deletions} />
-      </p>
-      {changes.files.map((f) => {
-        const shown = open.has(f.path);
-        const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
-        return (
-          <section key={f.path} className="change" data-change>
-            <button type="button" className="change-head" aria-expanded={shown} title={f.path} onClick={() => toggle(f.path)}>
-              <Icon name={shown ? "chevron-down" : "chevron-right"} size={13} />
-              <span className="change-name">{baseName(f.path)}</span>
-              <span className="change-dir">{[STATUS[f.status], dir].filter(Boolean).join(" · ")}</span>
-              <Counts add={f.insertions} del={f.deletions} />
-            </button>
-            {shown && (f.hunks.length > 0 ? <Diff hunks={f.hunks} /> : <p className="change-none">{f.binary ? "Binary file" : "No preview"}</p>)}
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-
-const REVIEW: Record<string, string> = { approved: "Approved", changes_requested: "Changes requested", review_required: "Review required" };
-const TALK = new Set(["review_comment", "review", "bot_review", "comment"]);
-/** The pull request on the session's branch: its state, its checks, what reviewers said. */
-function PullRequest({ pr, projectId }: { pr: WorkItem; projectId: string }) {
-  const checks = useQuery(() => api.workItemChecks(projectId), [projectId, pr.updated_at]);
-  const activity = useQuery(() => api.projectActivity(projectId, 100), [projectId, pr.updated_at]);
-  const runs = (checks.data ?? []).filter((c) => c.work_item_id === pr.id);
-  const said = (activity.data ?? []).filter((a) => a.work_item_id === pr.id && TALK.has(a.kind) && a.body.trim());
-  const state = pr.upstream_state ?? "open";
-  return (
-    <div className="prx" data-pr-tab>
-      <h3 className="prx-title">{pr.title}</h3>
-      <p className="prx-meta">
-        <span className="prx-state" data-state={state}>
-          <Icon name="pr" size={13} />
-          {state.charAt(0).toUpperCase() + state.slice(1)}
-        </span>
-        {pr.review_decision && REVIEW[pr.review_decision] && <span>{REVIEW[pr.review_decision]}</span>}
-        {pr.base_ref && pr.head_ref && (
-          <span className="prx-refs">
-            {pr.base_ref} ← {pr.head_ref}
-          </span>
-        )}
-        {pr.url && (
-          <a className="link" href={pr.url} target="_blank" rel="noreferrer">
-            #{pr.number}
-          </a>
-        )}
-      </p>
-      {runs.length > 0 && (
-        <ul className="prx-list" aria-label="Checks">
-          {runs.map((c) => (
-            <li key={c.name} className="prx-check" data-state={c.failed ? "failed" : c.status !== "completed" ? "running" : "ok"}>
-              <Icon name={c.failed ? "x-circle" : c.status !== "completed" ? "clock" : "check-circle"} size={14} />
-              {c.url ? (
-                <a className="prx-name" href={c.url} target="_blank" rel="noreferrer">
-                  {c.name}
-                </a>
-              ) : (
-                <span className="prx-name">{c.name}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {said.length > 0 && (
-        <ul className="prx-list" aria-label="Review">
-          {said.map((a) => (
-            <li key={a.id} className="prx-say" data-open={a.needs_attention || undefined}>
-              <p className="prx-who">
-                <span className="prx-author">{a.author ?? "Reviewer"}</span>
-                {a.path && (
-                  <span className="prx-where" title={a.path}>
-                    {baseName(a.path)}
-                    {a.line ? `:${a.line}` : ""}
-                  </span>
-                )}
-                <span className="prx-when">{ago(a.occurred_at)}</span>
-              </p>
-              <Markdown className="prx-body" source={a.body} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {checks.data && activity.data && runs.length === 0 && said.length === 0 && <Empty>No checks or reviews yet</Empty>}
-    </div>
-  );
-}
-
 interface WorkspaceProps {
-  session: Session;
-  places?: Place[];
+  ctx: PanelContext;
   state: WorkspaceState;
-  /** The tabs there is something to show for, in order. */
-  tabs: Tab[];
   onChange: (patch: Partial<WorkspaceState>) => void;
-  inspection: SessionInspection | undefined;
-  unshaped: number;
-  changes: SessionChanges | null;
-  pr?: WorkItem;
 }
 
-export function Workspace({ session, places, state, tabs, onChange, inspection, unshaped, changes, pr }: WorkspaceProps) {
-  const tab = tabs.includes(state.tab) ? state.tab : tabs[0]!;
+/** The tabs there is something to show for, in order; one behind the "…" only while it is the open one. */
+export const panelTabs = (ctx: PanelContext, open: Tab) => PANEL_TABS.filter((t) => (t.shown ? t.shown(ctx) : true) && (!t.behindMenu || t.id === open));
+
+export function Workspace({ ctx, state, onChange }: WorkspaceProps) {
+  const tabs = panelTabs(ctx, state.tab);
+  const tab = tabs.find((t) => t.id === state.tab) ?? tabs[0]!;
   const drag = useRef<{ x: number; width: number } | null>(null);
   const clamp = (w: number) => Math.round(Math.min(MAX, Math.max(MIN, w)));
+  // Escape closes the panel, unless something inside it (a menu, a field, the terminal) wants the key.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[data-modal], .menu-pop")) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("[data-panel]") && !t.closest("input, textarea, .term-host, [contenteditable]")) onChange({ open: false });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onChange]);
+  const Body = tab.Body;
   return (
-    <aside className="side-panel workspace" style={{ width: state.width }} data-workspace data-tab={tab}>
+    <aside className="panel" style={{ width: state.width }} data-panel data-workspace data-tab={tab.id} aria-label="Panel">
       <div
-        className="workspace-grip"
+        className="panel-grip"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize the workspace"
+        aria-label="Resize the panel"
         aria-valuenow={state.width}
         aria-valuemin={MIN}
         aria-valuemax={MAX}
@@ -220,29 +115,18 @@ export function Workspace({ session, places, state, tabs, onChange, inspection, 
           if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), onChange({ width: clamp(state.width + (e.key === "ArrowLeft" ? 40 : -40)) }));
         }}
       />
-      <div className="workspace-tabs" role="tablist" aria-label="Workspace">
+      <div className="panel-tabs" role="tablist" aria-label="Panel">
         {tabs.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={t === tab} className="workspace-tab" onClick={() => onChange({ tab: t })}>
-            {t === "pr" && pr?.number ? `Pull request #${pr.number}` : TAB_LABEL[t]}
+          <button key={t.id} type="button" role="tab" aria-selected={t === tab} className="panel-tab" data-panel-tab={t.id} onClick={() => onChange({ tab: t.id })}>
+            {t.label}
           </button>
         ))}
-        <span className="tabstrip-end">
-          <IconButton icon="x" label="Close the workspace" onClick={() => onChange({ open: false })} />
+        <span className="panel-end">
+          <Menu items={PANEL_TABS.filter((t) => t.behindMenu && t.id !== tab.id).map((t) => ({ label: t.label, onSelect: () => onChange({ tab: t.id }) }))} />
+          <IconButton icon="x" label="Close the panel" onClick={() => onChange({ open: false })} />
         </span>
       </div>
-      {tab === "terminal" ? (
-        <Suspense fallback={null}>
-          <Terminals session={session} places={places} />
-        </Suspense>
-      ) : tab === "notes" ? (
-        <Artifacts session={session} />
-      ) : tab === "inspector" ? (
-        <Inspector inspection={inspection} unshaped={unshaped} />
-      ) : (
-        <div className="side-panel-body" role="tabpanel">
-          {tab === "pr" && pr ? <PullRequest pr={pr} projectId={session.work_item_id ?? pr.parent_id ?? pr.id} /> : <Changes changes={changes} />}
-        </div>
-      )}
+      <Body ctx={ctx} />
     </aside>
   );
 }

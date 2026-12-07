@@ -1,17 +1,18 @@
 import "../styles/library.css";
 import "../styles/automations.css";
 import { useEffect, useState } from "react";
+import { optimistic } from "../lib/cache";
 import { useApp } from "../App";
 import { api } from "../api";
+import { Glyph } from "../components/glyphs";
+import { ListPane, PaneEmpty, PaneRow } from "../components/shell/ListPane";
+import { viewCommand } from "../components/CommandPalette";
 import { Button, Empty, Icon, IconButton, Page, type IconName } from "../components/ui";
-import { useListNav, useQuery } from "../lib/hooks";
+import { useQuery, useViewCommands } from "../lib/hooks";
 import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
 import type { Automation, AutomationOptions, Autonomy, LinkedRepo, RunStatus, WorkflowRun } from "../types";
 
-export const WORKFLOWS_SHORTCUTS: { keys: string; label: string }[] = [
-  { keys: "j / k", label: "Select an automation" },
-  { keys: "↵", label: "Open or close the selected automation" },
-];
+export const WORKFLOWS_SHORTCUTS: { keys: string; label: string }[] = [{ keys: "↑ / ↓", label: "Move through the automations (with the list focused)" }];
 
 const RUNS = 12;
 const RUN_ICON: Record<RunStatus, IconName> = { running: "play", waiting: "help", succeeded: "check-circle", failed: "x-circle", skipped: "circle" };
@@ -137,7 +138,7 @@ function NewAutomation({ onDone }: { onDone: () => void }) {
     api
       .automationPropose(text.trim())
       .then(() => {
-        app.notify("Proposed. Confirm it in the inbox", { label: "Open", run: () => app.go({ view: "inbox" }) });
+        app.notify("Proposed. Confirm it on Home", { label: "Open", run: () => app.go({ view: "home" }) });
         onDone();
       }, fail(app))
       .finally(() => setBusy(false));
@@ -158,70 +159,83 @@ function NewAutomation({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function WorkflowsView() {
+/** The automation library in the list pane: each with its state and, when it is on, its next run. */
+export function AutomationsPane() {
   const app = useApp();
-  const automations = useQuery(() => api.automationsList(), []);
+  const automations = useQuery(() => api.automationsList(), [], "automations");
+  const selected = app.route.view === "automations" ? app.route.name : undefined;
+  const state = (a: Automation) => (a.error ? "error" : a.state?.paused_reason ? "paused" : a.enabled ? "on" : "off");
+  const next = (a: Automation) => (a.error ? a.error : a.state?.paused_reason ? `Paused after ${a.state.paused_reason}` : a.enabled && a.state?.next_run ? `Next ${relTime(a.state.next_run)}` : a.description.replace(/\.$/, ""));
+  return (
+    <ListPane title="Automations" actions={<IconButton icon="plus" label="New automation" onClick={() => (app.go({ view: "automations" }), setTimeout(() => viewCommand("new-automation"), 0))} />}>
+      {automations.error && <p className="inline-error">{automations.error}</p>}
+      <div className="pane-list">
+        {(automations.data ?? []).map((a) => (
+          <PaneRow key={a.name} row={`automation:${a.name}`} href={`#/automations/${encodeURIComponent(a.name)}`} active={a.name === selected} glyph={<Glyph kind={a.workflow?.trigger.type === "github" ? "pr" : "clock"} tone="draft" />} title={title(a.name)} phrase={next(a)} end={state(a)} tall />
+        ))}
+      </div>
+      {automations.data?.length === 0 && <PaneEmpty>No automations yet</PaneEmpty>}
+    </ListPane>
+  );
+}
+
+/** One automation with its controls and its runs; with none selected, what ran lately and the way to add one. */
+export function AutomationsMain({ name }: { name?: string }) {
+  const app = useApp();
+  const automations = useQuery(() => api.automationsList(), [], "automations");
   const runs = useQuery(() => api.runsRecent(RUNS * 4), []);
   const repos = useQuery(() => api.repoList(), []);
-  const list = automations.data ?? [];
-  const [open, setOpen] = useState<string | null>(null);
+  const a = name ? automations.data?.find((x) => x.name === name) : undefined;
   const [adding, setAdding] = useState(false);
   const [shown, setShown] = useState(RUNS);
-  const toggle = (name: string) => setOpen((o) => (o === name ? null : name));
-  const [selected, setSelected] = useListNav(list.length, (i) => toggle(list[i]!.name), !adding, -1);
-  useEffect(() => document.querySelector(".auto-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
+  useEffect(() => (setShown(RUNS), setAdding(false)), [name]);
+  useViewCommands({ "new-automation": () => setAdding(true) });
 
   const reload = () => (automations.reload(), runs.reload());
   // Every control is an edit to the automation's own file; the list is read back from disk.
-  const change = (a: Automation, on: boolean, options?: AutomationOptions) => void api.automationEnable(a.name, on, options).then(reload, fail(app));
+  const change = (a: Automation, on: boolean, options?: AutomationOptions) => void optimistic<Automation[], unknown>("automations", (list) => list.map((x) => (x.name === a.name ? { ...x, enabled: on } : x)), api.automationEnable(a.name, on, options)).then(reload, fail(app));
   const resume = (a: Automation) => void api.automationResume(a.name).then(reload, fail(app));
   // A run can take minutes, so nothing waits on it: its row shows up as running at once.
   const runNow = (a: Automation) => {
     void api.workflowRun(a.name).then(reload, fail(app));
     setTimeout(reload, 400);
   };
+  const said = a ? line(a) : null;
+  const list = (runs.data ?? []).filter((r) => !name || r.workflow === name);
 
   return (
-    <Page title="Automations" actions={<IconButton icon="plus" label="New automation" active={adding} onClick={() => setAdding(!adding)} />}>
-      {adding && <NewAutomation onDone={() => setAdding(false)} />}
+    <Page
+      title={a ? title(a.name) : "Automations"}
+      actions={
+        a ? (
+          <>
+            {a.state?.paused_reason ? (
+              <Button variant="ghost" onClick={() => resume(a)}>
+                Resume
+              </Button>
+            ) : null}
+            {(a.enabled || (a.workflow?.workspace === "folder" && a.library)) && <Scope a={a} repos={repos.data ?? []} onChange={(options) => change(a, true, options)} />}
+            {!a.error && <Switch on={a.enabled} label={title(a.name)} onChange={(on) => change(a, on)} />}
+          </>
+        ) : (
+          <IconButton icon="plus" label="New automation" active={adding} onClick={() => setAdding(!adding)} />
+        )
+      }
+    >
+      {!a && adding && <NewAutomation onDone={() => setAdding(false)} />}
       {automations.error && <p className="inline-error">{automations.error}</p>}
-      <ul className="list">
-        {list.map((a, i) => {
-          const w = a.workflow;
-          const said = line(a);
-          return (
-            <li key={a.name}>
-              <div className={`row auto-row ${a.enabled ? "" : "auto-off"}`} aria-selected={i === selected} aria-expanded={open === a.name}>
-                <span className="row-main" onClick={() => (setSelected(i), toggle(a.name))}>
-                  <span className="row-title" title={a.path}>
-                    {title(a.name)}
-                  </span>
-                  <span className={`row-meta ${said.danger ? "tone-danger" : ""}`} title={said.text}>
-                    {said.text}
-                  </span>
-                </span>
-                <span className="row-end">
-                  {a.state?.paused_reason ? (
-                    <Button variant="ghost" onClick={() => resume(a)}>
-                      Resume
-                    </Button>
-                  ) : null}
-                  {a.enabled && <Scope a={a} repos={repos.data ?? []} onChange={(options) => change(a, true, options)} />}
-                  {!a.enabled && w?.workspace === "folder" && a.library && <Scope a={a} repos={repos.data ?? []} onChange={(options) => change(a, true, options)} />}
-                  {!a.error && <Switch on={a.enabled} label={title(a.name)} onChange={(on) => change(a, on)} />}
-                </span>
-              </div>
-              {open === a.name && <Detail a={a} onRun={() => runNow(a)} onOptions={(options) => change(a, a.enabled, options)} />}
-            </li>
-          );
-        })}
-      </ul>
-
+      {name && automations.data && !a && <Empty>This automation no longer exists</Empty>}
+      {a && said && (
+        <div className="auto-one" data-automation={a.name}>
+          <p className={`auto-said ${said.danger ? "tone-danger" : ""}`}>{said.text}</p>
+          <Detail a={a} onRun={() => runNow(a)} onOptions={(options) => change(a, a.enabled, options)} />
+        </div>
+      )}
       <section className="auto-recent">
-        <div className="auto-label">Recent</div>
+        <div className="auto-label">Recent runs</div>
         {runs.error && <p className="inline-error">{runs.error}</p>}
-        {runs.data?.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{runs.data?.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
-        {(runs.data?.length ?? 0) > shown && (
+        {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
+        {list.length > shown && (
           <Button variant="ghost" onClick={() => setShown(shown + RUNS)}>
             Show more
           </Button>

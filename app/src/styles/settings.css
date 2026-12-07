@@ -2,10 +2,10 @@
 
 .set-section { display: grid; gap: var(--space-2); }
 .set-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 32px; padding-inline: var(--space-2); }
-.set-title { font-size: var(--text-md); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-title { font-size: var(--text-md); font-weight: var(--w-semibold); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 40px; padding-inline: var(--space-2); }
 .set-note { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
-.set-bad { color: var(--danger-ink); }
+.set-bad { color: var(--danger-text); }
 .set-memory { min-width: 0; color: var(--ink-3); font-size: var(--text-sm); text-align: right; }
 .set-memory-total { color: var(--ink-3); font-size: var(--text-sm); }
 .set-bad .mark { margin-right: var(--space-1); vertical-align: -2px; }

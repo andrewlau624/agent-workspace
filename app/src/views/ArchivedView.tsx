@@ -4,7 +4,7 @@ import { Empty, Icon, IconButton, Page } from "../components/ui";
 import { useAction, useQuery } from "../lib/hooks";
 import { relTime, sessionTitle } from "../lib/model";
 
-/** Everything put away with "Archive": projects and sessions, each restorable. */
+/** Archive: everything put away with "Archive", projects and sessions, each restorable. */
 export function ArchivedView() {
   const app = useApp();
   const items = useQuery(() => api.archivedWorkItems(), []);
@@ -16,10 +16,10 @@ export function ArchivedView() {
     ...(sessions.data ?? []).map((s) => ({ kind: "session" as const, id: s.id, title: sessionTitle(s, app.prompts), at: s.updated_at })),
   ].sort((a, b) => b.at.localeCompare(a.at));
   return (
-    <Page title="Archived">
+    <Page title="Archive">
       {items.error && <p className="inline-error">{items.error}</p>}
       {sessions.error && <p className="inline-error">{sessions.error}</p>}
-      {items.data && sessions.data && rows.length === 0 && <Empty>Nothing archived</Empty>}
+      {items.data && sessions.data && rows.length === 0 && <Empty>Nothing here yet</Empty>}
       <ul className="list">
         {rows.map((r) => (
           <li key={`${r.kind}:${r.id}`} className="row archived-row" onClick={() => app.go({ view: r.kind, id: r.id })}>

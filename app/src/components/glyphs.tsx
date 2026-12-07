@@ -1,0 +1,103 @@
+// The glyph vocabulary: every state and pull-request mark in the app, drawn here once (16 × 16, 1.5 stroke) so the
+// list pane, the breadcrumb, cards and the panel share them. Colour lives in app.css (`.glyph-*`); it is the only
+// colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, idle.
+import type { ReactNode } from "react";
+import { onBranch, prTone, sessionPr, type Mark, type PrTone } from "../lib/model";
+import type { Session, WorkItem } from "../types";
+
+export type GlyphKind =
+  | "idle"
+  | "unread"
+  | "working"
+  | "needs"
+  | "failed"
+  | "pr"
+  | "branch"
+  | "tree"
+  | "clock"
+  | "box"
+  | "step-done"
+  | "step-failed"
+  | "step-running"
+  | "step-pending"
+  | "recording"
+  | "analysis";
+
+const dot = (r: number) => <circle cx="8" cy="8" r={r} fill="currentColor" stroke="none" />;
+const SHAPES: Record<GlyphKind, ReactNode> = {
+  idle: dot(2),
+  unread: dot(3),
+  needs: dot(3),
+  failed: dot(3),
+  working: <circle cx="8" cy="8" r="5.25" strokeDasharray="2 2.5" />,
+  pr: (
+    <>
+      <circle cx="4" cy="3.9" r="1.6" />
+      <circle cx="4" cy="12.1" r="1.6" />
+      <circle cx="12" cy="12.1" r="1.6" />
+      <path d="M4 5.5v5M12 10.5V7a2 2 0 0 0-2-2H8.4M10 3.2 8.2 5 10 6.8" />
+    </>
+  ),
+  branch: (
+    <>
+      <circle cx="4" cy="3.9" r="1.6" />
+      <circle cx="4" cy="12.1" r="1.6" />
+      <circle cx="12" cy="5.6" r="1.6" />
+      <path d="M4 5.5v5M12 7.2c0 2.6-8 1.6-8 3.3" />
+    </>
+  ),
+  tree: <path d="M3 3.5h4v3H3zM9.5 9.5h3.5v3H9.5zM9.5 4.5h3.5v0M5 6.5V11h4.5M5 5h4.5" />,
+  clock: (
+    <>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 4.8V8l2.1 1.3" />
+    </>
+  ),
+  box: <path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" />,
+  "step-done": (
+    <>
+      <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
+      <path d="M5 8.2 7.1 10.3 11 6.2" className="glyph-knockout" />
+    </>
+  ),
+  "step-failed": (
+    <>
+      <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
+      <path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" className="glyph-knockout" />
+    </>
+  ),
+  "step-running": <path d="M8 1.75A6.25 6.25 0 1 1 1.75 8" />,
+  "step-pending": <circle cx="8" cy="8" r="6.25" strokeDasharray="2 2.4" />,
+  recording: <path d="M2.5 4.5h8v7h-8zM10.5 7l3-1.8v5.6l-3-1.8" />,
+  analysis: <path d="M2.5 4h8M2.5 8h5M2.5 12h7M12.5 6.5v4M10.5 8.5h4" />,
+};
+const LABEL: Partial<Record<GlyphKind, string>> = { needs: "Needs you", failed: "Failed", working: "Working", unread: "New since you last looked", branch: "On a branch" };
+const PR_LABEL: Record<PrTone, string> = { open: "Pull request open", attention: "Pull request needs you", failed: "Pull request closed", merged: "Pull request merged", draft: "Draft pull request" };
+
+/** One glyph. `tone` colours a pull request by its state. With no `label` (and no built-in one) it is decoration. */
+export function Glyph({ kind, tone, label, size = 16 }: { kind: GlyphKind; tone?: PrTone; label?: string; size?: number }) {
+  const name = label ?? (kind === "pr" && tone ? PR_LABEL[tone] : LABEL[kind]);
+  return (
+    <svg className={`glyph glyph-${kind}`} data-tone={tone} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" role={name ? "img" : undefined} aria-label={name} aria-hidden={name ? undefined : true}>
+      {name && <title>{name}</title>}
+      {SHAPES[kind]}
+    </svg>
+  );
+}
+
+export interface RowGlyph {
+  kind: GlyphKind;
+  tone?: PrTone;
+}
+/** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, idle. */
+export function sessionGlyph(s: Session, blocked: boolean, items: WorkItem[]): RowGlyph {
+  if (blocked || s.state === "waiting") return { kind: "needs" };
+  if (s.state === "failed") return { kind: "failed" };
+  if (s.state === "working") return { kind: "working" };
+  const pr = sessionPr(s, items);
+  if (pr) return { kind: "pr", tone: prTone(pr) };
+  if (onBranch(s)) return { kind: "branch" };
+  return { kind: s.changed_since_seen ? "unread" : "idle" };
+}
+/** The glyph of a rolled-up mark (a project, a rail icon). */
+export const markGlyph = (mark: Mark): GlyphKind => (mark === "needs" ? "needs" : mark === "failed" ? "failed" : mark === "running" ? "working" : mark === "unseen" ? "unread" : "idle");

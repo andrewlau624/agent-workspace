@@ -71,7 +71,7 @@ const steps: Record<string, () => Promise<void>> = {
     const running = await until(() => state() === "working" || texts(".msg-assistant").length > 0, 30_000);
     const replied = await until(() => texts(".msg-assistant").length > 0, 120_000);
     const idle = await until(() => state() === "idle", 120_000);
-    await report("session done", { running, replied, idle, state: state(), user: texts(".msg-user"), assistant: texts(".msg-assistant"), recent: texts(".recent-row").slice(0, 3) });
+    await report("session done", { running, replied, idle, state: state(), user: texts(".msg-user"), assistant: texts(".msg-assistant"), recent: texts(".pane-row").slice(0, 3) });
     press("Escape");
     (document.activeElement as HTMLElement | null)?.blur();
     // The palette offers the folder again as a one-click recent.
@@ -85,13 +85,13 @@ const steps: Record<string, () => Promise<void>> = {
   async permission() {
     const session = location.hash;
     send("Use the Write tool to create a file named hello.txt in the current folder containing exactly: hi");
-    const asked = await until(() => state() === "waiting" || Boolean(document.querySelector(".nav-row .mark-needs")), 120_000);
+    const asked = await until(() => state() === "waiting" || Boolean(document.querySelector(".rail-dot[data-dot=needs]")), 120_000);
     await go("#/inbox");
-    const listed = await until(() => all(".inbox-list .row").length > 0, 30_000);
+    const listed = await until(() => all("[data-pane-row^=inbox]").length > 0, 30_000);
     await sleep(300);
-    await report("permission asked", { asked, listed, rows: texts(".inbox-list .row"), title: texts(".inbox-detail .ask-title"), input: texts(".inbox-detail pre.code"), buttons: texts(".inbox-detail .ask .btn") });
-    click(".inbox-detail .ask .btn", "Allow");
-    const cleared = await until(() => all(".inbox-list .row").length === 0, 10_000);
+    await report("permission asked", { asked, listed, rows: texts("[data-pane-row^=inbox]"), title: texts(".main .ask-title"), input: texts(".main pre.code"), buttons: texts(".main .ask .btn") });
+    click(".main .ask .btn", "Allow");
+    const cleared = await until(() => all("[data-pane-row^=inbox]").length === 0, 10_000);
     await go(session);
     const idle = await until(() => state() === "idle" && texts(".tool-name").includes("Write"), 120_000);
     await report("permission allowed", { cleared, idle, state: state(), tools: texts(".tool-head"), lastAssistant: texts(".msg-assistant").slice(-1), toasts: texts(".toast") });
@@ -100,7 +100,7 @@ const steps: Record<string, () => Promise<void>> = {
   /** 3. A terminal tab runs `echo`, the output streams back, and the PTY follows a resize of the panel. */
   async terminal() {
     await openSession();
-    if (!document.querySelector(".side-panel .terminals")) press("t"); // opening the panel with no terminal starts one
+    if (!document.querySelector(".panel .terminals")) press("t"); // opening the panel with no terminal starts one
     const shown = await until(() => Boolean(document.querySelector(".xterm canvas, .xterm-rows")), 10_000);
     await sleep(1500); // the shell prints its prompt
     const dir = env.VITE_COCKPIT_SELFTEST_DIR ?? null;
@@ -194,7 +194,7 @@ Object.assign(steps, {
   async fork() {
     await openSession();
     const parent = location.hash;
-    await menu(".session-top", "Fork");
+    await menu(".crumb", "Fork");
     const forked = await until(() => location.hash.includes("ession") && location.hash !== parent && Boolean(document.querySelector(".session")), 30_000);
     const shown = await until(() => texts(".msg-assistant").length > 0, 15_000);
     const row = await api.sessionsGet(decodeURIComponent(location.hash).split(/\/session\/|\/s:/).pop() ?? "");
@@ -204,7 +204,7 @@ Object.assign(steps, {
   /** Make the open session a project, then exercise the canvas commands on it directly (the `project` step drives the canvas view). */
   async canvas() {
     await openSession();
-    await menu(".session-top", "Make it a project");
+    await menu(".crumb", "Make it a project");
     await until(() => Boolean(document.querySelector("[data-modal]")), 3000);
     click("[data-modal] .btn", "Create");
     const promoted = await until(() => location.hash.startsWith("#/item/"), 10_000);
@@ -256,7 +256,7 @@ Object.assign(steps, {
     await go("#/work");
     await until(() => texts(".card").some((t) => t.includes(item?.title ?? "\0")), 10_000);
     await until(() => all(".card").length > 0, 10_000);
-    await report("board", { lanes: all(".lane").map((l) => ({ head: texts(`.lane-${l.className.split("lane-")[1]} .lane-head`)[0], cards: [...l.querySelectorAll(".card")].map((c) => c.textContent?.trim().replace(/\s+/g, " ")) })), recent: texts(".recent-row"), heading: texts("h1") });
+    await report("board", { lanes: all(".lane").map((l) => ({ head: texts(`.lane-${l.className.split("lane-")[1]} .lane-head`)[0], cards: [...l.querySelectorAll(".card")].map((c) => c.textContent?.trim().replace(/\s+/g, " ")) })), recent: texts(".pane-row"), heading: texts("h1") });
     click(".card", item?.title ?? "");
     const opened = await until(() => location.hash.startsWith("#/item/") && Boolean(document.querySelector(".tabstrip")), 5000);
     await sleep(500);
@@ -270,7 +270,7 @@ Object.assign(steps, {
     const replied = await until(() => texts(".msg-assistant").length > 0, 120_000);
     const idle = await until(() => state() === "idle", 120_000);
     await report("project session", { first, replied, idle, tabs: tabs(), user: texts(".msg-user"), assistant: texts(".msg-assistant") });
-    await menu(".session-top", "Fork");
+    await menu(".crumb", "Fork");
     const forked = await until(() => location.hash.includes("/s%3A") && location.hash !== one && texts(".msg-assistant").length > 0, 30_000);
     const two = location.hash;
     await startIn(dir, itemId);
@@ -324,15 +324,15 @@ Object.assign(steps, {
   /** Answer the seeded inbox question with its first option. */
   async question() {
     await go("#/inbox");
-    const listed = await until(() => texts(".inbox-list .row-meta").some((t) => t.startsWith("Question")), 15_000);
-    click(".inbox-list .row", "Question");
+    const listed = await until(() => texts("[data-pane-row^=inbox]-meta").some((t) => t.startsWith("Question")), 15_000);
+    click("[data-pane-row^=inbox]", "Question");
     await sleep(300);
-    const shown = { title: texts(".inbox-detail .detail-title"), options: texts(".inbox-detail .option") };
+    const shown = { title: texts(".main .detail-title"), options: texts(".main .option") };
     const before = (await api.inboxList("answered")).length;
-    document.querySelector<HTMLElement>(".inbox-detail .option")?.click();
-    const cleared = await until(() => !texts(".inbox-list .row-meta").some((t) => t.startsWith("Question")), 10_000);
+    document.querySelector<HTMLElement>(".main .option")?.click();
+    const cleared = await until(() => !texts("[data-pane-row^=inbox]-meta").some((t) => t.startsWith("Question")), 10_000);
     const answered = (await api.inboxList("answered")).filter((i) => i.kind === "question");
-    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), dot: Boolean(document.querySelector(".nav-row .mark-needs")), toasts: texts(".toast") });
+    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), dot: Boolean(document.querySelector(".rail-dot[data-dot=needs]")), toasts: texts(".toast") });
   },
 });
 
@@ -344,7 +344,7 @@ const rowMenu = async (row: Element | undefined, item: string) => {
   await sleep(600);
   return Boolean(found);
 };
-const recentRow = (title: string) => all(".recent-row").find((r) => r.textContent?.includes(title));
+const recentRow = (title: string) => all(".pane-row").find((r) => r.textContent?.includes(title));
 const cards = () => texts(".card .card-title");
 
 Object.assign(steps, {
@@ -354,7 +354,7 @@ Object.assign(steps, {
     const project = (await api.workItemsList()).find((i) => i.id === itemId)?.title ?? "";
     await go("#/work");
     await until(() => cards().length > 0, 10_000);
-    const before = { recent: texts(".recent-title"), cards: cards() };
+    const before = { recent: texts(".pane-row-title"), cards: cards() };
 
     const archivedSession = await rowMenu(recentRow("Rebase onto main"), "Archive");
     const sessionGone = await until(() => !recentRow("Rebase onto main") && !cards().includes("Rebase onto main"), 5000);
@@ -362,7 +362,7 @@ Object.assign(steps, {
     const hiddenOnly = await until(() => !recentRow("Bisect flaky upload test"), 5000) && cards().includes("Bisect flaky upload test");
     const archivedProject = await rowMenu(recentRow(project), "Archive");
     const projectGone = await until(() => !recentRow(project) && !cards().includes(project), 5000);
-    await report("archived", { before, archivedSession, sessionGone, removed, hiddenOnly, hidden: Object.keys(await api.recentsHidden()), archivedProject, projectGone, recent: texts(".recent-title"), cards: cards(), sessionsListed: (await api.sessionsList()).length });
+    await report("archived", { before, archivedSession, sessionGone, removed, hiddenOnly, hidden: Object.keys(await api.recentsHidden()), archivedProject, projectGone, recent: texts(".pane-row-title"), cards: cards(), sessionsListed: (await api.sessionsList()).length });
 
     await go("#/archived");
     await until(() => all(".archived-row").length >= 2, 5000);
@@ -371,7 +371,7 @@ Object.assign(steps, {
     const emptied = await until(() => all(".archived-row").length === 0, 5000);
     await go("#/work");
     const back = await until(() => cards().includes(project) && cards().includes("Rebase onto main"), 5000);
-    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".recent-title"), stillHidden: !recentRow("Bisect flaky upload test"), toasts: texts(".toast") });
+    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".pane-row-title"), stillHidden: !recentRow("Bisect flaky upload test"), toasts: texts(".toast") });
 
     // Tabs: open two sessions of the project, close the current one, then the other.
     await go(`#/item/${encodeURIComponent(itemId)}`);
@@ -410,7 +410,7 @@ Object.assign(steps, {
     send("reply with the single word ok");
     const opened = await until(() => /#\/session\//.test(location.hash), 60_000);
     const ok = await replied(1);
-    await report("chat", { opened, ok, id: sessionIdOfHash(), assistant: texts(".msg-assistant"), errors: texts(".send-error, .toast"), sessions: (await api.sessionsList()).length, recent: texts(".recent-title") });
+    await report("chat", { opened, ok, id: sessionIdOfHash(), assistant: texts(".msg-assistant"), errors: texts(".send-error, .toast"), sessions: (await api.sessionsList()).length, recent: texts(".pane-row-title") });
   },
   /** (a) second half, after quitting and reopening: the same session takes the next message; still one row. */
   async again() {
@@ -422,7 +422,7 @@ Object.assign(steps, {
     send("reply with the single word again");
     const ok = await replied(had + 1);
     const after = await api.sessionsList();
-    await report("again", { ok, sameId: sessionIdOfHash() === first?.id, hash: location.hash, sessionsBefore: before.length, sessionsAfter: after.length, forkButton: hasText("button", "Fork"), composer: all(".composer-input").length, assistant: texts(".msg-assistant"), recent: texts(".recent-title"), errors: texts(".send-error, .toast") });
+    await report("again", { ok, sameId: sessionIdOfHash() === first?.id, hash: location.hash, sessionsBefore: before.length, sessionsAfter: after.length, forkButton: hasText("button", "Fork"), composer: all(".composer-input").length, assistant: texts(".msg-assistant"), recent: texts(".pane-row-title"), errors: texts(".send-error, .toast") });
   },
   /** (b) New project → folder → new session opens in it → rename both → note → search finds the note's body. */
   async walkb() {
@@ -454,7 +454,7 @@ Object.assign(steps, {
     await sleep(200);
     typeInto(".dash-head input, .page-head input", "Walk project renamed");
     document.querySelector<HTMLInputElement>(".dash-head input, .page-head input")?.blur();
-    const renamed = await until(() => hasText(".page-title", "renamed") && hasText(".recent-title", "Walk project renamed"), 5000);
+    const renamed = await until(() => hasText(".page-title", "renamed") && hasText(".pane-row-title", "Walk project renamed"), 5000);
     const row = all(".dash-session")[0];
     row?.querySelector<HTMLElement>(".menu > .icon-btn")?.click();
     await sleep(200);
@@ -568,11 +568,11 @@ Object.assign(steps, {
   async modes() {
     await go("#/new");
     await until(() => Boolean(document.querySelector(".composer-input")), 5000);
-    const trigger = () => texts(".mode-menu .menu-trigger");
+    const trigger = () => texts(".tag-menu[data-mode] .menu-trigger");
     const pickMode = async (label: string) => {
-      document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+      document.querySelector<HTMLElement>(".tag-menu[data-mode] .menu-trigger")?.click();
       await sleep(200);
-      const ok = all(".mode-menu .menu-item").find((e) => e.textContent?.trim() === label);
+      const ok = all(".tag-menu[data-mode] .menu-item").find((e) => e.textContent?.trim() === label);
       ok?.click();
       await sleep(300);
       // Bypass asks once.
@@ -580,10 +580,10 @@ Object.assign(steps, {
       await sleep(1500);
       return Boolean(ok);
     };
-    document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+    document.querySelector<HTMLElement>(".tag-menu[data-mode] .menu-trigger")?.click();
     await sleep(200);
-    const offered = texts(".mode-menu .menu-item");
-    document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+    const offered = texts(".tag-menu[data-mode] .menu-item");
+    document.querySelector<HTMLElement>(".tag-menu[data-mode] .menu-trigger")?.click();
     const draft = { trigger: trigger(), offered };
     send("reply with the single word ok");
     await until(() => /#\/session\//.test(location.hash), 60_000);
@@ -600,7 +600,7 @@ Object.assign(steps, {
     const turn = async (label: string, file: string) => {
       const picked = await pickMode(label);
       const shown = trigger();
-      const tint = document.querySelector<HTMLElement>(".mode-menu")?.dataset.mode;
+      const tint = document.querySelector<HTMLElement>(".tag-menu[data-mode]")?.dataset.mode;
       send(WRITE.replace("hello.txt", file));
       await until(() => state() === "working", 10_000);
       await until(() => state() !== "working" || all(".session .ask").length > 0, 240_000);
@@ -627,11 +627,11 @@ Object.assign(steps, {
   /** (13) The model is changed on a real session, the next turn runs on it, and the inspector's numbers are the transcript's. */
   async model() {
     await openSession();
-    await until(() => Boolean(document.querySelector(".session-lead .menu-trigger")), 15_000);
+    await until(() => Boolean(document.querySelector(".crumb-tags .menu-trigger")), 15_000);
     const sid = sessionIdOfHash();
     const before = await api.sessionInspect(sid);
-    const was = texts(".session-lead .menu-trigger");
-    document.querySelector<HTMLElement>(".session-lead .menu-trigger")?.click();
+    const was = texts(".crumb-tags .menu-trigger");
+    document.querySelector<HTMLElement>(".crumb-tags .menu-trigger")?.click();
     await sleep(300);
     const offered = texts(".session-lead .menu-item");
     const picked = click(".session-lead .menu-item", "Haiku");
@@ -648,12 +648,12 @@ Object.assign(steps, {
     await sleep(400);
     const messages = await api.transcriptMessages(sid);
     const calls = messages.flatMap((m) => m.blocks).filter((b) => b.type === "tool_call").length;
-    await report("model", { was, offered, picked, ok, now: texts(".session-lead .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, userTexts: texts(".msg-user").map((t) => t.slice(0, 40)), turnModels: after.usage.turns.map((t) => t.model), panel: texts(".side-panel-title"), inspectorButtons: all('[aria-label="Inspector"]').map((e) => e.tagName + "." + e.className), toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
+    await report("model", { was, offered, picked, ok, now: texts(".crumb-tags .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, userTexts: texts(".msg-user").map((t) => t.slice(0, 40)), turnModels: after.usage.turns.map((t) => t.model), panel: texts(".side-panel-title"), inspectorButtons: all('[aria-label="Inspector"]').map((e) => e.tagName + "." + e.className), toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
   },
 });
 
 async function run() {
-  await until(() => Boolean(document.querySelector(".sidebar, .side-open")), 8000);
+  await until(() => Boolean(document.querySelector(".rail")), 8000);
   await sleep(500);
   let names = (env.VITE_COCKPIT_SELFTEST ?? "").split(",").map((s) => s.trim());
   const resume = sessionStorage.getItem(RESUME);

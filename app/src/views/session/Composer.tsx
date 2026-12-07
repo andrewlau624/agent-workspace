@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { CYCLE_EVENT } from "../../lib/modes";
-import { Icon } from "../../components/ui";
-import { isTyping } from "../../lib/hooks";
+import { Icon, Menu, type MenuItem } from "../../components/ui";
+import { isTyping, useActive } from "../../lib/hooks";
 import type { Attachment, FileSuggestion, SlashCommand } from "../../types";
 
 // What was typed and not yet sent, by session (or draft) key. It survives a tab switch and a failed send; it is not stored.
@@ -18,6 +18,8 @@ export function useDraft(key: string) {
     });
   return [draft, set] as const;
 }
+/** Puts text back in a message box that is not on screen (a start that failed after the window had moved on). */
+export const putDraft = (key: string, text: string) => void drafts.set(key, text);
 
 /** An image or PDF waiting to be sent, with what its thumbnail shows. */
 export interface Attached extends Attachment {
@@ -73,8 +75,12 @@ interface ComposerProps {
   busy?: boolean;
   /** One quiet line in place of the field: the session cannot take a message from here right now. */
   blocked?: string;
-  /** Quiet controls on the left of the bottom row (folder, model, context meter). */
+  /** Quiet controls on the left of the bottom row, after attach: session settings, then where and who (folder, project, agent). */
   tools?: ReactNode;
+  /** A quiet word left of the send control: the effort. */
+  end?: ReactNode;
+  /** Other ways to send, behind the chevron of the send control. */
+  sendMenu?: MenuItem[];
   focusOnMount?: boolean;
   /** "/" opens these: commands and skills. Asked for the first time "/" is typed. */
   commands?: SlashCommand[] | (() => Promise<SlashCommand[]>);
@@ -90,7 +96,7 @@ interface ComposerProps {
  * The floating message box. Enter sends, Shift+Enter is a new line. While a turn runs, Esc twice or ⌘. stops it.
  * Typing anywhere on the page lands here: no letter is ever a shortcut while a message box is on screen.
  */
-export function Composer({ value, onChange, onSend, placeholder, working, onStop, busy, blocked, tools, focusOnMount, commands, cwd, attachments, onAttachments, onError }: ComposerProps) {
+export function Composer({ value, onChange, onSend, placeholder, working, onStop, busy, blocked, tools, end, sendMenu, focusOnMount, commands, cwd, attachments, onAttachments, onError }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const escAt = useRef(0);
@@ -102,9 +108,11 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
   const [dragging, setDragging] = useState(false);
   const history = useRef<{ list: string[] | null; at: number }>({ list: null, at: -1 });
 
+  // On mount, and again each time a kept session comes back to the screen.
+  const onScreen = useActive();
   useEffect(() => {
-    if (focusOnMount) input.current?.focus();
-  }, [focusOnMount]);
+    if (focusOnMount && onScreen) input.current?.focus();
+  }, [focusOnMount, onScreen]);
 
   // The box is as tall as its text, wrapped lines included.
   useLayoutEffect(() => {
@@ -194,6 +202,7 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
   const stop = useRef(onStop);
   stop.current = working ? onStop : undefined;
   useEffect(() => {
+    if (!onScreen) return;
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("[data-modal]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === ".") return void (stop.current && (e.preventDefault(), stop.current()));
@@ -217,7 +226,7 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onScreen]);
 
   const canSend = (value.trim().length > 0 || (attachments?.length ?? 0) > 0) && !busy;
   return (
@@ -332,15 +341,19 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
           )}
           {tools}
         </span>
+        {end && <span className="composer-end">{end}</span>}
         {working && onStop && (
           <button type="button" className="round-btn stop" aria-label="Stop" title="Stop" onClick={onStop}>
             <Icon name="stop" size={14} />
           </button>
         )}
         {!blocked && (
-          <button type="submit" className="round-btn send" aria-label={working ? "Queue the message" : "Send"} title={working ? "Queue" : "Send"} disabled={!canSend}>
-            <Icon name="arrow-up" size={16} />
-          </button>
+          <span className="send-pill" data-disabled={!canSend || undefined}>
+            <button type="submit" className="send-go send" aria-label={working ? "Queue the message" : "Send"} title={working ? "Queue" : "Send"} disabled={!canSend}>
+              <Icon name="arrow-up" size={16} stroke={1.75} />
+            </button>
+            {sendMenu && sendMenu.length > 0 && <Menu icon="chevron-down" label="More ways to send" items={sendMenu.map((i) => ({ ...i, disabled: i.disabled || !canSend }))} />}
+          </span>
         )}
       </div>
     </form>

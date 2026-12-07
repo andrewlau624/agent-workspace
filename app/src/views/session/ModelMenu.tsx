@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../App";
-import { Icon, Menu, type MenuItem } from "../../components/ui";
-import { useQuery } from "../../lib/hooks";
+import { Menu, type MenuItem } from "../../components/ui";
+import { useActive, useQuery } from "../../lib/hooks";
 import type { Effort, ModelInfo, PermissionMode, SessionInspection } from "../../types";
 import { api } from "../../api";
 import { bypassConfirmed, confirmBypass, CYCLE, CYCLE_EVENT, MODES, modeLabel } from "../../lib/modes";
@@ -34,16 +34,28 @@ export function useInspection(sessionId: string): SessionInspection | undefined 
   return inspection;
 }
 
+export interface Control {
+  /** What the tag shows. */
+  label: string;
+  items: MenuItem[];
+}
+
 /**
- * The model, top left: its name and a caret. The same menu carries effort.
- * With a session, a choice applies to it (now, or from the next message); without one, it is what the new chat starts with.
+ * The model and effort of a session (or of a chat that does not exist yet). With a session, a choice applies to it
+ * (now, or from the next message); without one, it is what the new chat starts with.
  */
-export function ModelMenu({ sessionId, inspection, choice, onChoice }: { sessionId?: string; inspection?: SessionInspection; choice?: Choice; onChoice?: (next: Choice) => void }) {
+export function useModelControl({ sessionId, inspection, choice, onChoice }: { sessionId?: string; inspection?: SessionInspection; choice?: Choice; onChoice?: (next: Choice) => void }): Control & { effort: string | null } {
   const app = useApp();
   const models = useQuery(() => api.modelsList(), []);
   const list: ModelInfo[] = models.data ?? [];
-  const model = sessionId ? (inspection?.chosen_model ?? inspection?.model ?? null) : (choice?.model ?? null);
-  const effort = inspection?.chosen_effort ?? inspection?.effort ?? null;
+  // What was just picked shows at once; the session's own report replaces it, and a refusal takes it back.
+  const [picked, setPicked] = useState<{ model?: string; effort?: string }>({});
+  const saidModel = inspection?.chosen_model ?? inspection?.model ?? null;
+  const saidEffort = inspection?.chosen_effort ?? inspection?.effort ?? null;
+  useEffect(() => setPicked({}), [saidModel, saidEffort, sessionId]);
+  const model = sessionId ? (picked.model ?? saidModel) : (choice?.model ?? null);
+  const effort = picked.effort ?? saidEffort;
+  const undo = (e: unknown) => (setPicked({}), app.fail(e));
   const current = list.find((m) => m.value === model || (model && m.resolved_model === model));
   const told = (change: { applied: string }) => change.applied === "next_resume" && app.notify("Applies from your next message");
 
@@ -53,40 +65,25 @@ export function ModelMenu({ sessionId, inspection, choice, onChoice }: { session
       title: m.description || undefined,
       section: n === 0 ? "Model" : undefined,
       checked: m === current || (!current && !model && m.value === "default"),
-      onSelect: () => (sessionId ? void api.sessionSetModel(sessionId, m.value).then(told, app.fail) : onChoice?.({ model: m.value, mode: choice?.mode ?? null })),
+      onSelect: () => (sessionId ? (setPicked((p) => ({ ...p, model: m.value })), void api.sessionSetModel(sessionId, m.value).then(told, undo)) : onChoice?.({ model: m.value, mode: choice?.mode ?? null })),
     })),
     ...(sessionId && current?.supports_effort
       ? current.effort_levels.map((e, n) => ({
           label: EFFORT_LABEL[e],
           section: n === 0 ? "Effort" : undefined,
           checked: effort === e,
-          onSelect: () => void api.sessionSetEffort(sessionId, e).then(told, app.fail),
+          onSelect: () => (setPicked((p) => ({ ...p, effort: e })), void api.sessionSetEffort(sessionId, e).then(told, undo)),
         }))
       : []),
   ];
-  // Nothing to choose from (the list could not be had): the name alone, or nothing.
-  if (list.length === 0 && !model) return null;
-  const name = current?.display_name ?? (model ? short(model) : "Auto");
-  return (
-    <Menu
-      align="start"
-      label="Model"
-      items={list.length ? items : []}
-      trigger={
-        <>
-          <span className="model-name">{name}</span>
-          <Icon name="chevron-down" size={13} />
-        </>
-      }
-    />
-  );
+  return { label: current?.display_name ?? (model ? short(model) : "Auto"), items, effort: effort && effort in EFFORT_LABEL ? EFFORT_LABEL[effort as Effort] : null };
 }
 
 /**
- * How much the agent asks before acting, next to the model and always in view. ⇧Tab in the message box steps through
- * the modes. With a session, a choice applies to it now (or from its next message); without one, the new chat starts with it.
+ * How much the agent asks before acting. ⇧Tab in the message box steps through the modes: call this once per screen.
+ * With a session, a choice applies to it now (or from its next message); without one, the new chat starts with it.
  */
-export function ModeMenu({ sessionId, inspection, choice, onChoice }: { sessionId?: string; inspection?: SessionInspection; choice?: Choice; onChoice?: (next: Choice) => void }) {
+export function useModeControl({ sessionId, inspection, choice, onChoice }: { sessionId?: string; inspection?: SessionInspection; choice?: Choice; onChoice?: (next: Choice) => void }): Control & { mode: PermissionMode; pick: (mode: PermissionMode) => void } {
   const app = useApp();
   // The answer of the last change, until the session itself reports a mode again.
   const [picked, setPicked] = useState<PermissionMode | null>(null);
@@ -97,12 +94,17 @@ export function ModeMenu({ sessionId, inspection, choice, onChoice }: { sessionI
 
   const apply = (value: PermissionMode) => {
     if (!sessionId) return onChoice?.({ model: choice?.model ?? null, mode: value });
-    void api.sessionSetPermissionMode(sessionId, value).then((change) => {
-      const now = MODES.some(([m]) => m === change.value) ? (change.value as PermissionMode) : value;
-      setPicked(now);
-      if (now !== value) app.notify(`Claude Code kept ${modeLabel(now)}`);
-      else if (change.applied === "next_resume") app.notify("Applies from your next message");
-    }, app.fail);
+    const before = picked;
+    setPicked(value);
+    void api.sessionSetPermissionMode(sessionId, value).then(
+      (change) => {
+        const now = MODES.some(([m]) => m === change.value) ? (change.value as PermissionMode) : value;
+        setPicked(now);
+        if (now !== value) app.notify(`Claude Code kept ${modeLabel(now)}`);
+        else if (change.applied === "next_resume") app.notify("Applies from your next message");
+      },
+      (e) => (setPicked(before), app.fail(e)),
+    );
   };
   const pick = (value: PermissionMode) => {
     if (value !== "bypass_permissions" || bypassConfirmed()) return apply(value);
@@ -110,25 +112,28 @@ export function ModeMenu({ sessionId, inspection, choice, onChoice }: { sessionI
   };
   const step = useRef(() => {});
   step.current = () => pick(CYCLE[(CYCLE.indexOf(mode) + 1) % CYCLE.length]!);
+  const active = useActive();
   useEffect(() => {
+    if (!active) return;
     const cycle = () => step.current();
     window.addEventListener(CYCLE_EVENT, cycle);
     return () => window.removeEventListener(CYCLE_EVENT, cycle);
-  }, []);
+  }, [active]);
 
+  return { mode, pick, label: modeLabel(mode), items: MODES.map(([value, label, title], n) => ({ label, title, section: n === 0 ? "Mode" : undefined, checked: mode === value, danger: value === "bypass_permissions", onSelect: () => pick(value) })) };
+}
+
+/** A quiet tag in the breadcrumb that opens its menu: the model, the mode. */
+export function TagMenu({ control, label, mode }: { control: Control; label: string; mode?: PermissionMode }) {
+  if (control.items.length === 0) return <span className="crumb-tag">{control.label}</span>;
   return (
-    <span className="mode-menu" data-mode={mode}>
-      <Menu
-        align="start"
-        label="Permission mode"
-        items={MODES.map(([value, label, title]) => ({ label, title, checked: mode === value, danger: value === "bypass_permissions", onSelect: () => pick(value) }))}
-        trigger={
-          <>
-            <span className="model-name">{modeLabel(mode)}</span>
-            <Icon name="chevron-down" size={13} />
-          </>
-        }
-      />
+    <span className="tag-menu" data-mode={mode} data-tag={label}>
+      <Menu align="start" label={label} items={control.items.map((i, n) => (n === 0 ? { ...i, section: undefined } : i))} trigger={<span className="crumb-tag">{control.label}</span>} />
     </span>
   );
+}
+
+/** The one settings button of the message box: model, effort and mode in one menu. */
+export function SettingsMenu({ model, mode, extra = [] }: { model: Control; mode: Control; extra?: MenuItem[] }) {
+  return <Menu align="start" icon="sliders" label="Session settings" items={[...model.items, ...mode.items, ...extra]} />;
 }

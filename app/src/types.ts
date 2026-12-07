@@ -34,6 +34,8 @@ export interface Session {
   ended_at: string | null;
   /** Something changed since the user last opened it: a turn finished, failed or blocked, or an artifact arrived. */
   changed_since_seen: boolean;
+  /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
+  parent_session_id?: string | null;
 }
 
 // cockpit_core::inbox::InboxItem
@@ -1014,3 +1016,10 @@ export type InspectUpdate = { type: "snapshot"; inspection: SessionInspection } 
 
 // The live session path: streaming, activity, queue, slash menu, rewind (app/WIRING.md "Parity round").
 export * from "./liveTypes";
+
+// Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.
+export * from "./types/profiles";
+export * from "./types/reviews";
+export * from "./types/wiki";
+export * from "./types/connectors";
+export * from "./types/recordings";

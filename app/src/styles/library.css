@@ -1,7 +1,7 @@
 /* Skills, Brag sheet, Workflows: plain lists whose rows open in place. Tokens only. */
 
 .lib-chevron { color: var(--ink-3); }
-.row-meta.tone-danger { color: var(--danger-ink); }
+.row-meta.tone-danger { color: var(--danger-text); }
 
 /* What a row shows when opened: straight on the page, indented under its title. */
 .lib-detail { display: grid; gap: var(--space-3); padding: var(--space-1) var(--space-2) var(--space-5) calc(var(--space-2) + 14px + var(--space-3)); min-width: 0; }

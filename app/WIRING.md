@@ -181,16 +181,20 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 
 ## Screens
 
-| Route | View | What it shows |
-|---|---|---|
-| `#/work` | `views/WorkView.tsx` | The board: one card per piece of work, in Needs you / Running / Idle / Done |
-| `#/item/<id>[/<tab>]` | `views/project/ProjectView.tsx` | A project: tab strip with Dashboard, Canvas, and one tab per opened session (`s:<id>`) or artifact (`a:<id>`). Open tabs are kept per project in `localStorage` (`cockpit.tabs.<id>`); the canvas viewport in `cockpit.canvas.<id>`. |
-| `#/session/<id>` | `views/SessionView.tsx` | A session with no project, full screen. A session that has a project is redirected to its tab. |
-| `#/inbox`, `#/skills`, `#/brag`, `#/workflows`, `#/learnings`, `#/archived` | `views/*View.tsx` | One heading, plain lists. The inbox holds only what blocks a running session (`blocksSession`); Archived restores what "Archive" put away. |
+Structure: `docs/audit/ia-decision.md`; look: `docs/DESIGN.md`. Routes are hashes (`lib/model.ts`): `#/home`, `#/work`,
+`#/item/<project>/<tab>` (tab: `dashboard` default, `canvas`, `wiki`, `new`, `s:<session>`, `a:<note>`), `#/session/<id>`
+(a chat in no project), `#/automations/<name>`, `#/agents|skills|learnings|brag|done`, `#/settings/<section>`.
+Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritten.
 
-## Sidebar list (`components/Sidebar.tsx`)
-
-"Needs you" first (each session blocked on the user; a project with only GitHub attention stands for itself), then "Projects" (each project over its sessions, foldable, state in `cockpit.side.folded`), then "Chats" (sessions of no project, foldable). A row is listed once: what is under "Needs you" is not repeated under its project, and the project then carries the mark of what is left. A row is the one state mark, the title and at most one quiet phrase: the open inbox item's title or "Waiting on you", "Failed", "Finished" (unseen), or for a running session a phrase from its live events (`sessionLiveFollow`, only for sessions in state `working`: Thinking / Writing / Running a command / Reading / Editing / Searching / Compacting / Retrying, a `tool_progress` description when there is one), else "Running". Rename, archive and move stay in the row's "…".
+- `components/shell/registry.tsx` maps an area to its main view; `Rail.tsx` is the sidebar; `TitleBar.tsx` the bar.
+- `components/shell/Kept.tsx` draws sessions (it, not the route's view, mounts `SessionView`) and keeps six of them.
+- `lib/cache.ts`: `useQuery(fn, deps, key)` reads through it; `optimistic(key, patch, call, confirmed?)` for gestures.
+- `views/session/panel/registry.tsx` lists the panel tabs.
+- Placeholders with no backend yet, each a typed module re-exported from `api.ts` / `types.ts`: `api/profiles.ts`
+  (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/recordings.ts` (panel → Recording),
+  `api/wiki.ts` (project → Wiki, keyed by project id), `api/reviews.ts` (findings under Pull request).
+- `Session.parent_session_id` nests child sessions; the session DTO does not send it yet.
+- `src-tauri/src/menu.rs` still says "Close Tab" / "Reopen Closed Tab" and has no Work item.
 
 ## Window and menu bar
 

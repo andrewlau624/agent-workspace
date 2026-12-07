@@ -1,8 +1,8 @@
 // What makes the page behave like a Mac window instead of a web page. Installed once, before React (main.tsx).
 import { isTauri } from "@tauri-apps/api/core";
 
-/** The band at the top of the window that drags it, as tall as the sidebar's top row and the tab strip's free space. */
-const DRAG_BAND = 40;
+/** The band at the top of the window that drags it: the title bar (`--bar-h` in tokens.css). */
+const DRAG_BAND = 44;
 const CONTROL = "button, a, input, textarea, select, summary, label, [role='tab'], [role='option'], [role='menuitem'], [draggable='true'], [contenteditable], [data-modal], .menu-pop, .inline-edit, .toast, .banner";
 const EDITABLE = "input, textarea, [contenteditable]";
 

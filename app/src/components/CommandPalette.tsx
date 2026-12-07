@@ -4,17 +4,16 @@ import { api } from "../api";
 import { useFocusTrap } from "../lib/hooks";
 import { openTarget } from "../lib/nav";
 import type { SearchHit } from "../types";
-import { baseName, entryOf, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
+import { baseName, entryOf, RAIL, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
+import { RAIL_META } from "./shell/Rail";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
-import { INBOX_SHORTCUTS } from "../views/InboxView";
 import { LEARNINGS_SHORTCUTS } from "../views/LearningsView";
 import { CANVAS_SHORTCUTS } from "../views/project/Canvas";
 import { PROJECT_SHORTCUTS } from "../views/project/ProjectView";
 import { SESSION_SHORTCUTS } from "../views/SessionView";
 import { SKILLS_SHORTCUTS } from "../views/SkillsView";
 import { WORKFLOWS_SHORTCUTS } from "../views/WorkflowsView";
-import { WORK_SHORTCUTS } from "../views/WorkView";
 import { Icon, type IconName } from "./ui";
 
 interface Command {
@@ -42,13 +41,14 @@ const HIT_GROUPS: [SearchHit["kind"], string, IconName][] = [
   ["resource", "Resources", "link"],
 ];
 const TABS: [Route, string, IconName, string][] = [
-  [{ view: "work" }, "Go to Work", "board", "g w"],
-  [{ view: "inbox" }, "Go to Inbox", "inbox", "g i"],
+  [{ view: "home" }, "Go to Home", "home", "g h"],
+  [{ view: "work" }, "Go to Work", "layout", "g w"],
+  [{ view: "agents" }, "Go to Agents", "bot", ""],
+  [{ view: "automations" }, "Go to Automations", "repeat", "g f"],
   [{ view: "skills" }, "Go to Skills", "activity", "g s"],
-  [{ view: "brag" }, "Go to Brag sheet", "award", "g b"],
-  [{ view: "workflows" }, "Go to Automations", "clock", "g f"],
   [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
-  [{ view: "archived" }, "Go to Archived", "archive", "g a"],
+  [{ view: "brag" }, "Go to Brag sheet", "award", "g b"],
+  [{ view: "done" }, "Go to Done", "archive", "g d"],
   [{ view: "settings" }, "Go to Settings", "settings", "g ,"],
 ];
 /** Every key the app answers to. This list is the only place they are written down. */
@@ -57,21 +57,23 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
     "Anywhere",
     [
       { keys: "⌘K / ⌘F", label: "Search and commands" },
-      { keys: "⌘N", label: "New chat" },
+      { keys: "⌘N", label: "New session" },
       { keys: "⌘⇧N", label: "New project" },
-      { keys: "⌘O", label: "Open a folder" },
+      { keys: "⌘O", label: "New session in a folder" },
+      { keys: "⌘T", label: "New session in the project on screen" },
+      { keys: "⌘W", label: "Close what is open, back to Home" },
       { keys: "⌘[ / ⌘]", label: "Back, forward" },
-      { keys: "⌘B", label: "Show or hide the sidebar" },
+      { keys: "⌘B", label: "Show or hide the list" },
+      ...RAIL.map((item, n) => ({ keys: `⌘${n + 1}`, label: RAIL_META[item].label })),
+      { keys: "↑ / ↓", label: "Move through the list (with the list focused)" },
       { keys: "⌘,", label: "Settings" },
       { keys: "?", label: "Keyboard shortcuts" },
-      ...TABS.map(([, label, , keys]) => ({ keys, label })),
+      ...TABS.filter(([, , , keys]) => keys).map(([, label, , keys]) => ({ keys, label })),
     ],
   ],
-  ["Work", WORK_SHORTCUTS],
   ["Project", PROJECT_SHORTCUTS],
   ["Session", SESSION_SHORTCUTS],
   ["Canvas", CANVAS_SHORTCUTS],
-  ["Inbox", INBOX_SHORTCUTS],
   ["Skills", SKILLS_SHORTCUTS],
   ["Brag sheet", BRAG_SHORTCUTS],
   ["Automations", WORKFLOWS_SHORTCUTS],
@@ -103,36 +105,39 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
   const commands = useMemo<Command[]>(() => {
     if (keys) return SHORTCUTS.flatMap(([where, list]) => list.map((s, n) => ({ id: `${where}:${s.keys}:${s.label}`, label: s.label, hint: s.keys, icon: "chevron-right" as const, group: n === 0 ? where : undefined })));
     const open = entryOf(app.entries, app.route);
-    const tab = app.route.view === "item" ? app.route.tab : undefined;
-    const sessionId = app.route.view === "session" ? app.route.id : tab?.startsWith("s:") ? tab.slice(2) : undefined;
+    const sessionId = app.route.view === "session" ? app.route.id : undefined;
     const session = app.sessions.find((s) => s.id === sessionId);
+    const projectId = app.route.view === "item" ? app.route.id : session?.work_item_id;
+    const project = projectId ? app.items.find((i) => i.id === projectId) : undefined;
     const here: Command[] = [
       session?.state === "working" && { id: "stop", label: "Stop the run", hint: "⌘.", icon: "stop" as const, run: () => void api.sessionInterrupt(session.id).catch(app.fail) },
+      session && { id: "panel", label: "Show or hide the panel", icon: "panel" as const, run: () => viewCommand("panel") },
       session && { id: "terminals", label: "Show or hide terminals", hint: "⌘J", icon: "terminal" as const, run: () => viewCommand("terminals") },
       session && { id: "notes", label: "Show or hide notes", icon: "file" as const, run: () => viewCommand("artifacts") },
       session && { id: "inspector", label: "Show or hide the inspector", icon: "gauge" as const, run: () => viewCommand("inspector") },
-      session && { id: "branch", label: "Branch from here", icon: "branch" as const, run: () => app.branch(session) },
-      app.route.view === "item" && { id: "new-here", label: "New chat in this project", hint: "⌘T", icon: "plus" as const, run: () => app.newChat((app.route as { id: string }).id) },
-      tab && /^[sa]:/.test(tab) && { id: "close-tab", label: "Close tab", hint: "⌘W", icon: "x" as const, run: () => viewCommand("close-tab") },
-      open && { id: "archive", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
+      project && { id: "new-here", label: `New session in ${project.title}`, hint: "⌘T", icon: "plus" as const, run: () => app.newChat(project.id) },
+      project && { id: "overview", label: `Open the overview of ${project.title}`, icon: "layout" as const, run: () => app.go({ view: "item", id: project.id }) },
+      project && { id: "canvas", label: `Open the canvas of ${project.title}`, icon: "canvas" as const, run: () => app.go({ view: "item", id: project.id, tab: "canvas" }) },
+      session && { id: "archive", label: `Archive ${sessionTitle(session, app.prompts)}`, icon: "archive" as const, run: () => app.archive({ key: `session:${session.id}`, route: sessionRoute(session), item: null, sessions: [session] }) },
+      open?.item && { id: "archive-project", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
     ].filter(Boolean) as Command[];
     const general: Command[] = [
-      { id: "new", label: "New chat", hint: "⌘N", icon: "chat", run: () => app.newChat() },
-      { id: "open", label: "Open folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
+      { id: "new", label: "New session", hint: "⌘N", icon: "chat", run: () => app.newChat() },
+      { id: "open", label: "New session in a folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
       { id: "new-project", label: "New project", hint: "⌘⇧N", icon: "layout", run: app.newProject },
       ...here,
       { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
-      ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),
+      ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint: hint || undefined, icon, run: () => app.go(route) })),
       { id: "theme", label: currentTheme() === "dark" ? "Switch to light" : "Switch to dark", icon: "theme", run: toggleTheme },
-      { id: "sidebar", label: "Show or hide the sidebar", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
+      { id: "sidebar", label: "Show or hide the list", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
     ];
     if (!typed) return general;
     // Once something is typed, your work comes first and commands after.
     const work: Command[] = [];
-    for (const i of app.openInbox) work.push({ id: `in:${i.id}`, label: i.title, hint: "Needs you", icon: "inbox", run: () => app.go({ view: "inbox", item: i.id }) });
+    for (const i of app.openInbox) work.push({ id: `in:${i.id}`, label: i.title, hint: "Needs you", icon: "inbox", run: () => { const s = app.sessions.find((x) => x.id === i.session_id); app.go(s ? sessionRoute(s) : { view: "home" }); } });
     for (const e of app.entries) work.push({ id: e.key, label: e.title, hint: e.item ? "Project" : e.place, title: e.placeFull, icon: e.item ? "layout" : "chat", run: () => app.go(e.route) });
     for (const s of app.sessions) if (s.work_item_id) work.push({ id: `s:${s.id}`, label: sessionTitle(s, app.prompts), hint: app.items.find((i) => i.id === s.work_item_id)?.title, icon: "chat", run: () => app.go(sessionRoute(s)) });
-    const folders: Command[] = recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New chat in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => app.go({ view: "new", folder: path }) }));
+    const folders: Command[] = recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New session in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => app.go({ view: "home", folder: path }) }));
     return [...work, ...general, ...folders];
   }, [app, keys, typed]);
 

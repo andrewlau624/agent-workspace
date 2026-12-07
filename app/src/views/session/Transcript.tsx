@@ -1,15 +1,18 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Glyph } from "../../components/glyphs";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
 import { Button, Icon, IconButton, Menu } from "../../components/ui";
 import { humanError, sidecarNotReady } from "../../lib/errors";
-import { HARNESS_LABEL } from "../../lib/model";
+import { HARNESS_LABEL, prTone } from "../../lib/model";
+import { useActive } from "../../lib/hooks";
+import { takeSeed } from "../../lib/starting";
+import type { PermissionMode } from "../../types";
 import type { Checkpoint, RewindPreview, Session, SessionInspection, WorkItem } from "../../types";
 import { Composer, useDraft, type Attached } from "./Composer";
-import { ContextMenu } from "./Inspector";
 import type { Live } from "./live";
 import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
@@ -95,21 +98,22 @@ function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extra
   );
 }
 
-/** A pull request the agent opened or updated. */
+/** A pull request the agent opened or updated. Its button opens the panel's PR tab; a pull request the app does not follow opens on GitHub. */
 function PrCard({ row, item, onOpen }: { row: Extract<Row, { kind: "pr" }>; item?: WorkItem; onOpen?: () => void }) {
   return (
     <div className="pr-card" data-pr-card>
       <span className="pr-card-title">{item?.title ?? `Pull request #${row.number}`}</span>
       <span className="pr-card-meta">
-        <Icon name="pr" size={13} />
+        <Glyph kind="pr" tone={item ? prTone(item) : "open"} />
         {row.repo} #{row.number}
-        {item?.upstream_state && item.upstream_state !== "open" && <span> · {item.upstream_state}</span>}
       </span>
       {onOpen ? (
-        <Button onClick={onOpen}>View</Button>
+        <button type="button" className="btn btn-primary" onClick={onOpen}>
+          <span className="btn-label">View PR</span>
+        </button>
       ) : (
-        <a className="btn btn-default" href={row.url} target="_blank" rel="noreferrer">
-          <span className="btn-label">Open</span>
+        <a className="btn btn-primary" href={row.url} target="_blank" rel="noreferrer">
+          <span className="btn-label">View PR</span>
         </a>
       )}
     </div>
@@ -128,16 +132,25 @@ interface TranscriptProps {
   onOpen: (tab: "inspector" | "pr" | "changes") => void;
   /** The pull request on the session's branch, if there is one: its card opens the PR tab. */
   pr?: WorkItem;
+  /** The session settings button of the message box (model, effort, mode). */
+  settings?: ReactNode;
+  /** The effort, said beside the send control. */
+  effort?: string | null;
+  mode?: { mode: PermissionMode; pick: (mode: PermissionMode) => void };
 }
 
-export function Transcript({ session, live, inspection, inTerminal, onKeep, onOpen, pr }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, settings, effort, mode }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [atBottom, setAtBottom] = useState(true);
   const [draft, setDraft] = useDraft(session.id);
   const [attached, setAttached] = useState<Attached[]>([]);
-  const [pending, setPending] = useState<{ text: string; users: number; attachments: number } | null>(null);
+  // A session started a moment ago opens with its first message already said (lib/starting.ts).
+  const [pending, setPending] = useState<{ text: string; users: number; attachments: number } | null>(() => {
+    const first = takeSeed(session.id);
+    return first ? { text: first, users: 0, attachments: 0 } : null;
+  });
   const [sendError, setSendError] = useState<{ text: string; retry: string } | null>(null);
   const [rewind, setRewind] = useState<{ id: string; at: number; text: string; checkpoint?: Checkpoint | null; preview?: RewindPreview | null; busy?: boolean } | null>(null);
   const [wrapH, setWrapH] = useState(150);
@@ -175,7 +188,7 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
     estimateSize: (i) => (rowList[i]?.kind === "text" ? 96 : rowList[i]?.kind === "user" ? 76 : 40),
     getItemKey: (i) => rowList[i]?.key ?? i,
     overscan: 6,
-    paddingStart: 72,
+    paddingStart: 24,
     paddingEnd: wrapH + 56,
   });
   const total = rows.getTotalSize();
@@ -240,6 +253,25 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
     deliver(text, attached);
   };
   const stop = () => void api.sessionInterrupt(session.id).catch(app.fail);
+  // "Compact with instructions" in the breadcrumb hands its command to the message box.
+  const active = useActive();
+  useEffect(() => {
+    if (!active) return;
+    const on = (e: Event) => setDraft((now) => (now.startsWith("/compact") ? now : (e as CustomEvent<string>).detail));
+    window.addEventListener("cockpit:compose", on);
+    return () => window.removeEventListener("cockpit:compose", on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  /** The message goes to a copy of this session, which opens: this one stays as it is. */
+  const sendToChild = () => {
+    const text = draft.trim();
+    if (!text) return;
+    void api.sessionFork(session.id).then(async (child) => {
+      setDraft("");
+      await api.sessionSend(child.id, text);
+      app.go({ view: "session", id: child.id });
+    }, app.fail);
+  };
   const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => app.notify("Copied"), app.fail);
   const loadCommands = useCallback(() => api.sessionCommands({ sessionId: session.id }).then((l) => l.commands), [session.id]);
 
@@ -313,7 +345,7 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
                           label="Message"
                           items={[
                             session.harness === "claude_code" && { label: "Rewind to here", icon: "restore", disabled: working, onSelect: () => askRewind(row) },
-                            { label: "Branch from here", icon: "branch", onSelect: () => void api.sessionFork(session.id, row.id!).then((s) => app.go(s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id }), app.fail) },
+                            { label: "New child session from here", icon: "branch", onSelect: () => void api.sessionFork(session.id, row.id!).then((s) => app.go({ view: "session", id: s.id }), app.fail) },
                             { label: "Copy", icon: "copy", onSelect: () => copy(row.text) },
                           ]}
                         />
@@ -454,14 +486,12 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
           attachments={session.harness === "claude_code" ? attached : undefined}
           onAttachments={session.harness === "claude_code" ? setAttached : undefined}
           onError={app.fail}
-          tools={
-            <ContextMenu
-              inspection={inspection}
-              onInspect={() => onOpen("inspector")}
-              onCompact={session.harness === "claude_code" ? () => void api.sessionCompact(session.id).catch(app.fail) : undefined}
-              onCompactWith={() => setDraft((now) => (now.startsWith("/compact") ? now : "/compact "))}
-            />
-          }
+          tools={settings}
+          end={effort}
+          sendMenu={[
+            mode && mode.mode !== "plan" && session.harness === "claude_code" && { label: "Send in plan mode", onSelect: () => (mode.pick("plan"), send()) },
+            session.harness === "claude_code" && { label: "Send as a new child session", onSelect: sendToChild },
+          ].flatMap((i) => (i ? [i] : []))}
           focusOnMount
         />
       </div>

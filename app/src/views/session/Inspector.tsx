@@ -35,7 +35,7 @@ function Ring({ ratio }: { ratio: number }) {
 }
 
 /**
- * One small ring by the message box: context used against the window. The numbers are its tooltip. It opens a menu:
+ * A tag in the breadcrumb: context used against the window, as a small ring and a percentage. The numbers are its tooltip. It opens a menu:
  * compact now, compact keeping what you say, or the inspector.
  */
 export function ContextMenu({ inspection, onInspect, onCompact, onCompactWith }: { inspection: SessionInspection | undefined; onInspect: () => void; onCompact?: () => void; onCompactWith?: () => void }) {
@@ -54,8 +54,9 @@ export function ContextMenu({ inspection, onInspect, onCompact, onCompactWith }:
           { label: "Inspector", icon: "gauge", onSelect: onInspect },
         ]}
         trigger={
-          <span className="meter" data-warn={use?.warn || undefined}>
+          <span className="crumb-tag meter" data-warn={use?.warn || undefined}>
             <Ring ratio={use?.ratio ?? 0} />
+            {use && pct(use.ratio)}
           </span>
         }
       />

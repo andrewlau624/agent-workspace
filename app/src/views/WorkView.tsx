@@ -1,194 +1,193 @@
-import { useEffect, useRef, useState } from "react";
+// Work: one card per project, in the lane its sessions and pull requests put it in. Needs you, Running and Ready are
+// derived and cannot be dragged into; Done is the shipped log of the last 14 days (drop a card there to mark it done,
+// drag it back to Ready to reopen). The same data reads as a table from the toggle.
+import { useState } from "react";
 import { useApp } from "../App";
-import { api } from "../api";
-import { DRAG } from "../components/Sidebar";
-import { Button, Chip, Icon, Menu, Page, StateMark } from "../components/ui";
-import { useAction, useKeys, useQuery } from "../lib/hooks";
-import { ago, GROUPS, WEEK, type Entry } from "../lib/model";
-import type { Workspace } from "../types";
-import { removeWorktrees } from "./project/ProjectView";
-import { DraftView } from "./session/Draft";
+import { Glyph, markGlyph } from "../components/glyphs";
+import { DRAG } from "../components/shell/HomePane";
+import { Button, Icon, Menu, Segmented } from "../components/ui";
+import { useKeys, useStored } from "../lib/hooks";
+import { ago, prTone, routeHash, sessionRoute, type Entry } from "../lib/model";
 
 export const WORK_SHORTCUTS = [
-  { keys: "j / k", label: "Next or previous card" },
-  { keys: "h / l", label: "Previous or next column" },
-  { keys: "↵", label: "Open the card" },
-  { keys: "e", label: "Archive the card (with Undo)" },
+  { keys: "j / k", label: "Next / previous project" },
+  { keys: "↵", label: "Open the selected project" },
 ];
+type Lane = "needs" | "running" | "ready" | "done";
+const LANES: { key: Lane; label: string }[] = [
+  { key: "needs", label: "Needs you" },
+  { key: "running", label: "Running" },
+  { key: "ready", label: "Ready" },
+  { key: "done", label: "Done" },
+];
+const SHIPPED = 14 * 86_400_000;
 
-
-
-/** A card says what the work is, and at most where it lives or why it wants you. */
-function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; selected: boolean; worktree: Workspace | undefined; onWorktreeChange: () => void }) {
-  const app = useApp();
-  const [act, busy] = useAction(app.fail);
-  const { item, sessions } = entry;
-  const ask = entry.waiting[0];
-  const settled = sessions.every((s) => s.state !== "working" && s.state !== "waiting");
-  return (
-    <li
-      className="card"
-      role="option"
-      aria-selected={selected}
-      tabIndex={0}
-      draggable
-      onDragStart={(e) => (e.dataTransfer.setData(DRAG, entry.key), (e.dataTransfer.effectAllowed = "move"))}
-      onDragOver={item ? (e) => e.dataTransfer.types.includes(DRAG) && e.preventDefault() : undefined}
-      onDrop={
-        item
-          ? (e) => {
-              const dropped = app.entries.find((x) => x.key === e.dataTransfer.getData(DRAG));
-              if (dropped && !dropped.item && dropped.sessions[0]) (e.preventDefault(), e.stopPropagation(), app.moveSession(dropped.sessions[0], item.id));
-            }
-          : undefined
-      }
-      onClick={() => app.go(entry.route)}
-      onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && app.go(entry.route)}
-    >
-      <span className="card-title">
-        <StateMark mark={entry.mark} />
-        {entry.title}
-      </span>
-      <span className="card-chips">
-        {ask ? (
-          <Chip tone="accent">{ask.title}</Chip>
-        ) : entry.mark === "failed" ? (
-          <Chip tone="danger">Failed</Chip>
-        ) : (
-          entry.place && (
-            <Chip icon={item ? (item.kind === "pr" ? "pr" : item.kind === "issue" ? "issue" : "layout") : "folder"} title={entry.placeFull}>
-              {entry.place}
-              {item?.number ? ` #${item.number}` : ""}
-            </Chip>
-          )
-        )}
-        {entry.group === "pickup" ? (
-          <Button
-            variant="primary"
-            busy={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              act(() => app.startWork(item!));
-            }}
-          >
-            Start
-          </Button>
-        ) : (
-          <span className="card-time">{ago(entry.updated_at)}</span>
-        )}
-      </span>
-      <Menu
-        items={[
-          item && item.status === "open" && entry.group !== "pickup" && { label: "New chat", icon: "plus", onSelect: () => app.newChat(item.id) },
-          item?.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
-          item && worktree && item.status !== "open" && settled && { label: "Remove worktrees", icon: "trash", onSelect: () => act(() => removeWorktrees(app, item.id, onWorktreeChange)) },
-          { label: "Archive", icon: "archive", onSelect: () => app.archive(entry) },
-        ]}
-      />
-    </li>
-  );
+/** The one quiet fact of a card: what blocks it, what it is doing, or how it ended. */
+function fact(e: Entry): string {
+  if (e.waiting[0]) return e.waiting[0].title;
+  const item = e.item!;
+  if (e.done) return item.status === "merged" && item.number ? `Merged #${item.number}` : item.status === "closed" ? "Closed" : "Done";
+  const last = [...e.sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  if (e.mark === "running") return "Working";
+  if (e.mark === "failed") return "Failed";
+  return last?.summary?.split("\n", 1)[0] ?? "";
 }
-
-/** Finished work: one quiet line under the board that opens in place. After a week an entry is only in Archived. */
-function DoneThisWeek({ entries }: { entries: Entry[] }) {
-  const app = useApp();
-  const [open, setOpen] = useState(false);
-  const [over, setOver] = useState(false);
-  const drop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setOver(false);
-    const entry = app.entries.find((x) => x.key === e.dataTransfer.getData(DRAG));
-    if (entry) app.archive(entry);
-  };
-  return (
-    <section className="done" data-over={over || undefined} onDragOver={(e) => e.dataTransfer.types.includes(DRAG) && (e.preventDefault(), setOver(true))} onDragLeave={() => setOver(false)} onDrop={drop}>
-      <button type="button" className="done-line" aria-expanded={open} disabled={entries.length === 0} onClick={() => setOpen(!open)}>
-        <Icon name={open ? "chevron-down" : "chevron-right"} size={13} />
-        Done this week
-        {entries.some((e) => e.mark === "unseen") && <StateMark mark="unseen" />}
-      </button>
-      {open && (
-        <ul className="list">
-          {entries.map((e) => (
-            <li key={e.key} className="row" onClick={() => app.go(e.route)}>
-              <span className="row-icon">{e.mark === "unseen" ? <StateMark mark="unseen" /> : <Icon name={e.item?.kind === "pr" ? "pr" : "check"} size={14} />}</span>
-              <span className="row-main">
-                <span className="row-title">{e.title}</span>
-              </span>
-              <span className="row-end">
-                {e.item?.status === "merged" ? "Merged" : e.item?.status === "closed" ? "Closed" : "Done"} · {ago(e.updated_at)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-export function NewMenu() {
-  const app = useApp();
-  return (
-    <Menu
-      label="New"
-      trigger={
-        <>
-          <Icon name="plus" size={14} />
-          New
-        </>
-      }
-      items={[
-        { label: "Quick chat", icon: "chat", onSelect: () => app.newChat() },
-        { label: "Open folder", icon: "folder", onSelect: app.openFolder },
-        { label: "New project", icon: "layout", onSelect: app.newProject },
-      ]}
-    />
-  );
+/** The tab a project opens at: the session that wants you, else the one that runs, else its overview. */
+function target(e: Entry) {
+  const s = e.sessions.find((x) => e.waiting.some((w) => w.session_id === x.id)) ?? e.sessions.find((x) => x.state === "working");
+  return s ? sessionRoute(s) : e.route;
 }
 
 export function WorkView() {
   const app = useApp();
-  const workspaces = useQuery(() => api.workspacesList(), []);
-  const lanes = GROUPS.map((g) => ({ ...g, entries: app.entries.filter((e) => e.group === g.key) })).filter((l) => l.key !== "pickup" || l.entries.length > 0);
-  // Longest waiting first where the user is the one holding things up.
-  lanes.find((l) => l.key === "needs")?.entries.sort((a, b) => (a.waiting[0]?.created_at ?? a.updated_at).localeCompare(b.waiting[0]?.created_at ?? b.updated_at));
-  const done = app.entries.filter((e) => e.done && Date.now() - Date.parse(e.updated_at) < WEEK);
-  // Nothing is selected until the keyboard is used.
-  const [at, setAt] = useState<[number, number] | null>(null);
-  const card = at ? lanes[at[0]]?.entries[Math.min(at[1], (lanes[at[0]]?.entries.length ?? 1) - 1)] : undefined;
-  const down = (d: number) => setAt((now) => (now ? [now[0], Math.max(0, Math.min((lanes[now[0]]?.entries.length ?? 1) - 1, now[1] + d))] : [Math.max(0, lanes.findIndex((l) => l.entries.length)), 0]));
-  const across = (d: number) =>
-    setAt((now) => {
-      if (!now) return [Math.max(0, lanes.findIndex((l) => l.entries.length)), 0];
-      for (let i = now[0] + d; i >= 0 && i < lanes.length; i += d) if (lanes[i]!.entries.length) return [i, Math.min(now[1], lanes[i]!.entries.length - 1)];
-      return now;
-    });
-  useKeys({ j: () => down(1), k: () => down(-1), ArrowDown: () => down(1), ArrowUp: () => down(-1), h: () => across(-1), l: () => across(1), ArrowLeft: () => across(-1), ArrowRight: () => across(1), Enter: card ? () => app.go(card.route) : undefined, e: card ? () => app.archive(card) : undefined });
-  const board = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    board.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [at]);
+  const [mode, setMode] = useStored<"board" | "table">("cockpit.work.view", "board");
+  const [folded, setFolded] = useStored<Lane[]>("cockpit.work.folded", ["done"]);
+  const [over, setOver] = useState<Lane | null>(null);
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const projects = app.entries.filter((e) => e.item && e.group !== "pickup" && (e.sessions.length > 0 || e.item.source === "manual"));
+  const lanes: Record<Lane, Entry[]> = {
+    needs: projects.filter((e) => !e.done && e.group === "needs"),
+    running: projects.filter((e) => !e.done && e.group === "running"),
+    ready: projects.filter((e) => !e.done && e.group === "ready"),
+    done: projects.filter((e) => e.done && Date.now() - Date.parse(e.updated_at) < SHIPPED).sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+  };
+  const flat = LANES.flatMap((l) => lanes[l.key]);
+  const [sel, setSel] = useState(-1);
+  useKeys({ j: () => setSel((n) => Math.min(flat.length - 1, n + 1)), k: () => setSel((n) => Math.max(0, n - 1)), Enter: sel >= 0 && flat[sel] ? () => app.go(target(flat[sel]!)) : undefined });
 
-  // Nothing yet: the first screen is the message box, not four empty columns.
-  if (app.loaded && app.entries.length === 0) return <DraftView folder={null} />;
+  // Only Done takes a drop (mark done) and only Ready takes one back from it (reopen).
+  const accepts = (lane: Lane) => lane === "done" || lane === "ready";
+  const drop = (lane: Lane, key: string) => {
+    const e = projects.find((x) => x.key === key);
+    if (!e?.item || e.item.source !== "manual") return;
+    if (lane === "done" && !e.done) app.updateProject(e.item, { done: true });
+    if (lane === "ready" && e.done) app.updateProject(e.item, { done: false });
+  };
+  const menu = (e: Entry) => (
+    <Menu
+      items={[
+        e.item!.source === "manual" && { label: e.done ? "Reopen" : "Mark done", icon: "check", onSelect: () => app.updateProject(e.item!, { done: !e.done }) },
+        { label: "Archive", icon: "archive", onSelect: () => app.archive(e) },
+      ]}
+    />
+  );
+  const pr = (e: Entry) => app.items.find((i) => i.kind === "pr" && (i.parent_id === e.item!.id || i.id === e.item!.id));
+  const chips = (e: Entry) => {
+    const p = pr(e);
+    return (
+      <>
+        {p && (
+          <span className="card-pr">
+            <Glyph kind="pr" tone={prTone(p)} size={14} />#{p.number}
+          </span>
+        )}
+        {e.sessions.length > 1 && <span>{e.sessions.length}</span>}
+        <span className="card-time">{e.done ? new Date(e.updated_at).toLocaleDateString([], { month: "short", day: "numeric" }) : ago(e.updated_at)}</span>
+      </>
+    );
+  };
+  const glyph = (e: Entry) => <Glyph kind={e.done ? "step-done" : markGlyph(e.mark)} />;
 
   return (
-    <Page title="Work" wide actions={<NewMenu />}>
-      <div className="board" ref={board} style={{ ["--lanes" as string]: lanes.length }}>
-        {lanes.map((lane) => (
-          <section key={lane.key} className="lane" data-lane={lane.key} aria-label={lane.label}>
-            <h2 className="lane-head">
-              <span className="lane-pill">{lane.label}</span>
-            </h2>
-            <ul className="list lane-cards" role="listbox" aria-label={lane.label}>
-              {lane.entries.map((e) => (
-                <Card key={e.key} entry={e} selected={card === e} worktree={e.item ? workspaces.data?.find((w) => w.work_item_id === e.item!.id && w.kind === "worktree") : undefined} onWorktreeChange={workspaces.reload} />
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
-      <DoneThisWeek entries={done} />
-    </Page>
+    <div className="page page-wide" data-main="work">
+      <header className="page-head">
+        <h1 className="page-title">Work</h1>
+        <span className="main-actions">
+          <Segmented
+            label="View"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "board", label: "Board" },
+              { value: "table", label: "Table" },
+            ]}
+          />
+          <Button onClick={app.newProject}>
+            <Icon name="plus" size={14} />
+            New
+          </Button>
+        </span>
+      </header>
+      {mode === "board" ? (
+        <div className="board" style={{ ["--lanes" as string]: LANES.length }}>
+          {LANES.map((lane) => (
+            <section
+              key={lane.key}
+              className="lane"
+              data-lane={lane.key}
+              data-over={over === lane.key || undefined}
+              aria-label={lane.label}
+              onDragOver={(ev) => accepts(lane.key) && ev.dataTransfer.types.includes(DRAG) && (ev.preventDefault(), setOver(lane.key))}
+              onDragLeave={() => setOver(null)}
+              onDrop={(ev) => (ev.preventDefault(), setOver(null), drop(lane.key, ev.dataTransfer.getData(DRAG)))}
+            >
+              <h2 className="lane-head">
+                <span className="lane-pill">{lane.label}</span>
+                {lanes[lane.key].length > 0 && lanes[lane.key].length}
+              </h2>
+              <div className="lane-cards">
+                {lanes[lane.key].map((e) => (
+                  <article key={e.key} className="card" data-card={e.key} tabIndex={0} aria-selected={flat[sel] === e || undefined} draggable={e.item!.source === "manual"} onDragStart={(ev) => (ev.dataTransfer.setData(DRAG, e.key), (ev.dataTransfer.effectAllowed = "move"))} onClick={() => app.go(target(e))} onKeyDown={(ev) => ev.key === "Enter" && ev.target === ev.currentTarget && app.go(target(e))}>
+                    <h3 className="card-title" data-unread={e.mark === "unseen" || undefined}>
+                      {glyph(e)}
+                      {e.title}
+                    </h3>
+                    <p className="card-fact">{fact(e)}</p>
+                    <div className="card-chips">{chips(e)}</div>
+                    <span onClick={(ev) => ev.stopPropagation()}>{menu(e)}</span>
+                  </article>
+                ))}
+                {lane.key === "done" && (
+                  <a className="done-line" href="#/done">
+                    Archive
+                    <Icon name="arrow-right" size={12} />
+                  </a>
+                )}
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="work-table" role="table" data-work-table>
+          {LANES.map((lane) => {
+            const shut = folded.includes(lane.key);
+            return (
+              <section key={lane.key} className="work-group" data-lane={lane.key}>
+                <button type="button" className="pane-label" aria-expanded={!shut} onClick={() => setFolded((now) => (now.includes(lane.key) ? now.filter((k) => k !== lane.key) : [...now, lane.key]))}>
+                  {lane.label}
+                  {lanes[lane.key].length > 0 && <span className="pane-count">{lanes[lane.key].length}</span>}
+                </button>
+                {!shut &&
+                  lanes[lane.key].map((e) => (
+                    <div key={e.key} className="work-rows">
+                      <div className="work-row" role="row">
+                        <button type="button" className="pane-fold" aria-label={expanded.includes(e.key) ? "Hide sessions" : "Show sessions"} aria-expanded={expanded.includes(e.key)} disabled={e.sessions.length === 0} onClick={() => setExpanded((now) => (now.includes(e.key) ? now.filter((k) => k !== e.key) : [...now, e.key]))}>
+                          <Icon name={expanded.includes(e.key) ? "chevron-down" : "chevron-right"} size={12} />
+                        </button>
+                        <a className="work-name" href={routeHash(target(e))} data-unread={e.mark === "unseen" || undefined}>
+                          {glyph(e)}
+                          <span>{e.title}</span>
+                        </a>
+                        <span className="work-fact">{fact(e)}</span>
+                        <span className="work-cells">{chips(e)}</span>
+                        {menu(e)}
+                      </div>
+                      {expanded.includes(e.key) &&
+                        e.sessions.map((s) => (
+                          <a key={s.id} className="work-row work-session" href={routeHash(sessionRoute(s))}>
+                            <span className="work-name">{s.title ?? app.prompts[s.id] ?? "Session"}</span>
+                            <span className="work-cells">
+                              <span className="card-time">{ago(s.updated_at)}</span>
+                            </span>
+                          </a>
+                        ))}
+                    </div>
+                  ))}
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

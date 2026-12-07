@@ -1,27 +1,30 @@
-/* Hallmark · product UI (not a page: no macrostructure) · genre: modern-minimal · tone: austere
- * theme: studied-DNA (source: docs/design-refs 5/6 Copilot shell, 3 Notion board, 4 Slashspace canvas; direction in docs/DESIGN.md)
- * paper: warm off-white oklch(96.8% 0.006 80) · accent: terracotta oklch(58% 0.15 45) · IBM Plex Sans + Mono (one family)
- * pre-emit critique: P4 H4 E4 S4 R5 V4
+/* Product UI tokens. Direction and rules: docs/DESIGN.md. Spec: the adoption spec under docs/audit §1.
+ * Neutral white and grey surfaces, Inter for text, IBM Plex Mono for code. Colour appears only on state and PR glyphs.
  *
  * Every colour has one job:
- *   accent  it is waiting for you, or it is what you have selected / focused / are drawing
- *   run     an agent is running
- *   ok      finished, passed
- *   danger  failed, or the action destroys something
- *   ink / paper / rule  everything else
- * State is never a stripe on a row: it is an icon or a tint.
+ *   run     an agent is working
+ *   needs   it is waiting on you
+ *   ok      ready, passed, added lines
+ *   danger  failed, removed lines, or the action destroys something
+ *   branch  a branch with no pull request yet, or merged
+ *   ink / surface / fill / rule  everything else. Selection is a fill, never a colour.
+ * State is never a stripe on a row: it is a glyph.
+ * Hex colours and font-weight numbers live in this file only.
  */
 :root {
   color-scheme: light;
-  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-md: 0.9375rem;
-  --text-lg: 1.0625rem;
-  --text-xl: 1.375rem;
-  --text-2xl: 1.75rem;
+  --text-xs: 0.75rem; /* 12 / 16 */
+  --text-sm: 0.8125rem; /* 13 / 18 */
+  --text-md: 0.875rem; /* 14 / 20 */
+  --text-lg: 0.9375rem; /* 15 / 20 */
+  --text-xl: 1.375rem; /* 22 / 28 */
+  --text-2xl: 1.75rem; /* 28 / 34 */
+  --w-regular: 400;
+  --w-medium: 500;
+  --w-semibold: 600;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -32,10 +35,13 @@
   --space-7: 48px;
   --space-8: 72px;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
+  --r-xs: 6px; /* chips, tags */
+  --r-sm: 8px; /* rows, rail buttons, small buttons */
+  --r-md: 12px; /* cards in the panel, the list pane corner */
+  --r-lg: 14px; /* PR card, user bubble */
+  --r-xl: 18px; /* composer */
+  --r-2xl: 20px; /* floating panel */
+  --r-full: 999px;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
@@ -43,78 +49,91 @@
   --dur-1: 120ms;
   --dur-2: 200ms;
 
-  --column: 760px; /* the one centred reading column */
-  --side-w: 256px;
+  --column: 720px; /* the text column of a conversation and of a page */
+  --rail-w: 52px;
+  --pane-w: 304px;
+  --bar-h: 44px; /* the title bar */
+  --head-h: 48px; /* pane header, breadcrumb header */
   --lights: 0px; /* room the window buttons take at the top left of the window */
 
-  --paper: oklch(96.8% 0.006 80);
-  --raised: oklch(99.6% 0.002 80);
-  --fill: oklch(93.6% 0.007 80); /* hover, selection, user bubble */
-  --fill-2: oklch(90.8% 0.008 80);
-  --rule: oklch(90.5% 0.006 80);
-  --ink: oklch(25% 0.01 60);
-  --ink-2: oklch(44% 0.01 60);
-  --ink-3: oklch(54% 0.009 60);
-  --on-ink: oklch(98% 0.004 80);
+  --chrome: #f9f9f9;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --fill: #f5f5f5;
+  --fill-2: #f0f0f0;
+  --rule: #ececec;
+  --ink: #191919;
+  --ink-2: #5c5c5c;
+  --ink-3: #6c6c6c;
+  --on-ink: #ffffff;
+  --button: #303030;
+  --button-hover: #454545;
 
-  --accent: oklch(56% 0.15 45);
-  --accent-tint: oklch(94.5% 0.03 55);
-  --accent-ink: oklch(44% 0.12 45);
-  --run-tint: oklch(94% 0.028 240);
-  --run-ink: oklch(44% 0.1 245);
-  --needs-tint: oklch(93.5% 0.05 85); /* warm amber: it wants you */
-  --needs-ink: oklch(44% 0.085 70);
-  --idle-tint: oklch(92.5% 0.006 80);
-  --idle-ink: oklch(42% 0.01 60);
-  --ok-tint: oklch(94.5% 0.035 150);
-  --ok-ink: oklch(41% 0.08 150);
-  --danger-tint: oklch(94.5% 0.03 25);
-  --danger-ink: oklch(48% 0.16 27);
+  --run: #467af6;
+  --run-tint: #f0f4fe;
+  --ok: #49a360;
+  --needs: #e7934d;
+  --danger: #e24c44;
+  --branch: #8f6ed7;
+  --link: #3e89d1;
+  --focus: #467af6;
+  /* Text in a state colour on a tint (diff lines, an error toast) is darker than the glyph so it stays readable. */
+  --ok-text: #2f7a45;
+  --danger-text: #c23a32;
+  --needs-text: #a8641f;
+  --ok-tint: #edf7f0;
+  --danger-tint: #fdf0ef;
+  --needs-tint: #fdf4ea;
 
-  --shadow-1: 0 1px 2px oklch(25% 0.01 60 / 0.06), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
-  --shadow-2: 0 8px 28px oklch(25% 0.01 60 / 0.1), 0 0 0 1px oklch(25% 0.01 60 / 0.05);
-  --scrim: oklch(25% 0.01 60 / 0.22);
-  --dot: oklch(86% 0.006 80); /* canvas grid */
+  --shadow-1: 0 0 0 1px var(--rule);
+  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.08), 0 0 0 1px var(--rule);
+  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.14), 0 2px 8px rgb(0 0 0 / 0.06);
+  --scrim: rgb(0 0 0 / 0.22);
+  --dot: #e2e2e2; /* canvas grid */
 
-  --term-bg: oklch(22% 0.006 70);
-  --term-fg: oklch(92% 0.005 80);
-  --term-select: oklch(40% 0.02 70);
+  --term-bg: #1d1d1d;
+  --term-fg: #ededed;
+  --term-select: #4a4a4a;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --paper: oklch(19.5% 0.005 70);
-  --raised: oklch(27.5% 0.006 70);
-  --fill: oklch(25% 0.006 70);
-  --fill-2: oklch(31% 0.007 70);
-  --rule: oklch(28% 0.006 70);
-  --ink: oklch(93% 0.005 80);
-  --ink-2: oklch(76% 0.007 80);
-  --ink-3: oklch(64% 0.008 80);
-  --on-ink: oklch(19.5% 0.005 70);
+  --chrome: #161616;
+  --surface: #1d1d1d;
+  --raised: #262626;
+  --fill: #2a2a2a;
+  --fill-2: #323232;
+  --rule: #303030;
+  --ink: #ededed;
+  --ink-2: #b4b4b4;
+  --ink-3: #9c9c9c;
+  --on-ink: #191919;
+  --button: #ededed;
+  --button-hover: #d4d4d4;
 
-  --accent: oklch(70% 0.14 50);
-  --accent-tint: oklch(30% 0.045 50);
-  --accent-ink: oklch(84% 0.09 55);
-  --run-tint: oklch(30% 0.04 245);
-  --run-ink: oklch(82% 0.07 240);
-  --needs-tint: oklch(32% 0.045 80);
-  --needs-ink: oklch(86% 0.08 85);
-  --idle-tint: oklch(28% 0.006 70);
-  --idle-ink: oklch(78% 0.007 80);
-  --ok-tint: oklch(29% 0.04 150);
-  --ok-ink: oklch(82% 0.08 150);
-  --danger-tint: oklch(29% 0.05 25);
-  --danger-ink: oklch(78% 0.12 25);
+  --run: #6b93f8;
+  --run-tint: #1e2a47;
+  --ok: #5bb873;
+  --needs: #eba466;
+  --danger: #ec6a62;
+  --branch: #a78be3;
+  --link: #6aa6e0;
+  --focus: #6b93f8;
+  --ok-text: #86d19a;
+  --danger-text: #f2948e;
+  --needs-text: #f0b986;
+  --ok-tint: #1f2e24;
+  --danger-tint: #3a2321;
+  --needs-tint: #37291c;
 
-  --shadow-1: 0 1px 2px oklch(0% 0 0 / 0.3), 0 0 0 1px oklch(100% 0 0 / 0.05);
-  --shadow-2: 0 10px 32px oklch(0% 0 0 / 0.45), 0 0 0 1px oklch(100% 0 0 / 0.06);
-  --scrim: oklch(0% 0 0 / 0.5);
-  --dot: oklch(30% 0.006 70);
+  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.4), 0 0 0 1px var(--rule);
+  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px var(--rule);
+  --scrim: rgb(0 0 0 / 0.5);
+  --dot: #333333;
 
-  --term-bg: oklch(15% 0.005 70);
-  --term-fg: oklch(90% 0.005 80);
-  --term-select: oklch(36% 0.02 70);
+  --term-bg: #141414;
+  --term-fg: #e6e6e6;
+  --term-select: #4a4a4a;
 }
 
 /* The title bar is overlaid on the page (lib/native.ts sets this on macOS, outside full screen). */

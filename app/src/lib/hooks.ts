@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api";
+import { cached, forget, register, store, subscribe } from "./cache";
 import { humanError as message } from "./errors";
+
+/** False inside a session that is kept mounted but is not the one on screen (components/shell/Kept.tsx): its keys and commands sleep. */
+export const Active = createContext(true);
+export const useActive = () => useContext(Active);
 
 export interface Query<T> {
   data: T | undefined;
@@ -10,27 +15,29 @@ export interface Query<T> {
 
 
 /**
- * Loads `fn` and reloads it whenever the backend reports a change. Keeps the previous
- * data while reloading and keeps the same reference when nothing changed, so a poll
- * that finds no difference re-renders nothing.
+ * Loads `fn` and reloads it whenever the backend reports a change. With a `key` the answer lives in the window's cache
+ * (lib/cache.ts): a view that mounts again draws the last answer on its first frame and reads again behind it, and
+ * `optimistic` can change it ahead of the backend. Keeps the same reference when nothing changed, so a poll that
+ * finds no difference re-renders nothing.
  */
-export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[]): Query<T> {
-  const [data, setData] = useState<T>();
+let anonymous = 0;
+export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?: string): Query<T> {
+  const own = useRef("");
+  if (!own.current) own.current = `~${++anonymous}`;
+  const k = key ?? own.current;
+  const data = useSyncExternalStore(useCallback((l: () => void) => subscribe(k, l), [k]), () => cached<T>(k));
   const [error, setError] = useState<string | null>(null);
   const fnRef = useRef(fn);
   fnRef.current = fn;
-  const lastJson = useRef("");
+  useEffect(() => () => void (key === undefined && forget(own.current)), [key]);
 
   const reload = useCallback(() => {
     let live = true;
+    register(k, () => fnRef.current());
     fnRef.current().then(
       (next) => {
         if (!live) return;
-        const json = JSON.stringify(next);
-        if (json !== lastJson.current) {
-          lastJson.current = json;
-          setData(next);
-        }
+        store(k, next);
         setError(null);
       },
       (e) => live && setError(message(e)),
@@ -38,7 +45,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[]): Que
     return () => {
       live = false;
     };
-  }, []);
+  }, [k]);
 
   useEffect(() => {
     let cancel = reload();
@@ -56,7 +63,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[]): Que
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [...deps, k]);
 
   return { data, error, reload };
 }
@@ -67,9 +74,10 @@ export const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (
  * Single-key shortcuts for the view that is on screen. Ignored while typing, while a
  * modifier is held, and while a dialog is open (dialogs own the keyboard).
  */
-export function useKeys(map: Record<string, (() => void) | undefined>, enabled = true) {
+export function useKeys(map: Record<string, (() => void) | undefined>, on = true) {
   const ref = useRef(map);
   ref.current = map;
+  const enabled = useActive() && on;
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
@@ -178,9 +186,11 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>) {
 export function useViewCommands(map: Record<string, (() => void) | undefined>) {
   const ref = useRef(map);
   ref.current = map;
+  const active = useActive();
   useEffect(() => {
+    if (!active) return;
     const on = (e: Event) => ref.current[(e as CustomEvent<string>).detail]?.();
     window.addEventListener("cockpit:command", on);
     return () => window.removeEventListener("cockpit:command", on);
-  }, []);
+  }, [active]);
 }

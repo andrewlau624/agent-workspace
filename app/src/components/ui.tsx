@@ -1,7 +1,8 @@
 // Small shared pieces. One icon set (24px grid, 1.75 stroke), drawn here so nothing is fetched.
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useFocusTrap } from "../lib/hooks";
-import { MARK_LABEL, type Mark, type Tone } from "../lib/model";
+import type { Mark, Tone } from "../lib/model";
+import { Glyph, markGlyph } from "./glyphs";
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const ICONS = {
@@ -61,18 +62,27 @@ const ICONS = {
   theme: `${c(12, 12, 9.5)}M12 2.5v19M12 2.5a9.5 9.5 0 0 1 0 19`,
   pin: "M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6",
   bookmark: "M6 3h12v18l-6-4.5L6 21z",
-  settings: `${c(12, 12, 3)}M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1`,
+  settings: `${c(12, 12, 3)}M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z`,
   gauge: "M4 18a9 9 0 1 1 16 0M12 13l4-5",
   branch: `${c(6, 5, 2.5)}${c(6, 19, 2.5)}${c(18, 8, 2.5)}M6 7.5v9M18 10.5c0 4-6 3-12 6`,
   move: "M5 12h14M13 6l6 6-6 6",
   home: "M3 11l9-8 9 8M5 10v10h14V10",
   send: "M12 19V5M5 12l7-7 7 7",
+  bot: "M5 9h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM12 9V5M12 5h.01M8.5 14h.01M15.5 14h.01",
+  "shield-check": "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM8.5 12l2.5 2.5 4.5-5",
+  sliders: `M4 7h9M17 7h3M4 17h3M11 17h9${c(15, 7, 2)}${c(9, 17, 2)}`,
+  panel: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM15 3v18",
+  "arrow-left": "M19 12H5M11 6l-6 6 6 6",
+  "arrow-right": "M5 12h14M13 6l6 6-6 6",
+  repeat: "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
+  plug: "M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5",
 } as const;
 export type IconName = keyof typeof ICONS;
 
-export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+/** `stroke`: the line width on screen in px (1.5 by default, as the glyphs). */
+export function Icon({ name, size = 16, stroke = 1.5 }: { name: IconName; size?: number; stroke?: number }) {
   return (
-    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === "more" ? 2.6 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={((name === "more" ? 2.2 : stroke) * 24) / size} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
   );
@@ -88,22 +98,15 @@ export function Chip({ tone = "neutral", icon, title, children }: { tone?: Tone;
   );
 }
 
-/** A session is working right now: a small pulsing dot (still under reduced motion). */
+/** A session is working right now: the rotating ring (still under reduced motion). */
 export function Live() {
-  return <span className="live" role="img" aria-label="Running" title="Running" />;
+  return <Glyph kind="working" label="Running" />;
 }
 
-/**
- * The one state mark. Needs you: a filled accent dot. Running: a pulsing dot. Failed: a crossed circle.
- * Finished and not yet looked at: an ink dot. Ready: nothing (with `space`, an empty slot so titles line up).
- */
+/** The state of a row as its one glyph. Ready: nothing (with `space`, an empty slot so titles line up). */
 export function StateMark({ mark, space }: { mark: Mark; space?: boolean }) {
-  if (mark === "ready") return space ? <span className="mark" aria-hidden="true" /> : null;
-  return (
-    <span className={`mark mark-${mark}`} role="img" aria-label={MARK_LABEL[mark]} title={MARK_LABEL[mark]}>
-      {mark === "failed" && <Icon name="x-circle" size={13} />}
-    </span>
-  );
+  if (mark === "ready") return space ? <span className="glyph-slot" aria-hidden="true" /> : null;
+  return <Glyph kind={markGlyph(mark)} />;
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -167,7 +170,16 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
     };
   }, [open]);
   useLayoutEffect(() => {
-    if (open) root.current?.querySelector<HTMLButtonElement>(".menu-item:not(:disabled)")?.focus();
+    if (!open) return;
+    // No room below (the message box sits at the bottom of the window): the menu opens upward.
+    const pop = root.current?.querySelector<HTMLElement>(".menu-pop");
+    if (pop) {
+      pop.removeAttribute("data-up");
+      const box = pop.getBoundingClientRect();
+      if (box.bottom > window.innerHeight - 8 && box.top - box.height > 48) pop.setAttribute("data-up", "");
+      if (pop.getBoundingClientRect().left < 8) pop.setAttribute("data-flip", "");
+    }
+    root.current?.querySelector<HTMLButtonElement>(".menu-item:not(:disabled)")?.focus();
   }, [open]);
   if (list.length === 0) return null;
   return (
@@ -219,7 +231,7 @@ export function Segmented<T extends string>({ value, onChange, options, label }:
   );
 }
 
-/** One screen: one heading, no subtitle. `wide` drops the reading-column width (the board). */
+/** One screen in the main column: one heading, no subtitle. `wide` drops the reading-column width. */
 export function Page({ title, actions, wide, children }: { title: string; actions?: ReactNode; wide?: boolean; children: ReactNode }) {
   return (
     <div className="page">

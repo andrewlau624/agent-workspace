@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useApp } from "../../App";
+import { api } from "../../api";
+import { Icon, Menu, type MenuItem } from "../../components/ui";
+import { useQuery } from "../../lib/hooks";
+import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
+import { defaults } from "../../lib/modes";
+import type { Harness } from "../../types";
+import { projectPlaces } from "../project/ProjectView";
+import { HomeBoard } from "./Board";
+import { Composer, putDraft, useDraft } from "../session/Composer";
+import { SettingsMenu, useModeControl, useModelControl, type Choice } from "../session/ModelMenu";
+
+const HARNESSES: Harness[] = ["claude_code", "opencode"];
+
+/**
+ * Home with nothing selected: the one way to start. The message box carries where the session runs (a folder, or
+ * none for a quick chat), the project it belongs to and the agent. The session is created by the first message,
+ * so changing your mind leaves nothing behind. A message that cannot be sent stays in the box with the reason above it.
+ */
+export function HomeStart({ folder: presetFolder, project: presetProject, embedded, focus }: { folder?: string; project?: string; /** In a project: only the message box, and the session it starts is in that project. */ embedded?: boolean; focus?: boolean }) {
+  const app = useApp();
+  const [choice, setChoice] = useState<Choice>(() => ({ model: defaults.model(), mode: defaults.mode() }));
+  const [projectId, setProjectId] = useState<string | null>(presetProject ?? null);
+  // undefined: not chosen, so a project's own folder applies. null: no folder, on purpose.
+  const [picked, setPicked] = useState<string | null | undefined>(presetFolder);
+  const [harness, setHarness] = useState<Harness>("claude_code");
+  useEffect(() => (setProjectId(presetProject ?? null), setPicked(presetFolder)), [presetProject, presetFolder]);
+
+  const project = app.items.find((i) => i.id === projectId) ?? null;
+  const workspaces = useQuery(() => (projectId ? api.workspacesList(projectId) : Promise.resolve([])), [projectId]);
+  const places = useMemo(() => (project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : []), [project, workspaces.data, app.sessions]);
+  const place = picked === undefined ? places[0] : places.find((p) => p.path === picked);
+  const folder = picked === undefined ? (place?.path ?? null) : picked;
+
+  const [draft, setDraft] = useDraft(`new:${projectId ?? ""}`);
+  // "/" and "@" work before the session exists: the folder's own commands, skills and files.
+  const commands = useCallback(() => api.sessionCommands({ cwd: folder ?? undefined }).then((l) => l.commands), [folder]);
+  const model = useModelControl({ choice, onChoice: setChoice });
+  const mode = useModeControl({ choice, onChoice: setChoice });
+
+  const send = (plan = false) => {
+    const prompt = draft.trim();
+    if (!prompt) return;
+    // The window moves to the session at once; a start that fails comes back here with the message in the box.
+    const key = `new:${projectId ?? ""}`;
+    setDraft("");
+    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode }).then(
+      () => {},
+      () => putDraft(key, prompt),
+    );
+  };
+
+  const recent = recentFolders(app.sessions).filter((p) => !isScratch(p) && !places.some((x) => x.path === p));
+  const folderItems: MenuItem[] = [
+    ...places.map((p, n) => ({ label: p.label, title: p.path, section: n === 0 ? project?.title : undefined, checked: folder === p.path, onSelect: () => setPicked(p.path) })),
+    ...recent.map((p, n) => ({ label: baseName(p), title: p, section: n === 0 ? "Recent" : undefined, checked: folder === p, onSelect: () => setPicked(p) })),
+    { label: "Choose a folder…", icon: "folder", onSelect: () => void api.pickFolder().then((f) => f && setPicked(f), app.fail) },
+    { label: "No folder", checked: folder === null, onSelect: () => setPicked(null) },
+  ];
+  const projects = app.entries.filter((e) => e.item && !e.done && e.group !== "pickup");
+  const projectItems: MenuItem[] = [
+    ...projects.map((e) => ({ label: e.title, checked: e.item!.id === projectId, onSelect: () => (setProjectId(e.item!.id), setPicked(undefined)) })),
+    { label: "No project", checked: !project, onSelect: () => setProjectId(null) },
+    { label: "New project…", icon: "plus", onSelect: app.newProject },
+  ];
+  const chip = (label: string, title?: string) => (
+    <span className="composer-chip" title={title}>
+      <span className="composer-chip-text">{label}</span>
+      <Icon name="chevron-down" size={12} />
+    </span>
+  );
+
+
+  const box = (
+        <Composer
+          value={draft}
+          onChange={setDraft}
+          onSend={() => send()}
+          placeholder={embedded ? "Start a session in this project" : "Plan a feature, fix a bug, ask a question"}
+          commands={folder ? commands : undefined}
+          cwd={folder ?? undefined}
+          onError={app.fail}
+          focusOnMount={!embedded || focus}
+          sendMenu={[{ label: "Start in plan mode", onSelect: () => send(true) }]}
+          tools={
+            <>
+              <SettingsMenu model={harness === "claude_code" ? model : { label: "", items: [] }} mode={mode} />
+              <span data-pick="folder">
+                <Menu align="start" label="Where it runs" items={folderItems} trigger={chip(folder ? (place?.label ?? baseName(folder)) : "No folder", folder ?? undefined)} />
+              </span>
+              {!embedded && (
+                <span data-pick="project">
+                  <Menu align="start" label="Project" items={projectItems} trigger={chip(project?.title ?? "No project")} />
+                </span>
+              )}
+              <span data-pick="agent">
+                <Menu align="start" label="Agent" items={HARNESSES.map((h) => ({ label: HARNESS_LABEL[h], checked: h === harness, onSelect: () => setHarness(h) }))} trigger={chip(HARNESS_LABEL[harness])} />
+              </span>
+            </>
+          }
+        />
+  );
+  if (embedded) return box;
+  return (
+    <div className="start" data-start>
+      <div className="start-col">
+        {box}
+        <HomeBoard />
+      </div>
+    </div>
+  );
+}

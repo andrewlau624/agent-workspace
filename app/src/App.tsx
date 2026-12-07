@@ -2,26 +2,20 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { defaults } from "./lib/modes";
 import { api } from "./api";
 import { CommandPalette, viewCommand } from "./components/CommandPalette";
-import { Sidebar } from "./components/Sidebar";
+import { Rail, useRailRoute } from "./components/shell/Rail";
+import { AREAS } from "./components/shell/registry";
+import { TitleBar } from "./components/shell/TitleBar";
 import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
-import { IconButton } from "./components/ui";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
-import { buildEntries, parseRoute, routeHash, sessionRoute, WEEK, type Entry, type Prompts, type Route } from "./lib/model";
-import type { Harness, InboxItem, PermissionMode, Session, WorkItem } from "./types";
-import { ArchivedView } from "./views/ArchivedView";
-import { BragView } from "./views/BragView";
+import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
+import type { Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkItem } from "./types";
 import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
-import { InboxView } from "./views/InboxView";
-import { LearningsView } from "./views/LearningsView";
-import { ProjectView } from "./views/project/ProjectView";
-import { DraftView } from "./views/session/Draft";
-import { SessionView } from "./views/SessionView";
-import { SettingsView } from "./views/SettingsView";
-import { SkillsView } from "./views/SkillsView";
-import { WorkflowsView } from "./views/WorkflowsView";
-import { WorkView } from "./views/WorkView";
+import { optimistic } from "./lib/cache";
+import { sidecarNotReady } from "./lib/errors";
+import { GHOST, isGhost, seed } from "./lib/starting";
+import { KeptSessions } from "./components/shell/Kept";
 
 export interface StartOptions {
   prompt: string;
@@ -48,15 +42,13 @@ export interface AppState extends Toaster {
   loaded: boolean;
   /** Puts a project or a loose session away (a running one is stopped first). Undo brings it back. */
   archive: (entry: Pick<Entry, "key" | "route" | "item"> & { sessions?: Session[] }) => void;
-  /** Opens the message box of a chat that does not exist yet; the session is created by its first message. In a project it is that project's "new" tab. */
+  /** Opens Home's message box for a session that does not exist yet (in that project, when one is named); the session is created by its first message. */
   newChat: (workItemId?: string) => void;
   /** The native folder picker, then the same message box for that folder. */
   openFolder: () => void;
   /** Starts the session with its first message. Rejects when it cannot start; the caller keeps the draft. */
   start: (options: StartOptions) => Promise<Session>;
-  /** "Branch from here": a copy of the session, opened beside it. Never the way to continue. */
-  branch: (session: Session) => void;
-  /** "New project": the sidebar asks for its name in place; Enter creates it and opens its dashboard. */
+  /** "New project": the list pane asks for its name in place; Enter creates it and opens its overview. */
   newProject: () => void;
   namingProject: boolean;
   createProject: (title: string | null) => void;
@@ -65,7 +57,17 @@ export interface AppState extends Toaster {
   /** "Start" on a ticket: its worktree, its session and the first message in one go; lands on the session. */
   startWork: (item: WorkItem) => Promise<void>;
   openPalette: (mode?: "keys") => void;
+  /** Shows or hides the list pane (the rail stays). */
   toggleSidebar: () => void;
+  paneOpen: boolean;
+  /** The rail item the window is under. A session opened from Projects stays under Projects. */
+  rail: RailItem | "settings";
+  /** Each of these shows its result at once and takes it back, with a toast, if the backend refuses. */
+  renameSession: (session: Session, title: string) => void;
+  updateProject: (item: WorkItem, patch: ProjectPatch) => void;
+  deleteProject: (item: WorkItem) => void;
+  /** A loose chat becomes a project of the same name, with the chat in it. */
+  promote: (session: Session) => void;
 }
 const Ctx = createContext<AppState | null>(null);
 export function useApp(): AppState {
@@ -74,10 +76,11 @@ export function useApp(): AppState {
   return v;
 }
 
-const GO_KEYS: Record<string, Route> = { w: { view: "work" }, i: { view: "inbox" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "workflows" }, l: { view: "learnings" }, a: { view: "archived" }, ",": { view: "settings" } };
+const GO_KEYS: Record<string, Route> = { h: { view: "home" }, w: { view: "work" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "automations" }, l: { view: "learnings" }, d: { view: "done" }, ",": { view: "settings" } };
 const EMPTY: never[] = [];
 const NO_PROMPTS: Prompts = {};
-const NARROW = 900; // below this the sidebar gets out of the way on its own
+const NARROW = 900; // below this the list pane gets out of the way on its own
+const [PANE_MIN, PANE_MAX, PANE_START] = [240, 400, 304];
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
@@ -99,35 +102,123 @@ export function App() {
   const go = useCallback((r: Route) => {
     location.hash = routeHash(r);
   }, []);
+  /** A stand-in id gives way to the real one: same place in history, and only if the window is still on it. */
+  const swap = useCallback((ghost: string, to: Route) => {
+    if (!location.hash.includes(encodeURIComponent(ghost))) return;
+    history.replaceState(null, "", routeHash(to));
+    setRoute(to);
+  }, []);
 
   const start = useCallback(
-    async (o: StartOptions) => {
-      const session = await api.sessionStart({ harness: o.harness ?? "claude_code", cwd: o.cwd ?? null, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null });
-      go(sessionRoute(session));
-      return session;
+    (o: StartOptions) => {
+      // The window is on the session before the backend has made it: a stand-in row and page, swapped for the real ones.
+      const ghost = `${GHOST}${Date.now().toString(36)}`;
+      const now = new Date().toISOString();
+      const row: Session = { id: ghost, harness: o.harness ?? "claude_code", origin: "app", state: "working", cwd: o.cwd ?? null, repo: null, branch: null, title: null, model: o.model ?? null, transcript_path: null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null, summary: null, started_at: now, updated_at: now, ended_at: null, changed_since_seen: false };
+      const from = location.hash;
+      seed(ghost, o.prompt);
+      go(sessionRoute(row));
+      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id });
+      void optimistic<Prompts, Session>("prompts", (p) => ({ ...p, [ghost]: o.prompt }), work).catch(() => {});
+      return optimistic<Session[], Session>("sessions", (list) => [row, ...list], work, (session) => (list) => [session, ...list.filter((s) => s.id !== session.id)]).then(
+        (session) => {
+          seed(session.id, o.prompt);
+          swap(ghost, sessionRoute(session));
+          return session;
+        },
+        (e) => {
+          // Back where the message was typed, with the reason; the caller puts the message back in the box.
+          if (location.hash === routeHash(sessionRoute(row))) (history.replaceState(null, "", from), setRoute(parseRoute(from)));
+          fail(sidecarNotReady(e) ? "The agent is still getting ready" : e);
+          throw e;
+        },
+      );
+    },
+    [go, fail, swap],
+  );
+  const newChat = useCallback(
+    (workItemId?: string) => {
+      // In a project it is a new tab of that project; anywhere else it is Home's message box.
+      go(workItemId ? { view: "item", id: workItemId, tab: "new" } : { view: "home" });
     },
     [go],
   );
-  const newChat = useCallback((workItemId?: string) => go(workItemId ? { view: "item", id: workItemId, tab: "new" } : { view: "new" }), [go]);
-  const openFolder = useCallback(() => void api.pickFolder().then((folder) => folder && go({ view: "new", folder }), fail), [go, fail]);
+  const openFolder = useCallback(() => void api.pickFolder().then((folder) => folder && go({ view: "home", folder }), fail), [go, fail]);
   const [namingProject, setNaming] = useState(false);
-  const newProject = useCallback(() => (setSideOpen(true), setPeek(true), setNaming(true)), [setSideOpen]);
+  const newProject = useCallback(() => {
+    // The name is asked for in the sidebar's project list, so the sidebar opens.
+    setSideOpen(true);
+    setTimeout(() => (setPeek(true), setNaming(true)), 0);
+  }, [setSideOpen]);
   const createProject = useCallback(
     (title: string | null) => {
       setNaming(false);
       setPeek(false);
-      if (title?.trim()) void api.projectCreate({ title: title.trim() }).then((item) => go({ view: "item", id: item.id }), fail);
+      const name = title?.trim();
+      if (!name) return;
+      // The project is listed and open before the backend has made it; the real one takes its place.
+      const ghost = `${GHOST}${Date.now().toString(36)}`;
+      const now = new Date().toISOString();
+      const row: WorkItem = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: now, parent_id: null, needs_attention: false, changed_since_seen: false };
+      const from = location.hash;
+      go({ view: "item", id: ghost });
+      optimistic<WorkItem[], WorkItem>("items", (list) => [row, ...list], api.projectCreate({ title: name }), (item) => (list) => [item, ...list.filter((i) => i.id !== item.id)]).then(
+        (item) => swap(ghost, { view: "item", id: item.id }),
+        (e) => {
+          if (location.hash === routeHash({ view: "item", id: ghost })) (history.replaceState(null, "", from), setRoute(parseRoute(from)));
+          fail(e);
+        },
+      );
     },
-    [go, fail],
+    [go, fail, swap],
   );
   const moveSession = useCallback(
     (session: Session, workItemId: string | null) => {
       if (session.work_item_id === workItemId) return;
       const from = session.work_item_id;
-      void api.sessionSetProject(session.id, workItemId).then(() => {
-        if (location.hash.includes(encodeURIComponent(session.id))) go(sessionRoute({ ...session, work_item_id: workItemId }));
-        notify("Moved", { label: "Undo", run: () => void api.sessionSetProject(session.id, from).catch(fail) });
-      }, fail);
+      const move = (to: string | null) => optimistic<Session[], unknown>("sessions", (list) => list.map((s) => (s.id === session.id ? { ...s, work_item_id: to } : s)), api.sessionSetProject(session.id, to));
+      const moved = move(workItemId);
+      moved.catch(fail);
+      notify("Moved", { label: "Undo", run: () => void moved.then(() => move(from)).catch(fail) });
+    },
+    [fail, notify],
+  );
+  const renameSession = useCallback(
+    (session: Session, title: string) => {
+      const next = title.trim();
+      if (!next || next === session.title) return;
+      optimistic<Session[], unknown>("sessions", (list) => list.map((s) => (s.id === session.id ? { ...s, title: next } : s)), api.sessionRename(session.id, next)).catch(fail);
+    },
+    [fail],
+  );
+  const updateProject = useCallback(
+    (item: WorkItem, patch: ProjectPatch) => {
+      const shown = (i: WorkItem): WorkItem => ({ ...i, ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.description !== undefined ? { description: patch.description } : {}), ...(patch.done !== undefined ? { status: patch.done ? "done" : "open" } : {}) }) as WorkItem;
+      optimistic<WorkItem[], unknown>("items", (list) => list.map((i) => (i.id === item.id ? shown(i) : i)), api.projectUpdate(item.id, patch)).catch(fail);
+    },
+    [fail],
+  );
+  const deleteProject = useCallback(
+    (item: WorkItem) => {
+      const here = parseRoute(location.hash);
+      if (here.view === "item" && here.id === item.id) go({ view: "work" });
+      const gone = api.projectDelete(item.id);
+      // Its chats stay: they are loose again.
+      void optimistic<Session[], unknown>("sessions", (list) => list.map((s) => (s.work_item_id === item.id ? { ...s, work_item_id: null } : s)), gone).catch(() => {});
+      optimistic<WorkItem[], unknown>("items", (list) => list.filter((i) => i.id !== item.id), gone).catch(fail);
+    },
+    [go, fail],
+  );
+  const promptsRef = useRef<Prompts>(NO_PROMPTS);
+  const promote = useCallback(
+    (session: Session) => {
+      const name = sessionTitle(session, promptsRef.current).slice(0, 80);
+      const made = api.projectCreate({ title: name }).then((item) => api.sessionSetProject(session.id, item.id).then(() => item));
+      const now = new Date().toISOString();
+      const ghost = `${GHOST}${Date.now().toString(36)}`;
+      const row = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, parent_id: null, needs_attention: false, changed_since_seen: false } as WorkItem;
+      void optimistic<Session[], WorkItem>("sessions", (list) => list.map((s) => (s.id === session.id ? { ...s, work_item_id: ghost } : s)), made, (item) => (list) => list.map((s) => (s.id === session.id ? { ...s, work_item_id: item.id } : s))).catch(() => {});
+      optimistic<WorkItem[], WorkItem>("items", (list) => [row, ...list], made, (item) => (list) => [item, ...list.filter((i) => i.id !== item.id)]).then((item) => notify("Made a project", { label: "Open", run: () => go({ view: "item", id: item.id }) }), fail);
     },
     [go, fail, notify],
   );
@@ -137,20 +228,20 @@ export function App() {
       // "Start" picks the place and the prompt; the mode is still yours (Settings).
       const mode = defaults.mode();
       if (mode) void api.sessionSetPermissionMode(started.session_id, mode).catch(fail);
-      go({ view: "item", id: started.work_item.id, tab: `s:${started.session_id}` });
+      go({ view: "session", id: started.session_id });
     },
     [go],
   );
-  const branch = useCallback((session: Session) => void api.sessionFork(session.id).then((copy) => go(sessionRoute(copy)), fail), [go, fail]);
   // Dev self-test hook (src/dev/selftest.ts): what the folder picker and the message box feed, minus the native dialog.
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { cockpit?: unknown }).cockpit = { start, go, fail };
+    if (import.meta.env.DEV) (window as unknown as { cockpit?: unknown }).cockpit = { start, go, fail, app: () => stateRef.current };
   }, [start, go, fail]);
+  const stateRef = useRef<AppState | null>(null);
 
-  const sessions = useQuery(() => api.sessionsList(), []);
-  const inbox = useQuery(() => api.inboxList("open"), []);
-  const items = useQuery(() => api.workItemsList(), []);
-  const prompts = useQuery(() => api.sessionPrompts(), []);
+  const sessions = useQuery(() => api.sessionsList(), [], "sessions");
+  const inbox = useQuery(() => api.inboxList("open"), [], "inbox");
+  const items = useQuery(() => api.workItemsList(), [], "items");
+  const prompts = useQuery(() => api.sessionPrompts(), [], "prompts");
 
   const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error;
   const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload());
@@ -159,24 +250,25 @@ export function App() {
   const waiting = useMemo(() => (inbox.data ?? EMPTY).filter((i) => blocksSession(i) && !held.has(i.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)), [inbox.data, held]);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, waiting, prompts.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
+  promptsRef.current = prompts.data ?? NO_PROMPTS;
+  const rail: RailItem | "settings" = railOf(route);
 
   const archive = useCallback(
     (entry: Parameters<AppState["archive"]>[0]) => {
       const [kind, id] = entry.item ? (["item", entry.item.id] as const) : (["session", entry.sessions![0]!.id] as const);
       const running = (entry.sessions ?? []).filter((s) => s.state === "working");
-      // A run that had already stopped is not a reason to keep it out of the archive.
-      void Promise.all(running.map((s) => api.sessionInterrupt(s.id).catch(fail)))
-        .then(() => api.archiveSet(kind, id, true))
-        .then(() => {
-          // The page of something archived is gone; the lists reload on the database change.
-          if (location.hash.startsWith(routeHash(entry.route))) go({ view: "work" });
-          notify("Archived", { label: "Undo", run: () => void api.archiveSet(kind, id, false).catch(fail) });
-        }, fail);
+      // The row leaves and the window moves on at once; the backend follows. A run that had already stopped is not a reason to keep it out of the archive.
+      const shown = parseRoute(location.hash);
+      if (location.hash.startsWith(routeHash(entry.route)) || (shown.view === "session" && (entry.sessions ?? []).some((x) => x.id === shown.id))) go(kind === "item" ? { view: "work" } : { view: "home" });
+      const put = Promise.all(running.map((s) => api.sessionInterrupt(s.id).catch(fail))).then(() => api.archiveSet(kind, id, true));
+      if (kind === "item") void optimistic<WorkItem[], unknown>("items", (list) => list.filter((i) => i.id !== id), put).catch(() => {});
+      optimistic<Session[], unknown>("sessions", (list) => list.filter((s) => (kind === "item" ? s.work_item_id !== id : s.id !== id)), put).catch(fail);
+      notify("Archived", { label: "Undo", run: () => void put.then(() => api.archiveSet(kind, id, false)).catch(fail) });
     },
     [go, fail, notify],
   );
 
-  // Finished work stays under "Done this week" for seven days, then leaves for the archive on its own.
+  // Finished work stays listed for seven days, then leaves for Done on its own.
   const swept = useRef(new Set<string>());
   useEffect(() => {
     for (const e of entries) {
@@ -187,6 +279,11 @@ export function App() {
   }, [entries, fail]);
 
   const toggleSidebar = useCallback(() => (narrow ? setPeek((p) => !p) : setSideOpen((open) => !open)), [narrow, setSideOpen]);
+  const railTo = useRailRoute();
+  // The list pane's width is the user's: dragged between 240 and 400, and remembered.
+  const [paneW, setPaneW] = useStored("cockpit.pane.w", PANE_START);
+  const paneDrag = useRef<{ x: number; width: number } | null>(null);
+  const clampPane = (w: number) => Math.round(Math.min(PANE_MAX, Math.max(PANE_MIN, w)));
 
   // Looking at something is what clears its dot: the session on screen, and the project whose page is open, while the window has the user.
   const [focused, setFocused] = useState(() => document.hasFocus());
@@ -201,7 +298,7 @@ export function App() {
   const sessionUnseen = !!shownSession && !!sessions.data?.find((s) => s.id === shownSession)?.changed_since_seen;
   const itemUnseen = !!shownItem && !!items.data?.find((i) => i.id === shownItem)?.changed_since_seen;
   useEffect(() => {
-    if (focused && sessionUnseen && shownSession) void api.sessionMarkSeen(shownSession).catch(fail);
+    if (focused && sessionUnseen && shownSession && !isGhost(shownSession)) void api.sessionMarkSeen(shownSession).catch(fail);
   }, [focused, sessionUnseen, shownSession, fail]);
   useEffect(() => {
     if (focused && itemUnseen && shownItem) void api.projectMarkSeen(shownItem).catch(fail);
@@ -218,20 +315,30 @@ export function App() {
       if (id === "search") return setPalette((p) => (p ? false : "search"));
       // A dialog owns the window until it is answered.
       if (document.querySelector("[data-modal]")) return;
+      const current = parseRoute(location.hash);
+      const here = current.view === "item" ? current.id : current.view === "session" ? (sessions.data?.find((x) => x.id === current.id)?.work_item_id ?? undefined) : undefined;
       const run: Record<string, (() => void) | undefined> = {
         "new-chat": () => newChat(),
-        "new-session": () => newChat(route.view === "item" ? route.id : undefined),
+        "new-session": () => newChat(here),
         "new-project": newProject,
         "open-folder": openFolder,
         settings: () => go({ view: "settings" }),
         "toggle-sidebar": toggleSidebar,
         back: () => history.back(),
         forward: () => history.forward(),
+        // ⌘⇧T was "reopen the closed tab": with no tabs it steps back to what was open before.
+        "reopen-tab": () => history.back(),
+        // ⌘1…⌘7: the rail, top to bottom.
+        ...Object.fromEntries(RAIL.map((item, n) => [`tab-${n + 1}`, () => go(railTo(item))])),
       };
-      // Anything else belongs to the view on screen (close-tab, reopen-tab, tab-3).
+      // ⌘W: the view closes what it has open (the panel, then the session); anywhere else it leads Home.
+      if (id === "close-tab" && current.view !== "session" && current.view !== "item") return go({ view: "home" });
+      // In a project, ⌘W, ⌘⇧T and ⌘1…⌘9 belong to its tabs.
+      if (current.view === "item" && /^(tab-\d|close-tab|reopen-tab)$/.test(id)) return viewCommand(id);
+      // Anything else belongs to the view on screen (close-tab, terminals).
       (run[id] ?? (() => viewCommand(id)))();
     },
-    [go, newChat, newProject, openFolder, route, toggleSidebar],
+    [go, newChat, newProject, openFolder, toggleSidebar, sessions.data, railTo],
   );
   const commandRef = useRef(command);
   commandRef.current = command;
@@ -267,7 +374,7 @@ export function App() {
         if (id) (e.preventDefault(), command(id));
         return;
       }
-      if (e.altKey || isTyping(e.target) || document.querySelector("[data-modal], [data-composer]")) return;
+      if (e.altKey || isTyping(e.target) || document.querySelector("[data-modal], [data-composer]:not([inert] *)")) return;
       if (e.key === "?") return (e.preventDefault(), setPalette("keys"));
       if (e.key === "g") return void (gAt.current = Date.now());
       const target = GO_KEYS[e.key];
@@ -297,7 +404,6 @@ export function App() {
     newChat,
     openFolder,
     start,
-    branch,
     newProject,
     namingProject,
     createProject,
@@ -305,52 +411,65 @@ export function App() {
     startWork,
     openPalette: (mode) => setPalette(mode ?? "search"),
     toggleSidebar,
+    paneOpen: narrow ? peek : sideOpen,
+    rail,
+    renameSession,
+    updateProject,
+    deleteProject,
+    promote,
   };
 
-  // A session that belongs to a project is one of the project's tabs.
-  const routed = route.view === "session" ? state.sessions.find((s) => s.id === route.id) : undefined;
-  const inProject = routed?.work_item_id && state.items.some((i) => i.id === routed.work_item_id) ? routed.work_item_id : null;
+  stateRef.current = state;
+  // An old address (a board link, a project's session tab) is rewritten to where it now lands.
   useEffect(() => {
-    if (inProject && routed) history.replaceState(null, "", routeHash(sessionRoute(routed)));
-  }, [inProject, routed]);
+    const canonical = routeHash(route);
+    if (location.hash && location.hash !== canonical) history.replaceState(null, "", canonical);
+  }, [route]);
 
   const side = narrow ? peek : sideOpen;
+  const area = AREAS[rail];
   return (
     <Ctx.Provider value={state}>
-      <div className="app" data-side={side ? "open" : "closed"} data-narrow={narrow || undefined}>
-        <Sidebar />
-        <main className="main">
-          {!side && (
-            <span className="side-open">
-              <IconButton icon="sidebar" label="Show sidebar" onClick={toggleSidebar} />
-            </span>
+      <div className="app" data-side={side ? "open" : "closed"} data-narrow={narrow || undefined} style={{ "--pane-w": `${clampPane(paneW)}px` } as React.CSSProperties}>
+        <TitleBar />
+        <Rail />
+        <div className="stage">
+          {area.Pane && <area.Pane />}
+          {area.Pane && !narrow && (
+            <div
+              className="pane-grip"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the list"
+              aria-valuenow={clampPane(paneW)}
+              aria-valuemin={PANE_MIN}
+              aria-valuemax={PANE_MAX}
+              tabIndex={0}
+              onPointerDown={(e) => ((paneDrag.current = { x: e.clientX, width: clampPane(paneW) }), e.currentTarget.setPointerCapture(e.pointerId))}
+              onPointerMove={(e) => paneDrag.current && setPaneW(clampPane(paneDrag.current.width + e.clientX - paneDrag.current.x))}
+              onPointerUp={() => (paneDrag.current = null)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), setPaneW(clampPane(clampPane(paneW) + (e.key === "ArrowRight" ? 16 : -16))));
+              }}
+            />
           )}
           {narrow && peek && <div className="side-scrim" onClick={() => setPeek(false)} />}
-          {loadError && !state.loaded ? (
-            <div className="page">
-              <p className="load-error" role="alert">
-                Could not load your work
-                <button type="button" className="link" onClick={reloadAll}>
-                  Retry
-                </button>
-              </p>
-            </div>
-          ) : (
-            <>
-              {route.view === "work" && <WorkView />}
-              {route.view === "inbox" && <InboxView focus={route.item} />}
-              {route.view === "skills" && <SkillsView />}
-              {route.view === "brag" && <BragView />}
-              {route.view === "workflows" && <WorkflowsView />}
-              {route.view === "learnings" && <LearningsView />}
-              {route.view === "archived" && <ArchivedView />}
-              {route.view === "settings" && <SettingsView />}
-              {route.view === "new" && <DraftView key={route.folder ?? ""} folder={route.folder ?? null} />}
-              {route.view === "item" && <ProjectView key={route.id} itemId={route.id} tab={route.tab ?? "dashboard"} />}
-              {route.view === "session" && (inProject ? <ProjectView key={inProject} itemId={inProject} tab={`s:${route.id}`} /> : <SessionView key={route.id} sessionId={route.id} />)}
-            </>
-          )}
-        </main>
+          <main className="main" data-tabs={route.view === "item" || undefined}>
+            {loadError && !state.loaded ? (
+              <div className="page">
+                <p className="load-error" role="alert">
+                  Could not load your work
+                  <button type="button" className="link" onClick={reloadAll}>
+                    Retry
+                  </button>
+                </p>
+              </div>
+            ) : (
+              <area.Main route={route} />
+            )}
+            <KeptSessions shown={shownSession} />
+          </main>
+        </div>
       </div>
       <Toasts toasts={toasts} onDismiss={dismissToast} />
       {palette && <CommandPalette mode={palette} onClose={() => setPalette(false)} />}
