@@ -247,6 +247,32 @@ pub struct StartOpts {
     /// Claude Code: images and PDFs sent with the first prompt.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Claude Code: text appended to its own system prompt (`systemPrompt: { preset, append }`). Set from an agent profile.
+    #[serde(default)]
+    pub append_system_prompt: Option<String>,
+    /// Claude Code: the SDK's `effort` for the session.
+    #[serde(default)]
+    pub effort: Option<crate::inspect::types::Effort>,
+    /// Claude Code: no extended thinking (`thinking: { type: "disabled" }`) instead of the app's adaptive default.
+    #[serde(default)]
+    pub thinking_off: bool,
+    /// Claude Code: tools that run without asking (the SDK's `allowedTools`).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Claude Code: tools removed from the session (the SDK's `disallowedTools`; `mcp__<server>` removes a whole server).
+    #[serde(default)]
+    pub disallowed_tools: Vec<String>,
+    /// Claude Code: connectors (MCP server names) this session is started without. Their processes
+    /// are never spawned (`settings.deniedMcpServers`). `profiles::start` adds what the levels of
+    /// `connectors::policy` switch off; the caller gives only the "not this time" names.
+    #[serde(default)]
+    pub connectors_off: Vec<String>,
+    /// The work item whose connector policy applies to this session.
+    #[serde(default)]
+    pub policy_project: Option<String>,
+    /// Claude Code: nothing in the session's folders can be written, Bash included (OS sandbox).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 text_enum!(

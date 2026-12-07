@@ -490,6 +490,28 @@ impl AgentAdapter for ClaudeAdapter {
         if !opts.attachments.is_empty() {
             fields.insert("attachments".into(), attachments_json(&opts.attachments));
         }
+        // Agent profile options (`profiles::ProfileService::apply`).
+        if let Some(append) = opts.append_system_prompt {
+            fields.insert("appendSystemPrompt".into(), json!(append));
+        }
+        if let Some(effort) = opts.effort {
+            fields.insert("effort".into(), json!(effort));
+        }
+        if opts.thinking_off {
+            fields.insert("thinking".into(), json!("off"));
+        }
+        if !opts.allowed_tools.is_empty() {
+            fields.insert("allowedTools".into(), json!(opts.allowed_tools));
+        }
+        if !opts.disallowed_tools.is_empty() {
+            fields.insert("disallowedTools".into(), json!(opts.disallowed_tools));
+        }
+        if !opts.connectors_off.is_empty() {
+            fields.insert("deniedMcpServers".into(), json!(opts.connectors_off));
+        }
+        if opts.read_only {
+            fields.insert("readOnly".into(), json!(true));
+        }
         let result = self.sidecar.request("start", params).await?;
         let id = result.get("sessionId").and_then(Value::as_str).context("sidecar start returned no sessionId")?.to_owned();
         self.live.lock().unwrap().insert(id.clone());

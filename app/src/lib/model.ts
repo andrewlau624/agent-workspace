@@ -233,6 +233,8 @@ export function triggerText(t: WorkflowTrigger): string {
       return `${t.kinds.map((k) => (k === "label_added" && t.label ? `on the label "${t.label}"` : ON_GITHUB[k])).join(", ")}${t.repos.length ? ` in ${t.repos.join(", ")}` : ""}`;
     case "manual":
       return "manual";
+    case "connector":
+      return t.scheduled ? `${t.connector} every ${seconds(t.every_seconds)}: ${t.what}` : `${t.connector} on demand: ${t.what}`;
   }
 }
 

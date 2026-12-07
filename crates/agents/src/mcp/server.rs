@@ -341,11 +341,105 @@ impl CockpitMcp {
             Err(e) => failed(e),
         }
     }
+    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Optionally name an agent profile (for example Reviewer or Quick). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
+    async fn spawn_session(&self, Parameters(p): Parameters<SpawnSessionParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.spawn_session(&p.prompt, p.profile.as_deref()).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "List the child sessions you started with spawn_session: each one's state (awaiting_approval, queued, starting, started, denied, failed), its session's state (working, waiting, idle, done, failed), its branch and worktree, and its result (its last message) once it is idle or done.")]
+    async fn list_child_sessions(&self) -> Result<CallToolResult, McpError> {
+        match self.tools.list_child_sessions() {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SpawnSessionParams {
+    /// The child's whole task, self-contained: what to do, where, and what to report back.
+    pub prompt: String,
+    /// An agent profile by name (e.g. "Reviewer", "Quick"). Leave out for a plain session like yours.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// The decision card's choices for `spawn_session`; the first one approves.
+pub const SPAWN_OPTIONS: [&str; 2] = ["Start it", "Don't start it"];
+/// How long `spawn_session` waits for the app to start an approved child before answering "queued".
+const SPAWN_START_WAIT: Duration = Duration::from_secs(90);
+
+impl Tools {
+    /// Asks the user (unless approval is switched off), queues the child for the app to start, and
+    /// waits for it to have a session. The cap is checked before the user is asked.
+    pub async fn spawn_session(&self, prompt: &str, profile: Option<&str>) -> Result<String> {
+        use crate::children::types::{ChildState, NewChild};
+        let children = crate::children::ChildService::new(&self.db);
+        let parent = self.session_id().context("spawn_session only works inside a session Agent Cockpit knows about")?;
+        anyhow::ensure!(self.parks().is_none(), "child sessions are not available in a headless automation run");
+        let new = NewChild { parent_session_id: parent.clone(), task: prompt.to_owned(), profile: profile.map(str::to_owned) };
+        let child = if children.settings()?.require_approval {
+            // Checked first so the user is not asked about something that would then be refused.
+            children.ensure_slot(&parent)?;
+            let profile_name = profile.map(|p| crate::profiles::ProfileService::new(&self.db).find(p).map(|p| p.input.name)).transpose()?;
+            let question = format!("Start a child session{}?", profile_name.as_deref().map(|n| format!(" ({n})")).unwrap_or_default());
+            let item = InboxService::new(&self.db).create(NewInboxItem {
+                kind: InboxKind::Decision,
+                session_id: Some(parent.clone()),
+                work_item_id: None,
+                title: question.clone(),
+                body: prompt.trim().to_owned(),
+                payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt.trim(), "profile": profile_name, "cwd": self.cwd }),
+            })?;
+            let child = match children.request(&new, Some(&item)) {
+                Ok(child) => child,
+                Err(e) => {
+                    InboxService::new(&self.db).dismiss(&item)?;
+                    return Err(e);
+                }
+            };
+            let answer = self.wait_for_decision(&item).await?;
+            let approved = answer.as_ref().and_then(|a| a.get("choice")).and_then(Value::as_str) == Some(SPAWN_OPTIONS[0]);
+            let child = children.decide(&child.id, approved)?;
+            if !approved {
+                return Ok(format!("The user did not approve starting this child session ({}). Do the task yourself or ask them what they prefer.", if answer.is_some() { "they chose not to" } else { "they dismissed the request" }));
+            }
+            child
+        } else {
+            children.request(&new, None)?
+        };
+        let deadline = tokio::time::Instant::now() + SPAWN_START_WAIT;
+        loop {
+            let now = children.get(&child.id)?;
+            match now.state {
+                ChildState::Started => return Ok(format!("Started child session {} on branch {} in {}. It works on its own; call list_child_sessions to see its state and read its result.", now.session_id.unwrap_or_default(), now.branch.unwrap_or_default(), now.worktree_path.unwrap_or_default())),
+                ChildState::Failed => anyhow::bail!("the child session could not be started: {}", now.error.unwrap_or_default()),
+                _ if tokio::time::Instant::now() >= deadline => return Ok(format!("Queued as child {}. Agent Cockpit starts it when the app is running; call list_child_sessions to see when it has.", now.id)),
+                _ => tokio::time::sleep(DECISION_POLL).await,
+            }
+        }
+    }
+
+    pub fn list_child_sessions(&self) -> Result<String> {
+        let parent = self.session_id().context("list_child_sessions only works inside a session Agent Cockpit knows about")?;
+        let children = crate::children::ChildService::new(&self.db).list(&parent)?;
+        if children.is_empty() {
+            return Ok("You have started no child sessions.".to_owned());
+        }
+        let rows: Vec<Value> = children
+            .into_iter()
+            .map(|c| json!({ "session_id": c.session_id, "task": c.task, "profile": c.profile_name, "state": c.state, "session_state": c.session_state, "branch": c.branch, "worktree": c.worktree_path, "result": c.result, "error": c.error }))
+            .collect();
+        Ok(serde_json::to_string_pretty(&rows)?)
+    }
 }
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; wiki_search looks things up in the project's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree and list_child_sessions reads how your children are doing; wiki_search looks things up in the project's generated wiki."
 )]
 impl ServerHandler for CockpitMcp {}
 

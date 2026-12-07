@@ -168,6 +168,19 @@ pub enum ItemCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum WorkflowCmd {
+    /// Run one connector check of a workflow's trigger now (one model run on the cheapest model).
+    /// Lists what it found and starts nothing unless --real.
+    TriggerCheck {
+        name: String,
+        /// Which of the workflow's triggers (0 = the first).
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+        /// Record what was found and start runs for new items, as the scheduler would.
+        #[arg(long)]
+        real: bool,
+    },
+    /// What started each session (an automation, a GitHub event, a connector item, a parent session).
+    Sources,
     /// List workflows with their trigger and next run.
     List,
     /// Validate workflow files (all installed ones when no path is given).
@@ -359,6 +372,8 @@ fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
 
 fn workflow_cmd_with(db: &Db, svc: &WorkflowService, config: &Config, cmd: WorkflowCmd) -> Result<()> {
     match cmd {
+        WorkflowCmd::TriggerCheck { name, index, real } => println!("{}", serde_json::to_string_pretty(&svc.trigger_check(&name, index, !real)?)?),
+        WorkflowCmd::Sources => println!("{}", serde_json::to_string_pretty(&crate::sources::session_sources(db)?)?),
         WorkflowCmd::List => {
             let states: BTreeMap<String, _> = SchedulerService::new(db).states()?.into_iter().map(|s| (s.name.clone(), s)).collect();
             for (path, loaded) in svc.load_all()? {

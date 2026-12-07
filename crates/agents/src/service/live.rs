@@ -255,4 +255,10 @@ impl AgentService {
     pub fn prompt_history(&self, cwd: &str, query: Option<&str>, limit: usize) -> Result<Vec<PromptEntry>> {
         store::prompts(&self.db, cwd, query, limit)
     }
+
+    /// A sidecar call about the MCP servers of a session (`mcp_status`, `mcp_toggle`,
+    /// `mcp_reconnect`), answered as the sidecar gave it. `None`: the session is not open here.
+    pub async fn mcp_live(&self, id: &str, method: &str, params: Value) -> Result<Option<Value>> {
+        self.claude_for(id, "connectors")?.ask_live(method, id, params, "live").await
+    }
 }

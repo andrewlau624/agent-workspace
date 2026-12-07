@@ -1,0 +1,244 @@
+// MOCK: profiles, connectors, children. In memory, for the browser preview only (see ./index.ts).
+// It behaves like the backend where a screen can tell: starters, ordering, the child cap and its
+// message, a CLI that refuses a duplicate name. Nothing here runs a CLI or an agent.
+import type {
+  AgentsBackend,
+  CatalogEntry,
+  ChildSession,
+  ChildSettings,
+  Connector,
+  ConnectorChange,
+  GithubConnector,
+  Profile,
+  ProfileInput,
+  SessionLink,
+  SessionProfile,
+} from "../agentsApi";
+import type { Session, StartSessionRequest } from "../types";
+
+interface Host {
+  id(prefix: string): string;
+  now(): string;
+  changed(): void;
+  sessions(): Session[];
+  /** The mock's own `sessionStart`. */
+  start(request: StartSessionRequest): Promise<Session>;
+}
+
+const starter = (key: string, name: string, emoji: string, color: string, description: string, prompt_append: string, more: Partial<ProfileInput> = {}): Omit<Profile, "id" | "position" | "created_at" | "updated_at"> => ({
+  builtin_key: key, name, avatar: { emoji, color }, description, prompt_append, harness: "claude_code", model: null, effort: null, thinking: null, permission_mode: null,
+  allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", read_only: false, ...more,
+});
+
+const EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"];
+const STARTERS = [
+  starter("general", "General", "🧭", "slate", "Claude Code as it comes: your settings, every tool and connector.", ""),
+  starter("reviewer", "Reviewer", "🔎", "amber", "Reads a change and reports what is wrong with it. Cannot edit files.", "You are reviewing, not building.", { effort: "high", disallowed_tools: EDIT_TOOLS }),
+  starter("explainer", "Explainer", "💡", "teal", "Walks you through code or a change in plain words, step by step.", "You are explaining, not changing anything.", { disallowed_tools: EDIT_TOOLS, skills: ["explain"] }),
+  starter("quick", "Quick", "⚡", "violet", "Small questions and simple edits on the cheapest model.", "Keep it short.", { model: "haiku", thinking: "off" }),
+];
+
+const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
+  { id: "github", name: "GitHub", kind: "cli", description: "Pull requests, issues, checks and reviews through the gh CLI.", unlocks: ["Open and update pull requests", "Read issues, reviews and CI results"], transport: null, target: null, args: [], add_command: "gh auth login", needs: "The gh CLI, signed in.", docs_url: "https://cli.github.com/manual/gh_auth_login", verified: true },
+  { id: "linear", name: "Linear", kind: "mcp", description: "Issues, projects and cycles in Linear.", unlocks: ["Read and search issues", "Create and update issues"], transport: "http", target: "https://mcp.linear.app/mcp", args: [], add_command: "claude mcp add --scope project --transport http linear https://mcp.linear.app/mcp", needs: "Sign in once after adding.", docs_url: "https://linear.app/docs/mcp", verified: false },
+  { id: "sentry", name: "Sentry", kind: "mcp", description: "Errors, issues and traces from Sentry.", unlocks: ["Look up an error and its stack trace"], transport: "http", target: "https://mcp.sentry.dev/mcp", args: [], add_command: "claude mcp add --scope project --transport http sentry https://mcp.sentry.dev/mcp", needs: "Sign in once after adding.", docs_url: "https://docs.sentry.io/product/sentry-mcp/", verified: true },
+  { id: "playwright", name: "Playwright", kind: "mcp", description: "Drives a real browser: open pages, click, type, take screenshots.", unlocks: ["Test a web app end to end", "Take screenshots of a page"], transport: "stdio", target: "npx", args: ["-y", "@playwright/mcp@latest"], add_command: "claude mcp add --scope project playwright -- npx -y @playwright/mcp@latest", needs: "Node.js 18 or later.", docs_url: "https://github.com/microsoft/playwright-mcp", verified: true },
+  { id: "context7", name: "Context7", kind: "mcp", description: "Current documentation and examples for libraries.", unlocks: ["Look up a library's current API"], transport: "stdio", target: "npx", args: ["-y", "@upstash/context7-mcp"], add_command: "claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp", needs: "Node.js.", docs_url: "https://github.com/upstash/context7", verified: true },
+];
+
+export function createAgentsMock(host: Host): AgentsBackend & { noteStart(session: Session, request: StartSessionRequest): void } {
+  const later = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
+  let profiles: Profile[] = STARTERS.map((s, position) => ({ ...s, id: `prof-${s.builtin_key}`, position, created_at: host.now(), updated_at: host.now() }));
+  const sessionProfiles = new Map<string, SessionProfile>();
+  let connectors: Connector[] = [
+    { name: "context7", target: "npx -y @upstash/context7-mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "context7" },
+    { name: "sentry", target: "https://mcp.sentry.dev/mcp", transport: "http", health: "needs_auth", status_text: "Needs authentication", scope: "project", scope_text: "Project config (shared via .mcp.json)", catalog_id: "sentry" },
+    { name: "cockpit", target: "cockpit mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
+  ];
+  const github: GithubConnector = { installed: true, authenticated: true, account: "you", host: "github.com", scopes: ["repo", "read:org", "workflow"], accounts: ["you"], message: "Signed in to github.com as you" };
+  let children: ChildSession[] = [];
+  let settings: ChildSettings = { max_children: 3, require_approval: true };
+
+  const profile = (id: string): Profile => {
+    const found = profiles.find((p) => p.id === id);
+    if (!found) throw new Error(`no profile ${id}`);
+    return found;
+  };
+  const renumber = () => profiles.forEach((p, i) => (p.position = i));
+  const cleaned = (input: ProfileInput): ProfileInput => {
+    if (!input.name.trim()) throw new Error("a profile needs a name");
+    return { ...input, name: input.name.trim() };
+  };
+  const sessionOf = (sid: string | null) => host.sessions().find((s) => s.id === sid);
+  /** A child as the backend joins it: with its session's state and last message. */
+  const joined = (c: ChildSession): ChildSession => {
+    const ses = sessionOf(c.session_id);
+    return { ...c, session_state: ses?.state ?? null, title: ses?.title ?? null, result: ses?.summary ?? null };
+  };
+  const running = (parent: string) => children.filter((c) => c.parent_session_id === parent).map(joined).filter((c) => c.state === "started" && (c.session_state === "working" || c.session_state === "waiting")).length;
+  const change = (name: string, scope: ConnectorChange["scope"], command: string, message: string): ConnectorChange => ({ name, scope, command, message });
+
+  return {
+    noteStart(session, request) {
+      if (!request.profile_id) return;
+      const p = profiles.find((x) => x.id === request.profile_id);
+      if (!p) return;
+      sessionProfiles.set(session.id, {
+        session_id: session.id, profile_id: p.id, profile_name: p.name, created_at: host.now(),
+        applied: { model: request.model ?? p.model, effort: p.effort, thinking: p.thinking, permission_mode: request.permission_mode ?? p.permission_mode, append_system_prompt: p.prompt_append || null, allowed_tools: p.allowed_tools, disallowed_tools: p.disallowed_tools, read_only: p.read_only },
+      });
+    },
+
+    profilesList: () =>
+      later(
+        profiles.map((p) => {
+          const started = [...sessionProfiles.values()].filter((sp) => sp.profile_id === p.id).map((sp) => sessionOf(sp.session_id)).filter((s): s is Session => !!s);
+          const last = started.sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+          return { ...p, session_count: started.length, last_session: last ? { session_id: last.id, state: last.state, title: last.title, line: last.summary, updated_at: last.updated_at } : null };
+        }),
+      ),
+    profileGet: (id) => later(profile(id)),
+    profileCreate: async (input) => {
+      const created: Profile = { ...cleaned(input), id: host.id("prof"), builtin_key: null, position: profiles.length, created_at: host.now(), updated_at: host.now() };
+      profiles.push(created);
+      host.changed();
+      return later(created);
+    },
+    profileUpdate: async (id, input) => {
+      Object.assign(profile(id), cleaned(input), { updated_at: host.now() });
+      host.changed();
+      return later(profile(id));
+    },
+    profileDuplicate: async (id) => {
+      const source = profile(id);
+      const copy: Profile = { ...structuredClone(source), id: host.id("prof"), builtin_key: null, name: `${source.name} copy`, created_at: host.now(), updated_at: host.now() };
+      profiles.splice(profiles.indexOf(source) + 1, 0, copy);
+      renumber();
+      host.changed();
+      return later(copy);
+    },
+    profileDelete: async (id) => {
+      profile(id);
+      profiles = profiles.filter((p) => p.id !== id);
+      renumber();
+      host.changed();
+    },
+    profilesReorder: async (ids) => {
+      ids.forEach(profile);
+      profiles = [...ids.map(profile), ...profiles.filter((p) => !ids.includes(p.id))];
+      renumber();
+      host.changed();
+      return later(profiles);
+    },
+    profilesRestoreDefaults: async () => {
+      for (const s of STARTERS) {
+        if (!profiles.some((p) => p.builtin_key === s.builtin_key)) profiles.push({ ...s, id: host.id("prof"), position: profiles.length, created_at: host.now(), updated_at: host.now() });
+      }
+      host.changed();
+      return later(profiles);
+    },
+    sessionProfile: (sessionId) => later(sessionProfiles.get(sessionId) ?? null),
+
+    // The real list takes seconds (the CLI checks each server); the mock waits a little so a loading state shows.
+    connectorsList: (cwd, scopes) => later({ connectors: connectors.map((c) => (scopes === false ? { ...c, scope: null, scope_text: null } : c)), github, cwd: cwd ?? null, checked_at: host.now() }, 500),
+    connectorGet: async (name) => {
+      const c = connectors.find((x) => x.name === name);
+      if (!c) throw new Error(`No MCP server named "${name}". Configured servers: ${connectors.map((x) => x.name).join(", ")}`);
+      const http = c.transport !== "stdio";
+      return later({
+        name, scope: c.scope, scope_text: c.scope_text, health: c.health, status_text: c.status_text, transport: c.transport,
+        command: http ? null : (c.target.split(" ")[0] ?? null), args: http ? null : c.target.split(" ").slice(1).join(" "), url: http ? c.target : null,
+        fields: [["Scope", c.scope_text ?? ""], ["Status", c.status_text], ["Type", c.transport]], login_command: `claude mcp login ${name}`,
+      });
+    },
+    connectorsCatalog: () =>
+      later(
+        CATALOG.map((entry) => {
+          const found = connectors.find((c) => c.catalog_id === entry.id);
+          return { ...entry, installed: entry.kind === "cli" ? github.authenticated : !!found, installed_as: found && found.name !== entry.id ? found.name : null };
+        }),
+        500,
+      ),
+    connectorAdd: async (request, cwd) => {
+      const scope = request.scope ?? "project";
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) throw new Error(`a connector name is letters, digits, - and _ (got "${request.name}")`);
+      if (scope !== "user" && !cwd) throw new Error("adding a connector to a project needs the project's folder; choose a project, or ask for it everywhere (user scope)");
+      if (connectors.some((c) => c.name === request.name)) throw new Error(`MCP server ${request.name} already exists in ${scope} config`);
+      const target = [request.target, ...(request.args ?? [])].join(" ");
+      connectors.push({ name: request.name, target, transport: request.transport, health: request.transport === "stdio" ? "connected" : "needs_auth", status_text: request.transport === "stdio" ? "Connected" : "Needs authentication", scope, scope_text: `${scope} config`, catalog_id: CATALOG.find((e) => e.id === request.name)?.id ?? null });
+      host.changed();
+      return later(change(request.name, scope, `claude mcp add --scope ${scope} --transport ${request.transport} ${request.name} ${request.transport === "stdio" ? "-- " : ""}${target}`, `Added ${request.transport} MCP server ${request.name} to ${scope} config`));
+    },
+    connectorAddKnown: async function (id, scope, cwd) {
+      const entry = CATALOG.find((e) => e.id === id);
+      if (!entry) throw new Error(`no catalogue connector ${id}`);
+      if (entry.kind === "cli" || !entry.transport || !entry.target) throw new Error(`${entry.name} is connected through its own CLI: run \`${entry.add_command}\` in a terminal`);
+      return this.connectorAdd({ name: entry.id, transport: entry.transport, target: entry.target, args: entry.args, scope }, cwd);
+    },
+    connectorRemove: async (name, scope) => {
+      if (!connectors.some((c) => c.name === name)) throw new Error(`No MCP server found with name: ${name}`);
+      connectors = connectors.filter((c) => c.name !== name);
+      host.changed();
+      return later(change(name, scope ?? null, `claude mcp remove ${name}${scope ? ` --scope ${scope}` : ""}`, `Removed MCP server ${name}`));
+    },
+    connectorGithub: () => later(github),
+
+    childSpawn: async (request) => {
+      const parent = sessionOf(request.parent_session_id);
+      if (!parent) throw new Error(`no session ${request.parent_session_id}`);
+      if (!request.task.trim()) throw new Error("a child session needs a task prompt");
+      const p = request.profile ? profiles.find((x) => x.id === request.profile || x.name.toLowerCase() === request.profile?.toLowerCase()) : undefined;
+      if (request.profile && !p) throw new Error(`no profile named "${request.profile}"; the profiles are: ${profiles.map((x) => x.name).join(", ")}`);
+      const busy = running(parent.id);
+      if (busy >= settings.max_children) throw new Error(`this session already has ${busy} child session${busy === 1 ? "" : "s"} running or waiting to start, and the limit is ${settings.max_children}. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's settings.`);
+      const cid = host.id("child");
+      const branch = `child/${request.task.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32)}-${cid.slice(-4)}`;
+      const worktree = `~/.cockpit/worktrees/${(parent.cwd ?? "repo").split("/").pop()}/${branch.replace("/", "-")}`;
+      const ses = await host.start({ harness: p?.harness ?? parent.harness, cwd: worktree, prompt: request.task.trim(), model: null, permission_mode: null, work_item_id: parent.work_item_id, workspace_id: host.id("ws"), profile_id: p?.id ?? null });
+      Object.assign(need(sessionOf(ses.id)), { branch, repo: parent.repo });
+      const child: ChildSession = {
+        id: cid, parent_session_id: parent.id, session_id: ses.id, task: request.task.trim(), profile_id: p?.id ?? null, profile_name: p?.name ?? null, state: "started", workspace_id: ses.workspace_id, worktree_path: worktree, branch,
+        error: null, worktree_removed: false, session_state: "working", title: null, result: null, archived: false, created_at: host.now(), updated_at: host.now(),
+      };
+      children.push(child);
+      host.changed();
+      return later(joined(child));
+    },
+    childrenList: (parentSessionId) => later(children.filter((c) => c.parent_session_id === parentSessionId).map(joined)),
+    sessionLinks: () => {
+      const parentOf = new Map(children.filter((c) => c.session_id).map((c) => [c.session_id as string, c.parent_session_id]));
+      const ids = new Set<string>([...parentOf.keys(), ...parentOf.values(), ...sessionProfiles.keys()]);
+      const links: SessionLink[] = [...ids].map((sid) => ({
+        session_id: sid, parent_session_id: parentOf.get(sid) ?? null, kind: parentOf.has(sid) ? "child" : null,
+        child_ids: children.filter((c) => c.parent_session_id === sid && c.session_id).map((c) => c.session_id as string),
+        profile_id: sessionProfiles.get(sid)?.profile_id ?? null, profile_name: sessionProfiles.get(sid)?.profile_name ?? null,
+      }));
+      return later(links);
+    },
+    childrenStop: async (parentSessionId) => {
+      const stopped = children.filter((c) => c.parent_session_id === parentSessionId).map(joined).filter((c) => c.session_state === "working" || c.session_state === "waiting");
+      for (const c of stopped) Object.assign(need(sessionOf(c.session_id)), { state: "idle", updated_at: host.now() });
+      host.changed();
+      return later(stopped.map((c) => c.session_id as string));
+    },
+    childRemoveWorktree: async (childId) => {
+      const child = children.find((c) => c.id === childId);
+      if (!child) throw new Error(`no child session ${childId}`);
+      if (child.worktree_removed) throw new Error(`the worktree of child session ${childId} is already removed`);
+      Object.assign(child, { worktree_removed: true, updated_at: host.now() });
+      host.changed();
+      return later(joined(child));
+    },
+    childrenSettings: () => later(settings),
+    childrenSetSettings: async (next) => {
+      if (next.max_children < 1 || next.max_children > 8) throw new Error("children at once must be between 1 and 8");
+      settings = { ...next };
+      return later(settings);
+    },
+  };
+}
+
+function need<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("mock: missing session");
+  return value;
+}

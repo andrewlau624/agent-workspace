@@ -72,6 +72,8 @@ pub const GLOBAL_VARS: &[&str] = &["workflow.name", "date"];
 /// Variables filled from the triggering GitHub event.
 pub const EVENT_VARS: &[&str] = &[
     "repo", "pr.url", "pr.number", "pr.title", "pr.branch", "issue.url", "issue.number", "issue.title", "event.kind", "event.author", "event.body", "event.url", "check.name", "check.conclusion",
+    // Filled from the item a connector check found (`Trigger::Connector`).
+    "item.id", "item.title", "item.url", "connector",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,7 +174,7 @@ impl Workflow {
         ensure!(!raw.name.is_empty() && raw.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'), "name `{}` may only contain a-z, 0-9, - and _", raw.name);
         ensure!(raw.name == file_stem, "name `{}` must match the file name `{file_stem}.yaml`", raw.name);
         let trigger = Trigger::from_yaml(&raw.trigger)?;
-        let has_event = matches!(trigger, Trigger::Github { .. } | Trigger::Manual);
+        let has_event = matches!(trigger, Trigger::Github { .. } | Trigger::Manual | Trigger::Connector { .. });
         ensure!(raw.review.is_none() || (raw.prompt.is_none() && raw.run.is_none()), "give one of `prompt` (agent step), `run` (shell step) or `review` (two-pass review), not several");
         let (edits, publish) = (raw.edits.unwrap_or(false), raw.publish.unwrap_or(false));
         let step = match (raw.prompt, raw.run) {

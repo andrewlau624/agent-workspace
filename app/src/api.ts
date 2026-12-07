@@ -507,9 +507,12 @@ const real: Backend = {
   bragAdd: (entry) => invoke("brag_add", { entry }),
   bragDigestWeek: () => invoke("brag_digest_week"),
   bragExport: (period) => invoke("brag_export", { period }),
-
   // ── reviews, recordings, wiki (src-tauri/src/rrw.rs) ──
   ...rrwReal,
+  // ── profiles, connectors, children (./agentsApi.ts) ──
+  ...agentsReal,
+  // ── connector controls (./connectorControlsApi.ts) ──
+  ...connectorControlsReal,
 };
 
 const backend: Backend = MOCK_MODE === "all" ? mock : real;
@@ -543,6 +546,16 @@ export const api: Backend = import.meta.env.DEV ? slowed(backend) : backend;
 /** Reviews, recordings and wiki (src/rrw/api.ts) are part of the contract. */
 export interface Backend extends RrwBackend {}
 export type * from "./rrw/types";
+
+// Profiles, connectors, children: the contract and types live in ./agentsApi.ts and are part of `Backend`.
+import { agentsReal, type AgentsBackend } from "./agentsApi";
+export interface Backend extends AgentsBackend {}
+export type * from "./agentsApi";
+
+// Connector controls: the contract and types live in ./connectorControlsApi.ts and are part of `Backend`.
+import { connectorControlsReal, type ConnectorControlsBackend } from "./connectorControlsApi";
+export interface Backend extends ConnectorControlsBackend {}
+export type * from "./connectorControlsApi";
 
 // Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.
 export * from "./api/profiles";

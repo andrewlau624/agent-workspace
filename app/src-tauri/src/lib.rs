@@ -15,6 +15,11 @@ mod ops;
 mod rrw;
 mod types;
 mod watch;
+// Profiles, connectors, children (app/WIRING.md).
+mod children;
+mod connector_controls;
+mod connectors;
+mod profiles;
 
 use cockpit_core::Db;
 
@@ -34,6 +39,7 @@ pub fn run() {
             insight::init(app, &db)?;
             rrw::init(app, &db)?;
             watch::spawn(app.handle().clone(), db.clone());
+            children::init(app, &db);
             background::spawn(app.handle().clone(), db);
             Ok(())
         })
@@ -198,6 +204,45 @@ pub fn run() {
             rrw::wiki_ask,
             rrw::wiki_place,
             rrw::wiki_delete,
+            // profiles, connectors, children
+            profiles::profiles_list,
+            profiles::profile_get,
+            profiles::profile_create,
+            profiles::profile_update,
+            profiles::profile_duplicate,
+            profiles::profile_delete,
+            profiles::profiles_reorder,
+            profiles::profiles_restore_defaults,
+            profiles::session_profile,
+            connectors::connectors_list,
+            connectors::connector_get,
+            connectors::connectors_catalog,
+            connectors::connector_add,
+            connectors::connector_add_known,
+            connectors::connector_remove,
+            connectors::connector_github,
+            connector_controls::connector_tools,
+            connector_controls::connector_policy_get,
+            connector_controls::connector_policy_set,
+            connector_controls::connectors_resolve,
+            connector_controls::session_connectors,
+            connector_controls::session_connector_set,
+            connector_controls::session_connector_reconnect,
+            connector_controls::connector_usage,
+            connector_controls::connector_users,
+            connector_controls::session_source,
+            connector_controls::session_sources,
+            connector_controls::connectors_memory,
+            connector_controls::connectors_preflight,
+            connector_controls::trigger_sources,
+            connector_controls::trigger_check,
+            children::child_spawn,
+            children::children_list,
+            children::session_links,
+            children::children_stop,
+            children::child_remove_worktree,
+            children::children_settings,
+            children::children_set_settings,
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Cockpit")

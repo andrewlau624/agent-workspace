@@ -364,6 +364,8 @@ impl<'a> WorkflowService<'a> {
     /// Does one job from `due` and waits for it.
     pub fn run_job(&self, job: &Job) -> Result<WorkflowRun> {
         match job {
+            // A connector trigger's occurrence is a check; the items it finds start the runs.
+            Job::Start { workflow, reason: DueReason::Scheduled { .. }, .. } if matches!(workflow.trigger, crate::scheduler::types::Trigger::Connector { .. }) => self.connector_due(workflow),
             Job::Start { workflow, reason, .. } => self.run(workflow, reason.clone(), &[]),
             Job::Resume { run_id, .. } => self.resume(run_id),
         }
@@ -1458,3 +1460,6 @@ mod tests {
         assert!(svc.run_on_item(&wf, "nope", &[]).is_err());
     }
 }
+
+/// Connector triggers: scheduled checks of a connector (`trigger_check`).
+pub mod connector;

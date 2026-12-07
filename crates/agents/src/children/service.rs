@@ -1,0 +1,316 @@
+//! Child sessions: the records, the cap and the nesting. Starting one (worktree + session) is `run.rs`.
+use super::types::*;
+use crate::profiles::store::{setting, set_setting};
+use crate::profiles::ProfileService;
+use anyhow::{Context, Result};
+use cockpit_core::sessions::SessionService;
+use cockpit_core::types::SessionState;
+use cockpit_core::Db;
+use rusqlite::{params, OptionalExtension, Row};
+use std::collections::BTreeMap;
+
+const MAX_KEY: &str = "children.max";
+const APPROVAL_KEY: &str = "children.require_approval";
+/// More than this many agent processes on one Mac is never what the user meant.
+pub const MAX_CHILDREN_LIMIT: u32 = 8;
+
+const SELECT: &str = "SELECT c.id, c.parent_session_id, c.session_id, c.task, c.profile_id,
+    COALESCE(sp.profile_name, (SELECT name FROM agent_profiles p WHERE p.id = c.profile_id)),
+    c.state, c.workspace_id, c.worktree_path, c.branch, c.error, c.worktree_removed_at IS NOT NULL,
+    s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at
+  FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id";
+
+fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
+    Ok(ChildSession {
+        id: r.get(0)?,
+        parent_session_id: r.get(1)?,
+        session_id: r.get(2)?,
+        task: r.get(3)?,
+        profile_id: r.get(4)?,
+        profile_name: r.get(5)?,
+        state: r.get(6)?,
+        workspace_id: r.get(7)?,
+        worktree_path: r.get(8)?,
+        branch: r.get(9)?,
+        error: r.get(10)?,
+        worktree_removed: r.get(11)?,
+        session_state: r.get(12)?,
+        title: r.get(13)?,
+        result: r.get(14)?,
+        archived: r.get::<_, Option<bool>>(15)?.unwrap_or(false),
+        created_at: r.get(16)?,
+        updated_at: r.get(17)?,
+    })
+}
+
+pub struct ChildService<'a> {
+    db: &'a Db,
+}
+
+impl<'a> ChildService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+
+    pub fn settings(&self) -> Result<ChildSettings> {
+        let default = ChildSettings::default();
+        Ok(ChildSettings {
+            max_children: setting(self.db, MAX_KEY)?.and_then(|v| v.parse().ok()).unwrap_or(default.max_children),
+            require_approval: setting(self.db, APPROVAL_KEY)?.map(|v| v != "false").unwrap_or(default.require_approval),
+        })
+    }
+
+    pub fn set_settings(&self, settings: ChildSettings) -> Result<ChildSettings> {
+        anyhow::ensure!((1..=MAX_CHILDREN_LIMIT).contains(&settings.max_children), "children at once must be between 1 and {MAX_CHILDREN_LIMIT}");
+        set_setting(self.db, MAX_KEY, &settings.max_children.to_string())?;
+        set_setting(self.db, APPROVAL_KEY, &settings.require_approval.to_string())?;
+        self.settings()
+    }
+
+    /// Children of `parent` that hold a slot: asked for or being started, or started and still at work.
+    pub fn running(&self, parent: &str) -> Result<u32> {
+        Ok(self.db.conn()?.query_row(
+            "SELECT COUNT(*) FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id
+             WHERE c.parent_session_id = ?1 AND (c.state IN (?2, ?3, ?4) OR (c.state = ?5 AND s.state IN (?6, ?7) AND s.archived_at IS NULL))",
+            params![parent, ChildState::AwaitingApproval, ChildState::Queued, ChildState::Starting, ChildState::Started, SessionState::Working, SessionState::Waiting],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Fails with the message the agent or the user reads when the parent has no free slot.
+    pub fn ensure_slot(&self, parent: &str) -> Result<()> {
+        let (running, max) = (self.running(parent)?, self.settings()?.max_children);
+        anyhow::ensure!(running < max, "this session already has {running} child session{} running or waiting to start, and the limit is {max}. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's settings.", if running == 1 { "" } else { "s" });
+        Ok(())
+    }
+
+    /// Records a spawn request after checking the parent, the profile and the cap. With
+    /// `inbox_item` it waits for that decision card (`AwaitingApproval`); without, it is `Queued`.
+    pub fn request(&self, new: &NewChild, inbox_item: Option<&str>) -> Result<ChildSession> {
+        let task = new.task.trim();
+        anyhow::ensure!(!task.is_empty(), "a child session needs a task prompt");
+        let parent = SessionService::new(self.db).get(&new.parent_session_id)?.with_context(|| format!("no session {}", new.parent_session_id))?;
+        anyhow::ensure!(parent.cwd.is_some(), "session {} has no folder, so a child cannot get a worktree of its repository", parent.id);
+        let profile_id = match new.profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(profile) => Some(ProfileService::new(self.db).find(profile)?.id),
+            None => None,
+        };
+        self.ensure_slot(&parent.id)?;
+        let id = cockpit_core::new_id();
+        let state = if inbox_item.is_some() { ChildState::AwaitingApproval } else { ChildState::Queued };
+        self.db.conn()?.execute(
+            "INSERT INTO child_sessions (id, parent_session_id, task, profile_id, state, inbox_item_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![id, parent.id, task, profile_id, state, inbox_item, cockpit_core::now()],
+        )?;
+        self.get(&id)
+    }
+
+    pub fn get(&self, id: &str) -> Result<ChildSession> {
+        self.db.conn()?.query_row(&format!("{SELECT} WHERE c.id = ?1"), [id], from_row).optional()?.with_context(|| format!("no child session {id}"))
+    }
+
+    /// The record of a session that was started as a child (by its session id).
+    pub fn of_session(&self, session_id: &str) -> Result<Option<ChildSession>> {
+        Ok(self.db.conn()?.query_row(&format!("{SELECT} WHERE c.session_id = ?1"), [session_id], from_row).optional()?)
+    }
+
+    /// A parent's children, oldest first, each with its session's state and last message.
+    pub fn list(&self, parent: &str) -> Result<Vec<ChildSession>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("{SELECT} WHERE c.parent_session_id = ?1 ORDER BY c.rowid"))?;
+        let rows = stmt.query_map([parent], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn set_state(&self, id: &str, from: ChildState, to: ChildState, error: Option<&str>) -> Result<bool> {
+        let n = self.db.conn()?.execute("UPDATE child_sessions SET state = ?3, error = ?4, updated_at = ?5 WHERE id = ?1 AND state = ?2", params![id, from, to, error, cockpit_core::now()])?;
+        Ok(n == 1)
+    }
+
+    /// The decision card was answered: approved children queue, the others are denied.
+    pub fn decide(&self, id: &str, approved: bool) -> Result<ChildSession> {
+        let to = if approved { ChildState::Queued } else { ChildState::Denied };
+        anyhow::ensure!(self.set_state(id, ChildState::AwaitingApproval, to, None)?, "child session {id} is not waiting for approval");
+        self.get(id)
+    }
+
+    /// Takes one queued child to start (`id` = that one, else the oldest). `None` when there is none;
+    /// two processes draining at once never get the same child.
+    pub fn claim(&self, id: Option<&str>) -> Result<Option<ChildSession>> {
+        let candidates: Vec<String> = {
+            let conn = self.db.conn()?;
+            let mut stmt = conn.prepare("SELECT id FROM child_sessions WHERE state = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY rowid")?;
+            let rows = stmt.query_map(params![ChildState::Queued, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for candidate in candidates {
+            if self.set_state(&candidate, ChildState::Queued, ChildState::Starting, None)? {
+                return self.get(&candidate).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn started(&self, id: &str, session_id: &str, worktree: &ChildWorktree) -> Result<ChildSession> {
+        let n = self.db.conn()?.execute(
+            "UPDATE child_sessions SET state = ?2, session_id = ?3, workspace_id = ?4, worktree_path = ?5, branch = ?6, error = NULL, updated_at = ?7 WHERE id = ?1",
+            params![id, ChildState::Started, session_id, worktree.workspace_id, worktree.path, worktree.branch, cockpit_core::now()],
+        )?;
+        anyhow::ensure!(n == 1, "no child session {id}");
+        self.get(id)
+    }
+
+    pub fn failed(&self, id: &str, error: &str) -> Result<ChildSession> {
+        self.db.conn()?.execute("UPDATE child_sessions SET state = ?2, error = ?3, updated_at = ?4 WHERE id = ?1", params![id, ChildState::Failed, error, cockpit_core::now()])?;
+        self.get(id)
+    }
+
+    /// Archived children whose worktree is still there.
+    pub fn to_clean(&self) -> Result<Vec<ChildSession>> {
+        let conn = self.db.conn()?;
+        // A removal that failed (uncommitted work) is not retried by the sweep: `error` holds why until the user decides.
+        let mut stmt = conn.prepare(&format!("{SELECT} WHERE c.workspace_id IS NOT NULL AND c.worktree_removed_at IS NULL AND c.error IS NULL AND s.archived_at IS NOT NULL ORDER BY c.rowid"))?;
+        let rows = stmt.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn cleaned(&self, id: &str) -> Result<()> {
+        self.db.conn()?.execute("UPDATE child_sessions SET worktree_removed_at = ?2, error = NULL, updated_at = ?2 WHERE id = ?1", params![id, cockpit_core::now()])?;
+        Ok(())
+    }
+
+    pub fn clean_failed(&self, id: &str, error: &str) -> Result<()> {
+        self.db.conn()?.execute("UPDATE child_sessions SET error = ?2, updated_at = ?3 WHERE id = ?1", params![id, error, cockpit_core::now()])?;
+        Ok(())
+    }
+
+    /// The nesting and the profiles of the sessions that have either: what a session list joins
+    /// with its rows to indent children under their parent and show each session's agent.
+    pub fn links(&self) -> Result<Vec<SessionLink>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.parent_session_id, EXISTS (SELECT 1 FROM child_sessions c WHERE c.session_id = s.id), sp.profile_id, sp.profile_name
+             FROM sessions s LEFT JOIN session_profiles sp ON sp.session_id = s.id
+             WHERE s.parent_session_id IS NOT NULL OR sp.session_id IS NOT NULL
+                OR s.id IN (SELECT parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL)
+             ORDER BY s.started_at, s.rowid",
+        )?;
+        let mut links: Vec<SessionLink> = stmt
+            .query_map([], |r| {
+                let parent: Option<String> = r.get(1)?;
+                let spawned: bool = r.get(2)?;
+                let kind = parent.as_ref().map(|_| if spawned { LinkKind::Child } else { LinkKind::Fork });
+                Ok(SessionLink { session_id: r.get(0)?, parent_session_id: parent, kind, child_ids: vec![], profile_id: r.get(3)?, profile_name: r.get(4)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for link in &links {
+            if let Some(parent) = &link.parent_session_id {
+                children.entry(parent.clone()).or_default().push(link.session_id.clone());
+            }
+        }
+        for link in &mut links {
+            link.child_ids = children.remove(&link.session_id).unwrap_or_default();
+        }
+        Ok(links)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use cockpit_core::sessions::SessionSeen;
+    use cockpit_core::types::{Harness, SessionOrigin};
+
+    pub(crate) fn db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.migrate(crate::NAMESPACE, crate::MIGRATIONS).unwrap();
+        (dir, db)
+    }
+
+    pub(crate) fn session(db: &Db, id: &str, state: SessionState, cwd: Option<&str>) {
+        SessionService::new(db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state, cwd, transcript_path: None }).unwrap();
+    }
+
+    fn new(task: &str) -> NewChild {
+        NewChild { parent_session_id: "parent".into(), task: task.into(), profile: None }
+    }
+
+    fn worktree(n: &str) -> ChildWorktree {
+        ChildWorktree { workspace_id: format!("ws-{n}"), path: format!("/wt/{n}"), branch: format!("child/{n}") }
+    }
+
+    #[test]
+    fn the_cap_counts_children_still_at_work_and_says_so() {
+        let (_dir, db) = db();
+        let svc = ChildService::new(&db);
+        session(&db, "parent", SessionState::Working, Some("/repo"));
+        assert_eq!(svc.settings().unwrap(), ChildSettings { max_children: 3, require_approval: true });
+        assert!(svc.request(&new("  "), None).is_err());
+        assert!(svc.request(&NewChild { parent_session_id: "ghost".into(), ..new("x") }, None).unwrap_err().to_string().contains("no session ghost"));
+        assert!(svc.request(&NewChild { profile: Some("nobody".into()), ..new("x") }, None).unwrap_err().to_string().contains("no profile named"));
+        let ids: Vec<String> = (1..=3).map(|n| svc.request(&new(&format!("task {n}")), None).unwrap().id).collect();
+        let refused = svc.request(&new("task 4"), None).unwrap_err().to_string();
+        assert!(refused.contains("already has 3 child sessions") && refused.contains("limit is 3"), "{refused}");
+        // A child whose turn ended frees its slot; one still working does not.
+        for (n, id) in ids.iter().enumerate() {
+            let claimed = svc.claim(None).unwrap().unwrap();
+            assert_eq!((&claimed.id, claimed.state), (id, ChildState::Starting));
+            session(&db, &format!("c{n}"), SessionState::Working, Some("/wt"));
+            svc.started(id, &format!("c{n}"), &worktree(&n.to_string())).unwrap();
+        }
+        assert!(svc.claim(None).unwrap().is_none());
+        assert_eq!(svc.running("parent").unwrap(), 3);
+        session(&db, "c0", SessionState::Idle, None);
+        assert_eq!(svc.running("parent").unwrap(), 2);
+        svc.request(&new("task 4"), None).unwrap();
+        // The limit is the user's to change, within reason.
+        assert!(svc.set_settings(ChildSettings { max_children: 0, require_approval: true }).is_err());
+        assert_eq!(svc.set_settings(ChildSettings { max_children: 5, require_approval: false }).unwrap(), ChildSettings { max_children: 5, require_approval: false });
+        svc.request(&new("task 5"), None).unwrap();
+    }
+
+    #[test]
+    fn approval_queues_or_denies_and_the_parent_reads_state_and_result() {
+        let (_dir, db) = db();
+        let svc = ChildService::new(&db);
+        ProfileService::new(&db).seed().unwrap();
+        session(&db, "parent", SessionState::Working, Some("/repo"));
+        let asked = svc.request(&NewChild { profile: Some("reviewer".into()), ..new("review the diff") }, Some("inbox-1")).unwrap();
+        assert_eq!((asked.state, asked.profile_name.as_deref()), (ChildState::AwaitingApproval, Some("Reviewer")));
+        assert!(svc.claim(None).unwrap().is_none(), "not started before it is approved");
+        let denied = svc.request(&new("other"), Some("inbox-2")).unwrap();
+        assert_eq!(svc.decide(&denied.id, false).unwrap().state, ChildState::Denied);
+        assert!(svc.decide(&denied.id, true).is_err());
+        assert_eq!(svc.decide(&asked.id, true).unwrap().state, ChildState::Queued);
+        assert_eq!(svc.running("parent").unwrap(), 1);
+        let claimed = svc.claim(Some(&asked.id)).unwrap().unwrap();
+        session(&db, "child-1", SessionState::Working, Some("/wt/a"));
+        SessionService::new(&db).set_field("child-1", "parent_session_id", Some("parent")).unwrap();
+        svc.started(&claimed.id, "child-1", &worktree("a")).unwrap();
+        session(&db, "child-1", SessionState::Idle, None);
+        SessionService::new(&db).set_field("child-1", "summary", Some("Two issues found.")).unwrap();
+        let listed = svc.list("parent").unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[0].state, listed[0].session_state, listed[0].result.as_deref(), listed[0].worktree_path.as_deref()), (ChildState::Started, Some(SessionState::Idle), Some("Two issues found."), Some("/wt/a")));
+        assert_eq!(svc.of_session("child-1").unwrap().unwrap().id, asked.id);
+        let failed = svc.request(&new("third"), None).unwrap();
+        assert_eq!(svc.failed(&failed.id, "not a git repository").unwrap().error.as_deref(), Some("not a git repository"));
+
+        // Nesting: the parent lists its child; a fork is told apart from a spawned child.
+        session(&db, "fork-1", SessionState::Idle, None);
+        SessionService::new(&db).set_field("fork-1", "parent_session_id", Some("parent")).unwrap();
+        let links = svc.links().unwrap();
+        let of = |id: &str| links.iter().find(|l| l.session_id == id).unwrap();
+        assert_eq!(of("parent").child_ids, ["child-1", "fork-1"]);
+        assert_eq!((of("child-1").kind, of("child-1").parent_session_id.as_deref(), of("fork-1").kind), (Some(LinkKind::Child), Some("parent"), Some(LinkKind::Fork)));
+
+        // Archiving the child puts its worktree up for removal, once.
+        assert!(svc.to_clean().unwrap().is_empty());
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
+        assert_eq!(svc.to_clean().unwrap().len(), 1);
+        svc.cleaned(&asked.id).unwrap();
+        assert!(svc.to_clean().unwrap().is_empty() && svc.get(&asked.id).unwrap().worktree_removed);
+    }
+}

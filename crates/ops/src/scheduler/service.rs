@@ -51,6 +51,8 @@ pub fn next_after<Tz: TimeZone>(trigger: &Trigger, after: &DateTime<Tz>) -> Opti
             })
         }
         Trigger::Github { .. } | Trigger::Manual => None,
+        // Checked on the clock only when switched on; each occurrence is a check, not a run (`workflows::service::connector`).
+        Trigger::Connector { scheduled, every_seconds, .. } => scheduled.then(|| after.with_timezone(&Utc) + Duration::seconds(i64::from(*every_seconds))),
     }
 }
 
