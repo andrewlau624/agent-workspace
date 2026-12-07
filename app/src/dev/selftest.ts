@@ -415,7 +415,7 @@ Object.assign(steps, {
   /** (a) second half, after quitting and reopening: the same session takes the next message; still one row. */
   async again() {
     const before = await api.sessionsList();
-    const first = before[before.length - 1];
+    const first = [...before].sort((a, b) => a.started_at.localeCompare(b.started_at))[0];
     await go(`#/session/${encodeURIComponent(first?.id ?? "")}`);
     await until(() => texts(".msg-assistant").length >= 1, 20_000);
     const had = texts(".msg-assistant").length;
@@ -505,6 +505,18 @@ Object.assign(steps, {
     click(".tabstrip .tab", "Dashboard");
     await sleep(1500);
     await report("c dashboard", { sections: texts(".dash-section .label"), rows: texts(".dash-section .row").map((t) => t.slice(0, 140)), resources: await api.projectResources(itemId), activity: (await api.projectActivity(itemId)).slice(0, 5).map((a) => [a.kind, a.author, a.occurred_at]) });
+  },
+  /** (c) after a restart: the started ticket's session shows what it was asked and what it waits for (nothing is answered here); the dashboard shows the pull request. */
+  async walkc2() {
+    const item = (await api.workItemsList()).find((i) => i.source === "github" && i.kind === "pr");
+    const session = (await api.sessionsList()).find((s) => s.work_item_id === item?.id);
+    await go(`#/item/${encodeURIComponent(item?.id ?? "")}/${encodeURIComponent(`s:${session?.id}`)}`);
+    await until(() => texts(".msg-user").length > 0, 15_000);
+    await sleep(1000);
+    await report("c session", { user: texts(".msg-user").map((t) => t.slice(0, 200)), tab: texts('.tabstrip .tab[aria-selected="true"]'), state: state(), asks: texts(".session .ask-title"), evidence: texts(".session .ask pre").map((t) => t.slice(0, 200)), tools: texts(".tool-head").map((t) => t.slice(0, 80)) });
+    click(".tabstrip .tab", "Dashboard");
+    await sleep(3000);
+    await report("c dashboard", { sections: texts(".dash-section .label, .dash-section h2"), rows: texts(".dash-section li").map((t) => t.slice(0, 140)), quiet: texts(".dash-quiet"), errors: texts(".load-error, .inline-error") });
   },
   /** (d) A permission asked in a project is answered from the dashboard's card; the session goes on. */
   async walkd() {

@@ -9,6 +9,7 @@ const leaf = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path
 export const sidecarNotReady = (e: unknown): boolean => /sidecar/i.test(message(e)) && /not installed|install|not ready|not found|missing|spawn|start/i.test(message(e));
 
 const KNOWN: [RegExp, string][] = [
+  [/no claude code transcript/i, "This session has no conversation to show"],
   [/no repos configured/i, "No repository is linked yet"],
   [/head branch .* is not known/i, "This pull request's branch is not known yet. Sync and try again"],
   [/uncommitted changes/i, "The worktree has uncommitted changes"],

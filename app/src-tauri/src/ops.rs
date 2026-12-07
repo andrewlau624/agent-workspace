@@ -603,8 +603,10 @@ mod tests {
         let db = Db::open_default().unwrap();
         cockpit_ops::init(&db).unwrap();
         std::fs::create_dir_all(cockpit_core::paths::workflows_dir()).unwrap();
-        std::fs::write(cockpit_core::paths::workflows_dir().join("beat.yaml"), "name: beat\ntrigger: { every: 30s }\nrun: sleep 1; echo beat-ran\n").unwrap();
+        std::fs::write(cockpit_core::paths::workflows_dir().join("beat.yaml"), "name: beat\ntrigger: { every: 6h }\nrun: sleep 1; echo beat-ran\n").unwrap();
 
+        // A long interval: with a short one the wall clock can cross the next grid point during the
+        // test (the run itself takes a second), making the last tick legitimately due again.
         github_poll(&db).unwrap();
         // The first tick only schedules a new workflow; once its time has passed, the next one runs it.
         start_due(&db).unwrap();

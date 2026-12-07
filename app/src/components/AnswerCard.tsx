@@ -194,7 +194,7 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
         <h3 className="ask-title">{item.title}</h3>
         <Menu
           items={[
-            item.kind === "permission" && answerable && { label: "Allow for this session", icon: "check", onSelect: () => allow({ session: true }) },
+            item.kind === "permission" && answerable && { label: "Allow this for the session", icon: "check", onSelect: () => allow({ session: true }) },
             item.kind === "permission" && answerable && item.payload.can_always_allow && { label: "Always allow", icon: "check-circle", onSelect: () => allow({ always: true }) },
             item.kind === "permission" && answerable && note === null && { label: "Add a note to the agent", icon: "edit", onSelect: () => (setNote(""), setTimeout(() => noteRef.current?.focus())) },
             session && source && { label: "Open the session", icon: "chat", onSelect: open },

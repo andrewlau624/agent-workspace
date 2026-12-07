@@ -30,6 +30,12 @@ function toRows(messages: Message[], working: boolean, failed: boolean, pending:
     m.blocks.forEach((b, j) => {
       const key = `${m.id ?? `n${i}`}:${j}`;
       if (b.type === "text") {
+        // A slash command the user (or "Start") sent reads as what was typed.
+        const command = m.role === "user" ? b.text.match(/<command-name>([^<]+)<\/command-name>\s*(?:<command-args>([\s\S]*?)<\/command-args>)?/) : null;
+        if (command) {
+          rows.push({ key, kind: "text", role: "user", text: `${command[1]!.trim()} ${(command[2] ?? "").trim()}`.trim() });
+          return;
+        }
         const tag = b.text.trimStart().match(INJECTED);
         if (tag || m.role === "system") rows.push({ key, kind: "tool", name: tag && /hook/i.test(tag[1]!) ? "Hook" : "Context", summary: b.text.replace(/<[^>]+>/g, " ").trim().split("\n", 1)[0] ?? "", output: b.text, failed: false });
         else rows.push({ key, kind: "text", role: m.role, text: b.text });
