@@ -63,7 +63,8 @@ function Evidence({ item, closed }: { item: InboxItem; closed: boolean }) {
   const lines = all ? ev.lines : ev.lines.slice(0, CLAMP);
   return (
     <div className="ask-evidence">
-      {ev.head && (
+      {/* Inline, the description is already the card's body: do not say it twice. */}
+      {ev.head && (closed || ev.head.trim() !== (item.body ?? "").trim()) && (
         <div className="ask-evidence-head" title={ev.title}>
           {ev.head}
         </div>
@@ -214,7 +215,7 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
           {[session && sessionTitle(session, app.prompts), project?.title].filter(Boolean).join(" · ")}
         </button>
       )}
-      {item.body && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
+      {item.body && !plan && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
       {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
       {plan ? perm.plan && variant !== "box" && <Markdown className="ask-plan" source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
 

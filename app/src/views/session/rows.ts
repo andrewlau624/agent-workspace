@@ -33,7 +33,7 @@ export type Row =
   | { key: string; kind: "now" | "failed"; at: number };
 
 /** A tool call the user thinks of by another name. */
-const toolName = (name: string) => (name === "Task" ? "Agent" : name === "MultiEdit" ? "Edit" : name === "TodoWrite" || name === "TaskCreate" || name === "TaskUpdate" ? "Checklist" : name.replace(/^mcp__(.+?)__/, "$1 · "));
+const toolName = (name: string) => (name === "Task" ? "Agent" : name === "MultiEdit" ? "Edit" : name === "ExitPlanMode" ? "Plan" : name === "TodoWrite" || name === "TaskCreate" || name === "TaskUpdate" ? "Checklist" : name.replace(/^mcp__(.+?)__/, "$1 · "));
 const SETTING = /^\/(model|effort|fast|permissions)$/;
 export const INJECTED = /^<(system-reminder|[a-z-]*hook[a-z-]*|command-[a-z-]+|local-command-[a-z-]+)>/i;
 const STDOUT = /^<local-command-stdout>([\s\S]*?)(?:<\/local-command-stdout>|$)/;
@@ -48,6 +48,8 @@ function callLine(name: string, input: unknown, summary: string): { summary: str
   if (path && /^(Read|Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return { summary: baseName(path), title: path };
   if (name === "Bash") return { summary: str(input, "description") ?? (str(input, "command") ?? summary).split("\n", 1)[0]!, title: str(input, "command") };
   if (name === "Agent" || name === "Task") return { summary: str(input, "description") ?? summary };
+  // The plan is drawn by its approval card; its JSON is not a summary.
+  if (name === "ExitPlanMode") return { summary: "" };
   if (name === "Skill") return { summary: str(input, "skill") ?? str(input, "command") ?? summary };
   return { summary: summary.split("\n", 1)[0] ?? "" };
 }
@@ -106,8 +108,12 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
 
   messages.forEach((m, i) => {
     at = time(m.timestamp, at);
+    // Images and files sent with a prompt are stored as "[image]" / "[document]" blocks: counted on the prompt, not bubbles of their own.
+    const attached = (b: Message["blocks"][number]) => m.role === "user" && b.type === "text" && /^\[(image|document)\]$/.test(b.text.trim());
+    const files = m.blocks.filter(attached).length;
     m.blocks.forEach((b, j) => {
       const key = `${m.id ?? `n${i}`}:${j}`;
+      if (attached(b) && (m.blocks.some((o) => o.type === "text" && !attached(o)) || m.blocks.findIndex(attached) !== j)) return;
       if (b.type === "text") {
         const text = b.text.trimStart();
         // A slash command the user (or "Start") sent reads as what was typed.
@@ -124,7 +130,15 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
         const printed = m.role === "user" ? text.match(STDOUT) : null;
         if (printed) {
           const out = printed[1]!.replace(/\u001b\[[0-9;]*m/g, "").trim();
-          if (out && !quietCommand) (outputs.add(out), rows.push({ key, kind: "output", at, text: out }));
+          // `/compact` prints one word: the same quiet line a compaction gets live.
+          if (out === "Compacted") rows.push({ key, kind: "info", at, text: "Conversation compacted" });
+          else if (out && !quietCommand) (outputs.add(out), rows.push({ key, kind: "output", at, text: out }));
+          return;
+        }
+        // Claude Code records a stop as a message of the user's: one quiet line, not a bubble.
+        if (m.role === "user" && /^\[Request interrupted by user[^\]]*\]$/.test(text.trim())) {
+          close(false);
+          rows.push({ key, kind: "info", at, text: "Stopped" });
           return;
         }
         const tag = text.match(INJECTED);
@@ -136,7 +150,7 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
           close(false);
           lastPrompt = b.text;
           quietCommand = false;
-          rows.push({ key, kind: "user", at, id: m.id, text: b.text });
+          rows.push({ key, kind: "user", at, id: m.id, text: attached(b) ? "" : b.text, ...(files ? { attachments: files } : {}) });
           [start, open] = [at, true];
         } else {
           rows.push({ key: (j === 0 && m.id && aliases.get(m.id)) || key, kind: "text", at, text: b.text });
@@ -172,7 +186,8 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
 
 /** Puts what is not a message where it happened: after the last row that is not newer than it. */
 export function withNotices(rows: Row[], notices: Notice[], stored: ReadonlySet<string>, outputs: ReadonlySet<string>): Row[] {
-  const live = notices.filter((n) => !(n.kind === "output" && ((n.uuid && stored.has(n.uuid)) || outputs.has(n.text.trim()))));
+  const said = new Set(rows.slice(-4).flatMap((r) => (r.kind === "info" ? [r.text] : [])));
+  const live = notices.filter((n) => !(n.kind === "output" && ((n.uuid && stored.has(n.uuid)) || outputs.has(n.text.trim()))) && !(n.kind === "info" && said.has(n.text)));
   if (live.length === 0) return rows;
   const out = [...rows];
   for (const n of [...live].sort((a, b) => a.at - b.at)) {

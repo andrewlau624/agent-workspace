@@ -15,7 +15,16 @@ const SCROLLBACK = 5000; // spec §3.4; the backend keeps the same number of lin
 const [COLS, ROWS] = [80, 24]; // until the first fit
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const theme = () => ({ background: css("--term-bg"), foreground: css("--term-fg"), cursor: css("--term-fg"), selectionBackground: css("--term-select") });
+/** A colour token as sRGB: xterm's WebGL renderer misreads `oklch()` (the whole screen came out in the selection colour). */
+const rgb = (name: string) => {
+  const g = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  if (!g) return css(name);
+  g.fillStyle = css(name);
+  g.fillRect(0, 0, 1, 1);
+  const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${gr}, ${b})`;
+};
+const theme = () => ({ background: rgb("--term-bg"), foreground: rgb("--term-fg"), cursor: rgb("--term-fg"), selectionBackground: rgb("--term-select") });
 // A terminal keeps the number it was given: closing "Shell 1" does not rename "Shell 2".
 const numbers = new Map<string, number>();
 const counters = new Map<string, number>();

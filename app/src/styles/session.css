@@ -18,7 +18,7 @@
 .work-head { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; padding: 2px 0; }
 .work-head:hover, .work[data-open] > .work-head { color: var(--ink); }
 .work-label { font-weight: 500; }
-.work-steps { display: grid; gap: var(--space-1); margin: var(--space-2) 0 var(--space-2) 6px; padding-left: calc(var(--space-3) + 1px); box-shadow: inset 1px 0 0 var(--rule); min-width: 0; }
+.work-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); margin: var(--space-2) 0 var(--space-2) 6px; padding-left: calc(var(--space-3) + 1px); box-shadow: inset 1px 0 0 var(--rule); min-width: 0; }
 .tool-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .tool-line .tool-head { min-width: 0; text-align: left; }
 .tool-head:disabled { cursor: default; }
@@ -26,7 +26,7 @@
 .tool-stop { flex: none; }
 .step-said { color: var(--ink-2); padding: var(--space-1) 0; }
 .step-said .md { font-size: var(--text-sm); }
-.step-body { display: grid; gap: var(--space-2); margin: var(--space-1) 0 var(--space-3); min-width: 0; }
+.step-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin: var(--space-1) 0 var(--space-3); min-width: 0; }
 .step-path { color: var(--ink-3); font: 400 var(--text-xs) / 1.5 var(--font-mono); overflow-wrap: anywhere; }
 .step-code { max-height: 320px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--ink-2); }
 .step-out { color: var(--ink-3); }
@@ -64,7 +64,7 @@
 .pinned .todos { padding: var(--space-1) 0 var(--space-1) calc(13px + var(--space-2)); max-height: 30vh; overflow-y: auto; }
 
 /* ───────── a subagent, nested under its call ───────── */
-.sub { display: grid; gap: var(--space-2); min-width: 0; }
+.sub { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .sub-summary { color: var(--ink-2); }
 .sub-msg .md { font-size: var(--text-sm); color: var(--ink-2); }
 .sub-user .md { color: var(--ink-3); }

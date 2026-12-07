@@ -217,7 +217,7 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   if (step.kind === "thought")
     return (
       <div className="tool">
-        {head("Thought", step.text.trim().split("\n", 1)[0])}
+        {head("Thought", isOpen ? "" : step.text.trim().split("\n", 1)[0])}
         {isOpen && <p className="thought">{step.text}</p>}
       </div>
     );
@@ -233,7 +233,8 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
     <div className="tool" data-failed={failed || undefined} data-step={step.name}>
       {head(
         step.name === "Agent" ? (task?.subagent_type ?? str(step.input, "subagent_type") ?? "Agent") : step.name,
-        step.name === "Agent" ? (task?.description || step.summary) : step.summary,
+        // While it runs the task says what it is doing now; afterwards the call's own description stands.
+        step.name === "Agent" ? (task?.status === "running" ? task.description || step.summary : step.summary || task?.description) : step.summary,
         step.title,
         <>
           {size && <Counts add={size.add} del={size.del} />}

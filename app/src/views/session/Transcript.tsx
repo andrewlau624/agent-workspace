@@ -218,7 +218,8 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
     live.sent();
     // While a turn runs the message waits in the queue, shown above the box; otherwise it shows at once.
     if (!working) setPending({ text, users, attachments: files.length });
-    // A "waiting for your reply" notice is answered by replying.
+    // A "waiting for your reply" notice is answered by replying. Best effort: one that is already gone
+    // is fine, and one that stays can still be cleared in the inbox; the send below reports real failures.
     for (const i of app.openInbox) if (i.session_id === session.id && i.kind === "notice") void api.inboxDismiss(i.id).catch(() => {});
     api.sessionSend(session.id, text, files.length ? files.map(({ media_type, data, name }) => ({ media_type, data, name })) : undefined).then(
       (outcome) => outcome.queued && setPending(null),
@@ -358,7 +359,7 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
             );
           })}
         </div>
-        {live.loadError && (
+        {live.loadError && !live.busy && (
           <p className="load-error" role="alert">
             {live.loadError}
             <button type="button" className="link" onClick={() => live.refollow()}>

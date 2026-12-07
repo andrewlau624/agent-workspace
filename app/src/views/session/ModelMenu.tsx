@@ -21,8 +21,10 @@ export function useInspection(sessionId: string): SessionInspection | undefined 
   useEffect(() => {
     let live = true;
     setInspection(undefined);
+    // A session with no row or transcript yet cannot be inspected: not an error to show, the follow below sends the snapshot once it can.
     void api.sessionInspect(sessionId).then((i) => live && setInspection(i), () => {});
     const off: unknown = api.sessionInspectFollow(sessionId, (u) => live && u.type === "snapshot" && setInspection(u.inspection));
+    // (Mock builds return a promise here; nothing to report from it.)
     if (typeof off !== "function") void Promise.resolve(off).catch(() => {});
     return () => {
       live = false;

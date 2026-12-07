@@ -424,11 +424,27 @@ fn parse_record(record: &Value, session_id: &str) -> Option<Message> {
     let role = match record.get("type")?.as_str()? {
         "user" => Role::User,
         "assistant" => Role::Assistant,
+        // What a local slash command printed (`/context`, `/cost`): newer Claude Code stores it as a system
+        // record, older as a user message. Both read as the user-side `<local-command-stdout>` text.
+        "system" if record.get("subtype").and_then(Value::as_str) == Some("local_command") => {
+            let content = record.get("content")?.as_str()?;
+            if !content.starts_with("<local-command-stdout>") {
+                return None;
+            }
+            let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
+            return Some(Message {
+                id: text("uuid"),
+                session_id: text("sessionId").unwrap_or_else(|| session_id.to_owned()),
+                role: Role::User,
+                blocks: vec![Block::Text { text: content.to_owned() }],
+                timestamp: text("timestamp"),
+            });
+        }
         _ => return None, // attachment, system, api-request, queue-operation, file-history-snapshot, ...
     };
     let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if flag("isSidechain") || flag("isMeta") {
-        return None; // subagent threads and injected context are not part of the visible conversation
+    if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
+        return None; // subagent threads, injected context and the summary a compaction leaves for the model are not part of the visible conversation
     }
     let blocks = normalize_with_result(record.get("message")?.get("content")?, record.get("toolUseResult"));
     if blocks.is_empty() {
@@ -728,6 +744,7 @@ mod tests {
             r#"{"type":"api-request","params":{}}"#,
             r#"{"type":"some-future-record","message":{"content":"x"}}"#,
             r#"{"type":"user","isMeta":true,"message":{"content":"injected"}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation"}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"hologram","data":1}]}}"#,
             r#"{"type":"assistant","message":"not an object"}"#,
@@ -735,6 +752,17 @@ mod tests {
         ] {
             assert!(parse_line(line, "s").is_none(), "{line}");
         }
+    }
+
+    #[test]
+    fn reads_what_a_local_command_printed_from_its_system_record() {
+        let line = r#"{"type":"system","subtype":"local_command","uuid":"u1","timestamp":"t","content":"<local-command-stdout>## Context Usage</local-command-stdout>"}"#;
+        let m = parse_line(line, "s").expect("a /context output is part of the conversation");
+        assert_eq!((m.role, m.id.as_deref()), (Role::User, Some("u1")));
+        assert!(matches!(&m.blocks[..], [Block::Text { text }] if text.starts_with("<local-command-stdout>## Context Usage")));
+        // Other system records stay out.
+        assert!(parse_line(r#"{"type":"system","subtype":"local_command","content":"<local-command-caveat>x</local-command-caveat>"}"#, "s").is_none());
+        assert!(parse_line(r#"{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}"#, "s").is_none());
     }
 
     #[test]

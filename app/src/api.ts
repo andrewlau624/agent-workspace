@@ -413,9 +413,11 @@ const real: Backend = {
       onEvent(m instanceof ArrayBuffer ? { type: "output", bytes: new Uint8Array(m) } : m),
     );
     const attached = invoke<number>("terminal_attach", { id, onEvent: onEventChannel });
-    attached.catch((e) => console.error("terminal_attach failed", e));
+    // A terminal that cannot be attached says so in its own screen instead of staying blank.
+    attached.catch((e) => onEvent({ type: "output", bytes: new TextEncoder().encode(`\r\nCould not attach to this terminal: ${String(e)}\r\n`) }));
     return () => {
       onEventChannel.onmessage = () => {};
+      // Best effort on the way out: the attach failed (already reported) or the terminal is gone.
       void attached.then((attachment) => invoke("terminal_detach", { attachment })).catch(() => {});
     };
   },

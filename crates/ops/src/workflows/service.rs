@@ -806,7 +806,10 @@ impl<'a> WorkflowService<'a> {
         let out = exec::run(&mut cmd, Some(timeout))?;
         let error = match (out.timed_out, out.success()) {
             (true, _) => Some(format!("timed out after {}s", timeout.as_secs())),
-            (_, false) => Some(format!("`{command}` exited {:?}", out.code)),
+            (_, false) => Some(match out.code {
+                Some(code) => format!("`{command}` exited with code {code}"),
+                None => format!("`{command}` was killed by a signal"),
+            }),
             _ => None,
         };
         let output = if out.stderr.trim().is_empty() { out.stdout } else { format!("{}\n{}", out.stdout.trim_end(), out.stderr) };
@@ -952,7 +955,7 @@ mod tests {
         assert_eq!((crashed.status, crashed.error.as_deref()), (RunStatus::Failed, Some("claude not found")));
         let shell = svc.run(&svc.load("sh-fail").unwrap(), DueReason::Manual, &[]).unwrap();
         assert_eq!(shell.status, RunStatus::Failed);
-        assert!(shell.error.as_deref().unwrap().contains("exited Some(4)") && shell.output_tail.contains("partial") && shell.output_tail.contains("oops"));
+        assert!(shell.error.as_deref().unwrap().contains("exited with code 4") && shell.output_tail.contains("partial") && shell.output_tail.contains("oops"));
         let slow = svc.run(&svc.load("slow").unwrap(), DueReason::Manual, &[]).unwrap();
         assert_eq!(slow.error.as_deref(), Some("timed out after 1s"));
 

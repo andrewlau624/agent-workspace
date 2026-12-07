@@ -9,7 +9,7 @@ mkdir -p "$HOME/.cockpit/backup" "$HOME/.cockpit/workflows" "$HOME/.local/bin"
 
 echo "1/6 build and install the cockpit binary -> $BIN"
 (cd "$REPO" && cargo build -q --release -p cockpit)
-cp "$REPO/target/release/cockpit" "$BIN"
+rm -f "$BIN" && cp "$REPO/target/release/cockpit" "$BIN"   # replace, never overwrite in place: macOS kills a binary whose signed pages changed
 
 echo "2/6 register hooks and keep transcripts for a year (backup: ~/.cockpit/backup/settings.json.$TS)"
 cp "$HOME/.claude/settings.json" "$HOME/.cockpit/backup/settings.json.$TS"

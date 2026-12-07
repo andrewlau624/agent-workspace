@@ -108,7 +108,8 @@ function RunRow({ run }: { run: WorkflowRun }) {
   const [open, setOpen] = useState(false);
   const sessionId = run.session_id;
   const out = [run.error, run.output_tail.trim()].filter(Boolean).join("\n\n");
-  const said = run.summary ?? run.error ?? run.output_tail.trim().split("\n").pop() ?? "";
+  // One plain line: the output's last line is often Markdown, which a row title does not render.
+  const said = (run.summary ?? run.error ?? run.output_tail.trim().split("\n").pop() ?? "").replace(/^\s*[-*#>]+\s+/, "").replace(/[`*]/g, "");
   return (
     <li>
       <div className="row run-row" aria-expanded={sessionId ? undefined : open} onClick={() => (sessionId ? app.go({ view: "session", id: sessionId }) : setOpen(!open))}>

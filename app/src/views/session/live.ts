@@ -89,7 +89,8 @@ function step(d: Data, ev: LiveEvent, stored: ReadonlySet<string>): Data {
       const stopped = /^aborted|interrupt/.test(ev.terminal_reason ?? "");
       const failure = ev.ok || stopped ? null : ev.errors.filter(Boolean).join(" · ") || d.cause || [ev.terminal_reason ? words(ev.terminal_reason) : words(ev.subtype), ev.api_error_status].filter(Boolean).join(" · ");
       const next: Data = { ...d, blocks: applyStream(d.blocks, ev, stored), busy: false, since: null, activity: IDLE, failure: failure ? failure.charAt(0).toUpperCase() + failure.slice(1) : null, cause: null, turns: d.turns + 1 };
-      return stopped ? notice(next, { kind: "info", text: "Stopped" }) : next;
+      // A stop is not announced here: the stored transcript carries it ("[Request interrupted by user]", drawn as "Stopped").
+      return next;
     }
     case "assistant_error":
       return { ...d, cause: ev.text || words(ev.error) };
@@ -141,7 +142,7 @@ function step(d: Data, ev: LiveEvent, stored: ReadonlySet<string>): Data {
       return task(with_, key, { messages: [...with_.tasks[key]!.messages, ev.message] });
     }
     case "notification":
-      return /high|immediate/.test(ev.priority) && ev.text.trim() ? notice(d, { kind: "info", text: ev.text }, `note:${ev.key}`) : d;
+      return /high|immediate/.test(ev.priority) && ev.text.trim() ? notice(d, { kind: "info", text: ev.text.replace(/\s*·\s*ctrl\+\w+ to .*$/i, "") }, `note:${ev.key}`) : d;
     case "model_refusal":
       return notice(d, { kind: "alert", text: ev.content || "The model declined to answer" });
     case "session_writes_lost":
@@ -213,6 +214,7 @@ export function useLive(sessionId: string): Live {
     const todos = () => void api.sessionChecklist(sessionId).then((t) => live && setChecklist(t), () => {});
     todos();
     const off = api.transcriptFollow(sessionId, (batch) => {
+      if (!got) setLoadError(null);
       got = true;
       const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
       if (fresh.length === 0) return;

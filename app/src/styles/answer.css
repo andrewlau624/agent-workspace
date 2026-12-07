@@ -32,4 +32,4 @@
 .ask-why { margin: calc(-1 * var(--space-2)) 0 0; }
 .ask-inline .ask-plan { max-height: 26vh; }
 .ask-plan { max-height: 38vh; overflow: auto; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); background: var(--fill); font-size: var(--text-sm); }
-.ask-mode { width: auto; height: 32px; padding: 0 var(--space-2); font-size: var(--text-sm); }
+.input.ask-mode { flex: none; width: auto; height: 32px; padding: 0 var(--space-2); font-size: var(--text-sm); }
