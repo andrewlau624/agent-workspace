@@ -334,7 +334,8 @@ type Step = { role: Message["role"] | "tool"; text?: string; tool?: [name: strin
 
 const retryScript: Step[] = [
   { role: "user", text: "Jobs disappear from the retry queue whenever Redis blips. Issue #412 has a repro. Find out why and fix it." },
-  { role: "assistant", text: "I'll read the worker and reproduce the reconnect first." },
+  { role: "assistant", text: "I'll read the issue, then the worker, and reproduce the reconnect first." },
+  { role: "tool", tool: ["mcp__claude_ai_Linear__get_issue", "ENG-412", "Jobs vanish from the retry queue after a Redis reconnect."] },
   { role: "tool", tool: ["Read", "src/queue/worker.ts", "export class Worker {\n  private batch: Job[] = [];\n  async poll() { this.batch = await this.redis.lmpop(50); }\n  private reset() { this.batch = []; }\n}"] },
   { role: "tool", tool: ["Grep", "reset\\( in src/queue", "src/queue/worker.ts:41:    this.redis.on('ready', () => this.reset());\nsrc/queue/worker.ts:88:  private reset() {"] },
   { role: "assistant", text: "Found it. `reset()` runs on every `ready` event and clears `this.batch` **without** putting the jobs back:\n\n```ts\nprivate reset() {\n  this.batch = [];\n}\n```\n\nAnything popped by `LMPOP` and not yet acked is gone." },

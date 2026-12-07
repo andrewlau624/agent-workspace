@@ -101,6 +101,25 @@ pub struct Selection {
     pub by: BTreeMap<String, OffBy>,
 }
 
+impl Selection {
+    /// What is off for this session's own reasons (not a global pause). This is what a session remembers: a pause is
+    /// read again at each reopen, so resuming a connector reaches sessions started while it was paused.
+    pub fn own_off(&self) -> Vec<String> {
+        self.off.iter().filter(|n| self.by.get(*n) != Some(&OffBy::Global)).cloned().collect()
+    }
+}
+
+/// `own` (what a session remembers) plus what is paused now, once each.
+pub fn with_paused(db: &Db, own: &[String]) -> Result<Vec<String>> {
+    let mut out = own.to_vec();
+    for name in paused(db)? {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 fn clean(policy: &ConnectorPolicy) -> ConnectorPolicy {
     let names = |list: &[String]| {
         let mut out: Vec<String> = Vec::new();
@@ -129,6 +148,25 @@ pub fn set(db: &Db, target: &PolicyTarget, policy: &ConnectorPolicy) -> Result<C
         params![kind, id, serde_json::to_string(&policy)?, cockpit_core::now()],
     )?;
     Ok(policy)
+}
+
+/// The connectors paused everywhere (the global level's `off`): no new or reopened session starts them.
+pub fn paused(db: &Db) -> Result<Vec<String>> {
+    Ok(get(db, &PolicyTarget::Global)?.off)
+}
+
+/// Pauses or resumes one connector everywhere. Only the app's own database changes: sessions get the name in
+/// `deniedMcpServers` when they start or reopen (spike B0), and the CLI's own state is left alone.
+pub fn set_paused(db: &Db, name: &str, pause: bool) -> Result<ConnectorPolicy> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "no connector named");
+    anyhow::ensure!(name != COCKPIT_SERVER || !pause, "Agent Cockpit's own connector cannot be paused");
+    let mut policy = get(db, &PolicyTarget::Global)?;
+    policy.off.retain(|n| n != name);
+    if pause {
+        policy.off.push(name.to_owned());
+    }
+    set(db, &PolicyTarget::Global, &policy)
 }
 
 /// Every connector name the CLI last listed, with its transport.

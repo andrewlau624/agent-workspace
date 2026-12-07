@@ -628,6 +628,8 @@ called. The app never reads or writes `~/.claude.json`, `~/.claude/*` or `.mcp.j
 
 ```ts
 connectorsList(cwd?: string | null, scopes?: boolean): Promise<ConnectorList>   // connectors_list; scopes default true
+connectorsCached(): Promise<ConnectorList | null>                               // connectors_cached: last cwd=null list, a file read
+connectorPause(name: string, paused: boolean): Promise<ConnectorPolicy>         // connector_pause (connectorControlsApi.ts)
 connectorGet(name: string, cwd?: string | null): Promise<ConnectorDetail>       // connector_get
 connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>                 // connectors_catalog
 connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChange>          // connector_add
@@ -638,7 +640,23 @@ connectorGithub(): Promise<GithubConnector>                                     
 
 - `cwd` is the project folder the CLI runs in (`~` is expanded). Project and local servers only show from their project;
   `null` runs in the cockpit home and shows the user's own.
-- `ConnectorList`: `{ connectors, github, cwd, checked_at }`. `Connector`: `name`, `target` (command or URL; URL query
+- `ConnectorList`: `{ connectors, github, catalog, cwd, checked_at }`. `catalog` is the `CatalogEntry[]` list (with
+  `installed`) worked out from the same CLI run, so the Connectors page needs no second `claude mcp list`.
+- **Cache.** Every `connectorsList(null)` also writes `~/.cockpit/connectors.json` (`$COCKPIT_HOME`); `connectorsCached()`
+  reads it back (null before the first list or when it no longer parses). The page draws from the window cache, else
+  this file, at once, and runs the real list behind it. It is a file, not the database, on purpose (see below).
+- **Why the page stayed empty (fixed).** The page loaded through `useQuery`, which restarts its call on every database
+  change and drops the one in flight. `claude mcp list` takes 7 to 30 s with ~30 servers (and `scopes: true` added one
+  `claude mcp get` per server), and the list itself rewrote every `connector_names` row, which woke the watcher and
+  restarted it again. Now: the page asks `scopes: false`, one call is in flight at a time and a result is reused for
+  5 minutes (`views/settings/Connectors.tsx`), and `remember` writes only new or changed rows. Parsing was not the bug:
+  a captured real output is a test (`real_cli_output_gives_every_server`).
+- **Pause.** `connectorPause(name, true)` adds the name to the global connector policy's `off` (app database only; the
+  CLI's state is untouched, spike B0). New sessions get it in `deniedMcpServers`; reopened sessions read the paused list
+  at reopen (`reopen_params` = what the session itself left out + what is paused now), so Resume reaches them too.
+  Running sessions keep the server until they hibernate or restart. The page reads the paused list with
+  `connectorPolicyGet({ kind: "global" }).off` and shows the cost from `connectorsMemory()` in the row's ⋯ menu.
+  `cockpit` cannot be paused. Every session gets every other connected server; the UI has no per-session picker. `Connector`: `name`, `target` (command or URL; URL query
   values, bearer tokens and secret-named values are masked), `transport`, `health` (`connected | needs_auth | failed |
   pending | not_checked | disabled | unknown`), `status_text` (the CLI's own words), `scope` (`local | project | user |
   other`, null when unknown), `scope_text`, `catalog_id`. `pending` is a `.mcp.json` server not yet approved; `not_checked`
@@ -656,8 +674,9 @@ connectorGithub(): Promise<GithubConnector>                                     
 - `GithubConnector`: `{ installed, authenticated, account, host, scopes, accounts, message }`. Tokens are never read.
 - Sign-in is not a command: OAuth opens a browser and waits. `ConnectorDetail.login_command` (`claude mcp login <name>`) is
   for a terminal pane; `claude mcp logout <name>` likewise.
-- Mock: three servers and a signed-in GitHub in memory; add and remove change the list and answer with the command string;
-  a duplicate name, a bad name and a missing folder reject with the real messages. The list waits 500 ms.
+- Mock: claude.ai Linear, Gmail, Slack, Notion (needs sign-in), Context7, Playwright (paused), a failing custom server
+  and a signed-in GitHub in memory; add and remove change the list and answer with the command string;
+  a duplicate name, a bad name and a missing folder reject with the real messages. The list waits 1.5 s.
 
 ### Child sessions (`children.rs`)
 

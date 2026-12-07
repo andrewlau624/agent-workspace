@@ -157,6 +157,10 @@ input.crumb-title { width: 280px; height: 24px; }
 .work-head { display: flex; align-items: center; gap: var(--space-3); max-width: 100%; min-height: 28px; text-align: left; }
 .work-head > .icon { flex: none; }
 .work-head:hover .work-label, [data-open] > .work-head .work-label { color: var(--ink); }
+.work-marks { flex: none; display: inline-flex; color: var(--ink-2); }
+.work-marks > * + * { margin-left: calc(-1 * var(--space-1)); }
+.brand-mark { flex: none; display: block; }
+.tool-head .brand-mark, .tool-head .glyph { color: var(--ink-2); }
 .work-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--w-regular); }
 .work-head .counts { font-size: var(--text-md); margin-left: calc(-1 * var(--space-1)); }
 .work-result { flex: none; margin-left: calc(-1 * var(--space-1)); color: var(--danger); }

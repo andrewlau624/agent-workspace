@@ -4,6 +4,7 @@
 use crate::agents::session_dir;
 use crate::commands::{shape, CmdResult};
 use cockpit_agents::connectors::types::{AddConnector, CatalogStatus, ConnectorChange, ConnectorDetail, ConnectorList, ConnectorScope, GithubConnector};
+use cockpit_agents::connectors::service::{load_cache, save_cache};
 use cockpit_agents::connectors::{ConnectorService, SystemCli};
 use cockpit_core::Db;
 use std::path::PathBuf;
@@ -28,7 +29,27 @@ async fn blocking<T: Send + 'static>(db: State<'_, Db>, cwd: Option<String>, f: 
 /// plus GitHub. `scopes` adds each server's scope at the price of one more CLI call per server.
 #[tauri::command]
 pub async fn connectors_list(db: State<'_, Db>, cwd: Option<String>, scopes: Option<bool>) -> CmdResult<ConnectorList> {
-    blocking(db, cwd, move |svc, dir| svc.list(dir, scopes.unwrap_or(true))).await
+    blocking(db, cwd, move |svc, dir| {
+        let list = svc.list(dir, scopes.unwrap_or(true))?;
+        // The user's own servers are kept for the next start's first frame (`connectors_cached`).
+        if dir.is_none() {
+            if let Err(e) = save_cache(&cache_path(), &list) {
+                eprintln!("agent-cockpit: could not keep the connector list: {e:#}");
+            }
+        }
+        Ok(list)
+    })
+    .await
+}
+
+fn cache_path() -> PathBuf {
+    cockpit_core::paths::home().join("connectors.json")
+}
+
+/// The user's own servers as the last `connectors_list` found them (a file read, no CLI); `null` before the first list.
+#[tauri::command]
+pub fn connectors_cached() -> Option<ConnectorList> {
+    load_cache(&cache_path())
 }
 
 #[tauri::command]

@@ -26,7 +26,8 @@ const MB: Record<string, number> = { playwright: 93.4, context7: 87.7 };
 
 export function createConnectorControlsMock(host: Host): ConnectorControlsBackend {
   const later = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
-  const policies = new Map<string, ConnectorPolicy>();
+  // Playwright starts paused, so the Connectors page shows the state.
+  const policies = new Map<string, ConnectorPolicy>([["global", { off: ["playwright"], tools_off: {} }]]);
   const sessionOff = new Map<string, string[]>();
   const key = (t: PolicyTarget) => (t.kind === "global" ? "global" : t.kind === "project" ? `project:${t.work_item_id}` : `profile:${t.profile_id}`);
   const policy = (t: PolicyTarget): ConnectorPolicy => policies.get(key(t)) ?? { off: [], tools_off: {} };
@@ -67,6 +68,14 @@ export function createConnectorControlsMock(host: Host): ConnectorControlsBacken
       policies.set(key(target), cleaned);
       host.changed();
       return later(cleaned);
+    },
+    connectorPause: (name, paused) => {
+      if (name === "cockpit" && paused) return Promise.reject(new Error("Agent Cockpit's own connector cannot be paused"));
+      const global = policy({ kind: "global" });
+      const next: ConnectorPolicy = { ...global, off: [...global.off.filter((n) => n !== name), ...(paused ? [name] : [])] };
+      policies.set("global", next);
+      host.changed();
+      return later(next);
     },
     connectorsResolve: async (request) => {
       const connectors = await list();

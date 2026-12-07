@@ -136,6 +136,9 @@ pub struct GithubConnector {
 pub struct ConnectorList {
     pub connectors: Vec<Connector>,
     pub github: GithubConnector,
+    /// The well-known connectors, each marked when one of `connectors` (or GitHub) is it.
+    #[serde(default)]
+    pub catalog: Vec<CatalogStatus>,
     /// The folder the CLI ran in (project and local servers depend on it); `None` = the cockpit home.
     pub cwd: Option<String>,
     pub checked_at: String,

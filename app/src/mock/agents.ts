@@ -8,6 +8,7 @@ import type {
   ChildSettings,
   Connector,
   ConnectorChange,
+  ConnectorList,
   GithubConnector,
   Profile,
   ProfileInput,
@@ -43,6 +44,9 @@ const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
   { id: "linear", name: "Linear", kind: "mcp", description: "Issues, projects and cycles in Linear.", unlocks: ["Read and search issues", "Create and update issues"], transport: "http", target: "https://mcp.linear.app/mcp", args: [], add_command: "claude mcp add --scope project --transport http linear https://mcp.linear.app/mcp", needs: "Sign in once after adding.", docs_url: "https://linear.app/docs/mcp", verified: false },
   { id: "sentry", name: "Sentry", kind: "mcp", description: "Errors, issues and traces from Sentry.", unlocks: ["Look up an error and its stack trace"], transport: "http", target: "https://mcp.sentry.dev/mcp", args: [], add_command: "claude mcp add --scope project --transport http sentry https://mcp.sentry.dev/mcp", needs: "Sign in once after adding.", docs_url: "https://docs.sentry.io/product/sentry-mcp/", verified: true },
   { id: "playwright", name: "Playwright", kind: "mcp", description: "Drives a real browser: open pages, click, type, take screenshots.", unlocks: ["Test a web app end to end", "Take screenshots of a page"], transport: "stdio", target: "npx", args: ["-y", "@playwright/mcp@latest"], add_command: "claude mcp add --scope project playwright -- npx -y @playwright/mcp@latest", needs: "Node.js 18 or later.", docs_url: "https://github.com/microsoft/playwright-mcp", verified: true },
+  { id: "notion", name: "Notion", kind: "mcp", description: "Pages and databases in Notion.", unlocks: ["Read and write pages"], transport: "http", target: "https://mcp.notion.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http notion https://mcp.notion.com/mcp", needs: "Sign in once after adding.", docs_url: "https://developers.notion.com/docs/mcp", verified: false },
+  { id: "figma", name: "Figma", kind: "mcp", description: "Designs and assets in Figma.", unlocks: ["Read designs and export assets"], transport: "http", target: "https://mcp.figma.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http figma https://mcp.figma.com/mcp", needs: "Sign in once after adding.", docs_url: "https://help.figma.com/", verified: false },
+  { id: "slack", name: "Slack", kind: "mcp", description: "Channels and messages in Slack.", unlocks: ["Read and send messages"], transport: "http", target: "https://mcp.slack.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http slack https://mcp.slack.com/mcp", needs: "Sign in once after adding.", docs_url: "https://api.slack.com/", verified: false },
   { id: "context7", name: "Context7", kind: "mcp", description: "Current documentation and examples for libraries.", unlocks: ["Look up a library's current API"], transport: "stdio", target: "npx", args: ["-y", "@upstash/context7-mcp"], add_command: "claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp", needs: "Node.js.", docs_url: "https://github.com/upstash/context7", verified: true },
 ];
 
@@ -51,8 +55,15 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
   let profiles: Profile[] = STARTERS.map((s, position) => ({ ...s, id: `prof-${s.builtin_key}`, position, created_at: host.now(), updated_at: host.now() }));
   const sessionProfiles = new Map<string, SessionProfile>();
   let connectors: Connector[] = [
-    { name: "context7", target: "npx -y @upstash/context7-mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "context7" },
-    { name: "sentry", target: "https://mcp.sentry.dev/mcp", transport: "http", health: "needs_auth", status_text: "Needs authentication", scope: "project", scope_text: "Project config (shared via .mcp.json)", catalog_id: "sentry" },
+    // As the real CLI lists them from the cockpit home: claude.ai's connectors first, local servers "Not checked" (the
+    // folder is not trusted), one custom server that fails. Playwright is paused (see ./connectorControls.ts).
+    { name: "claude.ai Linear", target: "https://mcp.linear.app/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "linear" },
+    { name: "claude.ai Gmail", target: "https://gmailmcp.googleapis.com/mcp/v1", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: null },
+    { name: "claude.ai Notion", target: "https://mcp.notion.com/mcp", transport: "http", health: "needs_auth", status_text: "Needs authentication", scope: null, scope_text: null, catalog_id: "notion" },
+    { name: "claude.ai Slack", target: "https://mcp.slack.com/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "slack" },
+    { name: "context7", target: "npx -y @upstash/context7-mcp", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "context7" },
+    { name: "playwright", target: "npx -y @playwright/mcp@latest", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "playwright" },
+    { name: "my-db-server", target: "my-db-server --port 5432", transport: "stdio", health: "failed", status_text: "Failed to connect — spawn my-db-server ENOENT", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
     { name: "cockpit", target: "cockpit mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
   ];
   const github: GithubConnector = { installed: true, authenticated: true, account: "you", host: "github.com", scopes: ["repo", "read:org", "workflow"], accounts: ["you"], message: "Signed in to github.com as you" };
@@ -77,6 +88,12 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
   };
   const running = (parent: string) => children.filter((c) => c.parent_session_id === parent).map(joined).filter((c) => c.state === "started" && (c.session_state === "working" || c.session_state === "waiting")).length;
   const change = (name: string, scope: ConnectorChange["scope"], command: string, message: string): ConnectorChange => ({ name, scope, command, message });
+  const catalog = (): CatalogEntry[] =>
+    CATALOG.map((entry) => {
+      const found = connectors.find((c) => c.catalog_id === entry.id);
+      return { ...entry, installed: entry.kind === "cli" ? github.authenticated : !!found, installed_as: found && found.name !== entry.id ? found.name : null };
+    });
+  let lastList: ConnectorList | null = null;
 
   return {
     noteStart(session, request) {
@@ -140,7 +157,12 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
     sessionProfile: (sessionId) => later(sessionProfiles.get(sessionId) ?? null),
 
     // The real list takes seconds (the CLI checks each server); the mock waits a little so a loading state shows.
-    connectorsList: (cwd, scopes) => later({ connectors: connectors.map((c) => (scopes === false ? { ...c, scope: null, scope_text: null } : c)), github, cwd: cwd ?? null, checked_at: host.now() }, 500),
+    connectorsList: (cwd, scopes) => {
+      const list: ConnectorList = { connectors: connectors.map((c) => (scopes === false ? { ...c, scope: null, scope_text: null } : c)), github, catalog: catalog(), cwd: cwd ?? null, checked_at: host.now() };
+      if (!cwd) lastList = list;
+      return later(list, 1500);
+    },
+    connectorsCached: () => later(lastList),
     connectorGet: async (name) => {
       const c = connectors.find((x) => x.name === name);
       if (!c) throw new Error(`No MCP server named "${name}". Configured servers: ${connectors.map((x) => x.name).join(", ")}`);
@@ -151,14 +173,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
         fields: [["Scope", c.scope_text ?? ""], ["Status", c.status_text], ["Type", c.transport]], login_command: `claude mcp login ${name}`,
       });
     },
-    connectorsCatalog: () =>
-      later(
-        CATALOG.map((entry) => {
-          const found = connectors.find((c) => c.catalog_id === entry.id);
-          return { ...entry, installed: entry.kind === "cli" ? github.authenticated : !!found, installed_as: found && found.name !== entry.id ? found.name : null };
-        }),
-        500,
-      ),
+    connectorsCatalog: () => later(catalog(), 500),
     connectorAdd: async (request, cwd) => {
       const scope = request.scope ?? "project";
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) throw new Error(`a connector name is letters, digits, - and _ (got "${request.name}")`);
