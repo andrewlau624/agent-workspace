@@ -403,3 +403,166 @@ again** (the stream cannot take messages back), and put `outcome.prompt` in the 
 - File suggestions and prompt history come from the app, not the SDK; history has no terminal prompts.
 - Rewinding files to a prompt sent before checkpointing was on (`files: false`), or the conversation past its first prompt.
 - A todo/task list only exists when the session has those tools; the test account's sessions had none.
+
+## Reviews, recordings, wiki
+
+Backend and API only; no screen uses these yet. Rust: `crates/ops/src/{reviews,recordings,wiki}/` (services, stores, types),
+`crates/ops/src/headless.rs` (the read-only budgeted model call they share), `src-tauri/src/rrw.rs` (commands).
+TypeScript: `src/rrw/types.ts` (types, re-exported from `src/api.ts`), `src/rrw/api.ts` (`RrwBackend`, merged into
+`Backend`, so everything below is `api.<name>`), `src/rrw/mock.ts`. Tables live in their own migration namespace
+(`ops_rrw`, `crates/ops/migrations/rrw/`). The same services are on the CLI: `cockpit review|verify|wiki …`.
+
+Rules that hold everywhere here:
+
+- Every model call is headless `claude -p`, read-only (`--permission-mode dontAsk`, only Read/Grep/Glob allowed, write tools
+  disallowed), has a `--max-budget-usd`, and saves no transcript (`--no-session-persistence`).
+- Nothing writes to GitHub except `reviewPost`. No automation, background job or other command calls it.
+- Costs are what `claude` reports (`total_cost_usd`) and are stored per review, recording and wiki.
+
+### Reviews and PR analysis
+
+A review is one two-pass run over a pull request (`repo` + `pr_number`, diff through `gh`) or a local branch (a folder,
+diff against its base, uncommitted work included). Pass 1 lists candidate findings; pass 2, a fresh session, confirms or
+drops each. All candidates are stored: `validated: true` means pass 2 confirmed it, `validation_note` says why either way
+(show unconfirmed ones dimmed or behind a filter). Findings belong to a target (`target_key`), so they carry over between
+reviews of the same pull request or branch.
+
+Incremental by sha: a later review of the same target examines only `last reviewed head..current head` (GitHub compare API
+for a pull request, `git diff` for a folder) and is told what was already raised. Same head again: no model call, summary
+"Nothing new since the last review". `full: true` reviews everything again.
+
+| `api.` | Signature | Notes |
+| --- | --- | --- |
+| `reviewRun` | `(request: ReviewRequest) => Promise<Review>` | Blocks for minutes. A model/`gh` failure resolves with `status: "failed"` and `error`; only a request that names nothing reviewable rejects. While it runs the row is `running` in `reviewsList`. Defaults: both passes `sonnet`, $2.00 for the two together. |
+| `reviewsList` | `(filter?: ReviewFilter) => Promise<Review[]>` | Newest first; filter by `work_item_id`, `session_id`, `repo`, `pr_number`, `limit` (50). |
+| `reviewFindings` | `(reviewId: string, wholeTarget?: boolean) => Promise<Finding[]>` | `wholeTarget`: every finding ever raised on that pull request or branch. |
+| `reviewDismiss` / `reviewReopen` | `(findingIds: string[]) => Promise<Finding[]>` | Rejects for a `posted` finding. |
+| `reviewSendToAgent` | `(findingIds: string[], sessionId?: string) => Promise<AddressRequest>` | Sends one message (the findings with file, lines, explanation, suggested fix) into the review's `session_id`, or `sessionId`; then state `sent_to_agent`. Rejects when no session is known or the send fails (state unchanged). |
+| `reviewPost` | `(findingIds: string[]) => Promise<PostOutcome>` | The only GitHub write: one pull request review of kind COMMENT on the last reviewed commit, one line comment per finding (`start_line`..`line`, side RIGHT), body ends with the agent marker. If GitHub refuses the line comments (a line outside the diff), the findings go into the review body and `inline` is false. Then state `posted` with `posted_url`. Rejects for a local-branch review and for findings already posted. |
+| `prDetails` | `(repo: string, number: number, analyze?: boolean) => Promise<PrDetails>` | `gh pr view`: title, state, draft, author, `base_ref` ← `head_ref`, head sha, files with +/−, totals, checks (check runs and commit statuses in one shape). `analysis` (summary, risk + reason, what to check) is cached per head sha; `analyze: true` generates a missing one (one `haiku` call over the diff, $0.40 cap, about a cent). Call without `analyze` first to paint, then with it. |
+| `onReviewFinished` | `(cb: (review: Review) => void) => Unsubscribe` | Event `cockpit://review-finished`. |
+
+### Verify runs and step recordings
+
+A verify run: plan → start the app → a headless agent drives a headless Chrome through the Playwright MCP server
+(`@playwright/mcp@0.0.86`, pinned; `npx` fetches it on first use; system Chrome) → a recording. No VM, no video.
+
+- Plan: `request.plan` (one string per step; first line is the title) or, when empty, derived from the folder's diff by a
+  `haiku` call (`focus` steers it; at most `max_steps`, default 8, ceiling 20).
+- The app: the project's saved run command (`verifySettingsSet`), or `request.run_command`, is started with `sh -c` in the
+  folder in its own process group; the run waits up to 60 s for `url` (saved, given, or the first local URL the command
+  prints) to accept connections. No run command: `url` must already answer.
+- The agent (`sonnet`, default $1.50 for the whole run) runs in the recording's folder, not the repo (the repo is only
+  readable), with Playwright as its only MCP server. It finishes a step by taking a screenshot named
+  `step-NN-passed.jpeg` / `step-NN-failed.jpeg`; that tool call is what moves the step live. A failed step does not stop the run.
+- Stored: `recordings` + `recording_steps` rows; screenshots (JPEG, 1280×720, about 15 KB each) under the project's artifact
+  folder: `$COCKPIT_HOME/projects/<work item>/artifacts/recordings/<id>/` (or `sessions/<id>/artifacts/…`, or `notes/…` with neither).
+- One run at a time, app-wide (`verifyStart` rejects a second; a run whose process died is marked `error` on the next start).
+- Cleanup always, on finish, stop, error and timeout (15 min): the dev server's and the agent's process groups get TERM then
+  KILL, and anything still carrying the run's browser-profile path is killed; the profile is deleted.
+- Retention: the newest `keep_recordings` (default 10) recordings per project keep their screenshots; older ones keep
+  their steps and notes and lose the image files (`step.image` becomes null).
+- Auto-run (setting `auto_run`, default `after_pr_with_run_command`; `off` disables): every 5 minutes the app starts one run
+  (`trigger: "pr_opened"`, plan from the diff) per project that has a run command and an open pull request created in the
+  last 24 hours, once per project. Nothing else starts a run by itself.
+
+| `api.` | Signature | Notes |
+| --- | --- | --- |
+| `verifyStart` | `(request: VerifyRequest) => Promise<Recording>` | Returns as soon as the recording exists (`running`, steps not planned yet). Rejects: another run in progress; no run command and no URL. Give `session_id` and/or `work_item_id` (folder, run command and URL come from them) or `folder`. |
+| `verifyStop` | `(recordingId: string) => Promise<boolean>` | Ends as `stopped`; unfinished steps stay `pending`. |
+| `verifyActive` | `() => Promise<string \| null>` | |
+| `recordingsList` | `(filter?: { workItemId?: string; sessionId?: string; limit?: number }) => Promise<Recording[]>` | Newest first, steps included. |
+| `recordingGet` | `(id: string) => Promise<Recording>` | |
+| `recordingStepImage` | `(id: string, index: number) => Promise<string>` | A blob URL for `<img src>` (bytes cross as an `ArrayBuffer`; there is no asset protocol). Revoke it when done. Rejects when the step has no screenshot. |
+| `recordingStepImagePath` | `(id: string, index: number) => Promise<string>` | Absolute file path. |
+| `recordingDelete` | `(id: string) => Promise<void>` | Rows and files. Rejects for a running one. |
+| `verifySettingsGet` / `verifySettingsSet` | `(workItemId: string) => Promise<VerifySettings>` / `(settings: VerifySettings) => Promise<VerifySettings>` | Per project: `run_command`, `url`. |
+| `recordingSettingsGet` / `recordingSettingsSet` | `() => Promise<RecordingSettings>` / `(settings: RecordingSettings) => Promise<RecordingSettings>` | `auto_run`, `keep_recordings` (≥ 1). |
+| `onRecordingProgress` | `(cb: (p: RecordingProgress) => void) => Unsubscribe` | Event `cockpit://recording-progress`. `phase` planning → starting → testing → finished; `label` is ready to show ("Planning", "Starting the app", "Testing 3/12", "Tested: 11 of 12 passed", "Stopped", "The test run failed to finish"); `step` is the step that just changed (running, then passed/failed with note, duration and image). The same step can arrive more than once. |
+
+Recordings do not outlive what they were made for: archiving a session (`archiveSet`) removes its recordings, archiving or
+deleting a project removes the project's, rows and screenshot files both (`cockpit_ops::recordings::remove_for`).
+
+Statuses: recording `running | passed | failed | stopped | error` (`error` = the run itself broke: see `recording.error`);
+step `pending | running | passed | failed`.
+
+### Wiki
+
+One wiki per project (work item), `work_item_id` everywhere. It is written from everything the project holds:
+
+- its repos and folders (resources of kind `repo` and `folder`; with none attached, the project's worktrees), each with a
+  label (the folder's name) that page sources use: `<label>/<path>`, folders ending in `/`;
+- its notes and artifacts (`note:<slug>`, the file's name), wiki pages themselves excluded;
+- its sessions' titles and summaries (`sessions`) and its pull requests (`prs`).
+
+So a project with no repo (school work, Q&A) still gets a wiki from its notes and sessions. Pages: overview, architecture
+across the repositories, one page per repository and per key module under architecture, how to run and test, data model,
+glossary, and `current-work` (open pull requests and sessions) when there are any; Markdown with ```` ```mermaid ```` blocks
+and `[[slug]]` links. At most 30 pages per project.
+
+Pages are project artifacts. Each written page is an artifact of kind `wiki` (`ArtifactKind` gained `"wiki"`), stored at
+`<home>/projects/<id>/artifacts/wiki/<slug>.md`: it is in `artifactsList({ work_item_id })`, opens with
+`artifactRead(page.artifact_id)`, and keeps its id across rewrites. A list of the user's own notes should filter
+`kind !== "wiki"`. Wiki pages get no canvas box by themselves (thirty would flood it): `wikiPlace` puts one on the canvas
+as an ordinary artifact node linked from the project's box, `canvasPlace` moves it, and `canvasRemove` takes it off
+(allowed for wiki boxes; other artifact boxes still cannot be removed).
+
+- Generate: one planning call, then one call per page, three at a time, all `haiku` by default; $3.00 per run by default.
+  The model runs in a scratch folder holding the notes and a `current-work.md`, with the repos readable (`--add-dir`).
+- Staleness is per source. A page records the version of each source it was written from (`source_state`): the repo's
+  commit, the note's `updated_at`, a fingerprint of session titles and summaries or of pull request states. A page is
+  stale when a file it names changed between its commit and the repo's HEAD (`git diff --name-only`), when its note
+  changed, when the fingerprint changed, or when a source it names is gone. `WikiState.sources` lists the sources as they
+  are now, with `covered: false` for one no page is written from.
+- Refresh (the same call on an existing wiki): only stale pages are rewritten; with none stale and every source covered
+  no model is called. A source added to the project (a repo moved in, a new note) or taken out of it makes the refresh
+  plan again, keeping the slugs that still fit: unchanged pages are kept, pages whose sources are gone are removed with
+  their artifacts (`report.removed`). A page that failed (budget, model error) stays stale (`report.failed`).
+  `full: true` plans from scratch and rewrites everything.
+- Deleting a project deletes its wiki (rows cascade; page artifacts and files go with the project's artifacts).
+  `wikiDelete` removes just the wiki.
+- Sessions read the wiki through the MCP tool `wiki_search { query, page? }` on the cockpit server (matching pages with
+  the matching passage; `page: <slug>` returns one page in full). It is scoped to the session's project: it runs
+  `cockpit wiki search|page --session <id>` in the session's folder, and the CLI takes the session's project, else the
+  project whose folder, repo or worktree that folder is in. CLI: `cockpit wiki generate|status|tree|page|search|ask|delete`
+  with `--item <project>`, `--session <id>` or `--dir <folder>`.
+
+| `api.` | Signature | Notes |
+| --- | --- | --- |
+| `wikiGenerate` | `(request: WikiRequest) => Promise<WikiReport>` | `request.work_item_id`. Generate or refresh; resolves when done (first run: minutes). Rejects when that project's wiki is already being generated, or the project has nothing to write from. `written`, `kept`, `removed`, `failed`. |
+| `wikiStatus` | `(projectId: string) => Promise<WikiState>` | `status` (`empty` before the first run), `synced_at`, `stale`, `stale_pages`, `sources`, `page_count`, `cost_usd`, `error`. |
+| `wikiList` | `() => Promise<WikiState[]>` | Every project with a wiki. |
+| `wikiTree` | `(projectId: string) => Promise<WikiNode[]>` | Nested by `parent_slug`, in plan order; no bodies; each node has `artifact_id`. |
+| `wikiPage` | `(projectId: string, slug: string) => Promise<WikiPage>` | Body, `sources`, `source_state`, `artifact_id`, `stale`. |
+| `wikiSearch` | `(projectId: string, query: string, limit?: number) => Promise<WikiHit[]>` | Word matching over stored pages; no model. |
+| `wikiAsk` | `(projectId: string, question: string) => Promise<WikiAnswer>` | One `haiku` call ($0.40 cap) over the best-matching pages, free to read the code and notes; `citations` are wiki pages (`page`, `title`) or sources (`file`: `<label>/<path>` or `note:<slug>`). |
+| `wikiPlace` | `(projectId: string, slug: string, x: number, y: number) => Promise<string>` | Puts a written page on the project's canvas; resolves with the canvas node id. Calling it again moves the box. |
+| `wikiDelete` | `(projectId: string) => Promise<void>` | Removes the wiki: pages, their artifacts, files and canvas boxes. |
+| `onWikiProgress` | `(cb: (p: WikiProgress) => void) => Unsubscribe` | Event `cockpit://wiki-progress` (`work_item_id`): "Planning", "Writing 3/12", "Wrote 12 of 12 pages", "Wiki up to date". |
+
+### Mock (`src/rrw/mock.ts`)
+
+- Reviews: two reviews of `acme/ledger-api#431` (`wi-431`, session `ses-keyset`; the second incremental) and one clean
+  local-branch review for `wi-88`. Four findings covering every state and both `validated` values. `reviewRun` takes
+  1.8 s: incremental says "Nothing new since the last review", `full: true` adds one finding. `reviewPost` returns a fake
+  review URL. `prDetails` has a cached analysis for #431; other numbers get one after `analyze: true` (1.2 s).
+- Recordings: two for `wi-88` / `ses-dark` (one failed 4 of 5 with trigger `pr_opened`, one passed). `verifyStart` plays
+  a five-step run, one step every 0.9 s, with progress events; the last step fails. The step images are five real
+  screenshots from a verify run of a small counter page (`src/rrw/sample/*.jpeg`); `recordingStepImage` returns their URL.
+  `wi-88` has run command `bun run dev`.
+- Wiki: eight pages for project `wi-431` (repo `ledger-api`, one note, sessions, pull requests as sources), with Mermaid
+  flowchart, sequence, state and ER diagrams and a `current-work` page; `invoices-module` is stale, and `wikiGenerate`
+  rewrites it (0.7 s per page). Other projects are `empty`. Page `artifact_id`s are `wiki-<slug>`; the main mock's
+  artifact list and canvas do not hold them, so `wikiPlace` only returns a node id.
+
+### Verified, and not
+
+Real runs (temp `COCKPIT_HOME`): a five-step verify run of a static counter page with real screenshots, a planted failing
+step, and no process left afterwards; a project wiki over two throwaway repos and a note (three pages, the overview and architecture pages spanning both
+repos), a second run that called no model, a refresh after a commit in one repo that rewrote exactly the two pages naming
+the changed file and kept the third, and a two-page wiki of a project with two notes and no repo, with search; a two-pass review of a branch with three planted bugs
+and an incremental re-review; `prDetails` with analysis on a public pull request. Not verified: `reviewPost` against real
+GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); the auto-run loop and
+every Tauri command inside the running app (they compile; the services under them are tested); a run command that needs
+longer than 60 s to answer; a test plan derived from a diff on a real app (planner tested with a fake model only). `wikiAsk` and `wikiPlace` on a real
+project (tested with a fake model and in the canvas tests only).

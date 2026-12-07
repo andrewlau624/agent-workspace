@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Characters of diff put in a prompt; a larger diff is cut and the prompt says so.
-const MAX_DIFF_CHARS: usize = 120_000;
+pub(crate) const MAX_DIFF_CHARS: usize = 120_000;
 
 const FINDINGS_SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"file":{"type":"string"},"line":{"type":"integer"},"title":{"type":"string"},"detail":{"type":"string"}},"required":["severity","file","line","title","detail"]}}},"required":["findings"]}"#;
 const VERDICTS_SCHEMA: &str = r#"{"type":"object","properties":{"verdicts":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"verdict":{"type":"string","enum":["confirmed","dropped"]},"reason":{"type":"string"}},"required":["index","verdict","reason"]}}},"required":["verdicts"]}"#;
@@ -38,23 +38,23 @@ struct Verdict {
     reason: String,
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     exec::run_ok(Command::new("git").arg("-C").arg(cwd).args(args))
 }
 
-fn git_ok(cwd: &Path, args: &[&str]) -> bool {
+pub(crate) fn git_ok(cwd: &Path, args: &[&str]) -> bool {
     exec::run(Command::new("git").arg("-C").arg(cwd).args(args), None).is_ok_and(|o| o.success())
 }
 
 /// What to review: the commit to diff from, and whether that is the last reviewed one.
-struct Range {
-    from: String,
-    incremental: bool,
-    head: String,
-    branch: String,
+pub(crate) struct Range {
+    pub(crate) from: String,
+    pub(crate) incremental: bool,
+    pub(crate) head: String,
+    pub(crate) branch: String,
 }
 
-fn range(cwd: &Path, base_ref: Option<&str>, reviewed: Option<&str>) -> Result<Range> {
+pub(crate) fn range(cwd: &Path, base_ref: Option<&str>, reviewed: Option<&str>) -> Result<Range> {
     let head = git(cwd, &["rev-parse", "HEAD"]).with_context(|| format!("{} is not a git repository with a commit", cwd.display()))?;
     let branch = git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     // The last reviewed state may be a snapshot of uncommitted work, so it only has to exist still.

@@ -131,7 +131,10 @@ impl<'a> WorkItemService<'a> {
 
     /// Deletes the project with its canvas, resources and artifacts; its sessions stay, unlinked.
     pub fn remove(&self, id: &str) -> Result<()> {
-        self.store.remove(id)
+        self.store.remove(id)?;
+        // Its verify recordings (rows and screenshot files) go with it.
+        crate::recordings::remove_for(self.db, Some(id), None)?;
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorkItem>> {
