@@ -186,10 +186,37 @@ pub fn names(path: &Path) -> Result<Names> {
 }
 
 /// Every displayable message in a transcript, in file order.
+/// Read a line at a time: a transcript can be over 100 MB, and only its messages are kept.
 pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
+    use std::io::BufRead;
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-    let bytes = std::fs::read(path).with_context(|| format!("read transcript {}", path.display()))?;
-    Ok(String::from_utf8_lossy(&bytes).lines().filter_map(|line| parse_line(line, &session_id)).collect())
+    let file = std::fs::File::open(path).with_context(|| format!("read transcript {}", path.display()))?;
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let (mut line, mut messages) = (Vec::new(), Vec::new());
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).with_context(|| format!("read transcript {}", path.display()))? == 0 {
+            return Ok(messages);
+        }
+        messages.extend(parse_line(&String::from_utf8_lossy(&line), &session_id));
+    }
+}
+
+/// The displayable messages in the last `max_bytes` of a transcript, in file order (a line cut by the
+/// window is left out). For previews of where a session is now: the cost does not grow with the transcript.
+pub fn tail_messages(path: &Path, max_bytes: u64) -> Result<Vec<Message>> {
+    let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    let mut file = std::fs::File::open(path).with_context(|| format!("read transcript {}", path.display()))?;
+    let start = file.metadata()?.len().saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let whole_lines = match start {
+        0 => &text[..],
+        _ => text.split_once('\n').map(|(_, rest)| rest).unwrap_or(""),
+    };
+    Ok(whole_lines.lines().filter_map(|line| parse_line(line, &session_id)).collect())
 }
 
 /// One JSONL line → a message, or `None` for anything that is not a displayable chat record.
@@ -297,7 +324,13 @@ pub(crate) fn truncate(s: &str, max_chars: usize) -> String {
 pub enum FollowFrom {
     Start,
     End,
+    /// The last this-many bytes (from the first whole line in them), then what is written after.
+    Tail(u64),
 }
+
+/// The most a follower reads from the file in one pass. A transcript is read in pieces of this size,
+/// so opening a 100 MB one holds a few MB at a time instead of the file twice over.
+const FOLLOW_CHUNK: u64 = 2 * 1024 * 1024;
 
 /// Yields messages as the transcript grows (the live transcript view). Polls the file size, so it
 /// needs no watcher and survives the file not existing yet, being truncated or being replaced.
@@ -306,32 +339,53 @@ pub fn follow(path: PathBuf, from: FollowFrom) -> ReceiverStream<Message> {
     let (tx, rx) = mpsc::channel(256);
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
     tokio::spawn(async move {
+        let len_now = || async { tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0) };
         let mut offset = match from {
             FollowFrom::Start => 0,
-            FollowFrom::End => tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0),
+            FollowFrom::End => len_now().await,
+            FollowFrom::Tail(bytes) => len_now().await.saturating_sub(bytes),
         };
+        // A tail starts inside a line: the rest of that line is not a record.
+        let mut skip_line = matches!(from, FollowFrom::Tail(_)) && offset > 0;
         let mut partial: Vec<u8> = Vec::new();
         loop {
-            match read_from(&path, offset).await {
+            let mut more = false;
+            match read_from(&path, offset, FOLLOW_CHUNK).await {
                 Ok(Some((bytes, len))) => {
                     if len < offset {
                         offset = 0; // truncated or replaced: start over
                         partial.clear();
+                        skip_line = false;
                         continue;
                     }
                     offset += bytes.len() as u64;
+                    more = offset < len;
                     partial.extend_from_slice(&bytes);
+                    drop(bytes);
                     // Only complete lines are parsed; a half-written last line waits for its newline.
-                    while let Some(newline) = partial.iter().position(|b| *b == b'\n') {
-                        let line: Vec<u8> = partial.drain(..=newline).collect();
-                        if let Some(message) = parse_line(&String::from_utf8_lossy(&line), &session_id) {
+                    let mut done = 0;
+                    while let Some(newline) = partial[done..].iter().position(|b| *b == b'\n') {
+                        let message = if skip_line { None } else { parse_line(&String::from_utf8_lossy(&partial[done..done + newline]), &session_id) };
+                        skip_line = false;
+                        done += newline + 1;
+                        if let Some(message) = message {
                             if tx.send(message).await.is_err() {
                                 return;
                             }
                         }
                     }
+                    partial.drain(..done);
+                    if partial.capacity() > 2 * FOLLOW_CHUNK as usize && partial.len() <= FOLLOW_CHUNK as usize {
+                        partial.shrink_to_fit(); // a long line has passed: its buffer is not kept for the life of the follow
+                    }
                 }
                 Ok(None) | Err(_) => {} // not there yet, or a transient read error: try again
+            }
+            if more {
+                if tx.is_closed() {
+                    return;
+                }
+                continue; // the rest of the file, without waiting
             }
             tokio::select! {
                 _ = tx.closed() => return,
@@ -342,8 +396,8 @@ pub fn follow(path: PathBuf, from: FollowFrom) -> ReceiverStream<Message> {
     ReceiverStream::new(rx)
 }
 
-/// Bytes from `offset` to the end, plus the file length. `None` if the file does not exist.
-async fn read_from(path: &Path, offset: u64) -> Result<Option<(Vec<u8>, u64)>> {
+/// Up to `max` bytes from `offset`, plus the file length. `None` if the file does not exist.
+async fn read_from(path: &Path, offset: u64, max: u64) -> Result<Option<(Vec<u8>, u64)>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
@@ -354,7 +408,7 @@ async fn read_from(path: &Path, offset: u64) -> Result<Option<(Vec<u8>, u64)>> {
     let mut bytes = Vec::new();
     if len > offset {
         file.seek(SeekFrom::Start(offset)).await?;
-        file.read_to_end(&mut bytes).await?;
+        file.take(max).read_to_end(&mut bytes).await?;
     }
     Ok(Some((bytes, len)))
 }
@@ -426,6 +480,51 @@ mod tests {
         assert_eq!(read_messages(&path).unwrap().len(), 3);
         assert!(find_transcript(root.path(), "nope").unwrap().is_none());
         assert!(find_transcript(root.path(), "../etc/passwd").is_err());
+    }
+
+    /// `n` assistant records with ids `m0..`, each about `pad` bytes.
+    fn long_transcript(n: usize, pad: usize) -> String {
+        let filler = "x".repeat(pad);
+        (0..n).map(|i| format!("{{\"type\":\"assistant\",\"uuid\":\"m{i}\",\"sessionId\":\"s1\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{filler}\"}}]}}}}\n")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_transcript_larger_than_one_read_is_followed_whole_and_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        // 5 MB in 1 KB records, and one record longer than a whole read.
+        let big_line = long_transcript(1, 3 * FOLLOW_CHUNK as usize).replace("\"m0\"", "\"big\"");
+        std::fs::write(&path, format!("{}{big_line}{}", long_transcript(5000, 1000), long_transcript(3, 10).replace("\"uuid\":\"m", "\"uuid\":\"z"))).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 5 * FOLLOW_CHUNK);
+        let started = std::time::Instant::now();
+        let ids: Vec<String> = follow(path.clone(), FollowFrom::Start).take(5004).map(|m| m.id.unwrap()).collect().await;
+        // The pieces follow each other without the poll's wait in between.
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert_eq!((ids[0].as_str(), ids[4999].as_str(), ids[5000].as_str(), ids[5003].as_str()), ("m0", "m4999", "big", "z2"));
+        assert_eq!(read_messages(&path).unwrap().len(), 5004);
+    }
+
+    #[tokio::test]
+    async fn a_tail_starts_at_the_first_whole_line_in_it_and_then_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let text = long_transcript(100, 1000);
+        std::fs::write(&path, &text).unwrap();
+        let record = text.len() as u64 / 100;
+        // Two and a half records from the end: the half is dropped, never parsed as a record.
+        let mut stream = follow(path.clone(), FollowFrom::Tail(record * 5 / 2));
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            ids.push(tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap().id.unwrap());
+        }
+        writeln!(file, "{RESULT}").unwrap();
+        ids.push(tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap().id.unwrap());
+        assert_eq!(ids, ["m98", "m99", "u2"]);
+        assert_eq!(tail_messages(&path, record * 5 / 2).unwrap().iter().map(|m| m.id.clone().unwrap()).collect::<Vec<_>>(), ["m98", "m99", "u2"]);
+        // A tail longer than the file is the whole file, first line included.
+        assert_eq!(tail_messages(&path, u64::MAX).unwrap().len(), 101);
+        assert_eq!(follow(path.clone(), FollowFrom::Tail(u64::MAX)).take(1).next().await.unwrap().id.as_deref(), Some("m0"));
     }
 
     #[tokio::test]

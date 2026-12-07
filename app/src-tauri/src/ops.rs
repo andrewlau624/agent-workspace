@@ -40,17 +40,35 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 /// How often a view's forwarder checks whether the view detached.
 const DETACH_POLL: Duration = Duration::from_millis(200);
 const DEFAULT_RUNS: u32 = 50;
+/// Output a view may have been sent and not yet drawn. `Channel::send` never waits for the web view,
+/// so without this a flood (`yes`) is pushed into the page as fast as the PTY produces it and piles
+/// up there (measured: +250 MB in the web process for 200 MB of output; docs/audit/memory.md).
+/// The view acknowledges what xterm has processed (`terminal_ack`); past this much unacknowledged
+/// output the forwarder waits, and the wait reaches the process through the PTY as backpressure.
+const VIEW_WINDOW: u64 = 1 << 20;
+/// How long the forwarder waits for a view that stopped acknowledging (a covered window: WebKit
+/// suspends its page). After that the process is not held up: output is left out for this view (the
+/// terminal's scrollback keeps it) and the view is redrawn from the scrollback once it answers again.
+#[cfg(not(test))]
+const VIEW_STALL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const VIEW_STALL: Duration = Duration::from_millis(150);
+const VIEW_POLL: Duration = Duration::from_millis(2);
+/// xterm "full reset" (RIS): sent before the scrollback when a view that fell behind is redrawn.
+const TERMINAL_RESET: &[u8] = b"\x1bc";
 
 /// One view following a terminal's output.
 struct Attachment {
     terminal: String,
     detached: Arc<AtomicBool>,
+    /// Bytes the view has processed, as it reports them.
+    acked: Arc<AtomicU64>,
 }
 
 /// Long-lived state: the PTYs outlive the views that show them.
 #[derive(Default)]
 pub struct OpsState {
-    terminals: TerminalService,
+    terminals: Arc<TerminalService>,
     attachments: Arc<Mutex<HashMap<u64, Attachment>>>,
     next_attachment: AtomicU64,
 }
@@ -63,6 +81,7 @@ impl OpsState {
         let Attached { scrollback, events } = self.terminals.attach(id)?;
         let attachment = self.next_attachment.fetch_add(1, Ordering::Relaxed);
         let detached = Arc::new(AtomicBool::new(false));
+        let acked = Arc::new(AtomicU64::new(0));
         {
             let mut all = self.attachments.lock().unwrap_or_else(|p| p.into_inner());
             all.retain(|_, a| {
@@ -72,14 +91,47 @@ impl OpsState {
                 }
                 !stale
             });
-            all.insert(attachment, Attachment { terminal: id.to_owned(), detached: detached.clone() });
+            all.insert(attachment, Attachment { terminal: id.to_owned(), detached: detached.clone(), acked: acked.clone() });
         }
         let attachments = self.attachments.clone();
+        let (terminals, terminal) = (self.terminals.clone(), id.to_owned());
         std::thread::Builder::new().name(format!("pty-view-{id}")).spawn(move || {
+            let mut events = events;
+            let mut sent = scrollback.len() as u64;
+            let behind = |sent: u64| sent.saturating_sub(acked.load(Ordering::Relaxed)) > VIEW_WINDOW;
+            // The view stopped acknowledging: nothing more is sent to it until it has caught up.
+            let mut lagging = false;
             let mut open = channel.send(InvokeResponseBody::Raw(scrollback)).is_ok();
             while open && !detached.load(Ordering::Relaxed) {
-                open = match events.recv_timeout(DETACH_POLL) {
-                    Ok(TerminalEvent::Output { bytes }) => channel.send(InvokeResponseBody::Raw(bytes)).is_ok(),
+                let event = events.recv_timeout(DETACH_POLL);
+                if let (Ok(TerminalEvent::Output { .. }), false) = (&event, lagging) {
+                    let waiting = std::time::Instant::now();
+                    while behind(sent) && !detached.load(Ordering::Relaxed) && waiting.elapsed() < VIEW_STALL {
+                        std::thread::sleep(VIEW_POLL);
+                    }
+                    lagging = behind(sent);
+                }
+                if lagging && !matches!(event, Ok(TerminalEvent::Exit { .. }) | Err(RecvTimeoutError::Disconnected)) {
+                    if !behind(sent) {
+                        // It answers again: redraw it from the scrollback, which has everything it missed.
+                        match terminals.attach(&terminal) {
+                            Ok(fresh) => {
+                                events = fresh.events;
+                                let redraw = [TERMINAL_RESET, &fresh.scrollback].concat();
+                                sent += redraw.len() as u64;
+                                lagging = false;
+                                open = channel.send(InvokeResponseBody::Raw(redraw)).is_ok();
+                            }
+                            Err(_) => open = false, // closed meanwhile
+                        }
+                    }
+                    continue;
+                }
+                open = match event {
+                    Ok(TerminalEvent::Output { bytes }) => {
+                        sent += bytes.len() as u64;
+                        channel.send(InvokeResponseBody::Raw(bytes)).is_ok()
+                    }
                     Ok(exit @ TerminalEvent::Exit { .. }) => {
                         let _ = serde_json::to_string(&exit).map(|json| channel.send(InvokeResponseBody::Json(json)));
                         false
@@ -92,6 +144,13 @@ impl OpsState {
             attachments.lock().unwrap_or_else(|p| p.into_inner()).remove(&attachment);
         })?;
         Ok(attachment)
+    }
+
+    /// The view has drawn this many more bytes of what it was sent.
+    fn ack(&self, attachment: u64, bytes: u64) {
+        if let Some(a) = self.attachments.lock().unwrap_or_else(|p| p.into_inner()).get(&attachment) {
+            a.acked.fetch_add(bytes, Ordering::Relaxed);
+        }
     }
 
     fn detach(&self, attachment: u64) {
@@ -199,6 +258,13 @@ pub async fn terminal_close(state: State<'_, OpsState>, id: String) -> CmdResult
 #[tauri::command]
 pub async fn terminal_attach(state: State<'_, OpsState>, id: String, on_event: Channel<InvokeResponseBody>) -> CmdResult<u64> {
     shape(state.attach(&id, on_event))
+}
+
+/// Flow control: the view reports how many bytes of output xterm has processed since its last report.
+#[tauri::command]
+pub async fn terminal_ack(state: State<'_, OpsState>, attachment: u64, bytes: u64) -> CmdResult<()> {
+    state.ack(attachment, bytes);
+    Ok(())
 }
 
 #[tauri::command]
@@ -592,6 +658,43 @@ mod tests {
         assert!(!text(&first).contains("second-x"));
         state.terminals.close(&id).unwrap();
         wait_for("the exit event", || second.lock().unwrap().1.iter().any(|json| json.contains("\"type\":\"exit\"")));
+        wait_for("the forwarder to stop", || state.attachments.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_view_that_stops_acknowledging_is_not_flooded_and_is_redrawn_when_it_answers() {
+        let dir = temp_home("term-flow");
+        let state = OpsState::default();
+        // 8 MB of output once a line is typed, then a marker.
+        let id = state.terminals.open(OpenTerminal::command(&dir, &["sh", "-c", "read go; yes 0123456789abcdef | head -c 8000000; echo; echo END-OF-FLOOD; read line"])).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                sink.lock().unwrap().extend(bytes);
+            }
+            Ok(())
+        });
+        let attachment = state.attach(&id, channel).unwrap();
+        state.terminals.write(&id, b"go\n").unwrap();
+
+        // The process is not held up by the silent view: the whole flood reaches the terminal's scrollback...
+        wait_for("the flood to end", || String::from_utf8_lossy(&state.terminals.attach(&id).unwrap().scrollback).contains("END-OF-FLOOD"));
+        // ...while the view was sent about one window of it, not 8 MB.
+        let got = seen.lock().unwrap().len() as u64;
+        assert!(got < 3 * VIEW_WINDOW, "the silent view was sent {got} bytes");
+        assert!(!String::from_utf8_lossy(&seen.lock().unwrap()).contains("END-OF-FLOOD"));
+
+        // It answers again: it is reset and redrawn from the scrollback, and follows from there.
+        state.ack(attachment, got);
+        wait_for("the redraw", || {
+            let seen = seen.lock().unwrap();
+            seen[got as usize..].starts_with(TERMINAL_RESET) && String::from_utf8_lossy(&seen).contains("END-OF-FLOOD")
+        });
+        state.ack(attachment, seen.lock().unwrap().len() as u64 - got);
+        state.terminals.write(&id, b"echo after\n").unwrap();
+        state.terminals.close(&id).unwrap();
         wait_for("the forwarder to stop", || state.attachments.lock().unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

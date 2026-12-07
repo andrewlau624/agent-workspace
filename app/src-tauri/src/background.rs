@@ -17,6 +17,9 @@ const FIRST_DRAIN_AFTER: Duration = Duration::from_secs(60);
 /// `brag collect` and `skills outcomes` ask GitHub about merged work: a slow schedule is enough.
 const COLLECT_EVERY: Duration = Duration::from_secs(30 * 60);
 const FIRST_COLLECT_AFTER: Duration = Duration::from_secs(3 * 60);
+/// Retention of the append-only tables (`maintenance.rs`): once a day is plenty.
+const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const FIRST_PRUNE_AFTER: Duration = Duration::from_secs(2 * 60);
 
 /// A job that runs on its own thread, at most one instance at a time, when its wall-clock deadline passes.
 struct Job {
@@ -53,7 +56,7 @@ impl Job {
 
 pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
-        let (tick_app, tick_db, github_db, drain_db, collect_db) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone());
+        let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone());
         [
             Job::new("tick", TICK_EVERY, Duration::ZERO, move || crate::ops::tick(&tick_app, &tick_db)),
             Job::new("github", TICK_EVERY, Duration::ZERO, move || crate::ops::github_poll(&github_db)),
@@ -63,6 +66,7 @@ pub fn spawn(app: AppHandle, db: Db) {
                 learn.and(insight)
             }),
             Job::new("collect", COLLECT_EVERY, FIRST_COLLECT_AFTER, move || crate::insight::collect(&collect_db)),
+            Job::new("prune", PRUNE_EVERY, FIRST_PRUNE_AFTER, move || crate::maintenance::prune(&prune_db).map(|_| ())),
         ]
     };
     std::thread::Builder::new()

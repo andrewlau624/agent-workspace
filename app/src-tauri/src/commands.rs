@@ -170,6 +170,19 @@ pub async fn dev_log(line: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// Measurement harness only (src/dev/memtest.ts, docs/audit/memory.md): hands over the script waiting in
+/// `<cockpit home>/dev-control.js`, once. Answers nothing unless the app runs with `COCKPIT_DEV_CONTROL=1`.
+#[tauri::command]
+pub async fn dev_control() -> CmdResult<Option<String>> {
+    if std::env::var_os("COCKPIT_DEV_CONTROL").is_none_or(|v| v != "1") {
+        return Ok(None);
+    }
+    let path = cockpit_core::paths::home().join("dev-control.js");
+    let Ok(script) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let _ = std::fs::remove_file(&path);
+    Ok(Some(script))
+}
+
 /// Archives or restores a session (`kind` = "session") or a work item ("item").
 #[tauri::command]
 pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: bool) -> CmdResult<()> {

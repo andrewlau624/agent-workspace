@@ -71,6 +71,16 @@ impl ClaudeAdapter {
         Ok(transcript::follow(self.transcript_path(id)?, from).boxed())
     }
 
+    /// Size of the transcript file in bytes; 0 while there is none.
+    pub fn transcript_len(&self, id: &str) -> u64 {
+        self.transcript_path(id).ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// The messages in the last `max_bytes` of the transcript (see `transcript::tail_messages`).
+    pub fn tail_messages(&self, id: &str, max_bytes: u64) -> Result<Vec<Message>> {
+        transcript::tail_messages(&self.transcript_path(id)?, max_bytes)
+    }
+
     /// What the user first asked the session; `None` while it has no transcript or no prompt yet.
     pub fn first_prompt(&self, id: &str) -> Result<Option<String>> {
         Ok(self.names(id)?.first_prompt)
@@ -140,6 +150,21 @@ impl ClaudeAdapter {
         Ok(Some(answer))
     }
 
+    /// Caps how many sessions keep a Claude Code process at once (0 = no cap). Over the cap, the sidecar
+    /// hibernates the session idle longest; `send` resumes it in place. Applied to a running sidecar
+    /// now and to the next one at its start.
+    pub async fn set_max_live(&self, max_live: u32) -> Result<()> {
+        self.sidecar.set_spawn_env(MAX_LIVE_ENV, &max_live.to_string());
+        self.sidecar.request_if_running("limits", json!({ "maxLive": max_live })).await?;
+        Ok(())
+    }
+
+    /// How many sessions the sidecar has open. `None`: no sidecar process is up (nothing is started to ask).
+    pub async fn live_count(&self) -> Option<u32> {
+        let answer = self.sidecar.request_if_running("ping", json!({})).await.ok()??;
+        answer.get("live").and_then(Value::as_u64).map(|n| n as u32)
+    }
+
     /// Stops the sidecar. Its sessions stay as they are on disk (resumable); they are not failed.
     pub async fn shutdown(&self) {
         self.live.lock().unwrap().clear();
@@ -148,6 +173,9 @@ impl ClaudeAdapter {
 }
 
 /// Sidecar event params → the app's event. `None` for events the app does not need (`ready`, `init`).
+/// The sidecar's variable for the cap on live sessions (sidecar/claude/index.ts).
+const MAX_LIVE_ENV: &str = "COCKPIT_SIDECAR_MAX_LIVE";
+
 pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<AgentEvent> {
     let text = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
     let Some(kind) = text("type") else { return Vec::new() };
@@ -167,6 +195,12 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 session_id: session_id.clone(),
                 message: Message { id: text("uuid"), session_id, role, blocks, timestamp: Some(cockpit_core::now()) },
             }]
+        }
+        // The sidecar closed an idle session's process (idle timeout or the cap on live sessions).
+        // The session itself is unchanged: it stays idle and `send` resumes it.
+        "hibernated" => {
+            live.lock().unwrap().remove(&session_id);
+            Vec::new()
         }
         "state" => {
             let Some(state) = text("state").and_then(|s| s.parse::<SessionState>().ok()) else { return Vec::new() };
@@ -483,6 +517,27 @@ mod tests {
         assert!(matches!(&events[1], AgentEvent::StateChanged { state: SessionState::Failed, .. }));
         assert!(live.lock().unwrap().is_empty());
         assert!(translate(&json!({"type": "something_new", "sessionId": "s1"}), &live).is_empty());
+    }
+
+    #[test]
+    fn a_hibernated_session_is_no_longer_live_and_changes_no_state() {
+        let live = Mutex::new(HashSet::from(["s1".to_string(), "s2".to_string()]));
+        assert!(translate(&json!({"type": "hibernated", "sessionId": "s1", "reason": "cap"}), &live).is_empty());
+        assert_eq!(*live.lock().unwrap(), HashSet::from(["s2".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn the_cap_reaches_a_running_sidecar_and_never_starts_one() {
+        let (sidecar, mut peer) = fake_sidecar(|method, _| Ok(if method == "ping" { json!({ "ok": true, "live": 2 }) } else { json!({ "ok": true }) }));
+        let adapter = ClaudeAdapter::new(std::env::temp_dir(), sidecar);
+        adapter.set_max_live(3).await.unwrap();
+        let limits = peer.requests.recv().await.unwrap();
+        assert_eq!((limits["method"].as_str(), limits["params"]["maxLive"].as_u64()), (Some("limits"), Some(3)));
+        assert_eq!(adapter.live_count().await, Some(2));
+        let idle = ClaudeAdapter::new(std::env::temp_dir(), Sidecar::lazy());
+        idle.set_max_live(3).await.unwrap();
+        assert_eq!(idle.live_count().await, None);
+        assert!(!idle.sidecar.is_running().await);
     }
 
     #[test]

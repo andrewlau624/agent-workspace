@@ -245,6 +245,8 @@ const hiddenRecents: Record<string, string> = {};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
 const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
 
+let mockMaxLive = 4;
+
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
 
@@ -353,8 +355,11 @@ export const mock: Backend = {
   pickFile: async () => window.prompt("File to add (the browser preview has no file picker)", "~/code/my-repo/README.md")?.trim() || null,
   pickFolder: async () => window.prompt("Folder for the new session (the browser preview has no folder picker)", "~/code/my-repo")?.trim() || null,
   devLog: async (line) => console.info(line),
+  memoryUsage: () => delay({ app_mb: 28, webview_mb: 96, sidecar_mb: 33, agents_mb: 690, agent_processes: 12, terminals_mb: 6, total_mb: 853, live_sessions: 2, max_live: mockMaxLive }),
+  agentLimitSet: (maxLive) => delay((mockMaxLive = maxLive)),
 
   transcriptMessages: (sid) => delay(transcript(sid)),
+  transcriptTail: (sid) => delay(transcript(sid).slice(-20)),
   transcriptFollow: (sid, onMessages) => {
     const set = state.followers.get(sid) ?? new Set();
     state.followers.set(sid, set);
@@ -428,7 +433,7 @@ export const mock: Backend = {
   },
   terminalAttach: (tid, onEvent) => {
     const bytes = new TextEncoder();
-    const sink = (d: string) => onEvent({ type: "output", bytes: bytes.encode(d) });
+    const sink = (d: string) => onEvent({ type: "output", bytes: bytes.encode(d), done: () => {} });
     const set = state.termSinks.get(tid) ?? new Set();
     state.termSinks.set(tid, set);
     set.add(sink);

@@ -76,6 +76,23 @@ export interface Canvas {
 }
 
 // cockpit_app::types
+/** What the app and the processes it started use right now, in MB (`memory_usage`). */
+export interface MemoryUsage {
+  app_mb: number;
+  /** WebKit's helper processes for the window. */
+  webview_mb: number;
+  sidecar_mb: number;
+  /** `claude` processes and the MCP servers they run. */
+  agents_mb: number;
+  agent_processes: number;
+  terminals_mb: number;
+  total_mb: number;
+  /** Sessions with a Claude Code process right now; null while none has been started. */
+  live_sessions: number | null;
+  /** The cap on those; 0 = none. */
+  max_live: number;
+}
+
 export interface AppInfo {
   version: string;
   cockpit_home: string;
@@ -433,7 +450,8 @@ export interface TerminalInfo {
   running: boolean;
 }
 /** `TerminalEvent`. Output is raw PTY bytes, batched over ~8 ms; the first one after attaching is the scrollback. */
-export type TerminalEvent = { type: "output"; bytes: Uint8Array } | { type: "exit"; code: number | null };
+/** `done` is called once the bytes have been drawn: the backend sends no more than about 1 MB ahead of it (flow control). */
+export type TerminalEvent = { type: "output"; bytes: Uint8Array; done: () => void } | { type: "exit"; code: number | null };
 
 // cockpit_ops::scheduler + cockpit_ops::workflows
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";

@@ -26,16 +26,23 @@ pub fn spawn(app: AppHandle, db: Db) {
                 }
             };
             let mut last = read().unwrap_or(0);
+            // A read that keeps failing is logged once, not four times a second into the `errors` table.
+            let mut failing = false;
             loop {
                 std::thread::sleep(POLL);
                 match read() {
                     Ok(v) if v != last => {
                         last = v;
+                        failing = false;
                         // The app's own writes use other connections, so they land here too.
                         let _ = app.emit(DB_CHANGED, v);
                     }
-                    Ok(_) => {}
-                    Err(e) => db.log_error("app.watch", &format!("{e:#}")),
+                    Ok(_) => failing = false,
+                    Err(e) if !failing => {
+                        failing = true;
+                        db.log_error("app.watch", &format!("{e:#}"));
+                    }
+                    Err(_) => {}
                 }
             }
         })

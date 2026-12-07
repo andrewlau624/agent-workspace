@@ -132,7 +132,7 @@ const SessionPreview = memo(function SessionPreview({ id, stamp }: { id: string;
     const timer = setTimeout(
       () => {
         read.current = Date.now();
-        api.transcriptMessages(id).then(
+        api.transcriptTail(id).then(
           (messages) => {
             for (let i = messages.length - 1; i >= 0 && live; i--) {
               const said = messages[i]!.blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n\n");

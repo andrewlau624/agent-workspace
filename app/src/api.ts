@@ -16,6 +16,7 @@ import type {
   Effort,
   GithubStatus,
   InspectUpdate,
+  MemoryUsage,
   ModelInfo,
   SessionInspection,
   SettingChange,
@@ -96,11 +97,21 @@ export interface Backend {
   pickFile(): Promise<string | null>;
   /** Dev self-test only: prints a line into the `tauri dev` output. */
   devLog(line: string): Promise<void>;
+  /** Memory of the app, its WebKit helpers, the sidecar, agent processes and terminals, right now. Cheap: safe to poll. */
+  memoryUsage(): Promise<MemoryUsage>;
+  /** Caps how many sessions keep a Claude Code process (0 = no cap). Idle ones over it are closed and resume on their next message. */
+  agentLimitSet(maxLive: number): Promise<number>;
 
   // ── agents ──
   transcriptMessages(sessionId: string): Promise<Message[]>;
-  /** The whole transcript, then every new message as it is written, in batches. */
-  transcriptFollow(sessionId: string, onMessages: (batch: Message[]) => void): Unsubscribe;
+  /**
+   * The transcript, then every new message as it is written, in batches. With `tail`, only the last
+   * `bytes` of a Claude Code transcript file are read first; `onSkipped` is told how many bytes of
+   * earlier conversation that left out (0 = none).
+   */
+  transcriptFollow(sessionId: string, onMessages: (batch: Message[]) => void, tail?: { bytes: number; onSkipped: (bytes: number) => void }): Unsubscribe;
+  /** The latest messages only, read from the end of the transcript: for previews. */
+  transcriptTail(sessionId: string): Promise<Message[]>;
   /** Sends a message; a session the app is not hosting any more is reopened first. */
   sessionSend(sessionId: string, text: string): Promise<void>;
   sessionStart(request: StartSessionRequest): Promise<Session>;
@@ -242,6 +253,9 @@ export interface Backend {
 
 const DB_CHANGED = "cockpit://db-changed"; // app/src-tauri/src/types.rs
 
+/** A terminal view acknowledges output this often; the backend's window is 1 MB (`VIEW_WINDOW` in src-tauri/src/ops.rs). */
+const TERMINAL_ACK_BYTES = 128 * 1024;
+
 const real: Backend = {
   // ── core (src-tauri/src/commands.rs) ──
   appInfo: () => invoke("app_info"),
@@ -271,12 +285,16 @@ const real: Backend = {
   pickFolder: () => openDialog({ directory: true, multiple: false, title: "Open a folder for the new session" }),
   pickFile: () => openDialog({ directory: false, multiple: false, title: "Add a file" }),
   devLog: (line) => invoke("dev_log", { line }),
+  memoryUsage: () => invoke("memory_usage"),
+  agentLimitSet: (maxLive) => invoke("agent_limit_set", { maxLive }),
 
   // ── agents (src-tauri/src/agents.rs) ──
   transcriptMessages: (sessionId) => invoke("transcript_messages", { sessionId }),
-  transcriptFollow: (sessionId, onMessages) => {
+  transcriptTail: (sessionId) => invoke("transcript_tail", { sessionId }),
+  transcriptFollow: (sessionId, onMessages, tail) => {
     const onMessagesChannel = new Channel<Message[]>(onMessages);
-    const started = invoke("transcript_follow", { sessionId, onMessages: onMessagesChannel });
+    const started = invoke<number>("transcript_follow", { sessionId, tailBytes: tail?.bytes ?? null, onMessages: onMessagesChannel });
+    void started.then((skipped) => tail?.onSkipped(skipped), () => {});
     started.catch((e) => console.error("transcript_follow failed", e));
     // Unfollow only after the follow is registered, or a quick unmount would leave it running.
     return () => void started.finally(() => invoke("transcript_unfollow", { channelId: onMessagesChannel.id }));
@@ -315,12 +333,23 @@ const real: Backend = {
   terminalOpen: (cwd, cols, rows) => invoke("terminal_open", { cwd, cols, rows }),
   terminalAttach: (id, onEvent) => {
     // Output arrives as raw bytes (ArrayBuffer), the exit as the JSON of TerminalEvent::Exit.
+    // Processed bytes are reported back in steps (`terminal_ack`), not once per message.
+    let unacked = 0;
+    let live = true;
+    const ack = (bytes: number) => {
+      unacked += bytes;
+      if (!live || unacked < TERMINAL_ACK_BYTES) return;
+      const report = unacked;
+      unacked = 0;
+      void attached.then((attachment) => invoke("terminal_ack", { attachment, bytes: report })).catch(() => {});
+    };
     const onEventChannel = new Channel<ArrayBuffer | Extract<TerminalEvent, { type: "exit" }>>((m) =>
-      onEvent(m instanceof ArrayBuffer ? { type: "output", bytes: new Uint8Array(m) } : m),
+      onEvent(m instanceof ArrayBuffer ? { type: "output", bytes: new Uint8Array(m), done: () => ack(m.byteLength) } : m),
     );
     const attached = invoke<number>("terminal_attach", { id, onEvent: onEventChannel });
     attached.catch((e) => console.error("terminal_attach failed", e));
     return () => {
+      live = false;
       onEventChannel.onmessage = () => {};
       void attached.then((attachment) => invoke("terminal_detach", { attachment })).catch(() => {});
     };

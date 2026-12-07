@@ -87,6 +87,12 @@ const TextRow = memo(function TextRow({ row, actions }: { row: Extract<Row, { ki
 
 const TOP = 72; // empty space above the first message
 const BOTTOM = 190; // room for the floating composer
+/**
+ * A transcript file larger than this opens at its end: the last 16 MB are read and shown, the rest
+ * on request. Measured on a 114 MB transcript: opening it whole peaked at 470 MB in the app and
+ * 300 MB in the web view (docs/audit/memory.md).
+ */
+const TAIL_BYTES = 16 * 1024 * 1024;
 
 interface TranscriptProps {
   session: Session;
@@ -108,6 +114,11 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
   const [sendError, setSendError] = useState<{ text: string; retry: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [follow, setFollow] = useState(0);
+  /** Bytes of earlier conversation that were not loaded. */
+  const [earlier, setEarlier] = useState(0);
+  /** The session whose whole transcript the user asked for. */
+  const [wholeOf, setWholeOf] = useState<string | null>(null);
+  const whole = wholeOf === session.id;
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const asks = app.openInbox.filter((i) => i.session_id === session.id && i.kind !== "notice");
@@ -118,17 +129,24 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
     let got = false;
     setMessages([]);
     setLoadError(null);
-    const off = api.transcriptFollow(session.id, (batch) => {
-      got = true;
-      const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
-      if (fresh.length > 0) setMessages((prev) => [...prev, ...fresh]);
-    });
-    // The stream reports nothing when it cannot start. If it stays silent, ask once and show why.
+    setEarlier(0);
+    let live = true;
+    const off = api.transcriptFollow(
+      session.id,
+      (batch) => {
+        got = true;
+        const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
+        if (fresh.length > 0) setMessages((prev) => [...prev, ...fresh]);
+      },
+      whole ? undefined : { bytes: TAIL_BYTES, onSkipped: (bytes) => live && setEarlier(bytes) },
+    );
+    // The stream reports nothing when it cannot start. If it stays silent, ask once (the end of the
+    // transcript is enough to find out) and show why.
     const probe = setTimeout(() => {
-      if (!got) api.transcriptMessages(session.id).catch((e) => setLoadError(humanError(e)));
+      if (!got) api.transcriptTail(session.id).catch((e) => setLoadError(humanError(e)));
     }, 1500);
-    return () => (clearTimeout(probe), off());
-  }, [session.id, follow]);
+    return () => ((live = false), clearTimeout(probe), off());
+  }, [session.id, follow, whole]);
 
   const users = useMemo(() => messages.filter((m) => m.role === "user").length, [messages]);
   // The typed message shows at once and gives way to the real one when the transcript delivers it.
@@ -199,6 +217,14 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
     <>
       <div className="session-scroll" ref={scroller} onScroll={onScroll}>
         <div className="session-col" style={{ height: rows.getTotalSize() }}>
+          {earlier > 0 && (
+            <p className="transcript-earlier">
+              The first {Math.max(1, Math.round(earlier / (1024 * 1024)))} MB of this conversation are not loaded.
+              <button type="button" className="link" onClick={() => setWholeOf(session.id)}>
+                Load all
+              </button>
+            </p>
+          )}
           {rows.getVirtualItems().map((v) => {
             const row = rowList[v.index]!;
             return (

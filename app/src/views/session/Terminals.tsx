@@ -63,7 +63,8 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
     let exited = false;
     const fail = (e: unknown) => handlers.current.onError(e instanceof Error ? e.message : String(e));
     const detach = api.terminalAttach(id, (event) => {
-      if (event.type === "output") return term.write(event.bytes);
+      // `done` after xterm has parsed the bytes: the backend sends no faster than the terminal draws.
+      if (event.type === "output") return term.write(event.bytes, event.done);
       exited = true;
       term.write(`\r\n\x1b[2m[process exited${event.code === null ? "" : ` with code ${event.code}`}]\x1b[0m\r\n`);
       handlers.current.onExit();

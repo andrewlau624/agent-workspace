@@ -40,7 +40,10 @@ pub async fn session_inspect_follow(agents: State<'_, Agents>, follows: State<'_
             }
         }
     });
-    if let Some(old) = follows.0.lock().unwrap().insert(key, task) {
+    let mut follows = follows.0.lock().unwrap();
+    // A follow that ended by itself (its page went away without unfollowing) leaves nothing behind.
+    follows.retain(|_, task| !task.inner().is_finished());
+    if let Some(old) = follows.insert(key, task) {
         old.abort();
     }
     Ok(())

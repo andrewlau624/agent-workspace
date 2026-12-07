@@ -34,6 +34,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { StreamState } from "./stream.ts";
+import { overCap, singleFlight } from "./limits.ts";
 
 type Json = Record<string, unknown>;
 type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
@@ -69,6 +70,8 @@ interface Live {
   end: () => void;
   state: SessionState;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** When the session last became idle (or was opened): the one idle longest is hibernated first. */
+  idleSince: number;
   /** The SDK's `system:init` message, as sent in the `init` event; kept for `inspect`. */
   init?: Json;
   /** The model of the latest main-thread response. */
@@ -119,7 +122,15 @@ interface StartParams {
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
-const IDLE_CLOSE_MS = Number(process.env.COCKPIT_SIDECAR_IDLE_MS ?? 10 * 60 * 1000);
+let idleCloseMs = Number(process.env.COCKPIT_SIDECAR_IDLE_MS ?? 10 * 60 * 1000);
+/**
+ * At most this many sessions keep a CLI process (measured: about 140 MB for `claude` itself plus every stdio
+ * MCP server the user configured, 345 MB a session on the audit machine; docs/audit/memory.md). Opening one
+ * more hibernates the session that has been idle longest: its process exits, `send` resumes it in place.
+ * A session that is working, waiting for an answer, or running a background task is never hibernated, so
+ * the cap is exceeded while more than that many are busy. 0 = no cap. Changed at run time with `limits`.
+ */
+let maxLive = Number(process.env.COCKPIT_SIDECAR_MAX_LIVE ?? 4);
 
 /** A control request to a busy CLI gets this long before `inspect` reports the field as unavailable. */
 const CONTROL_TIMEOUT_MS = Number(process.env.COCKPIT_SIDECAR_CONTROL_MS ?? 8000);
@@ -248,9 +259,34 @@ function setState(session: Live, state: SessionState): void {
   emit("state", session.sessionId, { state });
   if (session.idleTimer) clearTimeout(session.idleTimer);
   session.idleTimer = undefined;
-  if (state === "idle" && IDLE_CLOSE_MS > 0) {
-    session.idleTimer = setTimeout(() => closeSession(session.sessionId), IDLE_CLOSE_MS);
+  if (state === "idle") {
+    session.idleSince = Date.now();
+    armIdleTimer(session);
   }
+}
+
+function armIdleTimer(session: Live): void {
+  if (session.idleTimer) clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
+  if (session.state !== "idle" || idleCloseMs <= 0) return;
+  const wait = Math.max(0, session.idleSince + idleCloseMs - Date.now());
+  session.idleTimer = setTimeout(() => hibernate(session.sessionId, "idle"), wait);
+}
+
+/** Closes an idle session's process and says so; its transcript stays and `send` resumes it. */
+function hibernate(sessionId: string, reason: "idle" | "cap"): void {
+  if (closeSession(sessionId)) emit("hibernated", sessionId, { reason });
+}
+
+/** Hibernates idle sessions, longest idle first, until at most `maxLive` are live. `keep` is the one being opened. */
+function enforceCap(keep?: string): void {
+  const candidates = [...live.values()].map((s) => ({
+    sessionId: s.sessionId,
+    idleSince: s.idleSince,
+    // Nothing running, nothing queued, no answer awaited, no background task that closing would kill.
+    idle: s.state === "idle" && !s.busy && s.queue.length === 0 && s.tasks.size === 0 && s.sessionId !== keep,
+  }));
+  for (const sessionId of overCap(candidates, maxLive)) hibernate(sessionId, "cap");
 }
 
 function closeSession(sessionId: string): boolean {
@@ -421,6 +457,7 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     push: input.push,
     end: input.end,
     state: "idle",
+    idleSince: Date.now(),
     stream: new StreamState((event) => emitLive(sessionId, event), STREAM_FLUSH_MS),
     busy: false,
     queue: [],
@@ -429,6 +466,7 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
   };
   live.set(sessionId, session);
   void pump(session);
+  enforceCap(sessionId);
   return session;
 }
 
@@ -536,6 +574,8 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         numTurns: message.num_turns ?? null,
       });
       if (live.get(sessionId) === session) deliverQueued(session);
+      // After the turn's last event: a session that was busy when the cap was reached may be idle now.
+      enforceCap();
       return;
     }
     case "system":
@@ -626,6 +666,13 @@ async function listModels(params: Json): Promise<Json> {
     }
   }
   if (modelsCache && params.refresh !== true) return { models: modelsCache.models, source: "cached", fetchedAt: modelsCache.fetchedAt };
+  // One probe at a time: the UI asks again on every database change, and each probe is a whole Claude
+  // Code process with the user's MCP servers. Unshared, 49 of them (2.9 GB) were running 90 s after
+  // Settings was opened on a busy database (docs/audit/memory.md).
+  return probes.run("models", () => probeModels(params));
+}
+
+async function probeModels(params: Json): Promise<Json> {
   const input = inputQueue();
   const probe = query({
     prompt: input.iterable,
@@ -670,8 +717,18 @@ async function inspectLive(sessionId: string): Promise<Json> {
   };
 }
 
-/** A short-lived Claude Code process in `cwd` (no prompt, no model call, nothing saved) to ask one thing. */
-async function withProbe<T>(cwd: string, what: string, ask: (q: Query) => Promise<T>): Promise<T> {
+/** Probes in flight, by what they ask: whoever asks the same thing meanwhile gets the same answer. */
+const probes = singleFlight();
+
+/**
+ * A short-lived Claude Code process in `cwd` (no prompt, no model call, nothing saved) to ask one thing.
+ * Asking the same thing of the same folder while a probe runs waits for that probe instead of starting another.
+ */
+function withProbe<T>(cwd: string, what: string, ask: (q: Query) => Promise<T>): Promise<T> {
+  return probes.run(`${what}\n${cwd}`, () => runProbe(cwd, what, ask));
+}
+
+async function runProbe<T>(cwd: string, what: string, ask: (q: Query) => Promise<T>): Promise<T> {
   const input = inputQueue();
   const probe = query({
     prompt: input.iterable,
@@ -739,7 +796,17 @@ function requireString(params: Json, key: string): string {
 async function handle(method: string, params: Json): Promise<unknown> {
   switch (method) {
     case "ping":
-      return { ok: true, pid: process.pid, live: live.size, pending: pending.size };
+      return { ok: true, pid: process.pid, live: live.size, pending: pending.size, maxLive, idleMs: idleCloseMs };
+    case "limits": {
+      // Sets what is given, answers what is in effect.
+      if (typeof params.maxLive === "number" && params.maxLive >= 0) maxLive = Math.floor(params.maxLive);
+      if (typeof params.idleMs === "number" && params.idleMs >= 0) {
+        idleCloseMs = params.idleMs;
+        for (const session of live.values()) armIdleTimer(session);
+      }
+      enforceCap();
+      return { maxLive, idleMs: idleCloseMs, live: live.size };
+    }
     case "is_live":
       return { live: live.has(requireString(params, "sessionId")) };
     case "start": {
