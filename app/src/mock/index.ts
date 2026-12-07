@@ -4,6 +4,7 @@ import type { Backend } from "../api";
 import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
+import { createAgentsMock } from "./agents";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -268,6 +269,8 @@ const liveMock = createLiveMock({
 /** Permission requests the live mock waits on, by inbox item. */
 const asked = new Map<string, (answer: InboxAnswer) => void>();
 
+const agentsMock = createAgentsMock({ id, now: nowIso, changed, sessions: () => state.sessions, start: (request) => mock.sessionStart(request) });
+
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
 
@@ -395,6 +398,8 @@ export const mock: Backend = {
   },
   // sessionSend and the rest of the live session path: ./live.ts (spread in below).
   ...liveMock,
+  // Profiles, connectors, children: ./agents.ts.
+  ...agentsMock,
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
@@ -772,4 +777,12 @@ export const mock: Backend = {
     delete bodies[aid];
     changed();
   },
+};
+
+// A session started from a profile remembers it (./agents.ts keeps the record).
+const startWithoutProfile = mock.sessionStart;
+mock.sessionStart = async (request) => {
+  const session = await startWithoutProfile(request);
+  agentsMock.noteStart(session, request);
+  return session;
 };

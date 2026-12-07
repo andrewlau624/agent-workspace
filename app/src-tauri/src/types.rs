@@ -30,6 +30,9 @@ pub struct StartSessionRequest {
     /// Images and PDFs sent with the first prompt (Claude Code).
     #[serde(default)]
     pub attachments: Vec<cockpit_agents::types::Attachment>,
+    /// The agent profile to start from. What the request itself names (model, permission mode) wins over the profile.
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 /// A note the user writes: into a project, kept from a session, or on its own.

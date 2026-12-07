@@ -12,6 +12,10 @@ mod menu;
 mod ops;
 mod types;
 mod watch;
+// Profiles, connectors, children (app/WIRING.md).
+mod children;
+mod connectors;
+mod profiles;
 
 use cockpit_core::Db;
 
@@ -29,6 +33,7 @@ pub fn run() {
             learn::init(app, &db)?;
             insight::init(app, &db)?;
             watch::spawn(app.handle().clone(), db.clone());
+            children::init(app, &db);
             background::spawn(app.handle().clone(), db);
             Ok(())
         })
@@ -158,6 +163,30 @@ pub fn run() {
             insight::brag_add,
             insight::brag_digest_week,
             insight::brag_export,
+            // profiles, connectors, children
+            profiles::profiles_list,
+            profiles::profile_get,
+            profiles::profile_create,
+            profiles::profile_update,
+            profiles::profile_duplicate,
+            profiles::profile_delete,
+            profiles::profiles_reorder,
+            profiles::profiles_restore_defaults,
+            profiles::session_profile,
+            connectors::connectors_list,
+            connectors::connector_get,
+            connectors::connectors_catalog,
+            connectors::connector_add,
+            connectors::connector_add_known,
+            connectors::connector_remove,
+            connectors::connector_github,
+            children::child_spawn,
+            children::children_list,
+            children::session_links,
+            children::children_stop,
+            children::child_remove_worktree,
+            children::children_settings,
+            children::children_set_settings,
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Cockpit")

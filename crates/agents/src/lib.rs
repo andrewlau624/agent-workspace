@@ -26,6 +26,7 @@ use cockpit_core::Db;
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, sql: include_str!("../migrations/001_session_settings.sql") },
     Migration { version: 2, sql: include_str!("../migrations/002_parity.sql") },
+    Migration { version: 3, sql: include_str!("../migrations/003_profiles_connectors_children.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
@@ -36,6 +37,7 @@ pub fn init(db: &Db) -> Result<()> {
     if let Err(e) = cockpit_core::artifacts::ArtifactService::open(db).relocate_legacy() {
         db.log_error("agents.artifacts.relocate", &format!("{e:#}"));
     }
+    profiles::ProfileService::new(db).seed()?;
     Ok(())
 }
 
@@ -47,3 +49,7 @@ pub fn on_hook(db: &Db, event: &HookEvent) -> Result<Option<String>> {
     claude::hooks::on_hook(db, event)
 }
 const NAMESPACE: &str = "agents";
+
+pub mod children;
+pub mod connectors;
+pub mod profiles;

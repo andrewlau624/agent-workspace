@@ -397,3 +397,140 @@ again** (the stream cannot take messages back), and put `outcome.prompt` in the 
 - File suggestions and prompt history come from the app, not the SDK; history has no terminal prompts.
 - Rewinding files to a prompt sent before checkpointing was on (`files: false`), or the conversation past its first prompt.
 - A todo/task list only exists when the session has those tools; the test account's sessions had none.
+
+## Profiles, connectors, children
+
+Backend and contract only; no screen uses these yet. Types, the contract (`AgentsBackend`, merged into `Backend`) and the
+real calls are in `src/agentsApi.ts`; the mock is `src/mock/agents.ts`; Rust is `src-tauri/src/{profiles,connectors,children}.rs`
+over `crates/agents/src/{profiles,connectors,children}`. All types are re-exported from `api.ts`.
+No new event: every change lands in the database, so `onChange` (`cockpit://db-changed`) is the refresh signal. Connector
+changes are the exception (the Claude CLI owns that state): refetch `connectorsList` after add or remove.
+
+### Agent profiles (`profiles.rs`)
+
+A profile is a row in the app database (`agent_profiles`). Nothing is written under `~/.claude`; a profile reaches Claude
+Code only as Agent SDK options of the session it starts.
+
+```ts
+profilesList(): Promise<ProfileEntry[]>                    // profiles_list: user order; each with last_session + session_count
+profileGet(id: string): Promise<Profile>                   // profile_get
+profileCreate(input: ProfileInput): Promise<Profile>       // profile_create: appended last; rejects a blank name
+profileUpdate(id: string, input: ProfileInput): Promise<Profile>   // profile_update: replaces every editable field
+profileDuplicate(id: string): Promise<Profile>             // profile_duplicate: "<name> copy", right after the original, builtin_key null
+profileDelete(id: string): Promise<void>                   // profile_delete: its sessions stay and keep its name
+profilesReorder(ids: string[]): Promise<Profile[]>         // profiles_reorder: named ids first in this order, the rest after
+profilesRestoreDefaults(): Promise<Profile[]>              // profiles_restore_defaults: adds back deleted starters only
+sessionProfile(sessionId: string): Promise<SessionProfile | null>  // session_profile: what the session was given, frozen at start
+sessionStart(request: StartSessionRequest): Promise<Session>       // changed: request.profile_id?: string | null
+```
+
+- `ProfileInput`: `name`, `avatar: { emoji, color }` (colour is a seed string, no images), `description`, `prompt_append`,
+  `harness`, `model | null`, `effort | null`, `thinking: "adaptive" | "off" | null`, `permission_mode | null`,
+  `allowed_tools: string[]`, `disallowed_tools: string[]`, `mcp_servers: string[] | null`, `skills: string[]`,
+  `folder: "project" | "worktree" | "scratch" | "ask"`. `Profile` adds `id`, `builtin_key`, `position`, timestamps.
+- Starters, seeded once per database and free to edit or delete: General (no changes), Reviewer (effort high; `Edit`, `Write`,
+  `NotebookEdit` removed), Explainer (same tools removed; prefers the `explain` skill), Quick (`haiku`, thinking off).
+- How a profile is applied (option names checked against `sdk.d.ts` 0.3.337): `prompt_append` plus a "skills to prefer" line →
+  `systemPrompt: { type: "preset", preset: "claude_code", append }`; `model` → `model`; `effort` → `effort`;
+  `thinking: "off"` → `thinking: { type: "disabled" }`; `permission_mode` → `permissionMode`; `allowed_tools` →
+  `allowedTools` (run without asking); `disallowed_tools` → `disallowedTools` (removed). `mcp_servers: [...]` means "only
+  these": every other server name the last `connectorsList` saw is added to `disallowedTools` as `mcp__<name>`; the
+  cockpit's own server is never removed. `null` leaves every configured server on.
+- `request.model` and `request.permission_mode`, when not null, win over the profile's. `request.harness` is used as sent:
+  prefill it from the profile. `folder` is a hint the new-session UI resolves into `cwd` / `workspace_id`; the backend does
+  not act on it.
+- The session records its profile (`session_profiles`, with the applied options). Editing or deleting the profile later
+  changes nothing for it, and a reopened session gets the same appended prompt, tools and thinking back.
+- `ProfileEntry.last_session`: `{ session_id, state, title, line, updated_at }` of the newest unarchived session started
+  from it. `line` is that session's last agent message (`sessions.summary`, filled when `sessionPrompts` runs), null until read.
+- OpenCode profiles: only `model` applies as an option; `prompt_append` is put in front of the first prompt. Not run for real.
+- Mock: the four starters in memory with full CRUD, duplicate, reorder and restore; `sessionStart` with `profile_id`
+  records it, so `profilesList().last_session` and `sessionProfile` answer.
+
+### Connectors (`connectors.rs`)
+
+MCP servers are whatever the Claude CLI says they are. Listing runs `claude mcp list` (and `claude mcp get <name>` per
+server for the scope); adding and removing run `claude mcp add` / `claude mcp remove` and only when their command is
+called. The app never reads or writes `~/.claude.json`, `~/.claude/*` or `.mcp.json` itself. GitHub is `gh auth status`.
+
+```ts
+connectorsList(cwd?: string | null, scopes?: boolean): Promise<ConnectorList>   // connectors_list; scopes default true
+connectorGet(name: string, cwd?: string | null): Promise<ConnectorDetail>       // connector_get
+connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>                 // connectors_catalog
+connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChange>          // connector_add
+connectorAddKnown(id: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_add_known
+connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_remove
+connectorGithub(): Promise<GithubConnector>                                     // connector_github
+```
+
+- `cwd` is the project folder the CLI runs in (`~` is expanded). Project and local servers only show from their project;
+  `null` runs in the cockpit home and shows the user's own.
+- `ConnectorList`: `{ connectors, github, cwd, checked_at }`. `Connector`: `name`, `target` (command or URL; URL query
+  values, bearer tokens and secret-named values are masked), `transport`, `health` (`connected | needs_auth | failed |
+  pending | not_checked | disabled | unknown`), `status_text` (the CLI's own words), `scope` (`local | project | user |
+  other`, null when unknown), `scope_text`, `catalog_id`. `pending` is a `.mcp.json` server not yet approved; `not_checked`
+  is the CLI declining to start servers in a folder the user has not trusted. `other` is a claude.ai connector, a plugin's or
+  a managed server: it cannot be added or removed here.
+- The list takes seconds (the CLI health-checks every server; 5 s for four servers here). Show a loading state; do not poll.
+- `AddConnector`: `{ name, transport, target, args?, env?, headers?, scope? }`. Scope defaults to **project** (the project's
+  `.mcp.json`); `user` (everywhere) must be asked for. Project and local scope reject without `cwd`. Every rejection is the
+  CLI's own message (for example `MCP server x already exists in project config`).
+- `ConnectorChange`: `{ name, scope, command, message }`: the command that ran (secrets masked) and what the CLI printed.
+- `CatalogEntry`: `id`, `name`, `kind: "mcp" | "cli"`, `description`, `unlocks: string[]`, `transport`, `target`, `args`,
+  `add_command` (for display), `needs`, `docs_url`, `verified`, `installed`, `installed_as`. Entries: GitHub (`cli`: no MCP
+  server, `gh auth login`), Linear, Slack, Sentry, Playwright, Context7, Figma, Notion. `verified: false` (Linear, Slack,
+  Figma) means the URL is from the vendor's documentation and was not checked from this machine.
+- `GithubConnector`: `{ installed, authenticated, account, host, scopes, accounts, message }`. Tokens are never read.
+- Sign-in is not a command: OAuth opens a browser and waits. `ConnectorDetail.login_command` (`claude mcp login <name>`) is
+  for a terminal pane; `claude mcp logout <name>` likewise.
+- Mock: three servers and a signed-in GitHub in memory; add and remove change the list and answer with the command string;
+  a duplicate name, a bad name and a missing folder reject with the real messages. The list waits 500 ms.
+
+### Child sessions (`children.rs`)
+
+A session can start children: each is an ordinary session in its own git worktree of the parent's repository (ops'
+`WorkspaceService`, under `<home>/worktrees/<repo>/child-…`), on a new branch `child/<task words>-<id>` cut from the
+parent's current branch, with `sessions.parent_session_id` set and the parent's project. The parent's uncommitted changes
+are not in the child's worktree.
+
+```ts
+childSpawn(request: NewChild): Promise<ChildSession>                  // child_spawn: starts now, no decision card
+childrenList(parentSessionId: string): Promise<ChildSession[]>        // children_list: oldest first
+sessionLinks(): Promise<SessionLink[]>                                // session_links: the nesting, to join with sessionsList
+childrenStop(parentSessionId: string): Promise<string[]>              // children_stop: interrupts children at work
+childRemoveWorktree(childId: string, force?: boolean): Promise<ChildSession>   // child_remove_worktree
+childrenSettings(): Promise<ChildSettings>                            // children_settings
+childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // children_set_settings
+```
+
+- `NewChild`: `{ parent_session_id, task, profile? }` (`profile` is a profile id or name; without one the child uses the
+  parent's harness and no preset).
+- `ChildSession`: `id`, `parent_session_id`, `session_id | null`, `task`, `profile_id`, `profile_name`, `state`
+  (`awaiting_approval | queued | starting | started | denied | failed`), `workspace_id`, `worktree_path`, `branch`, `error`,
+  `worktree_removed`, `session_state` (the child session's own `SessionState`), `title`, `result` (the child's last message,
+  from `sessions.summary`), `archived`, timestamps. A child is finished when `state` is `started` and `session_state` is
+  `idle`, `done` or `failed`.
+- The cap: `ChildSettings.max_children` (default 3, 1 to 8) children of one parent may be waiting to start or at work
+  (`working` or `waiting`) at once. One more rejects with: `this session already has 3 child sessions running or waiting to
+  start, and the limit is 3. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's
+  settings.` A child whose turn ended frees its slot. Nothing queues past the cap.
+- `SessionLink`: `{ session_id, parent_session_id, kind: "child" | "fork" | null, child_ids, profile_id, profile_name }`,
+  for every session that has a parent, children or a profile. `sessionsList` is unchanged: join by `session_id` to indent
+  children under their parent and to show each session's agent. A fork (`sessionFork`) is `kind: "fork"`.
+- The agent's side: the cockpit MCP server has `spawn_session(prompt, profile?)` and `list_child_sessions()`. With
+  `ChildSettings.require_approval` (default true) `spawn_session` first files a decision card (`kind: "decision"`, payload
+  `{ tool: "spawn_session", question, options: ["Start it", "Don't start it"], context: <the task>, profile }`, answered
+  like any decision with `{"choice": "Start it"}`); the child shows as `awaiting_approval`, then `queued`. The app starts
+  queued children within about 2 s (a loop in `children.rs`), and the tool answers with the child's session id, branch and
+  worktree. The cap is checked before the user is asked. Denied or dismissed: `denied`, nothing starts.
+- Cleanup: when a child session is archived (`archiveSet("session", id, true)`), the same loop removes its worktree and
+  sets `worktree_removed`. A worktree with uncommitted work is kept and the reason is put in `error`; it is not retried
+  until `childRemoveWorktree(id, true)`. The branch is kept either way.
+- Not built: queueing past the cap (it is an error instead), "only the parent notifies" (children notify like any session),
+  and stopping children automatically when the parent is interrupted (call `childrenStop`).
+- Mock: `childSpawn` creates a mock session in a made-up worktree path and enforces the cap with the same message;
+  `sessionLinks`, `childrenList`, `childrenStop`, `childRemoveWorktree` and the settings work in memory. There is no mock of
+  the agent calling `spawn_session`.
+
+CLI, for checking without the app: `cockpit sessions profiles …`, `cockpit sessions connectors …`,
+`cockpit sessions children spawn|list|links|drain|settings|remove-worktree`, and `cockpit sessions start --profile <id or name>`.

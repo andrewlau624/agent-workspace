@@ -89,6 +89,8 @@ pub fn reopen_settings(db: &Db, session_id: &str) -> Result<serde_json::Map<Stri
     if let Some(point) = crate::compose::store::rewind(db, session_id)? {
         params.insert("rewind".into(), json!({ "resume_at": point.resume_at, "old_leaf": point.old_leaf }));
     }
+    // What its agent profile gave it: appended instructions, allowed and removed tools, thinking.
+    params.extend(crate::profiles::service::reopen_params(db, session_id)?);
     Ok(params)
 }
 

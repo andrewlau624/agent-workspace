@@ -97,6 +97,8 @@ export interface StartSessionRequest {
   additional_dirs?: string[];
   /** Images and PDFs sent with the first prompt (Claude Code). */
   attachments?: import("./liveTypes").Attachment[];
+  /** The agent profile to start from (`Profile.id`). A `model` or `permission_mode` named here wins over the profile's. */
+  profile_id?: string | null;
 }
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────

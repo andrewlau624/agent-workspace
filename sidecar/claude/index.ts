@@ -116,6 +116,14 @@ interface StartParams {
   /** With resume: continue from this transcript entry; later entries are left behind (conversation rewind). */
   resumeSessionAt?: string;
   attachments?: unknown;
+  /** Agent profile: text appended to Claude Code's system prompt (`systemPrompt: { preset, append }`). */
+  appendSystemPrompt?: string;
+  /** Agent profile: tools that run without asking (the SDK's `allowedTools`). */
+  allowedTools?: string[];
+  /** Agent profile: tools removed from the session (the SDK's `disallowedTools`). */
+  disallowedTools?: string[];
+  /** Agent profile: "off" = no extended thinking; omitted = adaptive. */
+  thinking?: "off";
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
@@ -392,12 +400,12 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     ...(resume && params.resumeSessionAt ? { resumeSessionAt: params.resumeSessionAt } : {}),
     // Claude Code's own system prompt. Left out, the SDK sends none at all (measured with
     // `getContextUsage`: no "System prompt" category, against 3.1k tokens with the preset).
-    systemPrompt: { type: "preset", preset: "claude_code" },
+    systemPrompt: { type: "preset", preset: "claude_code", ...(params.appendSystemPrompt ? { append: params.appendSystemPrompt } : {}) },
     // The SDK's default when omitted, named so that it stays: user, project and local settings, CLAUDE.md, skills.
     settingSources: ["user", "project", "local"],
     // Text and thinking as they are written (`stream_event`, see stream.ts).
     includePartialMessages: true,
-    thinking: { type: "adaptive", display: "summarized" },
+    thinking: params.thinking === "off" ? { type: "disabled" } : { type: "adaptive", display: "summarized" },
     // The whole subagent conversation, not only its tool calls.
     forwardSubagentText: true,
     agentProgressSummaries: true,
@@ -412,6 +420,8 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     ...(params.tools ? { tools: params.tools } : {}),
     ...(params.additionalDirectories?.length ? { additionalDirectories: params.additionalDirectories } : {}),
     ...(params.effort ? { effort: params.effort } : {}),
+    ...(params.allowedTools?.length ? { allowedTools: params.allowedTools } : {}),
+    ...(params.disallowedTools?.length ? { disallowedTools: params.disallowedTools } : {}),
     ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
   };
   const q = query({ prompt: input.iterable, options });

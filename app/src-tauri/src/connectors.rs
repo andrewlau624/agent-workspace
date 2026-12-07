@@ -1,0 +1,71 @@
+//! Connectors: the user's MCP servers through the Claude CLI, GitHub through `gh` (cockpit-agents
+//! `connectors`). Every command shells out, so each runs off the async runtime. Nothing here reads
+//! or writes a config file; add and remove run only when their command is called.
+use crate::agents::session_dir;
+use crate::commands::{shape, CmdResult};
+use cockpit_agents::connectors::types::{AddConnector, CatalogStatus, ConnectorChange, ConnectorDetail, ConnectorList, ConnectorScope, GithubConnector};
+use cockpit_agents::connectors::{ConnectorService, SystemCli};
+use cockpit_core::Db;
+use std::path::PathBuf;
+use tauri::State;
+
+async fn blocking<T: Send + 'static>(db: State<'_, Db>, cwd: Option<String>, f: impl FnOnce(&ConnectorService, Option<&std::path::Path>) -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+    let db = db.inner().clone();
+    // `~` is expanded the way the new-session dialog does it; no folder = the user's own servers.
+    let dir: Option<PathBuf> = match cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cwd) => Some(shape(session_dir(Some(cwd)))?),
+        None => None,
+    };
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let cli = SystemCli::default();
+        f(&ConnectorService::new(&db, &cli), dir.as_deref())
+    })
+    .await;
+    shape(joined.map_err(|e| anyhow::anyhow!("connector task: {e}")).and_then(|r| r))
+}
+
+/// `claude mcp list` from `cwd` (a project folder; `None` = the user's own servers), with health,
+/// plus GitHub. `scopes` adds each server's scope at the price of one more CLI call per server.
+#[tauri::command]
+pub async fn connectors_list(db: State<'_, Db>, cwd: Option<String>, scopes: Option<bool>) -> CmdResult<ConnectorList> {
+    blocking(db, cwd, move |svc, dir| svc.list(dir, scopes.unwrap_or(true))).await
+}
+
+#[tauri::command]
+pub async fn connector_get(db: State<'_, Db>, name: String, cwd: Option<String>) -> CmdResult<ConnectorDetail> {
+    blocking(db, cwd, move |svc, dir| svc.get(&name, dir)).await
+}
+
+/// The well-known connectors, each marked when the user has it (one `claude mcp list` and one `gh auth status`).
+#[tauri::command]
+pub async fn connectors_catalog(db: State<'_, Db>, cwd: Option<String>) -> CmdResult<Vec<CatalogStatus>> {
+    blocking(db, cwd, |svc, dir| {
+        let list = svc.list(dir, false)?;
+        Ok(svc.catalog(&list.connectors, &list.github))
+    })
+    .await
+}
+
+/// Runs `claude mcp add`. Project scope unless `request.scope` says otherwise; project and local scope need `cwd`.
+#[tauri::command]
+pub async fn connector_add(db: State<'_, Db>, request: AddConnector, cwd: Option<String>) -> CmdResult<ConnectorChange> {
+    blocking(db, cwd, move |svc, dir| svc.add(&request, dir)).await
+}
+
+/// Adds a catalogue connector under its id.
+#[tauri::command]
+pub async fn connector_add_known(db: State<'_, Db>, id: String, scope: Option<ConnectorScope>, cwd: Option<String>) -> CmdResult<ConnectorChange> {
+    blocking(db, cwd, move |svc, dir| svc.add_from_catalog(&id, scope, dir)).await
+}
+
+/// Runs `claude mcp remove`. Without a scope the CLI removes it from whichever scope has it.
+#[tauri::command]
+pub async fn connector_remove(db: State<'_, Db>, name: String, scope: Option<ConnectorScope>, cwd: Option<String>) -> CmdResult<ConnectorChange> {
+    blocking(db, cwd, move |svc, dir| svc.remove(&name, scope, dir)).await
+}
+
+/// `gh auth status` as the GitHub connector.
+#[tauri::command]
+pub async fn connector_github(db: State<'_, Db>) -> CmdResult<GithubConnector> {
+    blocking(db, None, |svc, _| Ok(svc.github())).await
+}
