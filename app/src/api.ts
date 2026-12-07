@@ -507,7 +507,7 @@ const real: Backend = {
   bragAdd: (entry) => invoke("brag_add", { entry }),
   bragDigestWeek: () => invoke("brag_digest_week"),
   bragExport: (period) => invoke("brag_export", { period }),
-  // ── reviews, recordings, wiki (src-tauri/src/rrw.rs) ──
+  // ── reviews, wiki (src-tauri/src/rrw.rs) ──
   ...rrwReal,
   // ── profiles, connectors, children (./agentsApi.ts) ──
   ...agentsReal,
@@ -545,7 +545,7 @@ function slowed(b: Backend): Backend {
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
 export const api: Backend = import.meta.env.DEV ? slowed(backend) : backend;
 
-/** Reviews, recordings and wiki (src/rrw/api.ts) are part of the contract. */
+/** Reviews and wiki (src/rrw/api.ts) are part of the contract. */
 export interface Backend extends RrwBackend {}
 export type * from "./rrw/types";
 

@@ -245,7 +245,7 @@ export const automations: Automation[] = [
   auto("review-brief", "Walk me through pull requests I am asked to review.", gh(["review_requested"]), { ...READS, model: "sonnet", max_cost: 0.5 }, false),
   auto("dependency-bumps", "Patch and minor dependency updates, tested, as a pull request.", at(10, ["sat"]), { workspace: "folder", folder: "~/code/console", max_cost: 1 }, true, 5 * D),
   auto("morning-brief", "What needs me today, every weekday morning.", at(9, WEEKDAYS), { ...READS, missed: "skip", max_cost: 0.3 }, true, 17 * H),
-  auto("brag-digest", "The week's brag-sheet digest, every Friday.", at(16, ["fri"]), SHELL, true, 4 * D),
+  auto("brag-digest", "The week's activity digest, every Friday.", at(16, ["fri"]), SHELL, true, 4 * D),
   auto("learn-prune", "Tidy what /learn has written, every Monday.", at(10, ["mon"]), SHELL, true, 18 * H),
   auto("deadlines", "Summarize my Canvas deadlines.", at(8, WEEKDAYS), { ...READS, missed: "skip", max_cost: 0.3 }, true, 16 * H, { library: false }),
 ];

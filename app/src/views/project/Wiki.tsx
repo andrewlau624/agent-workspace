@@ -1,13 +1,13 @@
-// A project's wiki: its page tree on the left, the page on the right, an ask box under it, and where the wiki is
-// written from. Generate writes it (a model run), Refresh rewrites only stale pages; both report progress through
-// `onWikiProgress`. Pages are artifacts of the project, so "Place on canvas" puts one on its Canvas.
+// A project's wiki: its page tree on the left, the page on the right. Nothing else on screen: refreshing is in the
+// header's Generate menu, asking, rebuilding and removing are behind the page's quiet "…", and a stale page is only a
+// dot. Progress arrives through `onWikiProgress`. Pages are artifacts of the project, so they can go on its Canvas.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Markdown } from "../../components/Markdown";
-import { Button, Empty, Icon, Menu, QueryError } from "../../components/ui";
+import { Glyph } from "../../components/glyphs";
+import { Empty, Icon, Menu, QueryError } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
-import { ago } from "../../lib/model";
 import type { WikiNode } from "../../rrw/types";
 import type { WorkItem } from "../../types";
 
@@ -31,6 +31,7 @@ export function Wiki({ item }: { item: WorkItem }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<{ answer: string; citations: { page: string | null; title: string | null; file: string | null }[] } | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const st = status.data;
   const generating = st?.status === "generating" || progress !== null;
 
@@ -65,8 +66,6 @@ export function Wiki({ item }: { item: WorkItem }) {
     window.confirm("Remove this project's wiki? Its pages, artifacts and canvas boxes go.") &&
     void api.wikiDelete(item.id).then(() => (setPicked(null), setAnswer(null), reload()), app.fail);
 
-  const state = progress ?? (!st || st.status === "empty" ? "Not generated" : st.status === "generating" ? "Generating" : st.status === "failed" ? "Failed" : st.stale ? "Out of date" : `Synced ${st.synced_at ? ago(st.synced_at) : "just now"}`);
-  const stale = st?.stale || (st?.stale_pages.length ?? 0) > 0;
 
   // Pages name each other as [[slug]]: shown as links that open the page here.
   const titles = useCallback((slug: string) => rows.find((r) => r.slug === slug)?.title ?? null, [rows]);
@@ -79,26 +78,6 @@ export function Wiki({ item }: { item: WorkItem }) {
   return (
     <div className="wiki" data-wiki onClickCapture={follow}>
       <nav className="wiki-tree" aria-label="Wiki pages">
-        <div className="wiki-status">
-          <span data-stale={stale || undefined} title={st?.error ?? undefined}>
-            {state}
-          </span>
-          <Button onClick={() => generate(false)} busy={generating} disabled={generating}>
-            {st?.status === "ready" || st?.status === "generating" ? "Refresh" : "Generate"}
-          </Button>
-          <Menu
-            label="Wiki"
-            items={[
-              { label: "Rebuild every page", icon: "refresh", disabled: generating, onSelect: () => generate(true) },
-              { label: "Remove the wiki", icon: "trash", danger: true, disabled: generating, onSelect: remove },
-            ]}
-          />
-        </div>
-        {st && st.status !== "empty" && (
-          <p className="set-note wiki-meta">
-            {[st.synced_at && st.stale ? `Written ${ago(st.synced_at)}` : null, `${st.page_count} ${st.page_count === 1 ? "page" : "pages"}`, st.stale_pages.length > 0 ? `${st.stale_pages.length} out of date` : null, st.cost_usd > 0 ? `$${st.cost_usd.toFixed(2)}` : null].filter(Boolean).join(" · ")}
-          </p>
-        )}
         <QueryError error={status.error ?? tree.error} retry={reload} />
         {st?.status === "failed" && st.error && <p className="load-error">{st.error}</p>}
         {rows.map((p) => (
@@ -115,37 +94,38 @@ export function Wiki({ item }: { item: WorkItem }) {
             <span className="wiki-page-title">{p.title}</span>
           </button>
         ))}
-        {!rows.length && st && st.status !== "empty" && <p className="pane-empty">No pages yet</p>}
-        {st && st.sources.length > 0 && (
-          <div className="wiki-sources" title="The wiki is written from these, each at the version the pages have">
-            <span className="wiki-section-label">Written from</span>
-            {st.sources.map((s) => (
-              <span key={s.key} className="wiki-source" data-covered={s.covered || undefined} title={s.path ?? s.version}>
-                {s.label}
-              </span>
-            ))}
-          </div>
-        )}
       </nav>
       <div className="wiki-main">
         <div className="wiki-page">
           {page.data ? (
             <article className="article">
               <header className="wiki-page-head">
-                <h1 className="page-title">{page.data.title}</h1>
+                <h1 className="page-title" data-stale={page.data.stale || undefined} title={page.data.stale ? "Out of date" : undefined}>
+                  {page.data.title}
+                </h1>
                 <span className="wiki-page-actions">
-                  {page.data.stale && <span className="tag" data-stale>Out of date</span>}
-                  <Button variant="ghost" icon="canvas" onClick={() => void place(page.data!.slug)}>
-                    Place on canvas
-                  </Button>
+                  {generating && (
+                    <span className="generate-busy" role="status">
+                      <Glyph kind="step-running" />
+                      {progress ?? "Writing wiki…"}
+                    </span>
+                  )}
+                  <Menu
+                    label="Wiki"
+                    items={[
+                      { label: "Ask the wiki", icon: "search", disabled: !rows.length, onSelect: () => setAsking(true) },
+                      { label: "Place on canvas", icon: "canvas", onSelect: () => place(page.data!.slug) },
+                      { label: "Rebuild every page", icon: "refresh", disabled: generating, onSelect: () => generate(true) },
+                      { label: "Remove the wiki", icon: "trash", danger: true, disabled: generating, onSelect: remove },
+                    ]}
+                  />
                 </span>
               </header>
-              {page.data.sources.length > 0 && <p className="wiki-page-sources">{page.data.sources.join(" · ")}</p>}
               <Markdown source={page.data.markdown} wiki={titles} />
             </article>
           ) : (
             <Empty>
-              {generating ? "Writing the wiki…" : "The wiki is written from this project's repositories, notes, sessions and pull requests. Generate it to start."}
+              {generating ? (progress ?? "Writing the wiki…") : "No pages yet"}
             </Empty>
           )}
           {answer && (
@@ -154,7 +134,6 @@ export function Wiki({ item }: { item: WorkItem }) {
 
               {answer.citations.length > 0 && (
                 <p className="wiki-cites">
-                  From
                   {answer.citations.map((c, i) => (
                     <button key={i} type="button" className="link" onClick={() => c.page && setPicked(c.page)} disabled={!c.page}>
                       {c.title ?? c.file ?? c.page}
@@ -165,6 +144,7 @@ export function Wiki({ item }: { item: WorkItem }) {
             </article>
           )}
         </div>
+        {(asking || answer) && (
         <form
           className="wiki-ask"
           onSubmit={(e) => {
@@ -173,13 +153,20 @@ export function Wiki({ item }: { item: WorkItem }) {
           }}
         >
           <Icon name="search" />
-          <input className="input" aria-label="Ask the wiki" placeholder="Ask about this project" value={question} onChange={(e) => setQuestion(e.target.value)} disabled={!rows.length} />
-          {answer && (
-            <button type="button" className="link" onClick={() => (setAnswer(null), setQuestion(""))}>
-              Clear
-            </button>
-          )}
+          <input
+            className="input"
+            aria-label="Ask the wiki"
+            placeholder="Ask about this project"
+            value={question}
+            autoFocus
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && (setAnswer(null), setQuestion(""), setAsking(false))}
+          />
+          <button type="button" className="link" onClick={() => (setAnswer(null), setQuestion(""), setAsking(false))}>
+            Close
+          </button>
         </form>
+        )}
       </div>
     </div>
   );

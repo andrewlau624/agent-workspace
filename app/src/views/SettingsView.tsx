@@ -7,12 +7,10 @@ import { Button, Empty, Icon, Menu, QueryError, Segmented, StateMark } from "../
 import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
-import { optimistic } from "../lib/cache";
 import { ago, modelName } from "../lib/model";
 import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import type { LinkedRepo, MemoryUsage } from "../types";
-import type { RecordingSettings } from "../rrw/types";
 import "../styles/settings.css";
 import { ConnectorsSection } from "./settings/Connectors";
 
@@ -78,35 +76,6 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
   );
 }
 
-/** When a test run records itself, and how many recordings a project keeps. */
-function RecordingsSection({ fail }: { fail: (e: unknown) => void }) {
-  const settings = useQuery(() => api.recordingSettingsGet(), [], "recording-settings");
-  const set = (next: RecordingSettings) => void optimistic<RecordingSettings, RecordingSettings>("recording-settings", () => next, api.recordingSettingsSet(next)).catch(fail);
-  const now = settings.data;
-  return (
-    <section className="set-section set-group" aria-label="Recordings">
-      <div className="set-row">
-        <span title="After a session opens a pull request, the app is started with the project's run command and the change is tested step by step. Projects without a run command are skipped.">Record a test run when a pull request opens</span>
-        {now && (
-          <Segmented
-            label="Record a test run when a pull request opens"
-            value={now.auto_run}
-            onChange={(auto_run) => set({ ...now, auto_run })}
-            options={[
-              { value: "after_pr_with_run_command", label: "Projects with a run command" },
-              { value: "off", label: "Off" },
-            ]}
-          />
-        )}
-      </div>
-      <div className="set-row">
-        <span>Recordings kept per project</span>
-        {now && <Menu label="Recordings kept per project" trigger={popup(now.keep_recordings)} items={[5, 10, 20, 50].map((n) => ({ label: String(n), checked: now.keep_recordings === n, onSelect: () => set({ ...now, keep_recordings: n }) }))} />}
-      </div>
-    </section>
-  );
-}
-
 /** Which sync is in flight: one row's, or the retry at the top. */
 const ALL = "*";
 
@@ -115,7 +84,6 @@ export const SECTIONS: [string, string][] = [
   ["appearance", "Appearance"],
   ["repositories", "Repositories"],
   ["connectors", "Connectors"],
-  ["recordings", "Recordings"],
   ["usage", "Usage"],
   ["memory", "Memory"],
 ];
@@ -242,7 +210,6 @@ export function SettingsView({ section = "new" }: { section?: string }) {
       )}
       {section === "memory" && <MemorySection fail={app.fail} />}
       {section === "usage" && <UsageSection />}
-      {section === "recordings" && <RecordingsSection fail={app.fail} />}
       {section === "connectors" && <ConnectorsSection />}
       {section === "repositories" && (
       <section className="set-section" aria-label="Repositories">

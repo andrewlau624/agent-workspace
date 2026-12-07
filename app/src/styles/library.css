@@ -1,4 +1,4 @@
-/* Skills, Brag sheet, Workflows: plain lists whose rows open in place. Tokens only. */
+/* Skills, Activity, Workflows: plain lists whose rows open in place. Tokens only. */
 
 .lib-chevron { color: var(--ink-3); }
 .row-meta.tone-danger { color: var(--danger-text); }
@@ -24,23 +24,9 @@
 .agent-h { margin: 0 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); font-weight: var(--w-medium); }
 .agent-text { min-height: var(--measure-xs); resize: vertical; font: inherit; }
 .field.agent-check { display: flex; align-items: center; gap: var(--space-2); }
-.agent-avatar-edit { display: flex; align-items: center; gap: var(--space-2); }
-.agent-avatar { display: inline-flex; width: var(--ctl-sm); height: var(--ctl-sm); font-size: var(--text-sm); flex: none; align-items: center; justify-content: center; border-radius: var(--r-full); background: color-mix(in srgb, var(--tint, var(--tint-neutral)) 16%, transparent); }
-.agent-avatar[data-large] { width: var(--avatar); height: var(--avatar); font-size: var(--text-xl); }
-.agent-emoji { width: var(--measure-2xs); text-align: center; }
-.agent-tint { display: inline-block; width: var(--icon-sm); height: var(--icon-sm); border-radius: 50%; background: var(--tint, var(--tint-neutral)); }
-[data-tint="slate"] { --tint: var(--tint-slate); }
-[data-tint="amber"] { --tint: var(--tint-amber); }
-[data-tint="teal"] { --tint: var(--tint-teal); }
-[data-tint="violet"] { --tint: var(--tint-violet); }
-[data-tint="rose"] { --tint: var(--tint-rose); }
-[data-tint="green"] { --tint: var(--tint-green); }
-[data-tint="blue"] { --tint: var(--tint-blue); }
-[data-tint="orange"] { --tint: var(--tint-orange); }
 .agents-split { display: flex; flex: 1; min-height: 0; }
 .agents-detail { flex: 1; min-width: 0; display: flex; overflow: hidden; }
 .agents-detail > .page { flex: 1; }
-.agent-title .menu-trigger { height: auto; padding: 0; background: none; }
 .agent-name { border: 0; outline: none; border-radius: var(--r-sm); }
 .agent-desc { width: 100%; height: var(--row-h-md); margin-top: calc(-1 * var(--space-3)); padding: 0 var(--space-2); border: 0; outline: none; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); }
 .agent-desc:hover, .agent-desc:focus { background: var(--fill); }

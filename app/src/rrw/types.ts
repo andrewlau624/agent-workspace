@@ -1,5 +1,5 @@
-// Reviews, recordings (verify runs) and wiki: mirrors of the Rust structs in
-// crates/ops/src/{reviews,recordings,wiki}/types.rs. Contract: app/WIRING.md, "Reviews, recordings, wiki".
+// Reviews and wiki: mirrors of the Rust structs in
+// crates/ops/src/{reviews,wiki}/types.rs. Contract: app/WIRING.md, "Reviews, wiki".
 
 // ───────── reviews ─────────
 
@@ -145,99 +145,6 @@ export interface PostOutcome {
   url: string | null;
   /** false: GitHub refused the line comments, so the findings went into the review's body. */
   inline: boolean;
-}
-
-// ───────── recordings ─────────
-
-/** `passed`: every step passed. `failed`: a step failed. `stopped`: by the user. `error`: the run itself broke. */
-export type RecordingStatus = "running" | "passed" | "failed" | "stopped" | "error";
-export type StepStatus = "pending" | "running" | "passed" | "failed";
-export type RecordingTrigger = "manual" | "pr_opened";
-export type PlanSource = "user" | "diff";
-export type AutoRun = "after_pr_with_run_command" | "off";
-
-export interface RecordingStep {
-  /** 1-based position in the plan. */
-  index: number;
-  title: string;
-  instruction: string;
-  status: StepStatus;
-  started_at: string | null;
-  duration_ms: number | null;
-  /** Absolute path of the screenshot; null until taken or after retention removed it. Load it with `recordingStepImage`. */
-  image: string | null;
-  /** One line from the agent: what it saw, or why the step failed. */
-  note: string | null;
-}
-
-export interface Recording {
-  id: string;
-  work_item_id: string | null;
-  session_id: string | null;
-  folder: string;
-  title: string;
-  status: RecordingStatus;
-  trigger: RecordingTrigger;
-  plan_source: PlanSource;
-  run_command: string | null;
-  url: string | null;
-  head_sha: string | null;
-  summary: string | null;
-  error: string | null;
-  cost_usd: number;
-  dir: string;
-  started_at: string;
-  finished_at: string | null;
-  steps: RecordingStep[];
-}
-
-/** Payload of `onRecordingProgress`. */
-export interface RecordingProgress {
-  recording_id: string;
-  work_item_id: string | null;
-  session_id: string | null;
-  status: RecordingStatus;
-  phase: "planning" | "starting" | "testing" | "finished";
-  /** "Planning", "Starting the app", "Testing 3/12", "Tested: 11 of 12 passed". */
-  label: string;
-  done: number;
-  total: number;
-  /** The step that just changed, when one did. */
-  step: RecordingStep | null;
-}
-
-export interface VerifyRequest {
-  work_item_id?: string | null;
-  session_id?: string | null;
-  /** Defaults to the session's folder, else where the project works. */
-  folder?: string | null;
-  /** Overrides for the project's saved run command and URL. */
-  run_command?: string | null;
-  url?: string | null;
-  /** The test plan, one step per entry. Empty: derived from the diff. */
-  plan?: string[];
-  /** Free words on what to test, given to the planner. */
-  focus?: string | null;
-  /** Most steps a derived plan may have (default 8, at most 20). */
-  max_steps?: number | null;
-  /** USD the whole run may spend (default 1.50). */
-  max_cost?: number | null;
-  model?: string | null;
-}
-
-export interface VerifySettings {
-  work_item_id: string;
-  /** Shell command that starts the app; null: nothing is started. */
-  run_command: string | null;
-  /** Where the app answers; null: read from the command's output. */
-  url: string | null;
-}
-
-export interface RecordingSettings {
-  /** Default `after_pr_with_run_command`. */
-  auto_run: AutoRun;
-  /** Recordings per project that keep their screenshots (default 10). */
-  keep_recordings: number;
 }
 
 // ───────── wiki ─────────

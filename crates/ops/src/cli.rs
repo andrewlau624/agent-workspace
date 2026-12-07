@@ -58,11 +58,6 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: crate::rrw_cli::ReviewCmd,
     },
-    /// Verify runs: test the app in a headless browser and keep a step recording.
-    Verify {
-        #[command(subcommand)]
-        cmd: crate::rrw_cli::VerifyCmd,
-    },
     /// The generated wiki of a project (its repos, notes, sessions and pull requests).
     Wiki {
         #[command(subcommand)]
@@ -620,10 +615,7 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
                 println!("{}\t{}\t{}\t{}\t{}\t{}{}{}", item.id, item.status, item.kind.map(|k| k.to_string()).unwrap_or_else(|| "project".into()), place, item.head_ref.as_deref().unwrap_or("-"), item.title, if item.needs_attention { "\t(needs you)" } else { "" }, item.parent_id.as_ref().map(|p| format!("\t(in {p})")).unwrap_or_default());
             }
         }
-        ItemCmd::Archive { id } => {
-            crate::recordings::remove_for(db, Some(&id), None)?;
-            ArchiveService::new(db).archive(Archivable::WorkItem, &id)?
-        }
+        ItemCmd::Archive { id } => ArchiveService::new(db).archive(Archivable::WorkItem, &id)?,
         ItemCmd::Unarchive { id } => ArchiveService::new(db).unarchive(Archivable::WorkItem, &id)?,
         ItemCmd::Remove { id } => svc.remove(&id)?,
     }
@@ -681,7 +673,6 @@ pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
         Cmd::Github { cmd } => github_cmd(db, cmd),
         Cmd::Workspace { cmd } => workspace_cmd(db, cmd),
         Cmd::Review { cmd } => crate::rrw_cli::review(db, cmd),
-        Cmd::Verify { cmd } => crate::rrw_cli::verify(db, cmd),
         Cmd::Wiki { cmd } => crate::rrw_cli::wiki(db, cmd),
     }
 }

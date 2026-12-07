@@ -159,16 +159,6 @@
   --term-fg: #ededed;
   --term-select: #4a4a4a;
 
-  /* An agent's tint (views/agents): its avatar and its dot. */
-  --tint-neutral: #8a8a8a;
-  --tint-slate: #6b7a8c;
-  --tint-amber: #d99635;
-  --tint-teal: #3e9b93;
-  --tint-violet: #8a6bc4;
-  --tint-rose: #c26478;
-  --tint-green: #5f9a5b;
-  --tint-blue: #5585c4;
-  --tint-orange: #cf7c47;
 }
 
 :root[data-theme="dark"] {

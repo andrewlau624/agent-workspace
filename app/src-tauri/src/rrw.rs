@@ -1,26 +1,18 @@
-//! Tauri commands for reviews, recordings (verify runs) and the wiki, backed by `cockpit_ops`:
-//! parse → service → shape. No logic here. Contract: app/WIRING.md, "Reviews, recordings, wiki".
+//! Tauri commands for reviews and the wiki, backed by `cockpit_ops`:
+//! parse → service → shape. No logic here. Contract: app/WIRING.md, "Reviews, wiki".
 use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
-use cockpit_ops::recordings::{ClaudePlaywright, Recording, RecordingProgress, RecordingService, RecordingSettings, VerifyRequest, VerifySettings};
 use cockpit_ops::reviews::{AddressRequest, Finding, Gh, PostOutcome, PrDetails, Review, ReviewFilter, ReviewRequest, ReviewService};
 use cockpit_ops::wiki::{WikiAnswer, WikiHit, WikiNode, WikiPage, WikiProgress, WikiReport, WikiRequest, WikiService, WikiState};
 use cockpit_ops::workflows::CliAgentRunner;
-use std::sync::mpsc;
-use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 
 /// A review run ended (payload: the `Review`).
 pub const REVIEW_FINISHED: &str = "cockpit://review-finished";
-/// A verify run moved (payload: `RecordingProgress`).
-pub const RECORDING_PROGRESS: &str = "cockpit://recording-progress";
 /// A wiki run moved (payload: `WikiProgress`).
 pub const WIKI_PROGRESS: &str = "cockpit://wiki-progress";
-
-/// How often the app looks for verify runs to start by itself (the setting decides whether any is).
-const AUTO_EVERY: Duration = Duration::from_secs(300);
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
     match tauri::async_runtime::spawn_blocking(f).await {
@@ -34,36 +26,9 @@ fn with_reviews<T>(db: &Db, f: impl FnOnce(&ReviewService) -> anyhow::Result<T>)
     f(&ReviewService::new(db, &runner, Gh::default(), Config::load()?))
 }
 
-fn with_recordings<T>(db: &Db, f: impl FnOnce(&RecordingService) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let (runner, launcher) = (CliAgentRunner, ClaudePlaywright);
-    f(&RecordingService::new(db, &runner, &launcher, Config::load()?))
-}
-
 fn with_wiki<T>(db: &Db, f: impl FnOnce(&WikiService) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
     f(&WikiService::new(db, &runner))
-}
-
-/// Starts the verify runs that are due by the setting (default: a pull request opened on a
-/// project that has a run command), one after the other, on a thread of its own.
-pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
-    let (app, db) = (app.handle().clone(), db.clone());
-    std::thread::Builder::new().name("bg-verify-auto".into()).spawn(move || loop {
-        std::thread::sleep(AUTO_EVERY);
-        let pass = with_recordings(&db, |svc| {
-            for request in svc.auto_due()? {
-                if RecordingService::active().is_some() {
-                    break;
-                }
-                svc.run(&request, &|p| drop(app.emit(RECORDING_PROGRESS, p)))?;
-            }
-            Ok(())
-        });
-        if let Err(e) = pass {
-            db.log_error("app.background.verify-auto", &format!("{e:#}"));
-        }
-    })?;
-    Ok(())
 }
 
 // ───────── reviews ─────────
@@ -125,99 +90,6 @@ pub async fn review_post(db: State<'_, Db>, finding_ids: Vec<String>) -> CmdResu
 pub async fn pr_details(db: State<'_, Db>, repo: String, number: i64, analyze: Option<bool>) -> CmdResult<PrDetails> {
     let db = db.inner().clone();
     blocking(move || with_reviews(&db, |svc| svc.pr_details(&repo, number, analyze.unwrap_or(false)))).await
-}
-
-// ───────── recordings ─────────
-
-/// Starts a verify run in the background and returns its recording as soon as it exists
-/// (status `running`). Progress arrives on `cockpit://recording-progress`. Fails at once when
-/// another run is in progress or there is nothing to test against.
-#[tauri::command]
-pub async fn verify_start(app: AppHandle, db: State<'_, Db>, request: VerifyRequest) -> CmdResult<Recording> {
-    let db = db.inner().clone();
-    blocking(move || {
-        let (tx, rx) = mpsc::channel::<anyhow::Result<String>>();
-        let thread_db = db.clone();
-        std::thread::Builder::new().name("verify-run".into()).spawn(move || {
-            let first = std::sync::Mutex::new(Some(tx.clone()));
-            let result = with_recordings(&thread_db, |svc| {
-                svc.run(&request, &|p: RecordingProgress| {
-                    if let Some(tx) = first.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        let _ = tx.send(Ok(p.recording_id.clone()));
-                    }
-                    let _ = app.emit(RECORDING_PROGRESS, p);
-                })
-            });
-            if let Err(e) = result {
-                // Before the first progress event this is the command's own error; after it, the run's.
-                if tx.send(Err(anyhow::anyhow!("{e:#}"))).is_err() {
-                    thread_db.log_error("app.verify", &format!("{e:#}"));
-                }
-            }
-        })?;
-        let id = rx.recv().map_err(|_| anyhow::anyhow!("the verify run ended before it started"))??;
-        with_recordings(&db, |svc| svc.get(&id))
-    })
-    .await
-}
-
-/// Stops the run; it ends as `stopped` with every process it started killed.
-#[tauri::command]
-pub async fn verify_stop(recording_id: String) -> CmdResult<bool> {
-    Ok(RecordingService::stop(&recording_id))
-}
-
-/// The id of the verify run in progress, if any (one at a time, app-wide).
-#[tauri::command]
-pub async fn verify_active() -> CmdResult<Option<String>> {
-    Ok(RecordingService::active())
-}
-
-#[tauri::command]
-pub async fn recordings_list(db: State<'_, Db>, work_item_id: Option<String>, session_id: Option<String>, limit: Option<u32>) -> CmdResult<Vec<Recording>> {
-    shape(with_recordings(&db, |svc| svc.list(work_item_id.as_deref(), session_id.as_deref(), limit)))
-}
-
-#[tauri::command]
-pub async fn recording_get(db: State<'_, Db>, id: String) -> CmdResult<Recording> {
-    shape(with_recordings(&db, |svc| svc.get(&id)))
-}
-
-#[tauri::command]
-pub async fn recording_step_image_path(db: State<'_, Db>, id: String, index: i64) -> CmdResult<String> {
-    shape(with_recordings(&db, |svc| svc.step_image(&id, index)))
-}
-
-/// The screenshot's bytes (an `ArrayBuffer` in the webview), for an `<img>` through a blob URL.
-#[tauri::command]
-pub async fn recording_step_image(db: State<'_, Db>, id: String, index: i64) -> CmdResult<tauri::ipc::Response> {
-    let path = shape(with_recordings(&db, |svc| svc.step_image(&id, index)))?;
-    std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("read {path}: {e}"))
-}
-
-#[tauri::command]
-pub async fn recording_delete(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    shape(with_recordings(&db, |svc| svc.delete(&id)))
-}
-
-#[tauri::command]
-pub async fn verify_settings_get(db: State<'_, Db>, work_item_id: String) -> CmdResult<VerifySettings> {
-    shape(with_recordings(&db, |svc| svc.verify_settings(&work_item_id)))
-}
-
-#[tauri::command]
-pub async fn verify_settings_set(db: State<'_, Db>, settings: VerifySettings) -> CmdResult<VerifySettings> {
-    shape(with_recordings(&db, |svc| svc.set_verify_settings(&settings)))
-}
-
-#[tauri::command]
-pub async fn recording_settings_get(db: State<'_, Db>) -> CmdResult<RecordingSettings> {
-    shape(with_recordings(&db, |svc| svc.settings()))
-}
-
-#[tauri::command]
-pub async fn recording_settings_set(db: State<'_, Db>, settings: RecordingSettings) -> CmdResult<RecordingSettings> {
-    shape(with_recordings(&db, |svc| svc.set_settings(&settings)))
 }
 
 // ───────── wiki ─────────

@@ -59,7 +59,7 @@ async function openSession() {
 }
 
 const steps: Record<string, () => Promise<void>> = {
-  /** The whole shell on the real backend: Home, a project with a folder, a session started from it, tabs, the panel, Work, the sidebar, a kept draft, an optimistic rename, then wiki, review and one recording. `SHOT <name>` lines pause so the window can be captured from outside. */
+  /** The whole shell on the real backend: Home, a project with a folder, a session started from it, tabs, the panel, Work, the sidebar, a kept draft, an optimistic rename, then wiki and review. `SHOT <name>` lines pause so the window can be captured from outside. */
   async walk11() {
     const shot = async (name: string) => (await sleep(500), await report(`SHOT ${name}`, {}), await sleep(2600));
     const dir = env.VITE_COCKPIT_SELFTEST_DIR ?? "";
@@ -163,17 +163,19 @@ const steps: Record<string, () => Promise<void>> = {
     // A project that already has its wiki (an earlier run of this walk) is read, not written again.
     const gen = resume ? Promise.resolve({ resumed: true }) : api.wikiGenerate({ work_item_id: id, max_pages: 3, model: "haiku", max_cost: 0.4 }).then((r) => ({ written: r.written, failed: r.failed, cost: r.cost_usd, status: r.state.status, error: r.state.error }), (e) => ({ rejected: String(e) }));
     await sleep(resume ? 200 : 4000);
-    const progressSeen = texts("[data-wiki] .wiki-status");
+    const progressSeen = texts("[data-wiki] .generate-busy, .generate-busy");
     const wiki = await gen;
     await go("#/home");
     await go(`#/item/${encodeURIComponent(id)}/wiki`);
     await until(() => all("[data-wiki] .wiki-page-row").length > 0, 8000);
     await sleep(2500);
-    await report("11 wiki", { wiki, progressSeen, rows: texts("[data-wiki] .wiki-page-row"), diagrams: all("[data-wiki] .wiki-main svg").length, status: texts("[data-wiki] .wiki-status"), meta: texts("[data-wiki] .wiki-meta"), artifacts: (await api.artifactsList({ work_item_id: id })).map((a) => `${a.kind}:${a.title}`) });
+    await report("11 wiki", { wiki, progressSeen, rows: texts("[data-wiki] .wiki-page-row"), diagrams: all("[data-wiki] .wiki-main svg").length, artifacts: (await api.artifactsList({ work_item_id: id })).map((a) => `${a.kind}:${a.title}`) });
     await shot("r10-wiki");
-    click("[data-wiki] button", "Place on canvas");
+    await menu("[data-wiki] .wiki-page-head", "Place on canvas");
     await sleep(1200);
     const placed = texts(".toast");
+    await menu("[data-wiki] .wiki-page-head", "Ask the wiki");
+    await sleep(300);
     const ask = document.querySelector<HTMLInputElement>("[data-wiki] .wiki-ask input");
     type(ask, "What does this project do?");
     enter("[data-wiki] .wiki-ask input");
@@ -183,30 +185,6 @@ const steps: Record<string, () => Promise<void>> = {
     // Review of the branch's diff.
     const review = await api.reviewRun({ folder: dir, session_id: sid, work_item_id: id, model: "haiku", validator: "haiku", max_cost: 0.4 }).then(async (r) => ({ status: r.status, error: r.error, findings: r.finding_count, validated: r.validated_count, cost: r.cost_usd, list: (await api.reviewFindings(r.id)).map((f) => `${f.severity} ${f.file}:${f.line_start} ${f.title}${f.validated ? " ✓" : ""}`) }), (e) => ({ rejected: String(e) }));
     await report("11 review", review);
-    // One recording, watched live in the session's Recording tab.
-    await go(`#/item/${encodeURIComponent(id)}/s:${encodeURIComponent(sid)}`);
-    await sleep(800);
-    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(`${K}[data-top="panel"], .tabstrip-session [data-top="panel"]`)?.click();
-    await sleep(400);
-    document.querySelector<HTMLElement>(K + '[data-panel-tab="recording"]')?.click();
-    await sleep(800);
-    await shot("r12-recording-empty");
-    const rec = await api.verifyStart({ work_item_id: id, session_id: sid, folder: dir, url: env.VITE_COCKPIT_SELFTEST_URL ?? null, plan: ["Open the page: a heading 'Counter' and a count of 0 are shown", "Click 'Add one': the count shows 1"], model: "haiku", max_cost: 0.5 }).then((r) => ({ id: r.id }), (e) => ({ rejected: String(e) }));
-    const labels: string[] = [];
-    let midShot = false;
-    const ended = await until(() => {
-      const l = document.querySelector(K + ".rec-state")?.textContent?.trim() ?? "";
-      if (l && labels[labels.length - 1] !== l) labels.push(l);
-      return /Passed|Failed|Stopped|Error/.test(l) && labels.length > 1;
-    }, 240_000);
-    if (!midShot) midShot = true;
-    await sleep(2500);
-    const run = "id" in rec ? await api.recordingGet(rec.id) : null;
-    await report("11 recording", { rec, ended, labels, status: run?.status, error: run?.error, cost: run?.cost_usd, steps: run?.steps.map((s) => `${s.index} ${s.status} ${s.duration_ms}ms img=${Boolean(s.image)} ${s.note ?? ""}`.slice(0, 140)), segments: all(K + ".rec-segment").length, img: Boolean(document.querySelector(K + ".rec-shot img")), imgWidth: document.querySelector<HTMLImageElement>(K + ".rec-shot img")?.naturalWidth });
-    await shot("r13-recording");
-    document.querySelector<HTMLElement>(K + '[aria-label="Previous step"]')?.click();
-    await sleep(1200);
-    await shot("r14-recording-step1");
     await go(`#/item/${encodeURIComponent(id)}`);
     await sleep(1200);
     await report("11 overview after", { text: document.querySelector(".main")?.textContent?.replace(/\s+/g, " ").slice(0, 700) });
@@ -333,7 +311,7 @@ const steps: Record<string, () => Promise<void>> = {
 
   /** 5b. Brag tab over real entries. */
   async brag() {
-    await go("#/brag");
+    await go("#/activity");
     const loaded = await until(() => all(".brag-row").length > 0, 15_000);
     all(".brag-row")[0]?.click();
     await sleep(300);

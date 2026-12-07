@@ -21,7 +21,7 @@ const MORE: [Route["view"], string, IconName][] = [
   ["agents", "Agents", "bot"],
   ["skills", "Skills", "activity"],
   ["learnings", "Learnings", "book"],
-  ["brag", "Brag sheet", "award"],
+  ["activity", "Activity", "award"],
   ["done", "Archive", "archive"],
 ];
 const CHATS = 5;

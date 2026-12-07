@@ -60,6 +60,8 @@ fn a_pasted_link_becomes_the_right_kind_of_source() {
     assert_eq!((lin.kind, lin.value.as_str(), lin.label.as_deref(), lin.state.as_deref()), (ResourceKind::Linear, "https://linear.app/acme/issue/ENG-12", None, None));
     let picked = svc.add(&project.id, "https://linear.app/acme/issue/ENG-13", Some("Slow login"), Some("In Progress")).unwrap();
     assert_eq!((picked.label.as_deref(), picked.state.as_deref()), (Some("Slow login"), Some("In Progress")));
+    let titled = svc.add(&project.id, "https://github.com/acme/web/pull/8", Some("Fix retry loop"), None).unwrap();
+    assert_eq!(titled.label.as_deref(), Some("Fix retry loop"), "a picked GitHub item keeps its title");
     let doc = svc.add(&project.id, "https://docs.example.com/spec", None, None).unwrap();
     assert_eq!(doc.kind, ResourceKind::Url);
     assert!(svc.add(&project.id, "not a link", None, None).is_err());

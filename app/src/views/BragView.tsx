@@ -164,7 +164,7 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const download = () =>
     run(async () => {
       const url = URL.createObjectURL(new Blob([await api.bragExport(period)], { type: "text/markdown" }));
-      const a = Object.assign(document.createElement("a"), { href: url, download: `brag-${period}.md` });
+      const a = Object.assign(document.createElement("a"), { href: url, download: `activity-${period}.md` });
       a.click();
       URL.revokeObjectURL(url);
     });
@@ -222,7 +222,7 @@ export function BragView() {
 
   return (
     <Page
-      title="Brag sheet"
+      title="Activity"
       actions={
         <>
           <Button icon="plus" onClick={() => setDialog("add")}>

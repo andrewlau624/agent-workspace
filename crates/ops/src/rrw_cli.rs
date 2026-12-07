@@ -1,7 +1,6 @@
 //! `cockpit review|verify|wiki`: the same services the app calls, for the terminal and for the
 //! MCP server (`wiki_search` runs `cockpit wiki search`).
 use crate::config::Config;
-use crate::recordings::{ClaudePlaywright, RecordingService, VerifyRequest, VerifySettings};
 use crate::reviews::{Gh, ReviewFilter, ReviewRequest, ReviewService};
 use crate::wiki::{WikiRequest, WikiService};
 use crate::workflows::CliAgentRunner;
@@ -51,48 +50,6 @@ pub enum ReviewCmd {
     Pr { repo: String, number: i64 },
     /// Posts the given findings to their pull request as one review. The only command that writes to GitHub.
     Post { finding_ids: Vec<String> },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum VerifyCmd {
-    /// Test the app in --dir (default: here) in a headless browser and keep a step recording.
-    Run {
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// The project whose run command, URL and artifact folder to use.
-        #[arg(long)]
-        item: Option<String>,
-        /// Shell command that starts the app.
-        #[arg(long)]
-        run: Option<String>,
-        #[arg(long)]
-        url: Option<String>,
-        /// A step of the test plan; repeat for more. Without any, the plan comes from the diff.
-        #[arg(long = "step")]
-        steps: Vec<String>,
-        #[arg(long)]
-        focus: Option<String>,
-        #[arg(long)]
-        max_steps: Option<u32>,
-        #[arg(long)]
-        max_cost: Option<f64>,
-        #[arg(long)]
-        model: Option<String>,
-    },
-    /// Recordings, newest first.
-    List {
-        #[arg(long)]
-        item: Option<String>,
-    },
-    Show { id: String },
-    /// Set how a project is started for verify runs.
-    Set {
-        item: String,
-        #[arg(long)]
-        run: Option<String>,
-        #[arg(long)]
-        url: Option<String>,
-    },
 }
 
 /// Which project a wiki command is about: `--item`, else the project of `--session`, else the
@@ -170,22 +127,6 @@ pub fn review(db: &Db, cmd: ReviewCmd) -> Result<()> {
         ReviewCmd::Findings { review_id } => print(&svc.findings(&review_id, false)?),
         ReviewCmd::Pr { repo, number } => print(&svc.pr_details(&repo, number, true)?),
         ReviewCmd::Post { finding_ids } => print(&svc.post(&finding_ids)?),
-    }
-}
-
-pub fn verify(db: &Db, cmd: VerifyCmd) -> Result<()> {
-    let (runner, launcher) = (CliAgentRunner, ClaudePlaywright);
-    let svc = RecordingService::new(db, &runner, &launcher, Config::load()?);
-    match cmd {
-        VerifyCmd::Run { dir, item, run, url, steps, focus, max_steps, max_cost, model } => {
-            let folder = if item.is_some() && dir.is_none() { None } else { Some(here(dir)?) };
-            let request = VerifyRequest { work_item_id: item, folder, run_command: run, url, plan: steps, focus, max_steps, max_cost, model, ..Default::default() };
-            let recording = svc.run(&request, &|p| eprintln!("{}{}", p.label, p.step.map(|s| format!("  [{} {}] {}", s.index, s.status, s.title)).unwrap_or_default()))?;
-            print(&recording)
-        }
-        VerifyCmd::List { item } => print(&svc.list(item.as_deref(), None, None)?),
-        VerifyCmd::Show { id } => print(&svc.get(&id)?),
-        VerifyCmd::Set { item, run, url } => print(&svc.set_verify_settings(&VerifySettings { work_item_id: item, run_command: run, url })?),
     }
 }
 

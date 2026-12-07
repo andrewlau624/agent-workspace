@@ -131,10 +131,7 @@ impl<'a> WorkItemService<'a> {
 
     /// Deletes the project with its canvas, resources and artifacts; its sessions stay, unlinked.
     pub fn remove(&self, id: &str) -> Result<()> {
-        self.store.remove(id)?;
-        // Its verify recordings (rows and screenshot files) go with it.
-        crate::recordings::remove_for(self.db, Some(id), None)?;
-        Ok(())
+        self.store.remove(id)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorkItem>> {
@@ -189,9 +186,13 @@ impl<'a> WorkItemService<'a> {
             }
             ResourceKind::Github => {
                 let (_, _, _, url) = parse_github_url(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
-                let child = self.store.ensure_tracked(&url, None)?;
+                let child = self.store.ensure_tracked(&url, label)?;
                 ensure!(child != project_id, "{url} is this project");
-                self.store.attach(project_id, &child, &url)?
+                let id = self.store.attach(project_id, &child, &url)?;
+                if label.is_some() {
+                    self.store.set_resource_detail(&id, label, None)?;
+                }
+                id
             }
             ResourceKind::Linear => {
                 let (_, url) = parse_linear_url(value).with_context(|| format!("`{value}` is not a Linear issue URL"))?;

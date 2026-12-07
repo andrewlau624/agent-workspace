@@ -7,12 +7,11 @@ import { Artifacts } from "../Artifacts";
 import { Inspector } from "../Inspector";
 import { Changes } from "./Changes";
 import { PullRequest } from "./PullRequest";
-import { Recording } from "./Recording";
 
 // xterm is fetched the first time a terminal tab opens.
 const Terminals = lazy(() => import("../Terminals").then((m) => ({ default: m.Terminals })));
 
-export type PanelTab = "changes" | "pr" | "terminal" | "recording" | "notes" | "inspector";
+export type PanelTab = "changes" | "pr" | "terminal" | "notes" | "inspector";
 
 /** Everything a tab may need about the session it sits beside. */
 export interface PanelContext {
@@ -23,8 +22,6 @@ export interface PanelContext {
   unshaped: number;
   changes: SessionChanges | null;
   pr?: WorkItem;
-  /** How many recordings this session has: the Recording tab is hidden at zero. */
-  recordings: number;
 }
 
 export interface PanelTabDef {
@@ -37,7 +34,7 @@ export interface PanelTabDef {
   Body: ComponentType<{ ctx: PanelContext }>;
 }
 
-// Changes, Pull request, Terminal, Recording, in that order. A tab is hidden until it has something to show, except
+// Changes, Pull request, Terminal, in that order. A tab is hidden until it has something to show, except
 // Terminal. Notes belong to the project (its Overview); here they and the Inspector are behind the panel's "…".
 export const PANEL_TABS: PanelTabDef[] = [
   {
@@ -69,7 +66,6 @@ export const PANEL_TABS: PanelTabDef[] = [
       </Suspense>
     ),
   },
-  { id: "recording", label: "Recording", Body: Recording },
   { id: "notes", label: "Notes", behindMenu: true, Body: ({ ctx }) => <Artifacts session={ctx.session} /> },
   { id: "inspector", label: "Inspector", behindMenu: true, Body: ({ ctx }) => <Inspector inspection={ctx.inspection} unshaped={ctx.unshaped} /> },
 ];

@@ -29,7 +29,7 @@ function WorkMain({ route }: { route: Route }) {
   return route.view === "item" ? <ProjectView key={route.id} itemId={route.id} tab={route.tab ?? "dashboard"} /> : <WorkView />;
 }
 function MoreMain({ route }: { route: Route }) {
-  return route.view === "learnings" ? <LearningsView /> : route.view === "brag" ? <BragView /> : route.view === "done" ? <ArchivedView /> : route.view === "agents" ? <AgentsMain route={route} /> : <SkillsView />;
+  return route.view === "learnings" ? <LearningsView /> : route.view === "activity" ? <BragView /> : route.view === "done" ? <ArchivedView /> : route.view === "agents" ? <AgentsMain route={route} /> : <SkillsView />;
 }
 
 export const AREAS: Record<RailItem | "settings", Area> = {

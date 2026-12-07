@@ -15,6 +15,7 @@ const SCREENS = [
   ["work", "#/work"],
   ["overview", "#/item/wi-431"],
   ["canvas", "#/item/wi-431/canvas"],
+  ["wiki", "#/item/wi-431/wiki"],
   ["session", "#/session/ses-retry"],
   ["automations", "#/automations"],
   ["settings", "#/settings"],
@@ -23,7 +24,7 @@ const SCREENS = [
   ["agents", "#/agents"],
   ["skills", "#/skills"],
   ["learnings", "#/learnings"],
-  ["brag", "#/brag"],
+  ["activity", "#/activity"],
   ["archive", "#/done"],
 ];
 
@@ -38,6 +39,7 @@ const STATES = [
   ["palette", "#/home", "[data-rail=search]"],
   ["menu-agents-restore", "#/agents", "text:Restore the starters"],
   ["menu-composer-chip", "#/home", ".composer .menu-trigger"],
+  ["menu-wiki", "#/item/wi-431/wiki", ".wiki-page-head .menu > .icon-btn"],
 ];
 
 // Run inside the page: every check over what is on screen now. `phase` names the state in each message.

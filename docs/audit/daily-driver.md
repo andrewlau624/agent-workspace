@@ -117,3 +117,29 @@ Owner reports this round, each fixed as a class at the shared component, with a 
 ui-check on this commit (full: 1280×800, 1440×900, 1728×1117 × light/dark × sidebar open/closed × 14 screens, hovers on
 12 rows per screen, 9 click states): 0 defects (one "missing" was the sidebar row menu with the sidebar closed, which
 is not a state; the check now skips it). Spend round 3: 0 real turns.
+
+## Round 4
+
+Owner decisions folded in (binding):
+- **"delete recording, I think it's useless."** Recording is gone end to end: the panel facet, the Overview list, the
+  Settings section and its auto-run setting, the mock data and sample screenshots, `crates/ops/src/recordings`
+  (service, store, Playwright launcher, process groups), the `cockpit verify` CLI, twelve Tauri commands, the
+  background auto-run thread, the archive/delete cleanup hooks, the selftest step, WIRING/DESIGN mentions. Migration
+  `ops_rrw` 3 drops `recordings`, `recording_steps`, `verify_settings` and `rrw_settings` (none had another reader).
+  Reviews and PR analysis are untouched. Screenshot folders already on disk under a project's
+  `artifacts/recordings/` are left alone (nothing reads them).
+- **"wiki tab UI is kinda verbose."** The Wiki tab is the page tree and the page. Removed: the status line, the
+  Refresh button, the pages/cost/written line, "Written from", the page's source line, the "Out of date" tag, the
+  standing ask box and its "From" caption. Refresh is "Refresh wiki" in the header's Generate menu; Ask, Place on
+  canvas, Rebuild and Remove are behind the page's quiet "…". A stale page is a dot after its title (tree and page).
+- **"agents: I don't need icons."** No avatar, emoji or colour anywhere: the list rows, the editor header (the avatar
+  menu is gone) and the tint tokens. The composer chip and session header already showed the name only.
+- **"instead of calling it a brag sheet, just say activity."** Sidebar More, page title, palette ("Go to Activity",
+  `g a`), shortcuts heading, export file name (`activity-week.md`), the digest automation's mock copy, DESIGN/WIRING.
+  The route is `#/activity` (`#/brag` still lands there); backend names (`brag_*`, `BragService`) stay.
+
+J1 friction fixed: a GitHub pull request picked from the list kept the bare `owner/repo#62` label; the picked title is
+now stored on the resource and the tracked item (test: `a_pasted_link_becomes_the_right_kind_of_source`).
+Automations with nothing selected now shows the sentence box directly (J8: one step fewer).
+
+ui-check gained the Wiki screen and its "…" menu state (15 screens, 10 click states).

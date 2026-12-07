@@ -1,7 +1,6 @@
 import type { ProfileInput } from "../../agentsApi";
 
 /** The tint seeds the UI knows how to draw; any other seed falls back to the first. */
-export const TINTS = ["slate", "amber", "teal", "violet", "rose", "green", "blue", "orange"];
 export const DEFAULT_AVATAR = { emoji: "🧭", color: "slate" };
 
 /** The editable fields of an agent that has not been made yet. */

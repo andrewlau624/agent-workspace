@@ -4,17 +4,14 @@ import { api } from "../../api";
 import { Page } from "../../components/layout";
 import { AnswerCard } from "../../components/AnswerCard";
 import { NoteEditor } from "../../components/NoteEditor";
-import { Glyph } from "../../components/glyphs";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
-import { ago, baseName, duration, sessionMark, sessionTitle } from "../../lib/model";
+import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
-import type { Recording as Run } from "../../rrw/types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
 import { AddSource, isSource, prText, Sources, type PrState } from "./Sources";
-import { tokenPx } from "../../lib/tokens";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
 const PASSED = new Set(["success", "passed"]);
@@ -121,9 +118,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const [act, busy] = useAction(app.fail);
   const resources = useQuery(() => api.projectResources(item.id), [item.id], `resources:${item.id}`);
   const activity = useQuery(() => api.projectActivity(item.id), [item.id], `activity:${item.id}`);
-  // The session tree (children under their parent), the project's recordings, and the findings of its latest reviews.
+  // The session tree (children under their parent) and the findings of its latest reviews.
   const links = useQuery(() => api.sessionLinks(), [], "session-links");
-  const recordings = useQuery(() => api.recordingsList({ workItemId: item.id, limit: 10 }), [item.id], `project-recordings:${item.id}`);
   const reviews = useQuery(() => api.reviewsList({ work_item_id: item.id, limit: 50 }), [item.id], `project-reviews:${item.id}`);
   const checks = useQuery(() => api.workItemChecks(item.id), [item.id], `checks:${item.id}`);
   // Only when the resources cannot be read: the pull requests the item itself knows of.
@@ -159,14 +155,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     const key = `${r.repo}#${r.pr_number}`;
     if (r.status === "done" && r.finding_count > 0 && !findingsOf.has(key)) findingsOf.set(key, r.finding_count);
   }
-  const openFacet = (sessionId: string, tab: "recording" | "pr") => {
-    try {
-      localStorage.setItem(`cockpit.workspace.${sessionId}`, JSON.stringify({ open: true, tab, width: tokenPx("--panel-w") }));
-    } catch {
-      /* private mode: the panel opens on its last tab */
-    }
-    onOpen(`s:${sessionId}`);
-  };
   const sources = listed.filter(isSource);
   // Wiki pages live in the Wiki tab.
   const notes = artifacts.filter((a) => a.kind !== "wiki");
@@ -395,27 +383,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                   <span className="row-end">{prText(pr.state)}</span>
                 </li>
               ))}
-            </ul>
-          </section>
-        )}
-
-        {(recordings.data ?? []).length > 0 && (
-          <section className="section">
-            <h2 className="section-title">Recordings</h2>
-            <ul className="list">
-              {(recordings.data ?? []).map((r: Run) => {
-                const passed = r.steps.filter((s) => s.status === "passed").length;
-                return (
-                  <li key={r.id} className={`row ${r.session_id ? "" : "row-static"}`} onClick={() => r.session_id && openFacet(r.session_id, "recording")}>
-                    <span className="row-icon"><Glyph kind="recording" /></span>
-                    <span className="row-main">
-                      <span className="row-title">{r.title}</span>
-                      <span className="row-meta">{r.status === "running" ? "Running" : r.status === "passed" ? "Passed" : r.status === "failed" ? "Failed" : r.status === "stopped" ? "Stopped" : "Error"} · {passed}/{r.steps.length} steps</span>
-                    </span>
-                    <span className="row-end">{duration(r.started_at, r.finished_at)}</span>
-                  </li>
-                );
-              })}
             </ul>
           </section>
         )}

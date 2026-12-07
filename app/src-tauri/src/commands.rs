@@ -199,11 +199,6 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
         other => return Err(format!("cannot archive a {other}")),
     };
     let svc = ArchiveService::new(&db);
-    if archived {
-        // Recordings do not outlive what they were made for: rows and screenshot files go now.
-        let (item, session) = if kind == Archivable::WorkItem { (Some(id.as_str()), None) } else { (None, Some(id.as_str())) };
-        shape(cockpit_ops::recordings::remove_for(&db, item, session))?;
-    }
     shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })
 }
 

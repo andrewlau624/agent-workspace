@@ -139,8 +139,6 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
   // In a project: every folder its terminals may open in.
   const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id]);
-  // The Recording tab: hidden until this session has one.
-  const recordings = useQuery(() => api.recordingsList({ sessionId: session.id, limit: 1 }), [session.id], `recordings:${session.id}`);
   const places = project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : undefined;
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });
@@ -248,7 +246,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
         <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
         {childrenOpen && <ChildrenDialog session={session} kids={kids.data ?? []} onClose={() => setChildrenOpen(false)} onRefresh={kids.reload} />}
       </div>
-      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr, recordings: recordings.data?.length ?? 0 }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr }} state={ws} onChange={setWs} />}
     </div>
   );
 }

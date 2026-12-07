@@ -9,7 +9,7 @@ export type Route =
   /** Home with nothing selected: the composer. `folder` / `project` preset where the new session runs. */
   | { view: "home"; folder?: string; project?: string }
   /** Work: every project in its lane. */
-  | { view: "work" | "skills" | "brag" | "learnings" | "done" }
+  | { view: "work" | "skills" | "activity" | "learnings" | "done" }
   /** Agents: the profile library, on one profile when named. */
   | { view: "agents"; id?: string }
   /** Automations, on one of them when named. */
@@ -25,13 +25,13 @@ export function railOf(r: Route): RailItem | "settings" {
   if (r.view === "session") return "home";
   if (r.view === "item") return "work";
   if (r.view === "agents") return "more";
-  if (r.view === "skills" || r.view === "brag" || r.view === "learnings" || r.view === "done") return "more";
+  if (r.view === "skills" || r.view === "activity" || r.view === "learnings" || r.view === "done") return "more";
   return r.view;
 }
 
-const PLAIN = new Set(["work", "agents", "skills", "brag", "learnings", "done"]);
+const PLAIN = new Set(["work", "agents", "skills", "activity", "learnings", "done"]);
 /** Old addresses still land somewhere sensible: the board is Home, a project's session tab is that session. */
-const RENAMED: Record<string, string> = { workflows: "automations", archived: "done", wiki: "work", projects: "work", reviews: "home" };
+const RENAMED: Record<string, string> = { workflows: "automations", archived: "done", wiki: "work", projects: "work", reviews: "home", brag: "activity" };
 export function parseRoute(hash: string): Route {
   const [, first, raw, tab] = hash.replace(/^#/, "").split("/");
   const view = first ? (RENAMED[first] ?? first) : first;

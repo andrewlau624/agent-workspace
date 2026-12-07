@@ -4,14 +4,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import type { Avatar, FolderBehaviour, Profile, ProfileEntry, ProfileInput, ThinkingMode } from "../../agentsApi";
+import type { FolderBehaviour, Profile, ProfileEntry, ProfileInput, ThinkingMode } from "../../agentsApi";
 import { ListPane, PaneEmpty, PaneRow } from "../../components/shell/ListPane";
 import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, Segmented } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
 import { revalidate } from "../../lib/cache";
 import { modelName as nameOfModel, routeHash, type Route } from "../../lib/model";
 import type { Effort, Harness, ModelInfo, PermissionMode } from "../../types";
-import { TINTS, emptyProfile, listText, parseList } from "./draft";
+import { emptyProfile, listText, parseList } from "./draft";
 import { Page } from "../../components/layout";
 import "../../styles/library.css";
 
@@ -25,7 +25,6 @@ const MODES: [PermissionMode, string, string][] = [
 const modeLabel = (m: PermissionMode | null) => MODES.find(([v]) => v === m)?.[1] ?? "Default";
 const SAVE_AFTER_MS = 600;
 const UNDO_GAP_MS = 10_000;
-const EMOJI = ["🤖", "🔎", "🛠️", "📝", "🧪", "🎓", "🚀", "🧭"];
 const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 const FOLDERS: [FolderBehaviour, string][] = [
   ["project", "In the project"],
@@ -33,15 +32,6 @@ const FOLDERS: [FolderBehaviour, string][] = [
   ["scratch", "In a scratch folder"],
   ["ask", "Ask every time"],
 ];
-
-function AvatarMark({ avatar, large }: { avatar: Avatar; large?: boolean }) {
-  const tint = TINTS.includes(avatar.color) ? avatar.color : "slate";
-  return (
-    <span className="agent-avatar" data-tint={tint} data-large={large || undefined} aria-hidden>
-      {avatar.emoji || "•"}
-    </span>
-  );
-}
 
 export function AgentsPane() {
   const app = useApp();
@@ -71,7 +61,6 @@ export function AgentsPane() {
             row={`agent:${p.id}`}
             href={routeHash({ view: "agents", id: p.id })}
             active={app.route.view === "agents" && app.route.id === p.id}
-            glyph={<AvatarMark avatar={p.avatar} />}
             title={p.name}
             phrase={p.description || p.last_session?.line || undefined}
             end={p.session_count > 0 ? p.session_count : undefined}
@@ -206,14 +195,6 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
       data-main="agents"
       title={
         <div className="agent-title">
-          <Menu
-            label="Avatar"
-            trigger={<AvatarMark avatar={draft.avatar} large />}
-            items={[
-              ...EMOJI.map((e, n) => ({ label: e, section: n === 0 ? "Emoji" : undefined, checked: draft.avatar.emoji === e, onSelect: () => set("avatar", { ...draft.avatar, emoji: e }) })),
-              ...TINTS.map((t, n) => ({ label: t[0]!.toUpperCase() + t.slice(1), section: n === 0 ? "Colour" : undefined, checked: draft.avatar.color === t, onSelect: () => set("avatar", { ...draft.avatar, color: t }) })),
-            ]}
-          />
           <input className="agent-name" aria-label="Agent name" placeholder="Name" value={draft.name} onChange={(e) => set("name", e.target.value)} autoFocus={entry.session_count === 0 && !entry.builtin_key && !entry.description} />
         </div>
       }

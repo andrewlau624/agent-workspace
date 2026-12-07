@@ -6,10 +6,9 @@ import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph } from "../components/glyphs";
 import { ListPane, PaneEmpty, PaneRow } from "../components/shell/ListPane";
-import { viewCommand } from "../components/CommandPalette";
 import { Button, Empty, Icon, IconButton, type IconName } from "../components/ui";
 import { Page, Section } from "../components/layout";
-import { useQuery, useViewCommands } from "../lib/hooks";
+import { useQuery } from "../lib/hooks";
 import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
 import type { Automation, AutomationOptions, Autonomy, LinkedRepo, RunStatus, WorkflowRun } from "../types";
 
@@ -168,7 +167,7 @@ export function AutomationsPane() {
   const state = (a: Automation) => (a.error ? "error" : a.state?.paused_reason ? "paused" : a.enabled ? "on" : "off");
   const next = (a: Automation) => (a.error ? a.error : a.state?.paused_reason ? `Paused after ${a.state.paused_reason}` : a.enabled && a.state?.next_run ? `Next ${relTime(a.state.next_run)}` : a.description.replace(/\.$/, ""));
   return (
-    <ListPane title="Automations" actions={<IconButton icon="plus" label="New automation" onClick={() => (app.go({ view: "automations" }), setTimeout(() => viewCommand("new-automation"), 0))} />}>
+    <ListPane title="Automations" actions={<IconButton icon="plus" label="New automation" onClick={() => app.go({ view: "automations" })} />}>
       {automations.error && <p className="inline-error">{automations.error}</p>}
       <div className="pane-list">
         {(automations.data ?? []).map((a) => (
@@ -187,10 +186,8 @@ export function AutomationsMain({ name }: { name?: string }) {
   const runs = useQuery(() => api.runsRecent(RUNS * 4), []);
   const repos = useQuery(() => api.repoList(), []);
   const a = name ? automations.data?.find((x) => x.name === name) : undefined;
-  const [adding, setAdding] = useState(false);
   const [shown, setShown] = useState(RUNS);
-  useEffect(() => (setShown(RUNS), setAdding(false)), [name]);
-  useViewCommands({ "new-automation": () => setAdding(true) });
+  useEffect(() => setShown(RUNS), [name]);
 
   const reload = () => (automations.reload(), runs.reload());
   // Every control is an edit to the automation's own file; the list is read back from disk.
@@ -206,7 +203,7 @@ export function AutomationsMain({ name }: { name?: string }) {
 
   return (
     <Page
-      title={a ? title(a.name) : "Automations"}
+      title={a ? title(a.name) : name ? "Automations" : "New automation"}
       actions={
         a ? (
           <>
@@ -218,12 +215,10 @@ export function AutomationsMain({ name }: { name?: string }) {
             {(a.enabled || (a.workflow?.workspace === "folder" && a.library)) && <Scope a={a} repos={repos.data ?? []} onChange={(options) => change(a, true, options)} />}
             {!a.error && <Switch on={a.enabled} label={title(a.name)} onChange={(on) => change(a, on)} />}
           </>
-        ) : (
-          <IconButton icon="plus" label="New automation" active={adding} onClick={() => setAdding(!adding)} />
-        )
+        ) : null
       }
     >
-      {!a && adding && <NewAutomation onDone={() => setAdding(false)} />}
+      {!a && !name && <NewAutomation onDone={() => undefined} />}
       {automations.error && <p className="inline-error">{automations.error}</p>}
       {name && automations.data && !a && <Empty>This automation no longer exists</Empty>}
       {a && said && (

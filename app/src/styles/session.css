@@ -144,35 +144,8 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: var(--spac
   .now-dot, .msg[data-streaming] .md > :last-child::after { animation: none; }
 }
 
-.rec { display: flex; flex-direction: column; gap: var(--space-3); }
-.rec-empty { display: grid; gap: var(--space-3); justify-items: center; padding: var(--space-6) 0; text-align: center; }
-.rec-empty-title { margin: 0; color: var(--ink-2); }
-.rec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.rec-state { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink-2); }
-.rec-state[data-status="failed"], .rec-state[data-status="error"] { color: var(--danger-text); }
-.rec-state[data-status="passed"] { color: var(--ok-text); }
-.rec-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
-.rec-pick { max-width: 100%; }
-.rec-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; color: var(--ink-3); font-size: var(--text-sm); }
-.rec-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: var(--space-3); align-items: start; }
 /* The panel is a container: in its usual width the screenshot sits above the steps. */
-@container (max-width: 45em) { .rec-body { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 56.25em) { .rec-body { grid-template-columns: minmax(0, 1fr); } }
-.rec-shot { border-radius: var(--r-sm); overflow: hidden; background: var(--fill); min-height: var(--measure-xs); }
-.rec-shot img { display: block; width: 100%; height: auto; }
-.rec-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space-1) / 2); min-width: 0; margin: 0; padding: 0; list-style: none; }
-.rec-steps > li { min-width: 0; }
-.rec-step { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); text-align: left; font-size: var(--text-sm); }
-.rec-step > .glyph { flex: none; margin-top: calc(var(--space-1) / 2); }
-.rec-step:hover { background: var(--fill); }
-.rec-step[aria-current="step"] { background: var(--fill-2); }
 /* A long step title wraps to two lines inside the panel, then ends in an ellipsis (the full title is its tooltip). */
-.rec-step-title { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.rec-step-time { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.rec-step-note { margin: calc(var(--space-1) / 2) 0 var(--space-2) calc(var(--space-5) + var(--space-1) / 2); color: var(--ink-3); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.rec-meta > span { min-width: 0; overflow-wrap: anywhere; }
-.rec-summary { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
-.rec-start { display: grid; gap: var(--space-3); }
 .prx-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--hair) solid var(--rule); }
 .prx-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; color: var(--ink-2); font-size: var(--text-sm); }
 .prx-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
@@ -198,14 +171,6 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: var(--spac
 .prx-finding-body { display: grid; gap: var(--space-2); padding: 0 var(--space-2) var(--space-2) calc(var(--space-2) + var(--space-5)); font-size: var(--text-sm); }
 .prx-fix { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); }
 .prx-dismissed summary { padding: var(--space-1) var(--space-2); color: var(--ink-3); font-size: var(--text-sm); cursor: pointer; }
-.rec-scrub { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); background: var(--surface); }
-.rec-segments { display: flex; flex: 1; gap: var(--space-0); min-width: 0; }
-.rec-segment { flex: 1; height: var(--icon-md); padding: 0; border: 0; background: none; position: relative; cursor: pointer; }
-.rec-segment::after { content: ""; position: absolute; inset: var(--space-2) 0; border-radius: var(--r-full); background: var(--fill-2); }
-.rec-segment[data-status="passed"]::after { background: var(--ok); }
-.rec-segment[data-status="failed"]::after { background: var(--danger); }
-.rec-segment[data-status="running"]::after { background: var(--run); }
-.rec-segment[aria-selected="true"]::after { inset: var(--space-1) 0; }
 .prx-section > .prx-actions { padding: var(--space-1) 0 var(--space-2); flex-wrap: wrap; }
 .prx-finding-head > input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--ink); }
 .prx-valid { display: inline-flex; align-items: center; gap: var(--space-0); flex: none; color: var(--ok-text); font-size: var(--text-xs); }

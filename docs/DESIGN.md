@@ -17,7 +17,7 @@ Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised`
 
 - **Title bar** (44, overlay, traffic lights): sidebar toggle, back, forward. It drags the window.
 - **Sidebar** (`components/shell/Rail.tsx`), labelled, 232 wide, ⌘B collapses it to icons: New, Search, Home (a dot when
-  something waits for you), Work, Automations, More (Agents, Skills, Learnings, Brag sheet, Archive); then **Projects**
+  something waits for you), Work, Automations, More (Agents, Skills, Learnings, Activity, Archive); then **Projects**
   by name with a state glyph, the open one listing its open sessions, "+" makes one; then **Chats** (five most recent,
   "All chats"); Settings and the usage ring at the bottom. It never holds lanes, a Needs-you list, a pull-request group,
   counts or second lines.
@@ -40,7 +40,7 @@ Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised`
   project artifacts and can sit on the canvas.
 - **Session** (a project tab, or a chat on its own): breadcrumb (project › title, quiet model and mode tags, connector
   and PR chips), one centred column, folded work lines, the PR card, answer cards above the floating message box.
-  The floating panel (radius 20, inset 12) holds facets of that session: Changes, Pull request, Terminal, Recording;
+  The floating panel (radius 20, inset 12) holds facets of that session: Changes, Pull request, Terminal;
   a tab shows only when it has content, except Terminal. Notes and Inspector are behind its "…".
 - No Inbox, Reviews or global Wiki screen: `#/inbox`, `#/reviews`, `#/wiki` land on Home or Work.
 

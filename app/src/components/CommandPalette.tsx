@@ -47,7 +47,7 @@ const TABS: [Route, string, IconName, string][] = [
   [{ view: "automations" }, "Go to Automations", "repeat", "g f"],
   [{ view: "skills" }, "Go to Skills", "activity", "g s"],
   [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
-  [{ view: "brag" }, "Go to Brag sheet", "award", "g b"],
+  [{ view: "activity" }, "Go to Activity", "award", "g a"],
   [{ view: "done" }, "Go to Done", "archive", "g d"],
   [{ view: "settings" }, "Go to Settings", "settings", "g ,"],
 ];
@@ -75,7 +75,7 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   ["Session", SESSION_SHORTCUTS],
   ["Canvas", CANVAS_SHORTCUTS],
   ["Skills", SKILLS_SHORTCUTS],
-  ["Brag sheet", BRAG_SHORTCUTS],
+  ["Activity", BRAG_SHORTCUTS],
   ["Automations", WORKFLOWS_SHORTCUTS],
   ["Learnings", LEARNINGS_SHORTCUTS],
 ];

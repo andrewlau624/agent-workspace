@@ -60,7 +60,7 @@ The session is opened without a first message, so it starts idle. Not verified: 
 The inbox, the sidebar badge and the macOS banners are only for what a running session is blocked on: `blocksSession()`
 in `views/InboxView.tsx` (permission, question, decision, or a notice with a `session_id` and `notification_type`), mirrored
 by `heading()` in `cockpit_ops::notify`. Other rows in `inbox_items` (an MCP `notify`, old digests) are never shown.
-Brag entries need no approval (the Brag tab's "This week" is `bragDigestWeek`, a read), and a failed workflow run stays
+Brag entries need no approval (the Activity page's "This week" is `bragDigestWeek`, a read), and a failed workflow run stays
 on its run row in the Workflows tab.
 
 `answerable: false` (a terminal session with no waiting hook) shows the item without answer buttons.
@@ -183,7 +183,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 
 Structure: `docs/audit/ia-decision.md`; look: `docs/DESIGN.md`. Routes are hashes (`lib/model.ts`): `#/home`, `#/work`,
 `#/item/<project>/<tab>` (tab: `dashboard` default, `canvas`, `wiki`, `new`, `s:<session>`, `a:<note>`), `#/session/<id>`
-(a chat in no project), `#/automations/<name>`, `#/agents|skills|learnings|brag|done`, `#/settings/<section>`.
+(a chat in no project), `#/automations/<name>`, `#/agents|skills|learnings|activity|done`, `#/settings/<section>`.
 Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritten.
 
 - `components/shell/registry.tsx` maps an area to its main view; `Rail.tsx` is the sidebar; `TitleBar.tsx` the bar.
@@ -191,8 +191,7 @@ Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritte
 - `lib/cache.ts`: `useQuery(fn, deps, key)` reads through it; `optimistic(key, patch, call, confirmed?)` for gestures.
 - `views/session/panel/registry.tsx` lists the panel tabs.
 - Placeholders with no backend yet, each a typed module re-exported from `api.ts` / `types.ts`: `api/profiles.ts`
-  (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/recordings.ts` (panel → Recording),
-  `api/wiki.ts` (project → Wiki, keyed by project id), `api/reviews.ts` (findings under Pull request).
+  (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/wiki.ts` (project → Wiki, keyed by project id), `api/reviews.ts` (findings under Pull request).
 - `Session.parent_session_id` nests child sessions; the session DTO does not send it yet.
 - `src-tauri/src/menu.rs` still says "Close Tab" / "Reopen Closed Tab" and has no Work item.
 
@@ -404,22 +403,23 @@ again** (the stream cannot take messages back), and put `outcome.prompt` in the 
 - Rewinding files to a prompt sent before checkpointing was on (`files: false`), or the conversation past its first prompt.
 - A todo/task list only exists when the session has those tools; the test account's sessions had none.
 
-## Reviews, recordings, wiki
+## Reviews, wiki
+
+Recording (verify runs with step screenshots) was removed by the owner's call; migration `ops_rrw` 3 drops its tables.
 
 Wired: the project Wiki tab (`views/project/Wiki.tsx`), the Pull request panel (analysis, findings, review, dismiss,
-post, send to the agent; `views/session/panel/PullRequest.tsx`), the Recording panel (`views/session/panel/Recording.tsx`),
-and the project Overview's recordings list. Rust: `crates/ops/src/{reviews,recordings,wiki}/` (services, stores, types),
+post, send to the agent; `views/session/panel/PullRequest.tsx`). Rust: `crates/ops/src/{reviews,wiki}/` (services, stores, types),
 `crates/ops/src/headless.rs` (the read-only budgeted model call they share), `src-tauri/src/rrw.rs` (commands).
 TypeScript: `src/rrw/types.ts` (types, re-exported from `src/api.ts`), `src/rrw/api.ts` (`RrwBackend`, merged into
 `Backend`, so everything below is `api.<name>`), `src/rrw/mock.ts`. Tables live in their own migration namespace
-(`ops_rrw`, `crates/ops/migrations/rrw/`). The same services are on the CLI: `cockpit review|verify|wiki …`.
+(`ops_rrw`, `crates/ops/migrations/rrw/`). The same services are on the CLI: `cockpit review|wiki …`.
 
 Rules that hold everywhere here:
 
 - Every model call is headless `claude -p`, read-only (`--permission-mode dontAsk`, only Read/Grep/Glob allowed, write tools
   disallowed), has a `--max-budget-usd`, and saves no transcript (`--no-session-persistence`).
 - Nothing writes to GitHub except `reviewPost`. No automation, background job or other command calls it.
-- Costs are what `claude` reports (`total_cost_usd`) and are stored per review, recording and wiki.
+- Costs are what `claude` reports (`total_cost_usd`) and are stored per review and wiki.
 
 ### Reviews and PR analysis
 
@@ -443,50 +443,6 @@ for a pull request, `git diff` for a folder) and is told what was already raised
 | `reviewPost` | `(findingIds: string[]) => Promise<PostOutcome>` | The only GitHub write: one pull request review of kind COMMENT on the last reviewed commit, one line comment per finding (`start_line`..`line`, side RIGHT), body ends with the agent marker. If GitHub refuses the line comments (a line outside the diff), the findings go into the review body and `inline` is false. Then state `posted` with `posted_url`. Rejects for a local-branch review and for findings already posted. |
 | `prDetails` | `(repo: string, number: number, analyze?: boolean) => Promise<PrDetails>` | `gh pr view`: title, state, draft, author, `base_ref` ← `head_ref`, head sha, files with +/−, totals, checks (check runs and commit statuses in one shape). `analysis` (summary, risk + reason, what to check) is cached per head sha; `analyze: true` generates a missing one (one `haiku` call over the diff, $0.40 cap, about a cent). Call without `analyze` first to paint, then with it. |
 | `onReviewFinished` | `(cb: (review: Review) => void) => Unsubscribe` | Event `cockpit://review-finished`. |
-
-### Verify runs and step recordings
-
-A verify run: plan → start the app → a headless agent drives a headless Chrome through the Playwright MCP server
-(`@playwright/mcp@0.0.86`, pinned; `npx` fetches it on first use; system Chrome) → a recording. No VM, no video.
-
-- Plan: `request.plan` (one string per step; first line is the title) or, when empty, derived from the folder's diff by a
-  `haiku` call (`focus` steers it; at most `max_steps`, default 8, ceiling 20).
-- The app: the project's saved run command (`verifySettingsSet`), or `request.run_command`, is started with `sh -c` in the
-  folder in its own process group; the run waits up to 60 s for `url` (saved, given, or the first local URL the command
-  prints) to accept connections. No run command: `url` must already answer.
-- The agent (`sonnet`, default $1.50 for the whole run) runs in the recording's folder, not the repo (the repo is only
-  readable), with Playwright as its only MCP server. It finishes a step by taking a screenshot named
-  `step-NN-passed.jpeg` / `step-NN-failed.jpeg`; that tool call is what moves the step live. A failed step does not stop the run.
-- Stored: `recordings` + `recording_steps` rows; screenshots (JPEG, 1280×720, about 15 KB each) under the project's artifact
-  folder: `$COCKPIT_HOME/projects/<work item>/artifacts/recordings/<id>/` (or `sessions/<id>/artifacts/…`, or `notes/…` with neither).
-- One run at a time, app-wide (`verifyStart` rejects a second; a run whose process died is marked `error` on the next start).
-- Cleanup always, on finish, stop, error and timeout (15 min): the dev server's and the agent's process groups get TERM then
-  KILL, and anything still carrying the run's browser-profile path is killed; the profile is deleted.
-- Retention: the newest `keep_recordings` (default 10) recordings per project keep their screenshots; older ones keep
-  their steps and notes and lose the image files (`step.image` becomes null).
-- Auto-run (setting `auto_run`, default `after_pr_with_run_command`; `off` disables): every 5 minutes the app starts one run
-  (`trigger: "pr_opened"`, plan from the diff) per project that has a run command and an open pull request created in the
-  last 24 hours, once per project. Nothing else starts a run by itself.
-
-| `api.` | Signature | Notes |
-| --- | --- | --- |
-| `verifyStart` | `(request: VerifyRequest) => Promise<Recording>` | Returns as soon as the recording exists (`running`, steps not planned yet). Rejects: another run in progress; no run command and no URL. Give `session_id` and/or `work_item_id` (folder, run command and URL come from them) or `folder`. |
-| `verifyStop` | `(recordingId: string) => Promise<boolean>` | Ends as `stopped`; unfinished steps stay `pending`. |
-| `verifyActive` | `() => Promise<string \| null>` | |
-| `recordingsList` | `(filter?: { workItemId?: string; sessionId?: string; limit?: number }) => Promise<Recording[]>` | Newest first, steps included. |
-| `recordingGet` | `(id: string) => Promise<Recording>` | |
-| `recordingStepImage` | `(id: string, index: number) => Promise<string>` | A blob URL for `<img src>` (bytes cross as an `ArrayBuffer`; there is no asset protocol). Revoke it when done. Rejects when the step has no screenshot. |
-| `recordingStepImagePath` | `(id: string, index: number) => Promise<string>` | Absolute file path. |
-| `recordingDelete` | `(id: string) => Promise<void>` | Rows and files. Rejects for a running one. |
-| `verifySettingsGet` / `verifySettingsSet` | `(workItemId: string) => Promise<VerifySettings>` / `(settings: VerifySettings) => Promise<VerifySettings>` | Per project: `run_command`, `url`. |
-| `recordingSettingsGet` / `recordingSettingsSet` | `() => Promise<RecordingSettings>` / `(settings: RecordingSettings) => Promise<RecordingSettings>` | `auto_run`, `keep_recordings` (≥ 1). |
-| `onRecordingProgress` | `(cb: (p: RecordingProgress) => void) => Unsubscribe` | Event `cockpit://recording-progress`. `phase` planning → starting → testing → finished; `label` is ready to show ("Planning", "Starting the app", "Testing 3/12", "Tested: 11 of 12 passed", "Stopped", "The test run failed to finish"); `step` is the step that just changed (running, then passed/failed with note, duration and image). The same step can arrive more than once. |
-
-Recordings do not outlive what they were made for: archiving a session (`archiveSet`) removes its recordings, archiving or
-deleting a project removes the project's, rows and screenshot files both (`cockpit_ops::recordings::remove_for`).
-
-Statuses: recording `running | passed | failed | stopped | error` (`error` = the run itself broke: see `recording.error`);
-step `pending | running | passed | failed`.
 
 ### Wiki
 
@@ -548,10 +504,6 @@ as an ordinary artifact node linked from the project's box, `canvasPlace` moves 
   local-branch review for `wi-88`. Four findings covering every state and both `validated` values. `reviewRun` takes
   1.8 s: incremental says "Nothing new since the last review", `full: true` adds one finding. `reviewPost` returns a fake
   review URL. `prDetails` has a cached analysis for #431; other numbers get one after `analyze: true` (1.2 s).
-- Recordings: two for `wi-88` / `ses-dark` (one failed 4 of 5 with trigger `pr_opened`, one passed). `verifyStart` plays
-  a five-step run, one step every 0.9 s, with progress events; the last step fails. The step images are five real
-  screenshots from a verify run of a small counter page (`src/rrw/sample/*.jpeg`); `recordingStepImage` returns their URL.
-  `wi-88` has run command `bun run dev`.
 - Wiki: eight pages for project `wi-431` (repo `ledger-api`, one note, sessions, pull requests as sources), with Mermaid
   flowchart, sequence, state and ER diagrams and a `current-work` page; `invoices-module` is stale, and `wikiGenerate`
   rewrites it (0.7 s per page). Other projects are `empty`. Page `artifact_id`s are `wiki-<slug>`; the main mock's
@@ -559,14 +511,11 @@ as an ordinary artifact node linked from the project's box, `canvasPlace` moves 
 
 ### Verified, and not
 
-Real runs (temp `COCKPIT_HOME`): a five-step verify run of a static counter page with real screenshots, a planted failing
-step, and no process left afterwards; a project wiki over two throwaway repos and a note (three pages, the overview and architecture pages spanning both
+Real runs (temp `COCKPIT_HOME`): a project wiki over two throwaway repos and a note (three pages, the overview and architecture pages spanning both
 repos), a second run that called no model, a refresh after a commit in one repo that rewrote exactly the two pages naming
 the changed file and kept the third, and a two-page wiki of a project with two notes and no repo, with search; a two-pass review of a branch with three planted bugs
 and an incremental re-review; `prDetails` with analysis on a public pull request. Not verified: `reviewPost` against real
-GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); the auto-run loop and
-every Tauri command inside the running app (they compile; the services under them are tested); a run command that needs
-longer than 60 s to answer; a test plan derived from a diff on a real app (planner tested with a fake model only). `wikiAsk` and `wikiPlace` on a real
+GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); every Tauri command inside the running app (they compile; the services under them are tested); `wikiAsk` and `wikiPlace` on a real
 project (tested with a fake model and in the canvas tests only).
 
 ## Profiles, connectors, children

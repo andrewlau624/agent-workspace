@@ -1,4 +1,4 @@
-// Reviews, recordings and wiki: the part of `Backend` (src/api.ts) that src-tauri/src/rrw.rs serves.
+// Reviews and wiki: the part of `Backend` (src/api.ts) that src-tauri/src/rrw.rs serves.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -6,14 +6,9 @@ import type {
   Finding,
   PostOutcome,
   PrDetails,
-  Recording,
-  RecordingProgress,
-  RecordingSettings,
   Review,
   ReviewFilter,
   ReviewRequest,
-  VerifyRequest,
-  VerifySettings,
   WikiAnswer,
   WikiHit,
   WikiNode,
@@ -45,27 +40,6 @@ export interface RrwBackend {
   /** A review run ended (the same `Review` `reviewRun` resolves with). */
   onReviewFinished(callback: (review: Review) => void): Unsubscribe;
 
-  // ── recordings ──
-  /** Starts a verify run in the background and resolves with its recording (status `running`). Rejects when another run is in progress or there is nothing to test against. */
-  verifyStart(request: VerifyRequest): Promise<Recording>;
-  /** Stops the run; it ends as `stopped`. false: that run is not the one in progress. */
-  verifyStop(recordingId: string): Promise<boolean>;
-  /** The run in progress, if any (one at a time, app-wide). */
-  verifyActive(): Promise<string | null>;
-  /** Newest first, steps included. */
-  recordingsList(filter?: { workItemId?: string; sessionId?: string; limit?: number }): Promise<Recording[]>;
-  recordingGet(id: string): Promise<Recording>;
-  /** A URL for `<img src>` (a blob URL in the app: revoke it when the image is dropped). Rejects when the step has no screenshot. */
-  recordingStepImage(id: string, index: number): Promise<string>;
-  /** Absolute path of the screenshot file. */
-  recordingStepImagePath(id: string, index: number): Promise<string>;
-  recordingDelete(id: string): Promise<void>;
-  verifySettingsGet(workItemId: string): Promise<VerifySettings>;
-  verifySettingsSet(settings: VerifySettings): Promise<VerifySettings>;
-  recordingSettingsGet(): Promise<RecordingSettings>;
-  recordingSettingsSet(settings: RecordingSettings): Promise<RecordingSettings>;
-  /** Every move of a verify run: phase changes and each step as it starts and finishes. */
-  onRecordingProgress(callback: (progress: RecordingProgress) => void): Unsubscribe;
 
   // ── wiki ──
   /** Generates the project's wiki, or rewrites only the pages whose sources changed. Resolves with the report when done. */
@@ -87,7 +61,6 @@ export interface RrwBackend {
 }
 
 export const REVIEW_FINISHED = "cockpit://review-finished";
-export const RECORDING_PROGRESS = "cockpit://recording-progress";
 export const WIKI_PROGRESS = "cockpit://wiki-progress";
 
 function on<T>(event: string, callback: (payload: T) => void): Unsubscribe {
@@ -106,22 +79,6 @@ export const rrwReal: RrwBackend = {
   prDetails: (repo, number, analyze) => invoke("pr_details", { repo, number, analyze: analyze ?? null }),
   onReviewFinished: (callback) => on(REVIEW_FINISHED, callback),
 
-  verifyStart: (request) => invoke("verify_start", { request }),
-  verifyStop: (recordingId) => invoke("verify_stop", { recordingId }),
-  verifyActive: () => invoke("verify_active"),
-  recordingsList: (filter) => invoke("recordings_list", { workItemId: filter?.workItemId ?? null, sessionId: filter?.sessionId ?? null, limit: filter?.limit ?? null }),
-  recordingGet: (id) => invoke("recording_get", { id }),
-  recordingStepImage: async (id, index) => {
-    const bytes = await invoke<ArrayBuffer>("recording_step_image", { id, index });
-    return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-  },
-  recordingStepImagePath: (id, index) => invoke("recording_step_image_path", { id, index }),
-  recordingDelete: async (id) => void (await invoke("recording_delete", { id })),
-  verifySettingsGet: (workItemId) => invoke("verify_settings_get", { workItemId }),
-  verifySettingsSet: (settings) => invoke("verify_settings_set", { settings }),
-  recordingSettingsGet: () => invoke("recording_settings_get"),
-  recordingSettingsSet: (settings) => invoke("recording_settings_set", { settings }),
-  onRecordingProgress: (callback) => on(RECORDING_PROGRESS, callback),
 
   wikiGenerate: (request) => invoke("wiki_generate", { request }),
   wikiStatus: (workItemId) => invoke("wiki_status", { workItemId }),

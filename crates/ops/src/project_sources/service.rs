@@ -113,7 +113,7 @@ impl<'a> ProjectSources<'a> {
         let url = url.trim();
         let items = self.items();
         if parse_github_url(url).is_some() {
-            return items.add_resource(project_id, ResourceKind::Github, url, None, false);
+            return items.add_resource(project_id, ResourceKind::Github, url, title, false);
         }
         if let Some((identifier, _)) = parse_linear_url(url) {
             let added = items.add_resource(project_id, ResourceKind::Linear, url, title, false)?;

@@ -1,7 +1,6 @@
-// In-memory reviews, recordings and wiki for the browser preview (`bun run dev:mock`).
-// Same contract as rrwReal; the sample screenshots are real ones from a verify run of a small counter page.
+// In-memory reviews and wiki for the browser preview (`bun run dev:mock`). Same contract as rrwReal.
 import type { RrwBackend } from "./api";
-import type { Finding, PrDetails, Recording, RecordingProgress, RecordingSettings, RecordingStep, Review, VerifySettings, WikiPage, WikiProgress, WikiState } from "./types";
+import type { Finding, PrDetails, Review, WikiPage, WikiProgress, WikiState } from "./types";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -82,50 +81,6 @@ analyses.set("acme/ledger-api#431@4be09d13", {
   cost_usd: 0.01,
   created_at: ago(34),
 });
-
-// ───────── recordings ─────────
-
-const shot = (name: string) => new URL(`./sample/${name}`, import.meta.url).href;
-const SHOTS = ["step-01-passed.jpeg", "step-02-passed.jpeg", "step-03-passed.jpeg", "step-04-passed.jpeg", "step-05-failed.jpeg"].map(shot);
-
-const PLAN: Array<Pick<RecordingStep, "title" | "instruction" | "note"> & { fails?: boolean }> = [
-  { title: "Open the app", instruction: "Open the app. The heading 'Counter demo' and 'Clicks: 0' are visible.", note: "Heading 'Counter demo' and 'Clicks: 0' visible." },
-  { title: "Add one", instruction: "Click 'Add one' once. The counter shows 1.", note: "After one click on 'Add one', the counter showed 'Clicks: 1'." },
-  { title: "Reach three", instruction: "Click 'Add one' two more times. The message 'You reached three!' appears.", note: "After two more clicks the page showed 'Clicks: 3' and 'You reached three!'." },
-  { title: "Reset", instruction: "Click 'Reset'. The counter shows 0 and the message is gone.", note: "After 'Reset' the page showed 'Clicks: 0' and the message was gone." },
-  { title: "Dark mode toggle", instruction: "The page shows a 'Dark mode' toggle.", note: "No 'Dark mode' toggle on the page: only the heading, the counter and the 'Add one' and 'Reset' buttons.", fails: true },
-];
-
-const steps = (finished: number, startedMinutesAgo: number): RecordingStep[] =>
-  PLAN.map((p, i) => {
-    const done = i < finished;
-    return { index: i + 1, title: p.title, instruction: p.instruction, status: done ? (p.fails ? "failed" : "passed") : "pending", started_at: done ? ago(startedMinutesAgo) : null, duration_ms: done ? ([11090, 4807, 5124, 4650, 2469][i] ?? 3000) : null, image: done ? `/mock/recordings/step-${i + 1}.jpeg` : null, note: done ? p.note : null };
-  });
-
-const recordings: Recording[] = [
-  { id: "rec-88-2", work_item_id: "wi-88", session_id: "ses-dark", folder: "~/code/console.wt/88-dark-tokens", title: "Counter and dark mode toggle", status: "failed", trigger: "pr_opened", plan_source: "diff", run_command: "bun run dev", url: "http://localhost:5173", head_sha: "e2f4b6a0", summary: "Steps 1–4 passed; step 5 failed because the page has no 'Dark mode' toggle.", error: null, cost_usd: 0.17, dir: "~/.cockpit/projects/wi-88/artifacts/recordings/rec-88-2", started_at: ago(52), finished_at: ago(51), steps: steps(5, 52) },
-  { id: "rec-88-1", work_item_id: "wi-88", session_id: "ses-dark", folder: "~/code/console.wt/88-dark-tokens", title: "Counter basics", status: "passed", trigger: "manual", plan_source: "user", run_command: "bun run dev", url: "http://localhost:5173", head_sha: "71aa03c9", summary: "All four steps passed.", error: null, cost_usd: 0.13, dir: "~/.cockpit/projects/wi-88/artifacts/recordings/rec-88-1", started_at: ago(26 * 60), finished_at: ago(26 * 60 - 1), steps: steps(4, 26 * 60).slice(0, 4) },
-];
-const verifySettings = new Map<string, VerifySettings>([["wi-88", { work_item_id: "wi-88", run_command: "bun run dev", url: "http://localhost:5173" }]]);
-let recordingSettings: RecordingSettings = { auto_run: "after_pr_with_run_command", keep_recordings: 10 };
-let active: { id: string; timer: ReturnType<typeof setInterval> } | null = null;
-const recordingProgress = emitter<RecordingProgress>();
-const recordingOf = (rid: string) => need(recordings.find((r) => r.id === rid), `recording ${rid}`);
-
-function progress(r: Recording, phase: RecordingProgress["phase"], label: string, step: RecordingStep | null = null) {
-  recordingProgress.emit({ recording_id: r.id, work_item_id: r.work_item_id, session_id: r.session_id, status: r.status, phase, label, done: r.steps.filter((s) => s.status === "passed" || s.status === "failed").length, total: r.steps.length, step });
-}
-
-function finish(r: Recording, status: Recording["status"]) {
-  if (active?.id === r.id) clearInterval(active.timer);
-  active = null;
-  r.status = status;
-  r.finished_at = nowIso();
-  r.steps.forEach((s) => s.status === "running" && (s.status = "pending"));
-  const passed = r.steps.filter((s) => s.status === "passed").length;
-  r.summary = status === "stopped" ? null : `${passed} of ${r.steps.length} steps passed.`;
-  progress(r, "finished", status === "stopped" ? "Stopped" : `Tested: ${passed} of ${r.steps.length} passed`);
-}
 
 // ───────── wiki ─────────
 
@@ -235,70 +190,6 @@ export const rrwMock: RrwBackend = {
   },
   onReviewFinished: reviewFinished.on,
 
-  // ── recordings ──
-  verifyStart: async (request) => {
-    if (active) throw new Error(`another verify run is in progress (${active.id}); only one runs at a time`);
-    const saved = request.work_item_id ? verifySettings.get(request.work_item_id) : undefined;
-    const run_command = request.run_command ?? saved?.run_command ?? null;
-    const url = request.url ?? saved?.url ?? null;
-    if (!run_command && !url) throw new Error("nothing to test against: give a URL, or set the project's run command");
-    const plan = request.plan?.filter((s) => s.trim()) ?? [];
-    const recording: Recording = {
-      id: id("rec"), work_item_id: request.work_item_id ?? null, session_id: request.session_id ?? null, folder: request.folder ?? "~/code/console.wt/88-dark-tokens", title: plan.length ? "Verify run" : "Counter and dark mode toggle", status: "running", trigger: "manual", plan_source: plan.length ? "user" : "diff", run_command, url: url ?? "http://localhost:5173", head_sha: "e2f4b6a0", summary: null, error: null, cost_usd: 0, dir: "~/.cockpit/notes/recordings/mock", started_at: nowIso(), finished_at: null,
-      steps: plan.length ? plan.map((s, i) => ({ index: i + 1, title: (s.split("\n")[0] ?? s).slice(0, 80), instruction: s, status: "pending", started_at: null, duration_ms: null, image: null, note: null })) : steps(0, 0),
-    };
-    recordings.unshift(recording);
-    progress(recording, "planning", "Planning");
-    let tick = 0;
-    const timer = setInterval(() => {
-      tick++;
-      if (tick === 1) return progress(recording, "starting", "Starting the app");
-      const running = recording.steps.find((s) => s.status === "running");
-      if (running) {
-        const sample = need(PLAN[(running.index - 1) % PLAN.length], "sample step");
-        Object.assign(running, { status: sample.fails ? "failed" : "passed", duration_ms: 900, image: `/mock/recordings/step-${((running.index - 1) % SHOTS.length) + 1}.jpeg`, note: sample.note });
-        recording.cost_usd += 0.03;
-        progress(recording, "testing", `Testing ${running.index}/${recording.steps.length}`, running);
-      }
-      const next = recording.steps.find((s) => s.status === "pending");
-      if (!next) return finish(recording, recording.steps.some((s) => s.status === "failed") ? "failed" : "passed");
-      Object.assign(next, { status: "running", started_at: nowIso() });
-      progress(recording, "testing", `Testing ${next.index}/${recording.steps.length}`, next);
-    }, 900);
-    active = { id: recording.id, timer };
-    return delay(recording);
-  },
-  verifyStop: async (recordingId) => {
-    if (active?.id !== recordingId) return false;
-    finish(recordingOf(recordingId), "stopped");
-    return true;
-  },
-  verifyActive: () => delay(active?.id ?? null),
-  recordingsList: (filter) => delay(recordings.filter((r) => (!filter?.workItemId || r.work_item_id === filter.workItemId) && (!filter?.sessionId || r.session_id === filter.sessionId)).slice(0, filter?.limit ?? 30)),
-  recordingGet: (rid) => delay(recordingOf(rid)),
-  recordingStepImage: async (rid, index) => {
-    const step = need(recordingOf(rid).steps.find((s) => s.index === index), `step ${index}`);
-    if (!step.image) throw new Error(`step ${index} has no screenshot (not taken, or removed by retention)`);
-    return need(SHOTS[(index - 1) % SHOTS.length], "sample screenshot");
-  },
-  recordingStepImagePath: async (rid, index) => need(recordingOf(rid).steps.find((s) => s.index === index)?.image ?? undefined, `screenshot for step ${index}`),
-  recordingDelete: async (rid) => {
-    if (active?.id === rid) throw new Error("stop the run before deleting it");
-    recordings.splice(recordings.indexOf(recordingOf(rid)), 1);
-  },
-  verifySettingsGet: (workItemId) => delay(verifySettings.get(workItemId) ?? { work_item_id: workItemId, run_command: null, url: null }),
-  verifySettingsSet: (settings) => {
-    const clean = { work_item_id: settings.work_item_id, run_command: settings.run_command?.trim() || null, url: settings.url?.trim() || null };
-    verifySettings.set(settings.work_item_id, clean);
-    return delay(clean);
-  },
-  recordingSettingsGet: () => delay(recordingSettings),
-  recordingSettingsSet: (settings) => {
-    if (settings.keep_recordings < 1) return Promise.reject(new Error("keep at least one recording's screenshots"));
-    recordingSettings = { ...settings };
-    return delay(recordingSettings);
-  },
-  onRecordingProgress: recordingProgress.on,
 
   // ── wiki ──
   wikiGenerate: async (request) => {

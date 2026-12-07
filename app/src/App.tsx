@@ -79,7 +79,7 @@ export function useApp(): AppState {
   return v;
 }
 
-const GO_KEYS: Record<string, Route> = { h: { view: "home" }, w: { view: "work" }, s: { view: "skills" }, b: { view: "brag" }, f: { view: "automations" }, l: { view: "learnings" }, d: { view: "done" }, ",": { view: "settings" } };
+const GO_KEYS: Record<string, Route> = { h: { view: "home" }, w: { view: "work" }, s: { view: "skills" }, a: { view: "activity" }, f: { view: "automations" }, l: { view: "learnings" }, d: { view: "done" }, ",": { view: "settings" } };
 const EMPTY: never[] = [];
 const NO_PROMPTS: Prompts = {};
 const NARROW = 900; // below this the list pane gets out of the way on its own

@@ -37,7 +37,6 @@ pub fn run() {
             ops::init(app, &db)?;
             learn::init(app, &db)?;
             insight::init(app, &db)?;
-            rrw::init(app, &db)?;
             watch::spawn(app.handle().clone(), db.clone());
             children::init(app, &db);
             background::spawn(app.handle().clone(), db);
@@ -179,7 +178,7 @@ pub fn run() {
             insight::brag_add,
             insight::brag_digest_week,
             insight::brag_export,
-            // reviews, recordings, wiki
+            // reviews, wiki
             rrw::review_run,
             rrw::reviews_list,
             rrw::review_findings,
@@ -188,18 +187,6 @@ pub fn run() {
             rrw::review_send_to_agent,
             rrw::review_post,
             rrw::pr_details,
-            rrw::verify_start,
-            rrw::verify_stop,
-            rrw::verify_active,
-            rrw::recordings_list,
-            rrw::recording_get,
-            rrw::recording_step_image_path,
-            rrw::recording_step_image,
-            rrw::recording_delete,
-            rrw::verify_settings_get,
-            rrw::verify_settings_set,
-            rrw::recording_settings_get,
-            rrw::recording_settings_set,
             rrw::wiki_generate,
             rrw::wiki_status,
             rrw::wiki_list,

@@ -21,7 +21,6 @@ export type GlyphKind =
   | "step-failed"
   | "step-running"
   | "step-pending"
-  | "recording"
   | "analysis"
   | "server";
 
@@ -70,7 +69,6 @@ const SHAPES: Record<GlyphKind, ReactNode> = {
   ),
   "step-running": <path d="M8 1.75A6.25 6.25 0 1 1 1.75 8" />,
   "step-pending": <circle cx="8" cy="8" r="6.25" strokeDasharray="2 2.4" />,
-  recording: <path d="M2.5 4.5h8v7h-8zM10.5 7l3-1.8v5.6l-3-1.8" />,
   analysis: <path d="M2.5 4h8M2.5 8h5M2.5 12h7M12.5 6.5v4M10.5 8.5h4" />,
   // The neutral connector mark: two stacked servers. For any connector without a licensed brand mark.
   server: (
