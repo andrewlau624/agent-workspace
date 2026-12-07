@@ -6,7 +6,7 @@ import { useApp } from "../App";
 import { Glyph, markGlyph } from "../components/glyphs";
 import { DRAG } from "../components/shell/HomePane";
 import { Page } from "../components/layout";
-import { Button, Icon, Menu, Segmented } from "../components/ui";
+import { Button, Empty, Icon, Menu, Segmented } from "../components/ui";
 import { useKeys, useStored } from "../lib/hooks";
 import { ago, prTone, routeHash, sessionRoute, type Entry } from "../lib/model";
 
@@ -31,7 +31,14 @@ function fact(e: Entry): string {
   const last = [...e.sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
   if (e.mark === "running") return "Working";
   if (e.mark === "failed") return "Failed";
-  return last?.summary?.split("\n", 1)[0] ?? "";
+  return plain(last?.summary ?? "") || (last ? (last.title ?? "") : "");
+}
+/** The first sentence of a summary, without its Markdown. */
+function plain(md: string): string {
+  const line = md.split("\n").find((l) => l.trim()) ?? "";
+  const text = line.replace(/[`*_#>]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+  const end = text.search(/[.!?](\s|$)/);
+  return end > 0 ? text.slice(0, end + 1) : text;
 }
 /** The tab a project opens at: the session that wants you, else the one that runs, else its overview. */
 function target(e: Entry) {
@@ -52,7 +59,9 @@ export function WorkView() {
     ready: projects.filter((e) => !e.done && e.group === "ready"),
     done: projects.filter((e) => e.done && Date.now() - Date.parse(e.updated_at) < SHIPPED).sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
   };
-  const flat = LANES.flatMap((l) => lanes[l.key]);
+  // A lane shows only when something is in it.
+  const shown = LANES.filter((l) => lanes[l.key].length > 0);
+  const flat = shown.flatMap((l) => lanes[l.key]);
   const [sel, setSel] = useState(-1);
   useKeys({ j: () => setSel((n) => Math.min(flat.length - 1, n + 1)), k: () => setSel((n) => Math.max(0, n - 1)), Enter: sel >= 0 && flat[sel] ? () => app.go(target(flat[sel]!)) : undefined });
 
@@ -82,7 +91,6 @@ export function WorkView() {
             <Glyph kind="pr" tone={prTone(p)} />#{p.number}
           </span>
         )}
-        {e.sessions.length > 1 && <span>{e.sessions.length}</span>}
         <span className="card-time">{e.done ? new Date(e.updated_at).toLocaleDateString([], { month: "short", day: "numeric" }) : ago(e.updated_at)}</span>
       </>
     );
@@ -111,9 +119,10 @@ export function WorkView() {
         </>
       }
     >
-      {mode === "board" ? (
-        <div className="board" style={{ ["--lanes" as string]: LANES.length }}>
-          {LANES.map((lane) => (
+      {shown.length === 0 && <Empty>Nothing in progress</Empty>}
+      {shown.length === 0 ? null : mode === "board" ? (
+        <div className="board" style={{ ["--lanes" as string]: Math.max(shown.length, 1) }}>
+          {shown.map((lane) => (
             <section
               key={lane.key}
               className="lane"
@@ -152,7 +161,7 @@ export function WorkView() {
         </div>
       ) : (
         <div className="work-table" role="table" data-work-table>
-          {LANES.map((lane) => {
+          {shown.map((lane) => {
             const shut = folded.includes(lane.key);
             return (
               <section key={lane.key} className="work-group" data-lane={lane.key}>

@@ -86,7 +86,7 @@ const LINEAR_OPEN: SourceCandidate[] = [
 /** `https://linear.app/<ws>/issue/ENG-12/slug` → its identifier and canonical URL. */
 function linearOf(url: string): { identifier: string; url: string } | null {
   const m = url.trim().match(/^https?:\/\/linear\.app\/([^/]+)\/issue\/([a-z][a-z0-9]*-\d+)/i);
-  return m ? { identifier: m[2].toUpperCase(), url: `https://linear.app/${m[1]}/issue/${m[2].toUpperCase()}` } : null;
+  return m && m[1] && m[2] ? { identifier: m[2].toUpperCase(), url: `https://linear.app/${m[1]}/issue/${m[2].toUpperCase()}` } : null;
 }
 let repos: LinkedRepo[] = [
   { repo: "acme/console", path: "~/code/console", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },

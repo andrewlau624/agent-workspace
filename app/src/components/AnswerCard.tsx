@@ -214,7 +214,7 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
 
       {item.body && !plan && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
       {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
-      {plan ? perm.plan && variant !== "box" && <Markdown className="ask-plan" source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
+      {plan ? perm.plan && variant !== "box" && <PlanText source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
 
       {questions.length > 0 && answerable && <Questions questions={questions} busy={busy} onAnswer={(answers) => answer({ type: "answers", answers }, "Answered")} />}
       {item.kind === "decision" && (
@@ -294,5 +294,20 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
         </div>
       )}
     </article>
+  );
+}
+
+/** A plan to approve: its first lines, then the whole of it on request, so one plan never fills the screen. */
+function PlanText({ source }: { source: string }) {
+  const [whole, setWhole] = useState(false);
+  return (
+    <div className="ask-plan-wrap" data-whole={whole || undefined}>
+      <Markdown className="ask-plan" source={source} />
+      {!whole && (
+        <button type="button" className="link-btn ask-plan-more" onClick={() => setWhole(true)}>
+          Show the whole plan
+        </button>
+      )}
+    </div>
   );
 }

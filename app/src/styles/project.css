@@ -5,3 +5,10 @@
 .row .quiet-add { flex: none; height: var(--ctl-md); }
 .row .quiet-add:hover { background: var(--fill-2); }
 .note-head-bare { justify-content: flex-end; margin-bottom: var(--space-2); }
+.source-paste { display: flex; gap: var(--space-2); }
+.source-paste .input { flex: 1; min-width: 0; }
+.source-pick-head { display: flex; margin: var(--space-4) 0 var(--space-2); }
+.source-picks { max-height: var(--measure-2xl); overflow-y: auto; }
+.source-row .brand-mark, .source-picks .brand-mark { color: var(--ink); }
+.generate-trigger, .generate-busy { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--ctl-md); padding: 0 var(--space-2); color: var(--ink-2); font-size: var(--text-sm); }
+.generate-busy .glyph { animation: spin 1s linear infinite; }

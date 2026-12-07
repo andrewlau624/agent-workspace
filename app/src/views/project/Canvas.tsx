@@ -13,7 +13,9 @@ import { Markdown } from "../../components/Markdown";
 import { Chip, Icon, IconButton, Live, StateMark } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
 import { baseName, sessionMark, sessionTitle } from "../../lib/model";
-import type { CanvasEdge, CanvasNode, InboxItem, Session, WorkItem } from "../../types";
+import type { CanvasEdge, CanvasNode, InboxItem, ProjectResource, Session, WorkItem } from "../../types";
+import { BrandMark } from "../../components/BrandMark";
+import { describeSource } from "./Sources";
 
 export const CANVAS_SHORTCUTS = [
   { keys: "drag", label: "Move a box, or pan from the background" },
@@ -162,6 +164,7 @@ const ArtifactPreview = memo(function ArtifactPreview({ id }: { id: string }) {
 
 interface BoxProps {
   node: CanvasNode;
+  source?: ProjectResource;
   item: WorkItem;
   session: Session | undefined;
   title: string;
@@ -172,7 +175,7 @@ interface BoxProps {
   onEdited: (id: string, text: string | null) => void;
 }
 /** A box is exactly as big as its stored size; what does not fit fades out at the bottom. */
-const Box = memo(function Box({ node, item, session, title, selected, target, editing, onEdited }: BoxProps) {
+const Box = memo(function Box({ node, source, item, session, title, selected, target, editing, onEdited }: BoxProps) {
   const pill = node.kind === "session" || node.kind === "artifact";
   const text = node.kind === "note" || node.kind === "link";
   const cancelled = useRef(false);
@@ -202,6 +205,16 @@ const Box = memo(function Box({ node, item, session, title, selected, target, ed
             )}
           </>
         )}
+        {node.kind === "source" && source && (() => {
+          const d = describeSource(source);
+          return (
+            <span className="node-source">
+              <BrandMark name={d.mark} />
+              <span className="node-source-title">{d.title}</span>
+              {(d.id || d.state) && <span className="node-quiet">{[d.id, d.state].filter(Boolean).join(" · ")}</span>}
+            </span>
+          );
+        })()}
         {node.kind === "session" && node.ref_id && <SessionPreview id={node.ref_id} stamp={session?.updated_at ?? ""} />}
         {node.kind === "artifact" && node.ref_id && <ArtifactPreview id={node.ref_id} />}
         {text &&
@@ -285,6 +298,7 @@ export function Canvas(props: CanvasProps) {
 }
 
 function Board({ item, onOpen }: CanvasProps) {
+  const resources = useQuery(() => api.projectResources(item.id), [item.id], `resources:${item.id}`);
   const app = useApp();
   const loaded = useQuery(() => api.canvasLoad(item.id), [item.id]);
   const root = useRef<HTMLDivElement>(null);
@@ -554,6 +568,11 @@ function Board({ item, onOpen }: CanvasProps) {
     else if (node.kind === "artifact" && node.ref_id) onOpen(`a:${node.ref_id}`);
     else if (node.kind === "note" || node.kind === "link") (setSel([node.id]), setSelEdge(null), setEditing(node.id));
     else if (node.kind === "item") onOpen("dashboard");
+    else if (node.kind === "source") {
+      const r = resources.data?.find((x) => x.id === node.ref_id);
+      if (r?.item?.kind === "pr") onOpen(`p:${r.item.id}`);
+      else if (r) window.open(r.value, "_blank", "noreferrer");
+    }
   };
   const nudge = (dx: number, dy: number) => {
     const ids = sel.filter((id) => rects.current[id]);
@@ -875,7 +894,7 @@ function Board({ item, onOpen }: CanvasProps) {
           {line && !lineTo && <circle className="edge-end" cx={line.to.x} cy={line.to.y} r={4 / v.k} />}
         </svg>
         {nodes.map((n) => (
-          <Box key={n.id} node={n} item={item} session={n.kind === "session" ? app.sessions.find((s) => s.id === n.ref_id) : undefined} title={titleOf(n)} selected={sel.includes(n.id)} target={line?.target === n.id} editing={editing === n.id} onEdited={onEdited} />
+          <Box key={n.id} node={n} source={n.kind === "source" ? resources.data?.find((r) => r.id === n.ref_id) : undefined} item={item} session={n.kind === "session" ? app.sessions.find((s) => s.id === n.ref_id) : undefined} title={titleOf(n)} selected={sel.includes(n.id)} target={line?.target === n.id} editing={editing === n.id} onEdited={onEdited} />
         ))}
         {asks.map(({ ask, at }) => (
           <Ask key={ask.id} ask={ask} at={at} onSize={onAskSize} />

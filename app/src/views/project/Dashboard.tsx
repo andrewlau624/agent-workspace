@@ -9,10 +9,11 @@ import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } f
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { ago, baseName, duration, sessionMark, sessionTitle } from "../../lib/model";
-import type { ActivityItem, LinkedItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
+import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
 import type { Recording as Run } from "../../rrw/types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
+import { AddSource, isSource, prText, Sources, type PrState } from "./Sources";
 import { tokenPx } from "../../lib/tokens";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
@@ -20,7 +21,6 @@ const PASSED = new Set(["success", "passed"]);
 const GITHUB_ITEM = /github\.com\/([^/\s]+)\/([^/\s]+)\/(issues|pull)\/(\d+)/;
 const ACTIVITY_SHOWN = 8;
 const MOVE_TARGETS = 8;
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const open = (url: string) => window.open(url, "_blank", "noreferrer");
 
 /** A field that appears where the thing it edits stands. Enter submits, Esc leaves. `keep`: it stays for the next entry. */
@@ -59,8 +59,6 @@ function Field({ initial = "", label, placeholder, className, keep, onSubmit, on
   );
 }
 
-/** What a pull request's one quiet phrase is built from: a linked item, or a plain work item with no check counts. */
-type PrState = Pick<LinkedItem, "upstream_state" | "review_decision" | "unresolved_threads" | "checks_total" | "checks_failed" | "checks_running">;
 interface PrRow {
   key: string;
   title: string;
@@ -70,16 +68,6 @@ interface PrRow {
   number: number | null;
   state: PrState;
 }
-const decided = (p: PrState, decision: string) => p.review_decision?.toLowerCase() === decision;
-function prText(p: PrState): string {
-  if (p.checks_failed > 0) return `${plural(p.checks_failed, "check")} failed`;
-  if (p.checks_running > 0) return "Checks running";
-  if (decided(p, "changes_requested")) return "Changes requested";
-  if ((p.unresolved_threads ?? 0) > 0) return plural(p.unresolved_threads!, "unresolved thread");
-  if (decided(p, "approved")) return "Approved";
-  if (p.checks_total > 0) return "Checks passed";
-  return p.upstream_state === "merged" ? "Merged" : p.upstream_state === "closed" ? "Closed" : "Open";
-}
 const prTitle = (repo: string | null, number: number | null, title: string) => (repo ? `${baseName(repo)}${number ? ` #${number}` : ""}` : title);
 const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, repo: r.item!.repo, number: r.item!.number, state: r.item! });
 function prOfItem(pr: WorkItem): PrRow {
@@ -88,7 +76,7 @@ function prOfItem(pr: WorkItem): PrRow {
   return { key: pr.id, title: prTitle(pr.repo, pr.number, pr.title), tip: pr.title, url: pr.url, repo: pr.repo, number: pr.number, state };
 }
 
-const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: "file", url: "link", github: "issue", repo: "branch" };
+const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: "file", url: "link", github: "issue", repo: "branch", linear: "issue" };
 function resourceLabel(r: ProjectResource): string {
   if (r.label) return r.label;
   if (r.item) return `${prTitle(r.item.repo, r.item.number, "")} ${r.item.title}`.trim();
@@ -141,7 +129,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   // Only when the resources cannot be read: the pull requests the item itself knows of.
   const fallback = useQuery(() => (resources.error ? api.workItemPullRequests(item.id) : Promise.resolve<WorkItem[]>([])), [item.id, !!resources.error]);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [linking, setLinking] = useState(false);
+  const [addingSource, setAddingSource] = useState(false);
   const [composing, setComposing] = useState(false);
   const [removed, setRemoved] = useState<string[]>([]);
   const [shown, setShown] = useState(ACTIVITY_SHOWN);
@@ -179,6 +167,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     }
     onOpen(`s:${sessionId}`);
   };
+  const sources = listed.filter(isSource);
+  const places = listed.filter((r) => !isSource(r));
   const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
   // Checks that say something: the failed ones and the ones still running. Passed ones are the pull request's "Checks passed".
   const loud = (checks.data ?? []).filter((c) => c.failed || c.status !== "completed");
@@ -191,7 +181,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     void optimistic<Artifact[], unknown>(`artifacts:${item.id}`, (list) => list.filter((x) => x.id !== a.id), api.artifactSetProject(a.id, to.id)).then(() => app.notify(`Moved to ${to.title}`, { label: "Undo", run: () => void api.artifactSetProject(a.id, item.id).catch(app.fail) }), app.fail);
   const moveResource = (r: ProjectResource, to: WorkItem) =>
     void optimistic<ProjectResource[], unknown>(`resources:${item.id}`, (list) => list.filter((x) => x.id !== r.id), api.projectResourceAdd(to.id, r.kind, r.value).then(() => api.projectResourceRemove(r.id))).then(() => app.notify(`Moved to ${to.title}`), app.fail);
-  const addResource = (kind: ResourceKind, value: string) => act(async () => (await api.projectResourceAdd(item.id, kind, value), resources.reload()));
   const addFolder = (kind: "folder" | "repo" | "file") => act(async () => {
     const path = kind === "file" ? await api.pickFile() : await api.pickFolder();
     if (!path) return;
@@ -204,12 +193,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     if (item.needs_attention) void api.projectMarkSeen(item.id).catch(app.fail);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, item.needs_attention]);
-  const addLink = (text: string) => {
-    const gh = GITHUB_ITEM.exec(text);
-    if (gh) addResource("github", `https://github.com/${gh[1]}/${gh[2]}/${gh[3]}/${gh[4]}`);
-    else if (/^https?:\/\/\S+$/i.test(text)) addResource("url", text);
-    else app.fail("That is not a link");
-  };
   const removeResource = (r: ProjectResource) => {
     const back = () => setRemoved((now) => now.filter((id) => id !== r.id));
     setRemoved((now) => [...now, r.id]);
@@ -232,7 +215,11 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
           {actions}
           <Menu
             items={[
-              { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
+              { label: "Add a source…", icon: "link", onSelect: () => setAddingSource(true) },
+              { label: "Add a folder…", icon: "folder", onSelect: () => addFolder("folder") },
+              { label: "Add a repository…", icon: "branch", onSelect: () => addFolder("repo") },
+              { label: "Add a file…", icon: "file", onSelect: () => addFolder("file") },
+              { label: project.pinned_at ? "Unpin" : "Pin", section: "Project", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
               { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
               onCleanup && { label: "Remove worktrees", icon: "trash", onSelect: onCleanup },
               { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
@@ -291,23 +278,26 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
         </section>
 
 
+        <Sources sources={sources} findings={(repo, n) => findingsOf.get(`${repo}#${n}`) ?? 0} onOpenPr={(id) => onOpen(`p:${id}`)} onRemove={removeResource} onAdd={() => setAddingSource(true)} />
+        {addingSource && <AddSource projectId={item.id} linked={sources} onAdded={resources.reload} onClose={() => setAddingSource(false)} />}
+
+        {places.length > 0 && (
         <section className="section">
           <div className="section-head">
-            <h2 className="section-title">Resources</h2>
+            <h2 className="section-title">Folders and files</h2>
             <Menu
               icon="plus"
-              label="Add a resource"
+              label="Add a folder or file"
               items={[
                 { label: "Folder", icon: "folder", onSelect: () => addFolder("folder") },
                 { label: "Repository", icon: "branch", onSelect: () => addFolder("repo") },
                 { label: "File", icon: "file", onSelect: () => addFolder("file") },
-                { label: "Link or GitHub URL", icon: "link", onSelect: () => setLinking(true) },
               ]}
             />
           </div>
-          {listed.length > 0 && (
+          {places.length > 0 && (
             <ul className="list">
-              {listed.map((r) => {
+              {places.map((r) => {
                 const url = r.kind === "url" || r.kind === "github" ? r.value : null;
                 return (
                   <li key={r.id} className={`row ${url ? "" : "row-static"}`} title={r.value} onClick={() => url && open(url)}>
@@ -331,12 +321,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
               })}
             </ul>
           )}
-          {linking && (
-            <div className="dash-add">
-              <Field keep className="input" label="Link or GitHub URL" placeholder="Paste a link" onSubmit={addLink} onClose={() => setLinking(false)} />
-            </div>
-          )}
         </section>
+        )}
 
         <section className="section">
           <div className="section-head">
@@ -388,7 +374,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
 
         <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), checks.reload(), fallback.reload())} />
 
-        {prs.length > 0 && (
+        {resources.error && prs.length > 0 && (
           <section className="section">
             <h2 className="section-title">Pull requests</h2>
             <ul className="list">

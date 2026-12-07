@@ -77,3 +77,6 @@
 .canvas-zoom-level:hover { color: var(--ink); }
 .node[data-editing] .node-handle { display: none; }
 .node-edit:focus-visible { outline: none; }
+.node-source { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.node-source .brand-mark { flex: none; color: var(--ink); }
+.node-source-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

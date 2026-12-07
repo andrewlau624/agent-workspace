@@ -29,6 +29,11 @@
 .ask-option-note { display: block; color: var(--ink-3); font-size: var(--text-sm); }
 .ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .ask-why { margin: calc(-1 * var(--space-2)) 0 0; }
-.ask-inline .ask-plan { max-height: 26vh; }
-.ask-plan { max-height: 38vh; overflow: auto; padding: var(--space-3) var(--space-4); border-radius: var(--r-sm); background: var(--fill); font-size: var(--text-sm); }
+.ask-plan { overflow: hidden; padding: var(--space-3) var(--space-4); border-radius: var(--r-sm); background: var(--fill); font-size: var(--text-sm); }
 .input.ask-mode { flex: none; width: auto; height: var(--ctl-lg); padding: 0 var(--space-2); font-size: var(--text-sm); }
+.ask-plan-wrap { display: grid; gap: var(--space-1); min-width: 0; }
+.ask-plan-wrap:not([data-whole]) .ask-plan { max-height: var(--measure-md); mask-image: linear-gradient(to bottom, black 70%, transparent); }
+.ask-plan-wrap[data-whole] .ask-plan { max-height: 60vh; overflow: auto; }
+.ask-plan :is(h1, h2, h3, h4) { margin: var(--space-2) 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-tight); }
+.ask-plan-more { justify-self: start; padding: 0 var(--space-1); color: var(--ink-2); font-size: var(--text-sm); }
+.ask-plan-more:hover { color: var(--ink); text-decoration: underline; }

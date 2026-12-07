@@ -13,6 +13,7 @@ import { Canvas } from "./Canvas";
 import { Dashboard } from "./Dashboard";
 import { HomeStart } from "../home/Start";
 import { Wiki } from "./Wiki";
+import { Generate } from "./Generate";
 import { PullRequest } from "../session/panel/PullRequest";
 import { isGhost } from "../../lib/starting";
 
@@ -144,10 +145,6 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const wiki = useQuery(() => (isGhost(itemId) ? Promise.resolve(null) : api.wikiStatus(itemId)), [itemId], `wiki:status:${itemId}`);
   const hasWiki = !!wiki.data && wiki.data.status !== "empty";
   const fixed = FIXED.filter(([key]) => key !== "wiki" || hasWiki || tab === "wiki");
-  const generateWiki = () => {
-    go("wiki");
-    void api.wikiGenerate({ work_item_id: itemId }).then(() => wiki.reload(), app.fail);
-  };
   const all = [...fixed.map(([key]) => key), ...tabs.map((t) => t.key)];
 
   // ⌘W, ⌘⇧T and ⌘1–⌘9 arrive as commands: from the menu bar or the keyboard (App.tsx), or from the palette.
@@ -226,11 +223,10 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         <IconButton icon="plus" label="New session" onClick={() => app.newChat(item.id)} />
         <span className="tabstrip-session" ref={setSlot} />
         <span className="tabstrip-end">
-
+          {!isGhost(item.id) && <Generate item={item} hasWiki={hasWiki} onWiki={() => (wiki.reload(), go("wiki"))} />}
           <Menu
             items={[
               item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
-              !hasWiki && { label: "Generate wiki", icon: "book", onSelect: generateWiki },
               cleanup && { label: "Remove worktrees", icon: "trash", onSelect: cleanup },
               { label: "Archive", icon: "archive", onSelect: archive },
               { label: "Delete project", icon: "trash", danger: true, onSelect: () => setDeleting(true) },
