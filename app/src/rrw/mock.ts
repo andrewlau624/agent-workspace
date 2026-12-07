@@ -169,6 +169,13 @@ function stateOf(projectId: string): WikiState {
 
 const words = (q: string) => q.toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length > 2 && !["the", "and", "how", "what", "does", "for", "are"].includes(w));
 
+/** The wiki's pages as the project's artifacts (kind "wiki"), the way the backend lists them. */
+export const wikiArtifacts = (workItemId: string) =>
+  workItemId !== WIKI_KEY || wikiPages.every((p) => !p.markdown)
+    ? []
+    : wikiPages.map((p) => ({ id: `wiki-${p.slug}`, work_item_id: WIKI_KEY, session_id: null, title: p.title, kind: "wiki" as const, path: `~/.cockpit/projects/${WIKI_KEY}/wiki/${p.slug}.md`, origin: "agent" as const, created_at: "2026-01-10T09:00:00Z", updated_at: "2026-01-10T09:00:00Z" }));
+export const wikiArtifactBody = (id: string) => wikiPages.find((p) => `wiki-${p.slug}` === id) ?? null;
+
 export const rrwMock: RrwBackend = {
   // ── reviews ──
   reviewRun: async (request) => {

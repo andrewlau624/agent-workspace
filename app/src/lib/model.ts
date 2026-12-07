@@ -9,7 +9,9 @@ export type Route =
   /** Home with nothing selected: the composer. `folder` / `project` preset where the new session runs. */
   | { view: "home"; folder?: string; project?: string }
   /** Work: every project in its lane. */
-  | { view: "work" | "agents" | "skills" | "brag" | "learnings" | "done" }
+  | { view: "work" | "skills" | "brag" | "learnings" | "done" }
+  /** Agents: the profile library, on one profile when named. */
+  | { view: "agents"; id?: string }
   /** Automations, on one of them when named. */
   | { view: "automations"; name?: string }
   /** Settings, on one section. */
@@ -41,6 +43,7 @@ export function parseRoute(hash: string): Route {
   }
   // The inbox is Home's "Needs you" now.
   if (view === "inbox") return { view: "home" };
+  if (view === "agents") return id ? { view, id } : { view };
   if (view === "automations") return { view, name: id };
   if (view === "settings") return { view, section: id };
   if (view === "new") return { view: "home", folder: id };
@@ -52,6 +55,7 @@ const enc = encodeURIComponent;
 export function routeHash(r: Route): string {
   if (r.view === "item") return `#/item/${enc(r.id)}${r.tab ? `/${enc(r.tab)}` : ""}`;
   if (r.view === "session") return `#/session/${enc(r.id)}`;
+  if (r.view === "agents") return r.id ? `#/agents/${enc(r.id)}` : "#/agents";
   if (r.view === "automations") return r.name ? `#/automations/${enc(r.name)}` : "#/automations";
   if (r.view === "settings") return r.section ? `#/settings/${enc(r.section)}` : "#/settings";
   if (r.view === "home") return r.folder ? `#/home/folder/${enc(r.folder)}` : r.project ? `#/home/project/${enc(r.project)}` : "#/home";

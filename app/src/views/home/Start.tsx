@@ -6,6 +6,7 @@ import { useQuery } from "../../lib/hooks";
 import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
 import { defaults } from "../../lib/modes";
 import type { Harness } from "../../types";
+import type { ProfileEntry } from "../../agentsApi";
 import { projectPlaces } from "../project/ProjectView";
 import { HomeBoard } from "./Board";
 import { Composer, putDraft, useDraft } from "../session/Composer";
@@ -25,6 +26,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   // undefined: not chosen, so a project's own folder applies. null: no folder, on purpose.
   const [picked, setPicked] = useState<string | null | undefined>(presetFolder);
   const [harness, setHarness] = useState<Harness>("claude_code");
+  const [profileId, setProfileId] = useState<string | null>(null);
   useEffect(() => (setProjectId(presetProject ?? null), setPicked(presetFolder)), [presetProject, presetFolder]);
 
   const project = app.items.find((i) => i.id === projectId) ?? null;
@@ -36,6 +38,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const [draft, setDraft] = useDraft(`new:${projectId ?? ""}`);
   // "/" and "@" work before the session exists: the folder's own commands, skills and files.
   const commands = useCallback(() => api.sessionCommands({ cwd: folder ?? undefined }).then((l) => l.commands), [folder]);
+  const profiles = useQuery(() => api.profilesList(), [], "profiles");
+  const profile = profiles.data?.find((p) => p.id === profileId) ?? null;
   const model = useModelControl({ choice, onChoice: setChoice });
   const mode = useModeControl({ choice, onChoice: setChoice });
 
@@ -45,7 +49,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     // The window moves to the session at once; a start that fails comes back here with the message in the box.
     const key = `new:${projectId ?? ""}`;
     setDraft("");
-    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode }).then(
+    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId }).then(
       () => {},
       () => putDraft(key, prompt),
     );
@@ -63,6 +67,11 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     ...projects.map((e) => ({ label: e.title, checked: e.item!.id === projectId, onSelect: () => (setProjectId(e.item!.id), setPicked(undefined)) })),
     { label: "No project", checked: !project, onSelect: () => setProjectId(null) },
     { label: "New project…", icon: "plus", onSelect: app.newProject },
+  ];
+  const agentItems: MenuItem[] = [
+    ...(profiles.data ?? []).map((p: ProfileEntry, n) => ({ label: p.name, title: p.description, section: n === 0 ? "Agent" : undefined, checked: p.id === profileId, onSelect: () => (setProfileId(p.id), setHarness(p.harness)) })),
+    { label: "No agent", checked: !profileId, onSelect: () => setProfileId(null) },
+    ...HARNESSES.map((h, n) => ({ label: HARNESS_LABEL[h], section: n === 0 ? "Harness" : undefined, checked: !profileId && h === harness, onSelect: () => (setProfileId(null), setHarness(h)) })),
   ];
   const chip = (label: string, title?: string) => (
     <span className="composer-chip" title={title}>
@@ -95,7 +104,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
                 </span>
               )}
               <span data-pick="agent">
-                <Menu align="start" label="Agent" items={HARNESSES.map((h) => ({ label: HARNESS_LABEL[h], checked: h === harness, onSelect: () => setHarness(h) }))} trigger={chip(HARNESS_LABEL[harness])} />
+                <Menu align="start" label="Agent" items={agentItems} trigger={chip(profile?.name ?? HARNESS_LABEL[harness])} />
               </span>
             </>
           }

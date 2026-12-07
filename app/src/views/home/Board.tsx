@@ -88,7 +88,7 @@ export function HomeBoard() {
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
   const prHref = (pr: WorkItem) => {
     const s = app.sessions.find((x) => sessionPr(x, app.items)?.id === pr.id);
-    return routeHash(s ? sessionRoute(s) : { view: "item", id: pr.parent_id ?? pr.id });
+    return routeHash(s ? sessionRoute(s) : { view: "item", id: pr.parent_id ?? pr.id, tab: `p:${pr.id}` });
   };
   const markAll = () => {
     const ids = unseen.map((s) => s.id);
@@ -119,7 +119,27 @@ export function HomeBoard() {
         }
       />
       <Section label="Running" rows={running} render={(s) => sessionRow(s, ago(s.started_at))} />
-      <Section label="Pull requests" rows={prs} render={(pr) => <Row key={pr.id} href={prHref(pr)} glyph={<Glyph kind="pr" tone={prTone(pr)} />} title={pr.title} where={pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : undefined} end={prPhrase(pr)} />} />
+      <Section
+        label="Pull requests"
+        rows={prs}
+        render={(pr) => (
+          <Row
+            key={pr.id}
+            href={prHref(pr)}
+            glyph={<Glyph kind="pr" tone={prTone(pr)} />}
+            title={pr.title}
+            where={pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : undefined}
+            end={prPhrase(pr)}
+            action={
+              pr.needs_attention ? (
+                <button type="button" className="btn home-start" onClick={() => void app.startWork(pr).catch(app.fail)}>
+                  Fix checks
+                </button>
+              ) : undefined
+            }
+          />
+        )}
+      />
       <Section
         label="Tickets"
         rows={tickets}

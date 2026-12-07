@@ -2,7 +2,7 @@
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend } from "../api";
-import { rrwMock } from "../rrw/mock";
+import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
 import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
@@ -753,9 +753,13 @@ export const mock: Backend = {
     delay(
       state.artifacts.filter(
         (a) => (!subject.session_id && !subject.work_item_id) || (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && (a.work_item_id === subject.work_item_id || state.sessions.some((x) => x.id === a.session_id && x.work_item_id === subject.work_item_id))),
-      ),
+      ).concat(subject.work_item_id ? wikiArtifacts(subject.work_item_id) : []),
     ),
-  artifactRead: async (aid) => delay({ artifact: artifactOf(aid), content: bodies[aid] ?? "" }),
+  artifactRead: async (aid) => {
+    const page = wikiArtifactBody(aid);
+    if (page) return delay({ artifact: wikiArtifacts("wi-431").find((a) => a.id === aid)!, content: page.markdown });
+    return delay({ artifact: artifactOf(aid), content: bodies[aid] ?? "" });
+  },
   noteCreate: async (note) => {
     if (!note.title.trim()) throw new Error("a note needs a title");
     const project = note.work_item_id ?? state.sessions.find((x) => x.id === note.session_id)?.work_item_id ?? null;

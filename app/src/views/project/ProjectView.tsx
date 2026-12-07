@@ -13,6 +13,7 @@ import { Canvas } from "./Canvas";
 import { Dashboard } from "./Dashboard";
 import { HomeStart } from "../home/Start";
 import { Wiki } from "./Wiki";
+import { PullRequest } from "../session/panel/PullRequest";
 import { isGhost } from "../../lib/starting";
 
 export const PROJECT_SHORTCUTS = [
@@ -67,7 +68,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const artifacts = useQuery(() => api.artifactsList({ work_item_id: itemId }), [itemId], `artifacts:${itemId}`);
   const workspaces = useQuery(() => (isGhost(itemId) ? Promise.resolve([]) : api.workspacesList(itemId)), [itemId], `workspaces:${itemId}`);
   const go = (next: string) => app.go({ view: "item", id: itemId, tab: next === "overview" ? "dashboard" : next });
-  const closable = tab.startsWith("s:") || tab.startsWith("a:");
+  const closable = tab.startsWith("s:") || tab.startsWith("a:") || tab.startsWith("p:");
 
   // Whatever comes on screen becomes an open tab, however it was reached.
   useEffect(() => {
@@ -75,7 +76,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }, [tab, closable, setOpen]);
 
   // A stored tab whose session or note is gone (archived, moved, deleted) is forgotten; if it was on screen, the dashboard is.
-  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`)]) : null;
+  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`), ...app.items.filter((x) => x.kind === "pr").map((x) => `p:${x.id}`)]) : null;
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     // A session started a moment ago is not listed until the next reload: give the current tab that long.
@@ -91,11 +92,17 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }, [stale, settled]);
 
   const blocked = new Set(app.openInbox.map((i) => i.session_id));
+  const prItem = tab.startsWith("p:") ? app.items.find((x) => x.id === tab.slice(2)) : undefined;
   const describe = (key: string): { title: string; icon: IconName; glyph?: RowGlyph } | null => {
     const id = key.slice(2);
     if (key.startsWith("s:")) {
       const s = sessions.find((x) => x.id === id);
       return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.items) } : key === tab ? { title: "New chat", icon: "chat" } : null;
+    }
+    if (key.startsWith("p:")) {
+      // A pull request no session owns (a ticket's, or someone else's to review) opens as a tab of its own.
+      const pr = app.items.find((x) => x.id === id);
+      return pr ? { title: pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : pr.title, icon: "pr" } : null;
     }
     const a = artifacts.data?.find((x) => x.id === id);
     return a ? { title: a.title, icon: "file" } : !artifacts.data || key === tab ? { title: "", icon: "file" } : null;
@@ -110,7 +117,15 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
     setOpen((now) => now.filter((k) => k !== key));
     if (key === tab) go(tabs[at + 1]?.key ?? tabs[at - 1]?.key ?? "dashboard");
   };
-  const all = [...FIXED.map(([key]) => key), ...tabs.map((t) => t.key)];
+  // The Wiki tab exists only once the project has a wiki; until then "Generate wiki" is in the header menu.
+  const wiki = useQuery(() => (isGhost(itemId) ? Promise.resolve(null) : api.wikiStatus(itemId)), [itemId], `wiki:status:${itemId}`);
+  const hasWiki = !!wiki.data && wiki.data.status !== "empty";
+  const fixed = FIXED.filter(([key]) => key !== "wiki" || hasWiki || tab === "wiki");
+  const generateWiki = () => {
+    go("wiki");
+    void api.wikiGenerate({ work_item_id: itemId }).then(() => wiki.reload(), app.fail);
+  };
+  const all = [...fixed.map(([key]) => key), ...tabs.map((t) => t.key)];
 
   // ⌘W, ⌘⇧T and ⌘1–⌘9 arrive as commands: from the menu bar or the keyboard (App.tsx), or from the palette.
   // On a session tab, ⌘W first closes that session's panel (SessionView), then the tab.
@@ -143,7 +158,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         <span className="tabstrip-name" title={item.title}>
           {item.title}
         </span>
-        {FIXED.map(([key, label, icon]) => (
+        {fixed.map(([key, label, icon]) => (
           <button key={key} type="button" role="tab" aria-selected={view === key} className="tab tab-fixed" data-tab={key} onClick={() => go(key)}>
             <Icon name={icon} size={14} />
             {label}
@@ -185,6 +200,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
           <Menu
             items={[
               item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
+              !hasWiki && { label: "Generate wiki", icon: "book", onSelect: generateWiki },
               cleanup && { label: "Remove worktrees", icon: "trash", onSelect: cleanup },
               { label: "Archive", icon: "archive", onSelect: archive },
               { label: "Delete project", icon: "trash", danger: true, onSelect: () => setDeleting(true) },
@@ -202,6 +218,10 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             <div className="start-col">
               <HomeStart project={item.id} embedded focus />
             </div>
+          </div>
+        ) : tab.startsWith("p:") ? (
+          <div className="page">
+            <div className="page-inner">{prItem && <PullRequest pr={prItem} projectId={item.id} sessionId={null} changes={null} />}</div>
           </div>
         ) : tab.startsWith("a:") ? (
           <div className="page">

@@ -3,11 +3,13 @@ import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { NoteEditor } from "../../components/NoteEditor";
+import { Glyph } from "../../components/glyphs";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
-import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
+import { ago, baseName, duration, sessionMark, sessionTitle } from "../../lib/model";
 import type { ActivityItem, LinkedItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
+import type { Recording as Run } from "../../rrw/types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
 
@@ -62,6 +64,8 @@ interface PrRow {
   title: string;
   tip: string;
   url: string | null;
+  repo: string | null;
+  number: number | null;
   state: PrState;
 }
 const decided = (p: PrState, decision: string) => p.review_decision?.toLowerCase() === decision;
@@ -75,11 +79,11 @@ function prText(p: PrState): string {
   return p.upstream_state === "merged" ? "Merged" : p.upstream_state === "closed" ? "Closed" : "Open";
 }
 const prTitle = (repo: string | null, number: number | null, title: string) => (repo ? `${baseName(repo)}${number ? ` #${number}` : ""}` : title);
-const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, state: r.item! });
+const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, repo: r.item!.repo, number: r.item!.number, state: r.item! });
 function prOfItem(pr: WorkItem): PrRow {
   const p = pr;
   const state: PrState = { upstream_state: pr.status === "merged" ? "merged" : pr.status === "closed" ? "closed" : "open", review_decision: p.review_decision ?? null, unresolved_threads: p.unresolved_threads ?? null, checks_total: 0, checks_failed: 0, checks_running: 0 };
-  return { key: pr.id, title: prTitle(pr.repo, pr.number, pr.title), tip: pr.title, url: pr.url, state };
+  return { key: pr.id, title: prTitle(pr.repo, pr.number, pr.title), tip: pr.title, url: pr.url, repo: pr.repo, number: pr.number, state };
 }
 
 const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: "file", url: "link", github: "issue", repo: "branch" };
@@ -127,6 +131,10 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const [act, busy] = useAction(app.fail);
   const resources = useQuery(() => api.projectResources(item.id), [item.id], `resources:${item.id}`);
   const activity = useQuery(() => api.projectActivity(item.id), [item.id], `activity:${item.id}`);
+  // The session tree (children under their parent), the project's recordings, and the findings of its latest reviews.
+  const links = useQuery(() => api.sessionLinks(), [], "session-links");
+  const recordings = useQuery(() => api.recordingsList({ workItemId: item.id, limit: 10 }), [item.id], `project-recordings:${item.id}`);
+  const reviews = useQuery(() => api.reviewsList({ work_item_id: item.id, limit: 50 }), [item.id], `project-reviews:${item.id}`);
   const checks = useQuery(() => api.workItemChecks(item.id), [item.id], `checks:${item.id}`);
   // Only when the resources cannot be read: the pull requests the item itself knows of.
   const fallback = useQuery(() => (resources.error ? api.workItemPullRequests(item.id) : Promise.resolve<WorkItem[]>([])), [item.id, !!resources.error]);
@@ -143,6 +151,32 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, MOVE_TARGETS);
   const listed = (resources.data ?? []).filter((r) => !removed.includes(r.id));
+  const linkOf = new Map((links.data ?? []).map((l) => [l.session_id, l]));
+  const parentOf = (s: Session) => linkOf.get(s.id)?.parent_session_id ?? s.parent_session_id ?? null;
+  const childrenOf = (id: string) => sessions.filter((x) => parentOf(x) === id);
+  const roots = sessions.filter((x) => {
+    const parent = parentOf(x);
+    return !parent || !sessions.some((y) => y.id === parent);
+  });
+  const tree: { session: Session; depth: number }[] = [];
+  const walk = (s: Session, depth: number) => {
+    tree.push({ session: s, depth });
+    childrenOf(s.id).forEach((k) => walk(k, depth + 1));
+  };
+  roots.forEach((r) => walk(r, 0));
+  const findingsOf = new Map<string, number>();
+  for (const r of reviews.data ?? []) {
+    const key = `${r.repo}#${r.pr_number}`;
+    if (r.status === "done" && r.finding_count > 0 && !findingsOf.has(key)) findingsOf.set(key, r.finding_count);
+  }
+  const openFacet = (sessionId: string, tab: "recording" | "pr") => {
+    try {
+      localStorage.setItem(`cockpit.workspace.${sessionId}`, JSON.stringify({ open: true, tab, width: 480 }));
+    } catch {
+      /* private mode: the panel opens on its last tab */
+    }
+    onOpen(`s:${sessionId}`);
+  };
   const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
   // Checks that say something: the failed ones and the ones still running. Passed ones are the pull request's "Checks passed".
   const loud = (checks.data ?? []).filter((c) => c.failed || c.status !== "completed");
@@ -226,8 +260,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
               </button>
             </div>
             <ul className="list">
-              {sessions.map((s) => (
-                <li key={s.id} className="row dash-session" onClick={() => onOpen(`s:${s.id}`)}>
+              {tree.map(({ session: s, depth }) => (
+                <li key={s.id} className="row dash-session" data-child={depth > 0 || undefined} style={depth > 0 ? { paddingLeft: `${depth * 18}px` } : undefined} onClick={() => onOpen(`s:${s.id}`)}>
                   <span className="row-icon">
                     <StateMark mark={sessionMark(s, blocked.has(s.id))} space />
                   </span>
@@ -253,6 +287,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
             </ul>
             {sessions.length === 0 && <Empty>No sessions yet</Empty>}
           </section>
+
 
           <section className="dash-section">
             <div className="dash-head">
@@ -333,10 +368,11 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                 {artifacts.map((a) => (
                   <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
                     <span className="row-icon">
-                      <Icon name="file" size={14} />
+                      <Icon name={a.kind === "wiki" ? "book" : "file"} size={14} />
                     </span>
                     <span className="row-main">
                       <span className="row-title">{a.title}</span>
+                      {a.kind === "wiki" && <span className="row-meta">Wiki page</span>}
                     </span>
                     <span className="row-end">{ago(a.created_at)}</span>
                     {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
@@ -363,10 +399,32 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                       <span className="row-title" title={pr.tip}>
                         {pr.title}
                       </span>
+                      {(findingsOf.get(`${pr.repo}#${pr.number}`) ?? 0) > 0 && <span className="row-meta">{findingsOf.get(`${pr.repo}#${pr.number}`)} findings</span>}
                     </span>
                     <span className="row-end">{prText(pr.state)}</span>
                   </li>
                 ))}
+              </ul>
+            </section>
+          )}
+
+          {(recordings.data ?? []).length > 0 && (
+            <section className="dash-section">
+              <h2 className="label">Recordings</h2>
+              <ul className="list">
+                {(recordings.data ?? []).map((r: Run) => {
+                  const passed = r.steps.filter((s) => s.status === "passed").length;
+                  return (
+                    <li key={r.id} className={`row ${r.session_id ? "" : "row-static"}`} onClick={() => r.session_id && openFacet(r.session_id, "recording")}>
+                      <span className="row-icon"><Glyph kind="recording" /></span>
+                      <span className="row-main">
+                        <span className="row-title">{r.title}</span>
+                        <span className="row-meta">{r.status === "running" ? "Running" : r.status === "passed" ? "Passed" : r.status === "failed" ? "Failed" : r.status === "stopped" ? "Stopped" : "Error"} · {passed}/{r.steps.length} steps</span>
+                      </span>
+                      <span className="row-end">{duration(r.started_at, r.finished_at)}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}

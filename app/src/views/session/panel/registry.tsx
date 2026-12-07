@@ -23,6 +23,8 @@ export interface PanelContext {
   unshaped: number;
   changes: SessionChanges | null;
   pr?: WorkItem;
+  /** How many recordings this session has: the Recording tab is hidden at zero. */
+  recordings: number;
 }
 
 export interface PanelTabDef {
@@ -54,7 +56,7 @@ export const PANEL_TABS: PanelTabDef[] = [
     shown: (c) => !!c.pr,
     Body: ({ ctx }) => (
       <div className="panel-body" role="tabpanel">
-        {ctx.pr && <PullRequest pr={ctx.pr} projectId={ctx.session.work_item_id ?? ctx.pr.parent_id ?? ctx.pr.id} changes={ctx.changes} />}
+        {ctx.pr && <PullRequest pr={ctx.pr} projectId={ctx.session.work_item_id ?? ctx.pr.parent_id ?? ctx.pr.id} sessionId={ctx.session.id} changes={ctx.changes} />}
       </div>
     ),
   },
@@ -67,8 +69,7 @@ export const PANEL_TABS: PanelTabDef[] = [
       </Suspense>
     ),
   },
-  // No backend yet (api/recordings.ts): the tab appears once a session has a recording.
-  { id: "recording", label: "Recording", shown: () => false, Body: Recording },
+  { id: "recording", label: "Recording", Body: Recording },
   { id: "notes", label: "Notes", behindMenu: true, Body: ({ ctx }) => <Artifacts session={ctx.session} /> },
   { id: "inspector", label: "Inspector", behindMenu: true, Body: ({ ctx }) => <Inspector inspection={ctx.inspection} unshaped={ctx.unshaped} /> },
 ];

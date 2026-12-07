@@ -558,8 +558,3 @@ export interface Backend extends ConnectorControlsBackend {}
 export type * from "./connectorControlsApi";
 
 // Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.
-export * from "./api/profiles";
-export * from "./api/reviews";
-export * from "./api/wiki";
-export * from "./api/connectors";
-export * from "./api/recordings";

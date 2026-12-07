@@ -19,7 +19,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
         .quit()
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
-        .item(&item("new-chat", "New Chat", "CmdOrCtrl+N")?)
+        .item(&item("new-chat", "New Session", "CmdOrCtrl+N")?)
         .item(&item("new-session", "New Session in Project", "CmdOrCtrl+T")?)
         .item(&item("new-project", "New Project", "CmdOrCtrl+Shift+N")?)
         .item(&item("open-folder", "Open Folder…", "CmdOrCtrl+O")?)

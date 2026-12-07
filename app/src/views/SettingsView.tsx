@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
-import { api, connectorsApi } from "../api";
+import { api } from "../api";
 import { ListPane, PaneRow } from "../components/shell/ListPane";
 import { useUsage } from "../lib/usage";
 import { Button, Empty, Menu, Page, QueryError, Segmented, StateMark } from "../components/ui";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
+import { optimistic } from "../lib/cache";
 import { ago } from "../lib/model";
 import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import type { LinkedRepo, MemoryUsage } from "../types";
+import type { RecordingSettings } from "../rrw/types";
 import "../styles/settings.css";
+import { ConnectorsSection } from "./settings/Connectors";
 
 /** How often the memory line is read while Settings is open. One syscall per process: cheap. */
 const MEMORY_EVERY_MS = 3000;
@@ -57,6 +60,35 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
   );
 }
 
+/** When a test run records itself, and how many recordings a project keeps. */
+function RecordingsSection({ fail }: { fail: (e: unknown) => void }) {
+  const settings = useQuery(() => api.recordingSettingsGet(), [], "recording-settings");
+  const set = (next: RecordingSettings) => void optimistic<RecordingSettings, RecordingSettings>("recording-settings", () => next, api.recordingSettingsSet(next)).catch(fail);
+  const now = settings.data;
+  return (
+    <section className="set-section" aria-label="Recordings">
+      <div className="set-row">
+        <span title="After a session opens a pull request, the app is started with the project's run command and the change is tested step by step. Projects without a run command are skipped.">Record a test run when a pull request opens</span>
+        {now && (
+          <Segmented
+            label="Record a test run when a pull request opens"
+            value={now.auto_run}
+            onChange={(auto_run) => set({ ...now, auto_run })}
+            options={[
+              { value: "after_pr_with_run_command", label: "Projects with a run command" },
+              { value: "off", label: "Off" },
+            ]}
+          />
+        )}
+      </div>
+      <div className="set-row">
+        <span>Recordings kept per project</span>
+        {now && <Menu label="Recordings kept per project" trigger={<span className="model-name">{now.keep_recordings}</span>} items={[5, 10, 20, 50].map((n) => ({ label: String(n), checked: now.keep_recordings === n, onSelect: () => set({ ...now, keep_recordings: n }) }))} />}
+      </div>
+    </section>
+  );
+}
+
 /** Which sync is in flight: one row's, or the retry at the top. */
 const ALL = "*";
 
@@ -65,6 +97,7 @@ export const SECTIONS: [string, string][] = [
   ["appearance", "Appearance"],
   ["repositories", "Repositories"],
   ["connectors", "Connectors"],
+  ["recordings", "Recordings"],
   ["usage", "Usage"],
   ["memory", "Memory"],
 ];
@@ -98,27 +131,6 @@ function UsageSection() {
         <span>This session window</span>
         <span className="set-memory">{share(usage.session)}</span>
       </div>
-    </section>
-  );
-}
-
-/** Connectors (MCP servers). The list is in place; adding and signing in arrive with their backend (`connectorsApi`, app/src/api/connectors.ts). */
-function ConnectorsSection() {
-  const connectors = useQuery(() => connectorsApi.list(), []);
-  return (
-    <section className="set-section" aria-label="Connectors">
-      <QueryError error={connectors.error} retry={connectors.reload} />
-      <ul className="list">
-        {(connectors.data ?? []).map((c) => (
-          <li key={c.name} className="row row-static">
-            <span className="row-main">
-              <span className="row-title">{c.name}</span>
-              <span className="row-meta">{c.status === "connected" ? "Connected" : c.status === "needs_sign_in" ? "Needs sign-in" : c.status === "on_demand" ? "Starts on demand" : "Failed"}</span>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {connectors.data?.length === 0 && <Empty>No connectors yet</Empty>}
     </section>
   );
 }
@@ -213,6 +225,7 @@ export function SettingsView({ section = "new" }: { section?: string }) {
       )}
       {section === "memory" && <MemorySection fail={app.fail} />}
       {section === "usage" && <UsageSection />}
+      {section === "recordings" && <RecordingsSection fail={app.fail} />}
       {section === "connectors" && <ConnectorsSection />}
       {section === "repositories" && (
       <section className="set-section" aria-label="Repositories">

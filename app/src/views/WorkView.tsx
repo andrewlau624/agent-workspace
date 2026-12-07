@@ -40,7 +40,7 @@ function target(e: Entry) {
 
 export function WorkView() {
   const app = useApp();
-  const [mode, setMode] = useStored<"board" | "table">("cockpit.work.view", "board");
+  const [mode, setMode] = useStored<"board" | "table">("cockpit.work.view", "table");
   const [folded, setFolded] = useStored<Lane[]>("cockpit.work.folded", ["done"]);
   const [over, setOver] = useState<Lane | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);

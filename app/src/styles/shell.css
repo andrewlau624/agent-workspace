@@ -235,7 +235,7 @@ input.crumb-title { width: 280px; height: 24px; }
 .wiki-status [data-stale] { color: var(--needs-text); }
 .wiki-section { display: grid; gap: 2px; margin-top: var(--space-3); }
 .wiki-section-label { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
-.wiki-page-row { min-height: 28px; padding: 0 var(--space-2); border-radius: var(--r-sm); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-page-row { display: block; width: 100%; min-height: 28px; padding: 0 var(--space-2); border-radius: var(--r-sm); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wiki-page-row[data-child] { padding-left: var(--space-5); }
 .wiki-page-row:hover { background: var(--fill); }
 .wiki-page-row[aria-current="page"] { background: var(--fill-2); }
@@ -353,3 +353,13 @@ input.crumb-title { width: 280px; height: 24px; }
 .rail .menu-trigger { padding: 0; height: auto; background: none; border-radius: var(--r-sm); }
 .rail .menu-trigger:hover, .rail .menu-trigger[aria-expanded="true"] { background: none; }
 .rail-btn > .icon { flex: none; }
+.wiki-sources { display: grid; gap: 3px; margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--rule); }
+.wiki-source { padding: 0 var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); }
+.wiki-source[data-covered] { color: var(--ink-2); }
+.wiki-page-row[data-stale]::after { content: "·"; margin-left: 6px; color: var(--needs-text); }
+.wiki-page-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.wiki-page-actions { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; }
+.wiki-page-sources { margin: -2px 0 var(--space-4); color: var(--ink-3); font-size: var(--text-sm); }
+.wiki-cites { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); color: var(--ink-3); font-size: var(--text-sm); }
+.wiki-ask { display: flex; align-items: center; gap: var(--space-2); }
+.wiki-ask .icon { color: var(--ink-3); }

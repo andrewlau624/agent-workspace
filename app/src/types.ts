@@ -1030,8 +1030,3 @@ export type InspectUpdate = { type: "snapshot"; inspection: SessionInspection } 
 export * from "./liveTypes";
 
 // Areas that own their file (the adoption spec under docs/audit §5.1): appended lines only.
-export * from "./types/profiles";
-export * from "./types/reviews";
-export * from "./types/wiki";
-export * from "./types/connectors";
-export * from "./types/recordings";

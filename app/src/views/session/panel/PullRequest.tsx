@@ -1,29 +1,105 @@
+import { useState } from "react";
+import { useApp } from "../../../App";
 import { api } from "../../../api";
 import { Glyph } from "../../../components/glyphs";
 import { Markdown } from "../../../components/Markdown";
-import { Empty, Icon } from "../../../components/ui";
-import { useQuery } from "../../../lib/hooks";
+import { Button, Dialog, Empty, Icon, Menu, QueryError } from "../../../components/ui";
+import { optimistic } from "../../../lib/cache";
+import { useAction, useQuery } from "../../../lib/hooks";
 import { ago, baseName, prTone } from "../../../lib/model";
+import type { Finding, Severity } from "../../../rrw/types";
 import type { SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
 
 const REVIEW: Record<string, string> = { approved: "Approved", changes_requested: "Changes requested", review_required: "Review required" };
 const TALK = new Set(["review_comment", "review", "bot_review", "comment"]);
 const STATE: Record<string, string> = { open: "PR Open", merged: "PR Merged", closed: "PR Closed" };
+const SEVERITY: Record<Severity, string> = { p0: "P0", p1: "P1", p2: "P2", p3: "P3" };
+const RISK: Record<string, string> = { low: "Low risk", medium: "Medium risk", high: "High risk" };
 
-/** The pull request on the session's branch: its state, what it changes, its checks, what reviewers said. */
-export function PullRequest({ pr, projectId, changes }: { pr: WorkItem; projectId: string; changes: SessionChanges | null }) {
+/** The pull request on the session's branch: its state, what it changes, its checks, what reviewers said,
+ *  the analysis, and the review findings (with the actions that dismiss, send or post them). */
+export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkItem; projectId: string; sessionId: string | null; changes: SessionChanges | null }) {
+  const app = useApp();
   const checks = useQuery(() => api.workItemChecks(projectId), [projectId, pr.updated_at]);
   const activity = useQuery(() => api.projectActivity(projectId, 100), [projectId, pr.updated_at]);
+  const details = useQuery(
+    () => (pr.repo && pr.number !== null ? api.prDetails(pr.repo, pr.number) : Promise.resolve(null)),
+    [pr.repo, pr.number, pr.updated_at],
+    `pr-details:${pr.repo ?? ""}:${pr.number ?? ""}`,
+  );
+  const reviews = useQuery(
+    () => (pr.repo && pr.number !== null ? api.reviewsList({ repo: pr.repo, pr_number: pr.number, limit: 10 }) : Promise.resolve([])),
+    [pr.repo, pr.number],
+    `reviews:${pr.repo ?? ""}:${pr.number ?? ""}`,
+  );
+  const latest = (reviews.data ?? []).find((r) => r.status === "done") ?? (reviews.data ?? [])[0];
+  const findings = useQuery(() => (latest ? api.reviewFindings(latest.id, true) : Promise.resolve([])), [latest?.id], `findings:${latest?.id ?? ""}`);
+  const [act, busy] = useAction(app.fail);
+  const [posting, setPosting] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [openFindings, setOpenFindings] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const all = findings.data ?? [];
+  const active = all.filter((f) => f.state !== "dismissed");
+  const dismissed = all.filter((f) => f.state === "dismissed");
+  /** What the actions apply to: the ticked findings, or every open one when none is ticked. */
+  const openOnes = active.filter((f) => f.state === "open");
+  const chosen = openOnes.some((f) => selected.has(f.id)) ? openOnes.filter((f) => selected.has(f.id)) : openOnes;
+  const chosenIds = chosen.map((f) => f.id);
+  const select = (id: string) =>
+    setSelected((now) => {
+      const next = new Set(now);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const runs = (checks.data ?? []).filter((c) => c.work_item_id === pr.id);
   const said = (activity.data ?? []).filter((a) => a.work_item_id === pr.id && TALK.has(a.kind) && a.body.trim());
   const state = pr.upstream_state ?? "open";
   const tone = prTone(pr);
+  const d = details.data;
+
+  const reload = () => (details.reload(), reviews.reload(), findings.reload());
+  const analyze = () => {
+    if (!pr.repo || pr.number === null) return;
+    setAnalyzing(true);
+    void api.prDetails(pr.repo, pr.number, true).then(reload, app.fail).finally(() => setAnalyzing(false));
+  };
+  const runReview = (full = false) =>
+    act(async () => {
+      if (!pr.repo || pr.number === null) return;
+      await api.reviewRun({ repo: pr.repo, pr_number: pr.number, work_item_id: projectId, session_id: sessionId, full });
+      reload();
+    });
+  const setFindingState = (ids: string[], reopen: boolean) =>
+    // Shown at once; the backend's answer replaces it.
+    optimistic<Finding[], Finding[]>(`findings:${latest?.id ?? ""}`, (list) => list.map((f) => (ids.includes(f.id) ? { ...f, state: reopen ? "open" : "dismissed" } : f)), reopen ? api.reviewReopen(ids) : api.reviewDismiss(ids)).then(() => findings.reload(), app.fail);
+  const send = (ids: string[]) =>
+    act(async () => {
+      const out = await api.reviewSendToAgent(ids);
+      app.notify("Sent to the agent", { label: "Open", run: () => app.go({ view: "session", id: out.session_id }) });
+      findings.reload();
+    });
+  const post = (ids: string[]) =>
+    act(async () => {
+      const out = await api.reviewPost(ids);
+      setPosting(false);
+      app.notify(out.inline ? "Posted with inline comments" : "Posted (line comments refused; in the review body)");
+      findings.reload();
+    });
+  const toggle = (id: string) =>
+    setOpenFindings((now) => {
+      const next = new Set(now);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
   return (
     <div className="prx" data-pr-tab>
       <p className="prx-line" data-tone={tone}>
         <Glyph kind="pr" tone={tone} />
-        <span className="prx-state">{STATE[state]}</span>
+        <span className="prx-state">{STATE[state] ?? state}</span>
         {pr.repo && pr.number !== null && (
           <span className="prx-repo">
             {pr.url ? (
@@ -54,6 +130,40 @@ export function PullRequest({ pr, projectId, changes }: { pr: WorkItem; projectI
         )}
         {pr.review_decision && REVIEW[pr.review_decision] && <span>{REVIEW[pr.review_decision]}</span>}
       </p>
+
+      {pr.repo && pr.number !== null && (
+        <section className="prx-section" aria-label="Analysis">
+          <header className="prx-section-head">
+            <span>Analysis</span>
+            {!d?.analysis && (
+              <Button variant="ghost" icon="gauge" onClick={analyze} busy={analyzing} disabled={analyzing}>
+                Analyze
+              </Button>
+            )}
+          </header>
+          <QueryError error={details.error} retry={details.reload} />
+          {d?.analysis ? (
+            <div className="prx-analysis" data-risk={d.analysis.risk}>
+              <p className="prx-risk">
+                <span className="tag">{RISK[d.analysis.risk]}</span>
+                {d.analysis.risk_reason}
+              </p>
+              <Markdown source={d.analysis.summary} />
+              {d.analysis.what_to_check.length > 0 && (
+                <ul className="prx-check-list">
+                  {d.analysis.what_to_check.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="set-note">Generated for {d.analysis.head_sha.slice(0, 8)}{d.analysis.cost_usd > 0 ? ` · $${d.analysis.cost_usd.toFixed(3)}` : ""}</p>
+            </div>
+          ) : (
+            <p className="set-note">{analyzing ? "Reading the diff…" : "Not analyzed yet. One cheap model call."}</p>
+          )}
+        </section>
+      )}
+
       {runs.length > 0 && (
         <ul className="prx-list prx-checks" aria-label="Checks">
           {runs.map((c) => (
@@ -70,6 +180,55 @@ export function PullRequest({ pr, projectId, changes }: { pr: WorkItem; projectI
           ))}
         </ul>
       )}
+
+      {pr.repo && pr.number !== null && (
+        <section className="prx-section" aria-label="Review findings">
+          <header className="prx-section-head">
+            <span>
+              Findings {active.length > 0 && <span className="pane-count">{active.length}</span>}
+              {latest?.status === "running" && " · reviewing…"}
+            </span>
+            <span className="prx-actions">
+              <Button variant="ghost" icon="search" busy={busy} disabled={busy} onClick={() => void runReview()}>
+                {latest ? "Run review again" : "Run review"}
+              </Button>
+            </span>
+          </header>
+          <QueryError error={reviews.error ?? findings.error} retry={() => (reviews.reload(), findings.reload())} />
+          {latest?.status === "failed" && <p className="set-note set-bad">{latest.error ?? "The review failed"}</p>}
+          {latest?.summary && <p className="set-note">{latest.summary}</p>}
+          {chosen.length > 0 && (
+            <div className="prx-actions" data-finding-actions>
+              <Button icon="bot" disabled={busy} onClick={() => void send(chosenIds)}>
+                {chosen.length === 1 ? "Have the agent address this" : `Have the agent address these ${chosen.length}`}
+              </Button>
+              <Button variant="ghost" disabled={busy} onClick={() => void setFindingState(chosenIds, false)}>
+                Dismiss
+              </Button>
+              <Button variant="ghost" icon="up" disabled={busy} onClick={() => setPosting(true)}>
+                Post to GitHub
+              </Button>
+            </div>
+          )}
+          <ul className="prx-findings">
+            {active.map((f) => (
+              <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onDismiss={() => void setFindingState([f.id], false)} onSend={() => void send([f.id])} selected={selected.has(f.id)} onSelect={() => select(f.id)} />
+            ))}
+          </ul>
+          {findings.data && active.length === 0 && latest?.status !== "running" && <p className="set-note">No findings open. {latest ? "Nothing raised, or all dismissed." : "Run a review to look for bugs."}</p>}
+          {dismissed.length > 0 && (
+            <details className="prx-dismissed">
+              <summary>{dismissed.length} dismissed</summary>
+              <ul className="prx-findings">
+                {dismissed.map((f) => (
+                  <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onReopen={() => void setFindingState([f.id], true)} />
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
+
       {said.length > 0 && (
         <ul className="prx-list" aria-label="Review">
           {said.map((a) => (
@@ -90,6 +249,75 @@ export function PullRequest({ pr, projectId, changes }: { pr: WorkItem; projectI
         </ul>
       )}
       {checks.data && activity.data && runs.length === 0 && said.length === 0 && <Empty>No checks or reviews yet</Empty>}
+
+      {posting && (
+        <Dialog
+          title="Post these findings to GitHub?"
+          onClose={() => setPosting(false)}
+          footer={
+            <>
+              <Button onClick={() => setPosting(false)}>Cancel</Button>
+              <Button icon="up" variant="danger" disabled={busy} onClick={() => void post(chosenIds)}>
+                Post as one review
+              </Button>
+            </>
+          }
+        >
+          <p>They become line comments on {pr.repo} #{pr.number}. This is the only action here that writes to GitHub; it cannot be undone from the app.</p>
+        </Dialog>
+      )}
     </div>
+  );
+}
+
+function FindingItem({ finding, open, onToggle, onDismiss, onSend, onReopen, selected, onSelect }: { finding: Finding; open: boolean; onToggle: () => void; onDismiss?: () => void; onSend?: () => void; onReopen?: () => void; selected?: boolean; onSelect?: () => void }) {
+  const dormant = finding.state === "dismissed" || finding.state === "posted";
+  return (
+    <li className="prx-finding" data-severity={finding.severity} data-state={finding.state} data-open={open || undefined}>
+      <div className="prx-finding-head">
+        {onSelect && finding.state === "open" && <input type="checkbox" checked={!!selected} onChange={onSelect} aria-label={`Select: ${finding.title}`} />}
+        <button type="button" className="prx-finding-title" aria-expanded={open} onClick={onToggle}>
+          <span className="prx-sev" data-severity={finding.severity}>
+            {SEVERITY[finding.severity]}
+          </span>
+          <span className="prx-finding-text">{finding.title}</span>
+          {finding.validated && (
+            <span className="prx-valid" title={finding.validation_note ?? "Confirmed by the second pass"}>
+              <Icon name="check" size={12} /> Confirmed
+            </span>
+          )}
+          <span className="prx-where" title={finding.file}>
+            {finding.file}:{finding.line_start}
+          </span>
+        </button>
+        {!dormant && (
+          <Menu
+            label={`Finding: ${finding.title}`}
+            items={[
+              { label: "Dismiss", icon: "x", onSelect: () => onDismiss?.() },
+              ...(finding.state === "open" ? [{ label: "Have the agent address this", icon: "bot" as const, onSelect: () => onSend?.() }] : []),
+            ]}
+          />
+        )}
+        {finding.state === "dismissed" && onReopen && (
+          <button type="button" className="link" onClick={onReopen}>
+            Reopen
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="prx-finding-body">
+          <Markdown source={finding.explanation} />
+          {finding.suggested_fix && (
+            <blockquote className="prx-fix">
+              <Markdown source={finding.suggested_fix} />
+            </blockquote>
+          )}
+          {finding.validation_note && <p className="set-note">{finding.validated ? "Confirmed" : "Not confirmed"}: {finding.validation_note}</p>}
+          {finding.state === "posted" && <p className="set-note">Posted{finding.posted_url ? <> · <a href={finding.posted_url} target="_blank" rel="noreferrer">on GitHub</a></> : ""}</p>}
+          {finding.state === "sent_to_agent" && <p className="set-note">Sent to the agent</p>}
+        </div>
+      )}
+    </li>
   );
 }

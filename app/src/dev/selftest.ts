@@ -59,6 +59,172 @@ async function openSession() {
 }
 
 const steps: Record<string, () => Promise<void>> = {
+  /** The whole shell on the real backend: Home, a project with a folder, a session started from it, tabs, the panel, Work, the sidebar, a kept draft, an optimistic rename, then wiki, review and one recording. `SHOT <name>` lines pause so the window can be captured from outside. */
+  async walk11() {
+    const shot = async (name: string) => (await sleep(500), await report(`SHOT ${name}`, {}), await sleep(2600));
+    const dir = env.VITE_COCKPIT_SELFTEST_DIR ?? "";
+    localStorage.setItem("cockpit.default.model", "haiku");
+    await go("#/home");
+    await sleep(800);
+    await report("11 home", { sections: all("[data-home]").map((e) => e.dataset.home), composer: Boolean(document.querySelector("[data-start] textarea")), rail: all(".rail [data-rail]").map((e) => e.dataset.rail) });
+    await shot("r01-home");
+    // Resume: a project of an earlier run that has a wiki and a session is walked again without new agent turns for them.
+    const sessionsNow = await api.sessionsList();
+    const resume = (await api.wikiList()).flatMap((w) => { const s = w.status === "ready" ? sessionsNow.find((x) => x.work_item_id === w.work_item_id) : undefined; return s ? [{ id: w.work_item_id, sid: s.id }] : []; })[0];
+    let id = resume?.id ?? "";
+    let created = Boolean(resume);
+    if (!resume) {
+      document.querySelector<HTMLElement>('.rail [aria-label="New project"]')?.click();
+      await until(() => Boolean(document.querySelector("[data-new-project] input")), 3000);
+      typeInto("[data-new-project] input", "Walk project");
+      enter("[data-new-project] input");
+      document.querySelector<HTMLInputElement>("[data-new-project] input")?.blur();
+      // The project is on screen at once under a placeholder id; the real one follows.
+      created = await until(() => location.hash.startsWith("#/item/") && !decodeURIComponent(location.hash).includes("/new:"), 10_000);
+      id = decodeURIComponent(location.hash.split("/")[2] ?? "");
+      await api.projectResourceAdd(id, "folder", dir);
+    } else await go(`#/item/${encodeURIComponent(id)}`);
+    await sleep(1500);
+    await report("11 project", { created, id, tabs: all(".tabstrip [data-tab]").map((e) => e.dataset.tab), main: document.querySelector(".main")?.textContent?.replace(/\s+/g, " ").slice(0, 300) });
+    await shot("r02-project-overview");
+    let sid = resume?.sid ?? "";
+    let opened = Boolean(resume);
+    if (!resume) {
+      const box = () => document.querySelector<HTMLTextAreaElement>("[data-project-composer] textarea");
+      type(box(), "Reply with the single word ok");
+      await sleep(200);
+      (document.querySelector<HTMLElement>("[data-project-composer] .send") ?? document.querySelector<HTMLElement>("[data-project-composer] button[aria-label*='Send']"))?.click();
+      opened = await until(() => /s(%3A|:)/.test(location.hash) && !decodeURIComponent(location.hash).includes("s:new:"), 60_000);
+      sid = decodeURIComponent(location.hash.split("/")[3] ?? "").replace(/^s:/, "");
+    } else await go(`#/item/${encodeURIComponent(id)}/s:${encodeURIComponent(sid)}`);
+    const answered = await until(() => all(".kept[data-kept=shown] .msg-assistant").length > 0, 120_000);
+    await sleep(1500);
+    const session = await api.sessionsGet(sid);
+    await report("11 session", { opened, answered, sid, cwd: session?.cwd, inFolder: session?.cwd === dir, model: session?.model, said: texts(".kept[data-kept=shown] .msg-assistant").map((t) => t.slice(0, 60)), tabs: all(".tabstrip [data-tab]").map((e) => e.dataset.tab), errors: texts(".send-error, .toast") });
+    await shot("r03-session-tab");
+    const K = ".kept[data-kept=shown] ";
+    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(K + '[data-top="panel"]')?.click();
+    await sleep(600);
+    const panelTabs = all(K + "[data-panel-tab]").map((e) => e.dataset.panelTab);
+    document.querySelector<HTMLElement>(K + '[data-panel-tab="changes"]')?.click();
+    await sleep(800);
+    const changesText = document.querySelector(K + "[data-panel]")?.textContent?.replace(/\s+/g, " ").slice(0, 200);
+    await shot("r04-panel-changes");
+    document.querySelector<HTMLElement>(K + '[data-panel-tab="terminal"]')?.click();
+    const term = await until(() => Boolean(document.querySelector(K + ".xterm")), 10_000);
+    await sleep(1500);
+    await report("11 panel", { panelTabs, changesText, term });
+    await shot("r05-panel-terminal");
+    // A draft and the scroll stay with the session across tabs; the transcript is not read again.
+    type(document.querySelector<HTMLTextAreaElement>(K + "textarea"), "half a thought");
+    const calls = () => ((window as unknown as { __calls?: string[] }).__calls ?? []).length;
+    document.querySelector<HTMLElement>('.tabstrip [data-tab="dashboard"]')?.click();
+    await sleep(600);
+    const before = calls();
+    document.querySelector<HTMLElement>(`.tabstrip [data-tab="s:${sid}"]`)?.click();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const atOnce = all(K + ".msg-assistant").length;
+    await sleep(500);
+    const newCalls = ((window as unknown as { __calls?: string[] }).__calls ?? []).slice(before);
+    await report("11 switch", { draft: document.querySelector<HTMLTextAreaElement>(K + "textarea")?.value, messagesInTwoFrames: atOnce, panelKept: Boolean(document.querySelector(K + "[data-panel]")), readsOnReturn: newCalls.filter((c) => /sessionFollow|sessionMessages|sessionsGet/.test(c)) });
+    type(document.querySelector<HTMLTextAreaElement>(K + "textarea"), "");
+    // An optimistic rename: the backend is held 1.5 s, the sidebar shows the new name at once.
+    localStorage.setItem("cockpit.dev.delay", "1500");
+    const item = (await api.workItemsList()).find((i) => i.id === id);
+    const app = (window as unknown as { cockpit: { app: () => { updateProject: (item: unknown, edit: { title: string }) => unknown } } }).cockpit.app();
+    const t0 = performance.now();
+    void app.updateProject(item, { title: "Walk project renamed" });
+    const shown = await until(() => hasText('.side-lists [data-pane-row^="project:"]', "Walk project renamed"), 1200);
+    await report("11 rename", { shownWithin1200msWhileBackendHeld1500: shown, ms: Math.round(performance.now() - t0) });
+    localStorage.removeItem("cockpit.dev.delay");
+    await sleep(1800);
+    await go("#/work");
+    await sleep(600);
+    click(".main button", "Board");
+    await sleep(600);
+    await report("11 work board", { lanes: texts(".lane-head"), cards: texts(".card-title") });
+    await shot("r06-work-board");
+    click(".main button", "Table");
+    await sleep(500);
+    await report("11 work table", { groups: texts(".work-group .pane-label"), text: document.querySelector(".main")?.textContent?.replace(/\s+/g, " ").slice(0, 200) });
+    await shot("r07-work-table");
+    document.querySelector<HTMLElement>('[data-titlebar="toggle"]')?.click();
+    await sleep(600);
+    await report("11 collapsed", { railWidth: document.querySelector(".rail")?.getBoundingClientRect().width, open: document.querySelector<HTMLElement>(".rail")?.dataset.open });
+    await shot("r08-sidebar-collapsed");
+    document.querySelector<HTMLElement>('[data-titlebar="toggle"]')?.click();
+    // Wiki: generated small and cheap, then read in the tab.
+    await go(`#/item/${encodeURIComponent(id)}/wiki`);
+    await sleep(800);
+    if (!resume) {
+      await report("11 wiki empty", { text: document.querySelector("[data-wiki]")?.textContent?.replace(/\s+/g, " ").slice(0, 160) });
+      await shot("r09-wiki-empty");
+    }
+    // A project that already has its wiki (an earlier run of this walk) is read, not written again.
+    const gen = resume ? Promise.resolve({ resumed: true }) : api.wikiGenerate({ work_item_id: id, max_pages: 3, model: "haiku", max_cost: 0.4 }).then((r) => ({ written: r.written, failed: r.failed, cost: r.cost_usd, status: r.state.status, error: r.state.error }), (e) => ({ rejected: String(e) }));
+    await sleep(resume ? 200 : 4000);
+    const progressSeen = texts("[data-wiki] .wiki-status");
+    const wiki = await gen;
+    await go("#/home");
+    await go(`#/item/${encodeURIComponent(id)}/wiki`);
+    await until(() => all("[data-wiki] .wiki-page-row").length > 0, 8000);
+    await sleep(2500);
+    await report("11 wiki", { wiki, progressSeen, rows: texts("[data-wiki] .wiki-page-row"), diagrams: all("[data-wiki] .wiki-main svg").length, status: texts("[data-wiki] .wiki-status"), meta: texts("[data-wiki] .wiki-meta"), artifacts: (await api.artifactsList({ work_item_id: id })).map((a) => `${a.kind}:${a.title}`) });
+    await shot("r10-wiki");
+    click("[data-wiki] button", "Place on canvas");
+    await sleep(1200);
+    const placed = texts(".toast");
+    const ask = document.querySelector<HTMLInputElement>("[data-wiki] .wiki-ask input");
+    type(ask, "What does this project do?");
+    enter("[data-wiki] .wiki-ask input");
+    const answeredWiki = await until(() => Boolean(document.querySelector("[data-wiki] .wiki-answer")), 120_000);
+    await report("11 wiki ask", { placed, answeredWiki, answer: texts("[data-wiki] .wiki-answer").map((t) => t.slice(0, 200)), cites: texts("[data-wiki] .wiki-cites") });
+    await shot("r11-wiki-answer");
+    // Review of the branch's diff.
+    const review = await api.reviewRun({ folder: dir, session_id: sid, work_item_id: id, model: "haiku", validator: "haiku", max_cost: 0.4 }).then(async (r) => ({ status: r.status, error: r.error, findings: r.finding_count, validated: r.validated_count, cost: r.cost_usd, list: (await api.reviewFindings(r.id)).map((f) => `${f.severity} ${f.file}:${f.line_start} ${f.title}${f.validated ? " ✓" : ""}`) }), (e) => ({ rejected: String(e) }));
+    await report("11 review", review);
+    // One recording, watched live in the session's Recording tab.
+    await go(`#/item/${encodeURIComponent(id)}/s:${encodeURIComponent(sid)}`);
+    await sleep(800);
+    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(K + '[data-top="panel"]')?.click();
+    await sleep(400);
+    document.querySelector<HTMLElement>(K + '[data-panel-tab="recording"]')?.click();
+    await sleep(800);
+    await shot("r12-recording-empty");
+    const rec = await api.verifyStart({ work_item_id: id, session_id: sid, folder: dir, url: env.VITE_COCKPIT_SELFTEST_URL ?? null, plan: ["Open the page: a heading 'Counter' and a count of 0 are shown", "Click 'Add one': the count shows 1"], model: "haiku", max_cost: 0.5 }).then((r) => ({ id: r.id }), (e) => ({ rejected: String(e) }));
+    const labels: string[] = [];
+    let midShot = false;
+    const ended = await until(() => {
+      const l = document.querySelector(K + ".rec-state")?.textContent?.trim() ?? "";
+      if (l && labels[labels.length - 1] !== l) labels.push(l);
+      return /Passed|Failed|Stopped|Error/.test(l) && labels.length > 1;
+    }, 240_000);
+    if (!midShot) midShot = true;
+    await sleep(2500);
+    const run = "id" in rec ? await api.recordingGet(rec.id) : null;
+    await report("11 recording", { rec, ended, labels, status: run?.status, error: run?.error, cost: run?.cost_usd, steps: run?.steps.map((s) => `${s.index} ${s.status} ${s.duration_ms}ms img=${Boolean(s.image)} ${s.note ?? ""}`.slice(0, 140)), segments: all(K + ".rec-segment").length, img: Boolean(document.querySelector(K + ".rec-shot img")), imgWidth: document.querySelector<HTMLImageElement>(K + ".rec-shot img")?.naturalWidth });
+    await shot("r13-recording");
+    document.querySelector<HTMLElement>(K + '[aria-label="Previous step"]')?.click();
+    await sleep(1200);
+    await shot("r14-recording-step1");
+    await go(`#/item/${encodeURIComponent(id)}`);
+    await sleep(1200);
+    await report("11 overview after", { text: document.querySelector(".main")?.textContent?.replace(/\s+/g, " ").slice(0, 700) });
+    await shot("r15-overview-after");
+    await go("#/agents");
+    await sleep(800);
+    await shot("r16-agents");
+    await go("#/settings/new");
+    await sleep(600);
+    await shot("r17-settings");
+    await go("#/settings/connectors");
+    await sleep(4000);
+    await report("11 connectors", { rows: texts(".main .row") });
+    await shot("r18-settings-connectors");
+    await go("#/home");
+    await sleep(1000);
+    await shot("r19-home-after");
+  },
   /** 1. Start a real session through the open-folder handler (the native picker itself cannot be driven); it lands focused, streams its transcript and ends idle. */
   async session() {
     // What the folder picker leads to: the message box of a chat in that folder; its first message creates the session.
@@ -256,7 +422,7 @@ Object.assign(steps, {
     await go("#/work");
     await until(() => texts(".card").some((t) => t.includes(item?.title ?? "\0")), 10_000);
     await until(() => all(".card").length > 0, 10_000);
-    await report("board", { lanes: all(".lane").map((l) => ({ head: texts(`.lane-${l.className.split("lane-")[1]} .lane-head`)[0], cards: [...l.querySelectorAll(".card")].map((c) => c.textContent?.trim().replace(/\s+/g, " ")) })), recent: texts(".pane-row"), heading: texts("h1") });
+    await report("board", { lanes: all(".lane").map((l) => ({ head: l.querySelector(".lane-head")?.textContent?.trim(), cards: [...l.querySelectorAll(".card")].map((c) => c.textContent?.trim().replace(/\s+/g, " ")) })), recent: texts(".pane-row"), heading: texts("h1") });
     click(".card", item?.title ?? "");
     const opened = await until(() => location.hash.startsWith("#/item/") && Boolean(document.querySelector(".tabstrip")), 5000);
     await sleep(500);
@@ -427,12 +593,11 @@ Object.assign(steps, {
   /** (b) New project → folder → new session opens in it → rename both → note → search finds the note's body. */
   async walkb() {
     await go("#/work");
-    document.querySelector<HTMLElement>(".side-nav .menu-trigger")?.click();
+    document.querySelector<HTMLElement>('.rail [aria-label="New project"]')?.click();
     await sleep(200);
-    click(".menu-item", "New project");
-    await until(() => Boolean(document.querySelector(".recent-edit input")), 3000);
-    typeInto(".recent-edit input", "Walk project");
-    document.querySelector<HTMLInputElement>(".recent-edit input")?.blur();
+    await until(() => Boolean(document.querySelector("[data-new-project] input")), 3000);
+    typeInto("[data-new-project] input", "Walk project");
+    document.querySelector<HTMLInputElement>("[data-new-project] input")?.blur();
     const created = await until(() => location.hash.startsWith("#/item/"), 10_000);
     const id = decodeURIComponent(location.hash.split("/")[2] ?? "");
     await report("b project created", { created, hash: location.hash, title: texts(".page-title") });

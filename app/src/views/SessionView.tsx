@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
-import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
+import { Button, Dialog, Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
 import { reportUsage, usageAge } from "../lib/usage";
@@ -76,22 +76,72 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   return <Open session={session} live={live} inspection={inspection} inTerminal={owner.data?.owner === "terminal"} ws={ws} setWs={setWs} show={show} toggle={toggle} onKeep={keep} />;
 }
 
+/** The children this session started: their state, branch and result, with a way in and a way to stop them. */
+function ChildrenDialog({ session, kids, onClose, onRefresh }: { session: Session; kids: import("../agentsApi").ChildSession[]; onClose: () => void; onRefresh: () => void }) {
+  const app = useApp();
+  const [stopping, setStopping] = useState(false);
+  const atWork = kids.some((k) => k.state === "started" && (k.session_state === "working" || k.session_state === "waiting"));
+  const stop = () => {
+    setStopping(true);
+    void api.childrenStop(session.id).then(
+      (ids) => {
+        setStopping(false);
+        app.notify(ids.length ? `Stopped ${ids.length} child session${ids.length === 1 ? "" : "s"}` : "Nothing to stop");
+        onRefresh();
+      },
+      (e) => (setStopping(false), app.fail(e)),
+    );
+  };
+  return (
+    <Dialog title="Child sessions" onClose={onClose} wide footer={<><Button onClick={onClose}>Close</Button>{atWork && <Button variant="danger" icon="stop" busy={stopping} onClick={stop}>Stop children</Button>}</>}>
+      <p className="set-note">Children work in their own git worktrees. The agent starts them with its spawn_session tool; approval is asked on Home first.</p>
+      <ul className="list">
+        {kids.map((k) => (
+          <li key={k.id} className="row">
+            <span className="row-main">
+              <span className="row-title">{k.title ?? k.task}</span>
+              <span className="row-meta">
+                {k.state === "started" ? (k.session_state ?? "started") : k.state}
+                {k.branch ? ` · ${k.branch}` : ""}
+                {k.result ? ` · ${k.result}` : k.error ? ` · ${k.error}` : ""}
+              </span>
+            </span>
+            <span className="row-end">
+              {k.session_id && (
+                <Button variant="ghost" icon="arrow-right" onClick={() => (onClose(), app.go({ view: "session", id: k.session_id! }))}>
+                  Open
+                </Button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {kids.length === 0 && <Empty>No child sessions yet</Empty>}
+    </Dialog>
+  );
+}
+
 type OpenProps = { session: Session; live: ReturnType<typeof useLive>; inspection: SessionInspection | undefined; inTerminal: boolean; ws: ReturnType<typeof useWorkspace>[0]; setWs: ReturnType<typeof useWorkspace>[1]; show: (tab: Tab) => void; toggle: (tab: Tab) => void; onKeep: (text: string) => void };
 function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, onKeep }: OpenProps) {
   const app = useApp();
   const changes = useChanges(session, live.messages, live.turns);
+  // Which agent started it, and the children it started.
+  const agent = useQuery(() => api.sessionProfile(session.id), [session.id], `session-profile:${session.id}`);
+  const kids = useQuery(() => api.childrenList(session.id), [session.id], `children:${session.id}`);
+  const [childrenOpen, setChildrenOpen] = useState(false);
   // The pull request on the session's branch.
   const pr = sessionPr(session, app.items);
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
   // In a project: every folder its terminals may open in.
   const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id]);
+  // The Recording tab: hidden until this session has one.
+  const recordings = useQuery(() => api.recordingsList({ sessionId: session.id, limit: 1 }), [session.id], `recordings:${session.id}`);
   const places = project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : undefined;
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });
   const mode = useModeControl({ sessionId: session.id, inspection });
   const blocked = app.openInbox.some((i) => i.session_id === session.id);
   const glyph = sessionGlyph(session, blocked, app.items);
-  const servers = inspection?.loaded.mcp_servers ?? [];
   const title = sessionTitle(session, app.prompts);
 
   return (
@@ -119,13 +169,13 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
               onCompactWith={() => window.dispatchEvent(new CustomEvent("cockpit:compose", { detail: "/compact " }))}
             />
             <TagMenu control={mode} label="Permission mode" mode={mode.mode} />
+            {agent.data && (
+              <a className="tag" href={routeHash({ view: "agents", id: agent.data.profile_id })} title={`Started from the ${agent.data.profile_name} agent`}>
+                {agent.data.profile_name}
+              </a>
+            )}
           </span>
           <span className="crumb-chips">
-            {servers.length > 0 && (
-              <button type="button" className="crumb-chip" title={servers.map((m) => m.name).join(", ")} aria-label="Connectors" data-top="connectors" onClick={() => show("inspector")}>
-                <Icon name="plug" size={14} />
-              </button>
-            )}
             {pr && (
               <button type="button" className="crumb-chip" title={pr.title} aria-label={`Pull request ${pr.number}`} data-top="pr" onClick={() => toggle("pr")}>
                 <Glyph kind="pr" tone={prTone(pr)} />#{pr.number}
@@ -141,6 +191,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             <Menu
               items={[
                 { label: "Terminal", icon: "terminal", onSelect: () => show("terminal") },
+                { label: kids.data?.length ? `Child sessions (${kids.data.length})` : "Child sessions", icon: "fork", onSelect: () => setChildrenOpen(true) },
                 { label: "Notes", icon: "file", onSelect: () => show("notes") },
                 { label: "Inspector", icon: "gauge", onSelect: () => show("inspector") },
                 { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
@@ -150,8 +201,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </span>
         </header>
         <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
+        {childrenOpen && <ChildrenDialog session={session} kids={kids.data ?? []} onClose={() => setChildrenOpen(false)} onRefresh={kids.reload} />}
       </div>
-      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr, recordings: recordings.data?.length ?? 0 }} state={ws} onChange={setWs} />}
     </div>
   );
 }

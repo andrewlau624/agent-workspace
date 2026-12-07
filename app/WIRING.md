@@ -406,7 +406,9 @@ again** (the stream cannot take messages back), and put `outcome.prompt` in the 
 
 ## Reviews, recordings, wiki
 
-Backend and API only; no screen uses these yet. Rust: `crates/ops/src/{reviews,recordings,wiki}/` (services, stores, types),
+Wired: the project Wiki tab (`views/project/Wiki.tsx`), the Pull request panel (analysis, findings, review, dismiss,
+post, send to the agent; `views/session/panel/PullRequest.tsx`), the Recording panel (`views/session/panel/Recording.tsx`),
+and the project Overview's recordings list. Rust: `crates/ops/src/{reviews,recordings,wiki}/` (services, stores, types),
 `crates/ops/src/headless.rs` (the read-only budgeted model call they share), `src-tauri/src/rrw.rs` (commands).
 TypeScript: `src/rrw/types.ts` (types, re-exported from `src/api.ts`), `src/rrw/api.ts` (`RrwBackend`, merged into
 `Backend`, so everything below is `api.<name>`), `src/rrw/mock.ts`. Tables live in their own migration namespace
@@ -569,7 +571,9 @@ project (tested with a fake model and in the canvas tests only).
 
 ## Profiles, connectors, children
 
-Backend and contract only; no screen uses these yet. Types, the contract (`AgentsBackend`, merged into `Backend`) and the
+Wired: More → Agents (`views/agents/`), the composer's agent and connector chips (`views/home/Start.tsx`), the session
+breadcrumb's connectors and agent tag (`views/SessionView.tsx`), Settings → Connectors (`views/settings/Connectors.tsx`) and
+the project Overview's Connectors row (`views/project/Connectors.tsx`). Types, the contract (`AgentsBackend`, merged into `Backend`) and the
 real calls are in `src/agentsApi.ts`; the mock is `src/mock/agents.ts`; Rust is `src-tauri/src/{profiles,connectors,children}.rs`
 over `crates/agents/src/{profiles,connectors,children}`. All types are re-exported from `api.ts`.
 No new event: every change lands in the database, so `onChange` (`cockpit://db-changed`) is the refresh signal. Connector
