@@ -88,8 +88,11 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .pane-row-phrase { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .pane-row[data-unread] .pane-row-title { font-weight: var(--w-medium); }
 .pane-row-end { flex: none; display: inline-flex; align-items: center; color: var(--ink-3); font-size: var(--text-sm); }
-.pane-row-wrap > .menu { position: absolute; top: calc((var(--row-h) - var(--ctl-md)) / 2); right: var(--space-1); border-radius: var(--r-sm); background: var(--fill); opacity: 0; }
-.pane-row-wrap:has([aria-current="page"]) > .menu { background: var(--fill-2); }
+/* A row's "…": at the right end inside the row, no fill of its own; on hover the title makes room for it. */
+.pane-row-wrap > .menu { position: absolute; top: calc((var(--row-h) - var(--ctl-md)) / 2); right: var(--space-1); border-radius: var(--r-sm); opacity: 0; }
+.pane-row-wrap:hover > .pane-row, .pane-row-wrap:focus-within > .pane-row, .pane-row-wrap:has(> .menu[data-open]) > .pane-row { padding-right: calc(var(--ctl-md) + var(--space-1)); }
+.pane-row-wrap:hover > .pane-row { background: var(--fill); }
+.side-lists .pane-row-wrap:hover > .pane-row { background: var(--fill-2); }
 .pane-row-wrap:hover > .menu, .pane-row-wrap:focus-within > .menu, .pane-row-wrap > .menu[data-open] { opacity: 1; }
 .pane-body .menu-pop { max-width: var(--measure-lg); }
 .pane-edit { padding-right: var(--space-2); }
@@ -310,8 +313,9 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .app[data-side="open"] { grid-template-columns: var(--side-w) minmax(0, 1fr); }
 .rail[data-open] { align-items: stretch; justify-content: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-2) var(--space-3); }
 .rail[data-open] .rail-group { gap: var(--space-0); }
-.rail[data-open] .rail-btn { display: flex; align-items: center; gap: var(--space-3); place-items: unset; width: 100%; height: var(--row-h); padding: 0 var(--space-3); font-size: var(--text-md); text-align: left; }
-.rail[data-open] .menu, .rail[data-open] .menu-trigger { display: block; width: 100%; }
+.rail[data-open] .rail-btn { display: flex; place-items: unset; align-items: center; gap: var(--space-3); width: 100%; height: var(--row-h); padding: 0 var(--space-3); font-size: var(--text-md); text-align: left; }
+/* Only the nav's own "More" pop-up fills the row; row menus in the lists below stay small. */
+.rail[data-open] .rail-group > .menu, .rail[data-open] .rail-group > .menu > .menu-trigger { display: block; width: 100%; }
 .rail[data-open] .rail-dot { position: static; margin-left: auto; box-shadow: none; }
 .rail[data-open] .rail-foot { margin-top: auto; }
 .side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -322,8 +326,6 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .side-lists .pane-row:hover, .rail[data-open] .rail-btn:hover { background: var(--fill-2); }
 .side-lists .pane-row[aria-current="page"] { background: var(--rule); }
 .side-lists .pane-row[data-child] { padding-left: calc(2 * var(--space-3) + var(--icon-md)); }
-.side-lists .pane-row-wrap > .menu { background: var(--fill-2); }
-.side-lists .pane-row-wrap:has([aria-current="page"]) > .menu { background: var(--rule); }
 .side-all { color: var(--ink-3); font-size: var(--text-sm); }
 .app[data-narrow][data-side="open"] { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
 .app[data-narrow] .rail[data-open] { position: absolute; z-index: 41; top: var(--bar-h); bottom: 0; left: 0; width: var(--side-w); background: var(--chrome); box-shadow: var(--shadow-2); }

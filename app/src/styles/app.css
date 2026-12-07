@@ -37,7 +37,7 @@ a { color: inherit; text-decoration: none; }
 
 
 .toasts { position: fixed; z-index: 60; top: var(--space-3); left: 50%; transform: translateX(-50%); display: grid; justify-items: center; gap: var(--space-2); max-width: min(var(--measure-3xl), calc(100% - var(--measure-2xs))); pointer-events: none; }
-.toast { display: flex; align-items: center; gap: var(--space-3); min-height: var(--row-h); padding: var(--space-2) var(--space-3); border-radius: var(--r-md); background: var(--button); color: var(--on-ink); font-size: var(--text-sm); box-shadow: var(--shadow-2); pointer-events: auto; }
+.toast { display: flex; align-items: center; gap: var(--space-3); min-height: var(--row-h-md); padding: var(--space-2) var(--space-3); border-radius: var(--r-md); background: var(--button); color: var(--on-ink); font-size: var(--text-sm); box-shadow: var(--shadow-2); pointer-events: auto; }
 .toast-error { background: var(--danger-tint); color: var(--danger-text); }
 .toast-text { overflow-wrap: anywhere; }
 .toast-action { flex: none; font-weight: var(--w-medium); text-decoration: underline; text-underline-offset: var(--space-0); }
@@ -105,7 +105,7 @@ a { color: inherit; text-decoration: none; }
 .seg-item:hover { color: var(--ink); }
 .seg-item[aria-selected="true"] { background: var(--raised); box-shadow: var(--shadow-1); color: var(--ink); }
 
-.input { width: 100%; height: var(--row-h); padding: 0 var(--space-3); border: 0; border-radius: var(--r-sm); background: var(--fill); outline: none; }
+.input { width: 100%; height: var(--row-h-md); padding: 0 var(--space-3); border: 0; border-radius: var(--r-sm); background: var(--fill); outline: none; }
 textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: vertical; line-height: var(--lh-body); }
 .input:focus-visible { box-shadow: var(--focus-ring); }
 .form { display: grid; gap: var(--space-4); }
@@ -130,7 +130,7 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .palette-input-row { display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); color: var(--ink-3); }
 .palette-input { flex: 1; height: var(--composer-input-h); border: 0; outline: none; background: none; font-size: var(--text-md); }
 .palette-list { max-height: 52vh; overflow-y: auto; padding: 0 var(--space-2) var(--space-2); }
-.palette-item { display: flex; align-items: center; gap: var(--space-3); height: var(--row-h); padding: 0 var(--space-2); border-radius: var(--r-sm); }
+.palette-item { display: flex; align-items: center; gap: var(--space-3); height: var(--row-h-md); padding: 0 var(--space-2); border-radius: var(--r-sm); }
 .palette-item .icon { color: var(--ink-3); }
 .palette-item[aria-selected="true"] { background: var(--fill-2); }
 .palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -201,7 +201,7 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .composer { width: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: var(--composer-min-h); border-radius: var(--r-xl); background: var(--raised); box-shadow: var(--shadow-2); }
 .composer-input { width: 100%; min-height: var(--composer-input-h); max-height: 40vh; padding: var(--space-4) var(--space-5) var(--space-1); border: 0; outline: none; resize: none; background: none; font-size: var(--text-md); line-height: 1.5; }
 .composer-input::placeholder { color: var(--ink-3); }
-.composer-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-height: var(--row-h-lg); padding: 0 var(--space-3) var(--space-2); }
+.composer-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-height: var(--composer-row-h); padding: 0 var(--space-3) var(--space-2); }
 .composer-tools { display: flex; align-items: center; gap: var(--space-0); min-width: 0; margin-right: auto; }
 .composer-chip { display: inline-flex; align-items: center; gap: var(--space-1); max-width: var(--measure-md); height: var(--ctl-md); padding: 0 var(--space-2); border-radius: var(--r-sm); color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; }
 .composer-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -271,3 +271,9 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 
 .model-name { max-width: var(--measure-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-item { max-width: 100%; overflow: hidden; }
+/* A pop-up button (Settings values, automation options): value and up/down chevron on one line, on a quiet fill. */
+.popup { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: var(--measure-lg); white-space: nowrap; }
+.popup .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.popup .icon { flex: none; color: var(--ink-3); }
+.menu-trigger:has(> .popup) { max-width: var(--measure-lg); background: var(--fill); font-weight: var(--w-regular); color: var(--ink); }
+.menu-trigger:has(> .popup):hover, .menu-trigger:has(> .popup)[aria-expanded="true"] { background: var(--fill-2); }

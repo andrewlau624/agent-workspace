@@ -1,11 +1,11 @@
 /* The layout primitives (components/layout.tsx): page frame, page header, section, row, card. Tokens only.
- * Every page puts its rows' edge at --page-x from the main column's left; text (the title, row labels, section
+ * Every page is a column centred in the space it owns (reading pages --column, wide pages --page-wide); rows' edge sits
  * headings) sits --space-2 further in, so the title lands at --space-6 (32) on every screen. Wide pages (Work) keep the
  * same inset on the right. */
 
 /* ───────── page frame and header ───────── */
 .page { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
-.page-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap); align-content: start; max-width: calc(var(--column) + 2 * var(--page-x)); padding: var(--page-top) var(--page-x) var(--page-bottom); }
+.page-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap); align-content: start; max-width: calc(var(--column) + 2 * var(--page-x)); margin-inline: auto; padding: var(--page-top) var(--page-x) var(--page-bottom); }
 .page-wide { max-width: var(--page-wide); }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); height: var(--page-head-h); min-width: 0; padding-inline: var(--space-2); }
 .page-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xl); font-weight: var(--w-semibold); line-height: var(--lh-xl); letter-spacing: var(--track-title); }
@@ -20,7 +20,7 @@
 
 /* ───────── rows: a title plus at most one quiet line, all at --row-h ───────── */
 .list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-.row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--row-h); padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); }
+.row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--row-h-lg); padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); }
 .row:hover, .row[aria-selected="true"], .row[aria-current="true"] { background: var(--fill); }
 .row-static:hover { background: none; }
 .row-icon { display: inline-grid; place-items: center; flex: none; color: var(--ink-3); }

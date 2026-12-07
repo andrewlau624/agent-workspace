@@ -35,6 +35,12 @@ const host = (url: string) => {
     return url;
   }
 };
+/** The service a web page belongs to, for its mark: notion.so → notion, docs.google.com → googledocs. */
+function hostBrand(h: string): string {
+  const parts = h.split(".");
+  if (h.endsWith("google.com") && parts.length > 2) return `google${parts[0]}`;
+  return parts.length >= 2 ? parts[parts.length - 2]! : h;
+}
 const linearId = (url: string) => url.match(/\/issue\/([A-Z][A-Z0-9]*-\d+)/i)?.[1]?.toUpperCase() ?? null;
 
 /** Name, short id and state of one source, as its row shows them. */
@@ -50,7 +56,10 @@ export function describeSource(r: ProjectResource): { mark: string; title: strin
     const id = linearId(r.value);
     return { mark: "linear", title: r.label ?? id ?? r.value, id: r.label ? id : null, state: r.state ?? null };
   }
-  return { mark: host(r.value), title: r.label ?? host(r.value), id: null, state: null };
+  const h = host(r.value);
+  const lin = h === "linear.app" ? linearId(r.value) : null;
+  if (lin) return { mark: "linear", title: r.label ?? lin, id: r.label ? lin : null, state: r.state ?? null };
+  return { mark: hostBrand(h), title: r.label ?? h, id: null, state: null };
 }
 
 export function Sources({ sources, findings, onOpenPr, onRemove, onAdd }: { sources: ProjectResource[]; findings: (repo: string, n: number) => number; onOpenPr: (itemId: string) => void; onRemove: (r: ProjectResource) => void; onAdd: () => void }) {
@@ -78,9 +87,8 @@ export function Sources({ sources, findings, onOpenPr, onRemove, onAdd }: { sour
               </span>
               <span className="row-main">
                 <span className="row-title">{d.title}</span>
-                {d.id && <span className="row-meta">{d.id}</span>}
               </span>
-              {(d.state || n > 0) && <span className="row-end">{n > 0 ? `${plural(n, "finding")} · ${d.state ?? ""}` : d.state}</span>}
+              {(d.id || d.state || n > 0) && <span className="row-end">{[d.id, n > 0 && plural(n, "finding"), d.state].filter(Boolean).join(" · ")}</span>}
               {!r.id.startsWith("self:") && (
                 <Menu
                   items={[

@@ -49,3 +49,43 @@ Spend round 1: 0 real turns.
 Fixes this round (branches merged after review): session screen (one header bar, floating panel, shared column,
 identity row, slop removed, "no conversation" root cause, 1,000-message cap, selftest selectors, recording titles,
 load-independent follow test) — 71f91d0. Spacing system, connectors, sources and Generate: in progress.
+
+## Round 2
+
+Owner rules recorded this round (binding from now on):
+- **Density is fixed at the pre-loop size** (cb82a34): text 12/13/14/15/22/28 with line heights 16/18/20/22/28/34,
+  sidebar and list-pane rows 30, page list rows and settings rows 40, inputs and toasts 36, composer 104. Do not change
+  overall size or density unless the owner asks.
+- Page columns are **centred** in the space they own (reading column `--column`, wide pages `--page-wide`).
+- Every defect is a class: fix it at the shared component and add it to `bun run ui-check`.
+
+Measured in the real window (1280×820, dev-control DOM reads) after the revert: body 14/20, sidebar rows 30, project
+rows 30, Work rows 30 (14/20), Overview title at stage+32, session prose 15/22, composer 104, settings rows 40, project
+tab strip 48. The window cannot be made 1440 wide on this display (System Events caps it at 1396×900), so 1440×900 and
+1728×1117 are covered by `ui-check` in WebKit (the window's engine) against the mock preview.
+
+Friction found and fixed (all classes, fixed at the shared rule):
+- **Hover hides the row** (major, owner report): the open sidebar's rule `.rail[data-open] .menu {display:block;
+  width:100%}` was meant for the nav's More pop-up but matched every row's "…", so on hover the "…" (with its own fill)
+  covered the whole project row. Scoped the rule to the nav group; the "…" has no fill of its own, the title gives way
+  (padding-right on hover) and the row keeps its hover fill while the pointer is on the "…". Screenshots:
+  `scratchpad/dd/round-2/hover-sidebar-{light,dark}.png`, `hover-overview-row-*`, `hover-tab-*`.
+- **Icons ride high in sidebar rows; selected pill content in its upper half** (major, owner report): `place-items:
+  unset` came after `align-items: center` in `.rail[data-open] .rail-btn`, resetting it. Reordered. Icon and label
+  centres now equal (were −6px).
+- **Pop-up buttons wrap their chevron** (major, owner report): Settings' `.popup` had no style, so the block icon went
+  under the value. One shared `.popup` rule: one line, quiet fill, truncates, right-aligned in the row.
+- **Off-centre pages** (major, owner report): `.page-inner` had no `margin-inline: auto`; restored.
+- Overview: two "…" menus (page and tab strip) → the tab strip's hides on Overview; plan headings inside ask cards are
+  now body size; Connected sources rows are single-line ("#60 · Changes requested" on the right); a Linear link stored
+  as a web link gets the Linear mark; wiki pages no longer repeat under Notes and artifacts.
+
+ui-check (new, `bun run ui-check`): WebKit, mock preview, 3 sizes × light/dark × sidebar open/closed × 14 screens, plus
+hover on the first 12 rows of each screen and 7 click states (panel open, More menu, Generate menu, project menu,
+session row menu, Add a source dialog, palette). Classes: single-line controls that wrap, icon/label on different lines
+or off-centre (±1.5px), label off its row's centre, trailing badge off-centre, clipped text without an ellipsis, row
+heights off their token, gradient fills, page column off-centre (±2px), a hover that covers a row's title or mark.
+Negative test: with the three owner-reported bugs put back it reports 232 hover, 66+ centre and 52 wrap defects.
+Result on this commit: **0 defects** (full run).
+
+Spend round 2: 0 real turns.

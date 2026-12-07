@@ -168,6 +168,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     onOpen(`s:${sessionId}`);
   };
   const sources = listed.filter(isSource);
+  // Wiki pages live in the Wiki tab.
+  const notes = artifacts.filter((a) => a.kind !== "wiki");
   const places = listed.filter((r) => !isSource(r));
   const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
   // Checks that say something: the failed ones and the ones still running. Passed ones are the pull request's "Checks passed".
@@ -219,7 +221,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
               { label: "Add a folder…", icon: "folder", onSelect: () => addFolder("folder") },
               { label: "Add a repository…", icon: "branch", onSelect: () => addFolder("repo") },
               { label: "Add a file…", icon: "file", onSelect: () => addFolder("file") },
-              { label: project.pinned_at ? "Unpin" : "Pin", section: "Project", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
+              item.url && { label: "Open on GitHub", icon: "external", section: "Project", onSelect: () => open(item.url!) },
+              { label: project.pinned_at ? "Unpin" : "Pin", section: item.url ? undefined : "Project", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
               { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
               onCleanup && { label: "Remove worktrees", icon: "trash", onSelect: onCleanup },
               { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
@@ -351,9 +354,9 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
               }
             />
           )}
-          {artifacts.length > 0 ? (
+          {notes.length > 0 ? (
             <ul className="list">
-              {artifacts.map((a) => (
+              {notes.map((a) => (
                 <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
                   <span className="row-icon">
                     <Icon name={a.kind === "wiki" ? "book" : "file"} />

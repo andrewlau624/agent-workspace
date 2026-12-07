@@ -9,7 +9,8 @@
     "build": "node scripts/check-tokens.mjs && tsc --noEmit && vite build",
     "check:tokens": "node scripts/check-tokens.mjs",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ui-check": "node scripts/ui-check.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.1",
@@ -33,6 +34,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "1.65.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
   }

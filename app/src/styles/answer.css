@@ -22,7 +22,7 @@
 .ask-more:hover { color: var(--ink); }
 .ask-form, .ask-options { display: grid; gap: var(--space-2); }
 .ask-q { color: var(--ink-2); }
-.ask-option { min-height: var(--row-h); padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--fill); overflow-wrap: anywhere; }
+.ask-option { min-height: var(--row-h-md); padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--fill); overflow-wrap: anywhere; }
 .ask-option:hover:not(:disabled), .ask-option[aria-pressed="true"] { background: var(--fill-2); }
 .ask-option[aria-pressed="true"] { box-shadow: inset 0 0 0 var(--stroke) var(--ink-3); }
 .ask-option:disabled { opacity: 0.45; cursor: default; }
@@ -34,6 +34,6 @@
 .ask-plan-wrap { display: grid; gap: var(--space-1); min-width: 0; }
 .ask-plan-wrap:not([data-whole]) .ask-plan { max-height: var(--measure-md); mask-image: linear-gradient(to bottom, black 70%, transparent); }
 .ask-plan-wrap[data-whole] .ask-plan { max-height: 60vh; overflow: auto; }
-.ask-plan :is(h1, h2, h3, h4) { margin: var(--space-2) 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-tight); }
+.ask-plan.md :is(h1, h2, h3, h4) { margin: var(--space-2) 0 var(--space-1); font-size: var(--text-md); line-height: var(--lh-tight); }
 .ask-plan-more { justify-self: start; padding: 0 var(--space-1); color: var(--ink-2); font-size: var(--text-sm); }
 .ask-plan-more:hover { color: var(--ink); text-decoration: underline; }

@@ -1,0 +1,247 @@
+// ui-check: drives the mock preview in WebKit (the engine of the app's window) and fails on layout defect classes the
+// owner has hit: controls wrapping their label or chevron, content clipped without an ellipsis, a hover that hides a
+// row's title or mark, icon and label off-centre, trailing badges off-centre, gradient fills on hover or selection, row
+// heights off their token, page columns off-centre. Run: `bun run ui-check` (add `--quick` for one size and theme).
+// It starts its own Vite in mock mode on PORT and stops it at the end.
+import { spawn } from "node:child_process";
+import { webkit } from "playwright-core";
+
+const PORT = 1599;
+const QUICK = process.argv.includes("--quick");
+const SIZES = QUICK ? [[1440, 900]] : [[1280, 800], [1440, 900], [1728, 1117]];
+const THEMES = QUICK ? ["light"] : ["light", "dark"];
+const SCREENS = [
+  ["home", "#/home"],
+  ["work", "#/work"],
+  ["overview", "#/item/wi-431"],
+  ["canvas", "#/item/wi-431/canvas"],
+  ["session", "#/session/ses-retry"],
+  ["automations", "#/automations"],
+  ["settings", "#/settings"],
+  ["settings-appearance", "#/settings/appearance"],
+  ["connectors", "#/settings/connectors"],
+  ["agents", "#/agents"],
+  ["skills", "#/skills"],
+  ["learnings", "#/learnings"],
+  ["brag", "#/brag"],
+  ["archive", "#/done"],
+];
+
+// States behind a click: [name, address, what to click (CSS selector, or text: a menu trigger's label)].
+const STATES = [
+  ["panel-open", "#/session/ses-keyset", "[data-top=panel]"],
+  ["menu-more", "#/home", "[data-rail=more]"],
+  ["menu-generate", "#/item/wi-431", "text:Generate"],
+  ["menu-project", "#/item/wi-431", ".page-head .menu > .icon-btn"],
+  ["menu-session-row", "#/item/wi-431", ".side-lists .pane-row-wrap .menu > .icon-btn"],
+  ["dialog-add-source", "#/item/wi-431", "[aria-label='Add a source']"],
+  ["palette", "#/home", "[data-rail=search]"],
+];
+
+// Run inside the page: every check over what is on screen now. `phase` names the state in each message.
+function inspect(phase) {
+  const out = [];
+  const bad = (cls, el, msg) => out.push({ cls, at: `${phase} ${describe(el)}`, msg });
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) > 0.05 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+  };
+  function describe(el) {
+    const cls = typeof el.className === "string" ? el.className.split(" ").filter(Boolean).slice(0, 2).join(".") : el.tagName.toLowerCase();
+    const text = (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 28);
+    return `${el.tagName.toLowerCase()}${cls ? "." + cls : ""}${text ? ` "${text}"` : ""}`;
+  }
+  const textLines = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const tops = [];
+    for (const r of range.getClientRects()) {
+      if (r.width < 1 || r.height < 1) continue;
+      if (!tops.some((t) => Math.abs(t - r.top) < r.height / 2)) tops.push(r.top);
+    }
+    return tops.length;
+  };
+  const textBox = (el) => {
+    const range = document.createRange();
+    let found = null;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent.trim()) { found = n; break; }
+    if (!found) return null;
+    range.selectNodeContents(found);
+    const r = range.getBoundingClientRect();
+    return r.width > 0 ? r : null;
+  };
+  const mid = (r) => (r.top + r.bottom) / 2;
+
+  // 1. Single-line roles: a control, chip, tab, pop-up or row title never wraps.
+  const SINGLE = "button, .btn, .menu-trigger, .popup, .composer-chip, .crumb-tag, .tag, [role=tab], .tab, .seg-item, .row-title, .side-label, .tab-title, .pane-row-title, .menu-item, .page-title, .section-title";
+  for (const el of document.querySelectorAll(SINGLE)) {
+    if (!visible(el) || el.closest("[data-multiline], .md, .ask-option, .dialog-body textarea")) continue;
+    if (!el.textContent.trim()) continue;
+    if (textLines(el) > 1) bad("wraps", el, "single-line control wraps onto more lines");
+    // An icon and its label share a line: the icon's box sits below or above the text line.
+    const icon = el.querySelector(":scope > svg, :scope > .glyph, :scope > span > svg:first-child");
+    const t = textBox(el);
+    if (icon && t && visible(icon)) {
+      const ir = icon.getBoundingClientRect();
+      if (ir.top >= t.bottom - 1 || ir.bottom <= t.top + 1) bad("wraps", el, "icon and label on different lines");
+      else if (Math.abs(mid(ir) - mid(t)) > 1.5) bad("centre", el, `icon ${Math.round(mid(ir) - mid(t))}px off the label's centre`);
+    }
+  }
+  // 2. Clipped content: wider than its box with no ellipsis, unless it scrolls on purpose.
+  for (const el of document.querySelectorAll(".stage *, .rail *, .menu-pop *, .dialog *")) {
+    if (el.children.length > 0 && !el.matches("button, a, .row-title, .side-label, .tab-title")) continue;
+    if (!visible(el) || !el.textContent.trim() || el.closest("pre, code, .xterm, .md, svg, textarea, input, .canvas")) continue;
+    const cs = getComputedStyle(el);
+    if (el.scrollWidth <= el.clientWidth + 1 || el.clientWidth === 0) continue;
+    if (cs.textOverflow === "ellipsis" || /auto|scroll/.test(cs.overflowX) || cs.webkitLineClamp !== "none") continue;
+    bad("clip", el, `content ${el.scrollWidth - el.clientWidth}px wider than its box, no ellipsis`);
+  }
+  // 3. Rows hold their token height (single-line rows exactly; two-line rows may be taller).
+  const px = (v) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(v));
+  const ROWS = [
+    [".rail .rail-btn", "--row-h", true],
+    [".side-lists .pane-row", "--row-h", true],
+    [".set-row", "--row-h-lg", false],
+    [".stage .list > .row:not(:has(.row-meta))", "--row-h-lg", true],
+  ];
+  for (const [sel, token, exact] of ROWS) {
+    const want = px(token);
+    for (const el of document.querySelectorAll(sel)) {
+      if (!visible(el)) continue;
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (exact ? Math.abs(h - want) > 1 : h < want - 1) bad("row-height", el, `${h}px, ${token} is ${want}px`);
+    }
+  }
+  // 4. Marks and labels in a row share a centre line; a trailing badge sits on it too.
+  for (const row of document.querySelectorAll(".rail .rail-btn, .side-lists .pane-row, .pane-row, .tab, .menu-item, .row")) {
+    if (!visible(row)) continue;
+    const label = row.querySelector(".side-label, .tab-title, .row-title, .pane-row-title, .menu-label") ?? row;
+    // A two-line row centres its mark on both lines, not on the title.
+    const block = [...row.querySelectorAll(".row-meta, .pane-row-phrase")].some(visible) ? row.querySelector(".row-main, .pane-row-main") : null;
+    const t = block ? block.getBoundingClientRect() : textBox(label);
+    if (!t) continue;
+    if (!block && textLines(label) === 1) {
+      const d = mid(t) - mid(row.getBoundingClientRect());
+      if (Math.abs(d) > 1.5) bad("centre", row, `label ${Math.round(d)}px off the row's centre`);
+    }
+    for (const mark of row.querySelectorAll(":scope > svg, :scope > .glyph, :scope > .row-icon, :scope > .rail-dot, :scope > .pane-glyph, :scope > .icon")) {
+      if (!visible(mark)) continue;
+      const d = mid(mark.getBoundingClientRect()) - mid(t);
+      if (Math.abs(d) > 1.5) bad("centre", row, `${describe(mark)} ${Math.round(d)}px off the label's centre`);
+    }
+  }
+  // 5. Hover and selected fills are flat.
+  for (const el of document.querySelectorAll("[aria-current], [aria-selected=true], .rail-btn, .pane-row, .row, .tab")) {
+    if (!visible(el)) continue;
+    const img = getComputedStyle(el).backgroundImage;
+    if (img && img !== "none") bad("fill", el, "gradient fill");
+  }
+  // 6. Page columns are centred in the space they own (±2px).
+  for (const inner of document.querySelectorAll(".page > .page-inner")) {
+    if (!visible(inner)) continue;
+    const page = inner.parentElement.getBoundingClientRect();
+    const r = inner.getBoundingClientRect();
+    const owned = inner.parentElement.clientWidth;
+    const left = r.left - page.left, right = owned - (r.right - page.left);
+    if (Math.abs(left - right) > 2) bad("centre", inner, `column off-centre: left ${Math.round(left)} right ${Math.round(right)}`);
+  }
+  return out;
+}
+
+// What a hover must leave in place: the row's title and its mark stay visible and uncovered.
+function hoverCheck([phase, index]) {
+  const rows = [...document.querySelectorAll(".side-lists .pane-row-wrap, .pane-row-wrap, .stage .row, .tab")].filter((r) => r.getBoundingClientRect().height > 0);
+  const row = rows[index];
+  if (!row) return { done: true };
+  const title = row.querySelector(".side-label, .tab-title, .row-title, .pane-row-title");
+  const mark = row.querySelector(".glyph, .row-icon, .pane-glyph");
+  const issues = [];
+  for (const [name, el] of [["title", title], ["mark", mark]]) {
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6) { issues.push(`${name} collapsed to ${Math.round(r.width)}px`); continue; }
+    const hit = document.elementFromPoint(r.left + Math.min(4, r.width / 2), (r.top + r.bottom) / 2);
+    if (hit && !el.contains(hit) && !hit.contains(el)) issues.push(`${name} covered by ${hit.className || hit.tagName}`);
+  }
+  return { done: false, issues, at: `${phase} ${(row.textContent || "").trim().slice(0, 30)}` };
+}
+
+async function main() {
+  const vite = spawn("bunx", ["vite", "--port", String(PORT), "--strictPort", "--bypass-lock"], { env: { ...process.env, VITE_COCKPIT_MOCK: "all" }, stdio: ["ignore", "pipe", "pipe"] });
+  const stop = () => vite.kill("SIGTERM");
+  process.on("exit", stop);
+  await new Promise((ok, fail) => {
+    const t = setTimeout(() => fail(new Error("vite did not start")), 60_000);
+    vite.stdout.on("data", (b) => /Local:|ready in/.test(String(b)) && (clearTimeout(t), ok()));
+  });
+  const browser = await webkit.launch({ headless: true });
+  const found = [];
+  try {
+    for (const [w, h] of SIZES) {
+      for (const theme of THEMES) {
+        for (const side of QUICK ? ["open"] : ["open", "closed"]) {
+          const page = await browser.newPage({ viewport: { width: w, height: h } });
+          await page.goto(`http://localhost:${PORT}/#/home`);
+          await page.evaluate(([t, s]) => { localStorage.clear(); localStorage.setItem("cockpit.theme", t); if (s === "closed") localStorage.setItem("cockpit.sidebar", "false"); }, [theme, side]);
+          await page.reload();
+          await page.waitForTimeout(800);
+          for (const [name, hash] of SCREENS) {
+            await page.evaluate((x) => (location.hash = x), hash);
+            await page.waitForTimeout(700);
+            const phase = `${w}x${h} ${theme} side-${side} ${name}`;
+            for (const v of await page.evaluate(inspect, phase)) found.push(v);
+            if (side === "open" && theme === THEMES[0]) {
+              for (let i = 0; i < 12; i++) {
+                const box = await page.evaluate((i) => { const rows = [...document.querySelectorAll(".side-lists .pane-row-wrap, .pane-row-wrap, .stage .row, .tab")].filter((r) => r.getBoundingClientRect().height > 0); const r = rows[i]?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; }, i);
+                if (!box) break;
+                await page.mouse.move(box[0], box[1]);
+                await page.waitForTimeout(120);
+                const res = await page.evaluate(hoverCheck, [`${phase} hover`, i]).catch((e) => (process.env.DEBUG && console.error(String(e)), null));
+                if (res && !res.done) for (const m of res.issues) found.push({ cls: "hover", at: res.at, msg: m });
+                if (process.env.DEBUG && res) console.error("hover", i, JSON.stringify(res));
+                for (const v of await page.evaluate(inspect, `${phase} hover#${i}`)) if (v.cls === "fill" || v.cls === "wraps") found.push(v);
+              }
+              await page.mouse.move(1, h - 1);
+            }
+          }
+          for (const [name, hash, what] of STATES) {
+            await page.evaluate((x) => (location.hash = x), hash);
+            await page.waitForTimeout(700);
+            const clicked = await page.evaluate((what) => {
+              const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim() === what.slice(5)) : document.querySelector(what);
+              const target = el?.closest("button, a") ?? el;
+              if (!target) return false;
+              target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              return true;
+            }, what);
+            if (!clicked) { found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${what}` }); continue; }
+            await page.waitForTimeout(500);
+            for (const v of await page.evaluate(inspect, `${w}x${h} ${theme} side-${side} ${name}`)) found.push(v);
+            await page.keyboard.press("Escape");
+            await page.waitForTimeout(150);
+          }
+          await page.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    stop();
+  }
+  // One line per defect, de-duplicated across sizes and themes.
+  const seen = new Map();
+  for (const v of found) {
+    const key = `${v.cls}|${v.at.replace(/^\S+ \S+ \S+ /, "")}|${v.msg}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  const lines = [...seen.keys()].sort();
+  const byClass = {};
+  for (const k of lines) byClass[k.split("|")[0]] = (byClass[k.split("|")[0]] ?? 0) + 1;
+  for (const k of lines) console.log(k.replace(/\|/g, "  "));
+  console.log(`ui-check: ${lines.length} defect(s) ${JSON.stringify(byClass)} over ${SIZES.length} size(s) × ${THEMES.length} theme(s) × ${SCREENS.length} screens`);
+  process.exit(lines.length ? 1 : 0);
+}
+await main();

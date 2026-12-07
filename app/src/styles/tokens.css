@@ -20,16 +20,16 @@
    * Each size has its own line height (--lh-*); elsewhere only --lh-tight (titles, wrapped labels) and --lh-body (prose, code). */
   --text-xs: 12px;
   --text-sm: 13px; /* meta, captions, controls */
-  --text-md: 15px; /* body, rows, settings */
-  --text-lg: 16px; /* transcript and panel prose */
+  --text-md: 14px; /* body, rows, settings */
+  --text-lg: 15px; /* transcript and panel prose */
   --text-xl: 22px; /* page title */
-  --text-2xl: 26px; /* hero */
+  --text-2xl: 28px; /* hero */
   --lh-xs: 16px;
   --lh-sm: 18px;
-  --lh-md: 22px;
-  --lh-lg: 24px;
+  --lh-md: 20px;
+  --lh-lg: 22px;
   --lh-xl: 28px;
-  --lh-2xl: 32px;
+  --lh-2xl: 34px;
   --lh-tight: 1.25;
   --lh-body: 1.45;
   --track-title: -0.01em;
@@ -65,8 +65,10 @@
   --ctl-sm: 24px; /* small icon buttons in headers */
   --ctl-md: 28px; /* icon buttons, segments, tabs */
   --ctl-lg: 32px; /* buttons, pop-ups, round send */
-  --row-h: 36px; /* sidebar rows, list rows, inputs */
-  --row-h-lg: 44px; /* settings rows */
+  --row-h: 30px; /* sidebar and list-pane rows */
+  --row-h-md: 36px; /* inputs, toasts, palette rows, ask options */
+  --row-h-lg: 40px; /* page list rows, settings rows */
+  --composer-row-h: 44px;
   --icon-sm: 12px; /* chevrons */
   --icon-md: 16px; /* inline, menus, buttons */
   --icon-lg: 18px; /* sidebar nav, header */
@@ -111,7 +113,7 @@
   --page-head-h: 40px; /* the page header row: title plus actions */
   --page-gap: var(--space-5); /* between the header and sections, and between sections */
   --section-gap: var(--space-2); /* between a section heading and its rows */
-  --composer-min-h: 112px;
+  --composer-min-h: 104px;
   --composer-input-h: 52px;
 
   --chrome: #f3f3f3;

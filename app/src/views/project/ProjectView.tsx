@@ -224,14 +224,14 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         <span className="tabstrip-session" ref={setSlot} />
         <span className="tabstrip-end">
           {!isGhost(item.id) && <Generate item={item} hasWiki={hasWiki} onWiki={() => (wiki.reload(), go("wiki"))} />}
-          <Menu
+          {tab !== "dashboard" && <Menu
             items={[
               item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
               cleanup && { label: "Remove worktrees", icon: "trash", onSelect: cleanup },
               { label: "Archive", icon: "archive", onSelect: archive },
               { label: "Delete project", icon: "trash", danger: true, onSelect: () => setDeleting(true) },
             ]}
-          />
+          />}
         </span>
       </div>
       <div className="project-body">
