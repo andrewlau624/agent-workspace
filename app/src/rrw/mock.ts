@@ -129,7 +129,10 @@ function finish(r: Recording, status: Recording["status"]) {
 
 // ───────── wiki ─────────
 
-const WIKI_KEY = "~/code/ledger-api";
+// The wiki of the mock project wi-431 (repo ledger-api plus one note). Its pages carry artifact ids
+// `wiki-<slug>`; the main mock's artifact list and canvas do not know them.
+const WIKI_KEY = "wi-431";
+const WIKI_VERSIONS: Record<string, string> = { "repo:ledger-api": "9c1e7a2f", "note:keyset-cursor-flow": "2026-01-10T09:00:00Z", prs: "5f1d0c2a9b3e4d17", sessions: "a81c33e0f2b9d456" };
 const wikiPages: WikiPage[] = [
   { slug: "overview", title: "Overview", parent_slug: null, sources: ["README.md", "package.json"], purpose: "What ledger-api is and how its parts fit.", markdown: "# Overview\n\n`ledger-api` is the billing backend behind the Acme console: it stores invoices and payments, exposes them over a versioned REST API, and runs the background jobs that retry failed charges.\n\n```mermaid\nflowchart LR\n  C[Console and SDK] --> A[HTTP API]\n  A --> S[Store]\n  A --> Q[Retry queue]\n  Q --> R[Redis]\n  S --> P[Postgres]\n```\n\n## Parts\n\n- **HTTP API** (`src/routes/`, `src/invoices/`): Express routers per resource. See [[architecture]].\n- **Store** (`src/store/`): every SQL statement lives here. See [[data-model]].\n- **Retry queue** (`src/queue/`): re-runs failed charges with backoff. See [[retry-queue]].\n\nStart with [[how-to-run-and-test]] to get it running locally." },
   { slug: "architecture", title: "Architecture", parent_slug: null, sources: ["src/server.ts", "src/routes/"], purpose: "How a request flows through the layers.", markdown: "# Architecture\n\nA request passes three layers: a router in `src/routes/` validates input, a service function decides what to do, and `src/store/` runs the SQL. Nothing above the store builds a query.\n\n```mermaid\nsequenceDiagram\n  participant Client\n  participant Router\n  participant Service\n  participant Store\n  Client->>Router: GET /v2/invoices\n  Router->>Service: listInvoices\n  Service->>Store: page of rows\n  Store-->>Client: rows and next_cursor\n```\n\nErrors are thrown as typed errors and mapped to status codes in `src/middleware/errors.ts`.\n\nModules: [[invoices-module]], [[retry-queue]]." },
@@ -138,17 +141,30 @@ const wikiPages: WikiPage[] = [
   { slug: "how-to-run-and-test", title: "How to run and test", parent_slug: null, sources: ["README.md", "package.json", "docker-compose.yml"], purpose: "Local setup, running, tests.", markdown: "# How to run and test\n\n1. `docker compose up -d` starts Postgres 16 and Redis.\n2. `bun install`, then `bun run migrate`.\n3. `bun run dev` serves the API on port 4000.\n\nTests: `bun test` runs unit tests; `bun run test:integration` needs the compose services. CI runs both plus `bun run lint` (see `.github/workflows/ci.yml`)." },
   { slug: "data-model", title: "Data model", parent_slug: null, sources: ["migrations/"], purpose: "Tables and how they relate.", markdown: "# Data model\n\n```mermaid\nerDiagram\n  CUSTOMER ||--o{ INVOICE : has\n  INVOICE ||--o{ LINE_ITEM : contains\n  INVOICE ||--o{ PAYMENT : paid_by\n```\n\n- `invoices`: one row per invoice; `status` is `draft`, `open`, `paid` or `void`.\n- `line_items`: amount in cents, never floats.\n- `payments`: one row per attempt; the retry queue reads `status = 'failed'`.\n\nMigrations live in `migrations/` and run in file-name order." },
   { slug: "glossary", title: "Glossary", parent_slug: null, sources: ["README.md", "docs/"], purpose: "Terms used in the code.", markdown: "# Glossary\n\n**Ledger**: the append-only record of money movements; invoices are derived from it.\n\n**Dead list**: the Redis list a job lands on after five failed attempts. See [[retry-queue]].\n\n**Keyset cursor**: pagination by the last row's sort key instead of an offset." },
-].map((p, i) => ({ repo_key: WIKI_KEY, position: i, commit_sha: "9c1e7a2f", updated_at: ago(3 * 24 * 60), stale: p.slug === "invoices-module", ...p }));
-let wikiState: Pick<WikiState, "status" | "commit_sha" | "synced_at" | "cost_usd" | "error"> = { status: "ready", commit_sha: "9c1e7a2f", synced_at: ago(3 * 24 * 60), cost_usd: 0.31, error: null };
+  { slug: "current-work", title: "Current work", parent_slug: null, sources: ["prs", "sessions", "note:keyset-cursor-flow"], purpose: "What is open and in progress.", markdown: "# Current work\n\n- **Keyset cursors for /v2/invoices** (pull request open): replaces offset pagination; the design is in the note *Keyset cursor flow*. Touches [[invoices-module]].\n- One session is exploring the offset fallback for old clients.\n\nNothing else is in flight." },
+].map((p, i) => {
+  // Repo files are named `<repo label>/<path>`; notes, sessions and pull requests by their key.
+  const sources = p.sources.map((s) => (/^(note:|prs$|sessions$)/.test(s) ? s : `ledger-api/${s}`));
+  const keys = [...new Set(sources.map((s) => (s.startsWith("ledger-api/") ? "repo:ledger-api" : s)))];
+  return { ...p, work_item_id: WIKI_KEY, position: i, sources, source_state: Object.fromEntries(keys.map((k) => [k, WIKI_VERSIONS[k] ?? ""])), artifact_id: `wiki-${p.slug}`, updated_at: ago(3 * 24 * 60), stale: p.slug === "invoices-module" };
+});
+let wikiState: Pick<WikiState, "status" | "synced_at" | "cost_usd" | "error"> = { status: "ready", synced_at: ago(3 * 24 * 60), cost_usd: 0.31, error: null };
+const WIKI_HEAD = "4be09d13";
+const wikiSources = (): WikiState["sources"] => [
+  { key: "repo:ledger-api", kind: "repo", label: "ledger-api", path: "~/code/ledger-api", version: WIKI_HEAD, covered: true },
+  { key: "note:keyset-cursor-flow", kind: "note", label: "Keyset cursor flow", path: "~/.cockpit/projects/wi-431/artifacts/keyset-cursor-flow.md", version: WIKI_VERSIONS["note:keyset-cursor-flow"] ?? "", covered: true },
+  { key: "sessions", kind: "sessions", label: "Sessions", path: null, version: WIKI_VERSIONS.sessions ?? "", covered: true },
+  { key: "prs", kind: "prs", label: "Pull requests", path: null, version: WIKI_VERSIONS.prs ?? "", covered: true },
+];
 const wikiProgress = emitter<WikiProgress>();
-const hasWiki = (folder: string) => folder.replace(/\/$/, "").startsWith(WIKI_KEY);
-const pagesOf = (folder: string) => (hasWiki(folder) ? wikiPages : []);
+const hasWiki = (projectId: string) => projectId === WIKI_KEY && wikiState.status !== "empty";
+const pagesOf = (projectId: string) => (hasWiki(projectId) ? wikiPages : []);
 
-function stateOf(folder: string): WikiState {
-  const pages = pagesOf(folder);
+function stateOf(projectId: string): WikiState {
+  const pages = pagesOf(projectId);
   const stale = pages.filter((p) => p.stale).map((p) => p.slug);
-  if (!hasWiki(folder)) return { repo_key: folder, folder, status: "empty", commit_sha: null, synced_at: null, head_sha: "4be09d13", stale: false, stale_pages: [], page_count: 0, error: null, cost_usd: 0 };
-  return { repo_key: WIKI_KEY, folder: WIKI_KEY, head_sha: "4be09d13", stale: stale.length > 0, stale_pages: stale, page_count: pages.length, ...wikiState };
+  if (!hasWiki(projectId)) return { work_item_id: projectId, status: "empty", synced_at: null, stale: false, stale_pages: [], sources: projectId === WIKI_KEY ? wikiSources().map((s) => ({ ...s, covered: false })) : [], page_count: 0, error: null, cost_usd: 0 };
+  return { work_item_id: WIKI_KEY, stale: stale.length > 0, stale_pages: stale, sources: wikiSources(), page_count: pages.length, ...wikiState };
 }
 
 const words = (q: string) => q.toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length > 2 && !["the", "and", "how", "what", "does", "for", "are"].includes(w));
@@ -279,55 +295,63 @@ export const rrwMock: RrwBackend = {
 
   // ── wiki ──
   wikiGenerate: async (request) => {
-    if (!hasWiki(request.folder)) throw new Error("the mock only has a wiki for ~/code/ledger-api");
+    if (request.work_item_id !== WIKI_KEY) throw new Error("there is nothing to write a wiki from yet: add a folder or a repo to the project, write a note, or run a session in it");
+    if (wikiState.status === "empty") wikiPages.forEach((p) => (p.stale = true));
     const targets = wikiPages.filter((p) => request.full || p.stale);
     const kept = wikiPages.filter((p) => !targets.includes(p)).map((p) => p.slug);
     wikiState = { ...wikiState, status: "generating" };
-    if (request.full) wikiProgress.emit({ repo_key: WIKI_KEY, phase: "planning", label: "Planning", done: 0, total: 0, slug: null });
+    if (request.full) wikiProgress.emit({ work_item_id: WIKI_KEY, phase: "planning", label: "Planning", done: 0, total: 0, slug: null });
     for (const [i, page] of targets.entries()) {
       await delay(null, 700);
-      Object.assign(page, { stale: false, commit_sha: "4be09d13", updated_at: nowIso() });
+      Object.assign(page, { stale: false, updated_at: nowIso(), source_state: { ...page.source_state, "repo:ledger-api": WIKI_HEAD } });
       if (page.slug === "invoices-module") page.markdown = "# Invoices module\n\n`src/invoices/` serves `GET /v2/invoices` and `GET /v2/invoices/:id`.\n\nPagination uses keyset cursors: `cursor.ts` encodes the last row's `(created_at, id)` and `store.ts` selects rows after it. The old `page` parameter is still accepted.\n\n```mermaid\nflowchart LR\n  R[routes.ts] --> C[cursor.ts]\n  R --> S[store.ts]\n  C --> S\n```\n\nTotals are computed in SQL (`store.ts`, `invoiceTotals`).";
-      wikiProgress.emit({ repo_key: WIKI_KEY, phase: "writing", label: `Writing ${i + 1}/${targets.length}`, done: i + 1, total: targets.length, slug: page.slug });
+      wikiProgress.emit({ work_item_id: WIKI_KEY, phase: "writing", label: `Writing ${i + 1}/${targets.length}`, done: i + 1, total: targets.length, slug: page.slug });
     }
     const cost = targets.length * 0.01;
-    wikiState = { status: "ready", commit_sha: "4be09d13", synced_at: nowIso(), cost_usd: wikiState.cost_usd + cost, error: null };
-    wikiProgress.emit({ repo_key: WIKI_KEY, phase: "finished", label: targets.length ? `Wrote ${targets.length} of ${targets.length} page${targets.length === 1 ? "" : "s"}` : "Wiki up to date", done: targets.length, total: targets.length, slug: null });
-    return structuredClone({ state: stateOf(request.folder), written: targets.map((p) => p.slug).sort(), kept, failed: [], cost_usd: cost });
+    wikiState = { status: "ready", synced_at: nowIso(), cost_usd: wikiState.cost_usd + cost, error: null };
+    wikiProgress.emit({ work_item_id: WIKI_KEY, phase: "finished", label: targets.length ? `Wrote ${targets.length} of ${targets.length} page${targets.length === 1 ? "" : "s"}` : "Wiki up to date", done: targets.length, total: targets.length, slug: null });
+    return structuredClone({ state: stateOf(WIKI_KEY), written: targets.map((p) => p.slug).sort(), kept, removed: [], failed: [], cost_usd: cost });
   },
-  wikiStatus: (folder) => delay(stateOf(folder)),
-  wikiList: () => delay([stateOf(WIKI_KEY)]),
-  wikiTree: (folder) => {
-    const pages = pagesOf(folder);
-    const node = (p: WikiPage): import("./types").WikiNode => ({ slug: p.slug, title: p.title, stale: p.stale, updated_at: p.updated_at, children: pages.filter((c) => c.parent_slug === p.slug).map(node) });
+  wikiStatus: (projectId) => delay(stateOf(projectId)),
+  wikiList: () => delay(hasWiki(WIKI_KEY) ? [stateOf(WIKI_KEY)] : []),
+  wikiTree: (projectId) => {
+    const pages = pagesOf(projectId);
+    const node = (p: WikiPage): import("./types").WikiNode => ({ slug: p.slug, title: p.title, artifact_id: p.artifact_id, stale: p.stale, updated_at: p.updated_at, children: pages.filter((c) => c.parent_slug === p.slug).map(node) });
     return delay(pages.filter((p) => !p.parent_slug).map(node));
   },
-  wikiPage: (folder, slug) => delay(need(pagesOf(folder).find((p) => p.slug === slug), `page \`${slug}\``)),
-  wikiSearch: (folder, query, limit) => {
+  wikiPage: (projectId, slug) => delay(need(pagesOf(projectId).find((p) => p.slug === slug), `page \`${slug}\``)),
+  wikiSearch: (projectId, query, limit) => {
     const terms = words(query);
-    const hits = pagesOf(folder)
+    const hits = pagesOf(projectId)
       .map((p) => {
         const body = p.markdown.toLowerCase();
         const score = terms.reduce((n, t) => n + (p.title.toLowerCase().includes(t) ? 6 : 0) + Math.min(body.split(t).length - 1, 8), 0);
         const at = Math.max(0, Math.min(...terms.map((t) => body.indexOf(t)).filter((i) => i >= 0), body.length) - 80);
-        return { repo_key: WIKI_KEY, slug: p.slug, title: p.title, excerpt: p.markdown.slice(at, at + 400).trim() + "…", score };
+        return { work_item_id: WIKI_KEY, slug: p.slug, title: p.title, artifact_id: p.artifact_id, excerpt: p.markdown.slice(at, at + 400).trim() + "…", score };
       })
       .filter((h) => h.score > 0)
       .sort((a, b) => b.score - a.score);
     return delay(hits.slice(0, limit ?? 5));
   },
-  wikiAsk: async (folder, question) => {
+  wikiAsk: async (projectId, question) => {
     if (!question.trim()) throw new Error("the question is empty");
-    if (!hasWiki(folder)) throw new Error("this repository has no wiki yet; generate it first");
-    const hits = await rrwMock.wikiSearch(folder, question, 2);
+    if (!hasWiki(projectId)) throw new Error("this project has no wiki yet; generate it first");
+    const hits = await rrwMock.wikiSearch(projectId, question, 2);
     const first = wikiPages.find((p) => p.slug === hits[0]?.slug);
     await delay(null, 900);
     if (!first) return { answer: "Neither the wiki nor the code I read answers that.", citations: [], cost_usd: 0.01 };
     return {
       answer: `From the wiki: ${first.markdown.split("\n\n")[1] ?? first.purpose}`,
-      citations: [...hits.map((h) => ({ page: h.slug, title: h.title, file: null })), { page: null, title: null, file: first.sources[0] ?? "README.md" }],
+      citations: [...hits.map((h) => ({ page: h.slug, title: h.title, file: null })), { page: null, title: null, file: first.sources[0] ?? "ledger-api/README.md" }],
       cost_usd: 0.01,
     };
+  },
+  wikiPlace: (projectId, slug) => {
+    need(pagesOf(projectId).find((p) => p.slug === slug), `page \`${slug}\``);
+    return delay(`cn-wiki-${slug}`);
+  },
+  wikiDelete: async (projectId) => {
+    if (projectId === WIKI_KEY) wikiState = { status: "empty", synced_at: null, cost_usd: 0, error: null };
   },
   onWikiProgress: wikiProgress.on,
 };

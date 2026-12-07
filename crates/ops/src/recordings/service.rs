@@ -622,6 +622,26 @@ impl<'a> RecordingService<'a> {
     }
 }
 
+/// Removes the recordings (rows, steps and files) of a session or of a project: called when the
+/// session is archived, and when the project is archived or deleted. A run still in progress is
+/// asked to stop and left in place. Returns how many were removed.
+pub fn remove_for(db: &Db, work_item_id: Option<&str>, session_id: Option<&str>) -> Result<usize> {
+    if work_item_id.is_none() && session_id.is_none() {
+        return Ok(0);
+    }
+    let store = RecordingStore::new(db);
+    let mut removed = 0;
+    for recording in store.list(work_item_id, session_id, 10_000)? {
+        if recording.status == RecordingStatus::Running && RecordingService::stop(&recording.id) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&recording.dir);
+        store.delete(&recording.id)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// Waits until the app answers: at `url` when given, else at the first local URL the command prints.
 fn wait_for_app(server: &mut Group, url: Option<&str>, log: &Path, stop: &AtomicBool) -> Result<String> {
     let printed = regex::Regex::new(r"https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?[^\s'\x22\x1b]*").expect("static regex");
@@ -811,6 +831,32 @@ mod tests {
         assert!(asked[0].prompt.contains("+two") && asked[0].prompt.contains("the heading") && asked[0].model.as_deref() == Some("haiku"));
         // Nothing to test against is refused before anything starts.
         assert!(svc.run(&VerifyRequest { folder: Some(folder.to_string_lossy().into_owned()), ..Default::default() }, &|_| {}).unwrap_err().to_string().contains("nothing to test against"));
+    }
+
+    #[test]
+    fn archiving_a_session_or_deleting_a_project_removes_their_recordings_and_files() {
+        let (tmp, db) = crate::test_db();
+        let project = WorkItemService::new(&db).create("Shop").unwrap().id;
+        let add = |id: &str, item: Option<&str>, session: Option<&str>| {
+            let dir = tmp.path().join("rec").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("step-01-passed.jpeg"), b"x").unwrap();
+            let c = db.conn().unwrap();
+            c.execute(
+                "INSERT INTO recordings (id, work_item_id, session_id, folder, title, status, trigger, plan_source, dir, started_at) VALUES (?1, ?2, ?3, '/x', 't', 'passed', 'manual', 'user', ?4, ?5)",
+                rusqlite::params![id, item, session, dir.to_string_lossy(), cockpit_core::now()],
+            )
+            .unwrap();
+            c.execute("INSERT INTO recording_steps (recording_id, idx, title, status) VALUES (?1, 0, 'Open', 'passed')", [id]).unwrap();
+            dir
+        };
+        let (of_session, of_project, other) = (add("r1", None, Some("s1")), add("r2", Some(&project), Some("s2")), add("r3", None, Some("s9")));
+        assert_eq!((remove_for(&db, None, None).unwrap(), remove_for(&db, None, Some("s1")).unwrap()), (0, 1));
+        assert!(!of_session.exists() && of_project.exists());
+        WorkItemService::new(&db).remove(&project).unwrap();
+        assert!(!of_project.exists() && other.exists());
+        let left: (i64, i64) = db.conn().unwrap().query_row("SELECT (SELECT COUNT(*) FROM recordings), (SELECT COUNT(*) FROM recording_steps)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(left, (1, 1));
     }
 
     #[test]

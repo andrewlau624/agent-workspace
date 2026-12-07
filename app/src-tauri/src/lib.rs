@@ -188,6 +188,8 @@ pub fn run() {
             rrw::wiki_page,
             rrw::wiki_search,
             rrw::wiki_ask,
+            rrw::wiki_place,
+            rrw::wiki_delete,
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Cockpit")

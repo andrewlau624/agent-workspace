@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use strum::{Display, EnumString};
 
-text_enum!(ArtifactKind { Markdown, Mermaid });
+text_enum!(
+    /// `Wiki`: a page of the project's generated wiki (`<project>/artifacts/wiki/<slug>.md`).
+    ArtifactKind { Markdown, Mermaid, Wiki }
+);
 text_enum!(
     /// Who wrote it first.
     ArtifactOrigin { Agent, User }
@@ -133,6 +136,29 @@ impl<'a> ArtifactService<'a> {
         // What an agent published is news on its session until the user opens it.
         if let (Some(session), ArtifactOrigin::Agent) = (new.session_id, new.origin) {
             conn.execute("UPDATE sessions SET changed_at = ?2, seen_at = NULL WHERE id = ?1", params![session, now])?;
+        }
+        Ok(conn.query_row(&format!("SELECT {COLS} FROM artifacts WHERE path = ?1"), [&path_text], from_row)?)
+    }
+
+    /// Writes one page of a project's generated wiki as an artifact of kind `wiki`, in the
+    /// project's `artifacts/wiki/` folder so it never collides with a note of the same title.
+    /// Writing the same slug again replaces the body and title and keeps the artifact's id.
+    pub fn publish_wiki(&self, work_item_id: &str, slug: &str, title: &str, markdown: &str) -> Result<Artifact> {
+        let slug = slugify(slug);
+        anyhow::ensure!(!slug.is_empty(), "the wiki page has no slug");
+        anyhow::ensure!(!markdown.trim().is_empty(), "markdown is empty");
+        let dir = self.dir_for(Some(work_item_id), None).join("wiki");
+        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        let path = dir.join(format!("{slug}.md"));
+        std::fs::write(&path, markdown).with_context(|| format!("write {}", path.display()))?;
+        let path_text = path.to_string_lossy();
+        let now = crate::now();
+        let conn = self.db.conn()?;
+        if conn.execute("UPDATE artifacts SET title = ?2, updated_at = ?3 WHERE path = ?1", params![path_text, title.trim(), now])? == 0 {
+            conn.execute(
+                "INSERT INTO artifacts (id, work_item_id, session_id, title, kind, path, origin, created_at, updated_at) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![crate::new_id(), work_item_id, title.trim(), ArtifactKind::Wiki, path_text, ArtifactOrigin::Agent, now],
+            )?;
         }
         Ok(conn.query_row(&format!("SELECT {COLS} FROM artifacts WHERE path = ?1"), [&path_text], from_row)?)
     }
@@ -310,6 +336,21 @@ mod tests {
         assert_eq!(svc.set_project(&kept.id, Some("w1")).unwrap().work_item_id.as_deref(), Some("w1"));
         svc.delete(&note.id).unwrap();
         assert!(svc.get(&note.id).unwrap().is_none() && !Path::new(&note.path).exists() && svc.delete(&note.id).is_err());
+    }
+
+    #[test]
+    fn a_wiki_page_is_a_project_artifact_of_its_own_kind_and_keeps_its_id() {
+        let (dir, db) = setup();
+        let svc = ArtifactService::new(&db, dir.path().join("home"));
+        let note = svc.publish(&NewArtifact { title: "Overview", markdown: "my own note", work_item_id: Some("w1"), session_id: None, origin: ArtifactOrigin::User }).unwrap();
+        let page = svc.publish_wiki("w1", "overview", "Overview", "# Overview\n\nGenerated.").unwrap();
+        assert_eq!((page.kind, page.origin, page.work_item_id.as_deref(), page.session_id.clone()), (ArtifactKind::Wiki, ArtifactOrigin::Agent, Some("w1"), None));
+        assert!(page.path.ends_with("projects/w1/artifacts/wiki/overview.md") && page.id != note.id);
+        assert_eq!(svc.read(&note.id).unwrap().content, "my own note");
+        let again = svc.publish_wiki("w1", "overview", "Overview of it", "# Overview\n\nRewritten.").unwrap();
+        assert_eq!((again.id.as_str(), again.title.as_str(), svc.read(&page.id).unwrap().content.as_str()), (page.id.as_str(), "Overview of it", "# Overview\n\nRewritten."));
+        assert_eq!(svc.list(None, Some("w1")).unwrap().iter().filter(|a| a.kind == ArtifactKind::Wiki).count(), 1);
+        assert!(svc.publish_wiki("w1", "!!", "x", "y").is_err() && svc.publish_wiki("w1", "a", "x", " ").is_err());
     }
 
     #[test]

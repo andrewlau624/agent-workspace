@@ -474,34 +474,65 @@ A verify run: plan → start the app → a headless agent drives a headless Chro
 | `recordingSettingsGet` / `recordingSettingsSet` | `() => Promise<RecordingSettings>` / `(settings: RecordingSettings) => Promise<RecordingSettings>` | `auto_run`, `keep_recordings` (≥ 1). |
 | `onRecordingProgress` | `(cb: (p: RecordingProgress) => void) => Unsubscribe` | Event `cockpit://recording-progress`. `phase` planning → starting → testing → finished; `label` is ready to show ("Planning", "Starting the app", "Testing 3/12", "Tested: 11 of 12 passed", "Stopped", "The test run failed to finish"); `step` is the step that just changed (running, then passed/failed with note, duration and image). The same step can arrive more than once. |
 
+Recordings do not outlive what they were made for: archiving a session (`archiveSet`) removes its recordings, archiving or
+deleting a project removes the project's, rows and screenshot files both (`cockpit_ops::recordings::remove_for`).
+
 Statuses: recording `running | passed | failed | stopped | error` (`error` = the run itself broke: see `recording.error`);
 step `pending | running | passed | failed`.
 
 ### Wiki
 
-One wiki per repository, keyed by the main checkout's path (`repo_key`), so every worktree shares it; pass any folder
-inside the repo as `folder`. Pages: overview, architecture, how to run and test, data model, glossary, and one per key
-module under architecture; Markdown with ```` ```mermaid ```` blocks and `[[slug]]` links to other pages. At most 30 pages.
-Each page stores the commit it was written at and its `sources` (repo-relative files, folders ending in `/`).
+One wiki per project (work item), `work_item_id` everywhere. It is written from everything the project holds:
+
+- its repos and folders (resources of kind `repo` and `folder`; with none attached, the project's worktrees), each with a
+  label (the folder's name) that page sources use: `<label>/<path>`, folders ending in `/`;
+- its notes and artifacts (`note:<slug>`, the file's name), wiki pages themselves excluded;
+- its sessions' titles and summaries (`sessions`) and its pull requests (`prs`).
+
+So a project with no repo (school work, Q&A) still gets a wiki from its notes and sessions. Pages: overview, architecture
+across the repositories, one page per repository and per key module under architecture, how to run and test, data model,
+glossary, and `current-work` (open pull requests and sessions) when there are any; Markdown with ```` ```mermaid ```` blocks
+and `[[slug]]` links. At most 30 pages per project.
+
+Pages are project artifacts. Each written page is an artifact of kind `wiki` (`ArtifactKind` gained `"wiki"`), stored at
+`<home>/projects/<id>/artifacts/wiki/<slug>.md`: it is in `artifactsList({ work_item_id })`, opens with
+`artifactRead(page.artifact_id)`, and keeps its id across rewrites. A list of the user's own notes should filter
+`kind !== "wiki"`. Wiki pages get no canvas box by themselves (thirty would flood it): `wikiPlace` puts one on the canvas
+as an ordinary artifact node linked from the project's box, `canvasPlace` moves it, and `canvasRemove` takes it off
+(allowed for wiki boxes; other artifact boxes still cannot be removed).
 
 - Generate: one planning call, then one call per page, three at a time, all `haiku` by default; $3.00 per run by default.
-- Refresh (the same call on an existing wiki): a page is stale when a source changed between its commit and HEAD
-  (`git diff --name-only`); only stale pages are rewritten, and with none stale no model is called. A page that failed
-  (budget, model error) stays stale and is listed in `report.failed`. `full: true` plans again and rewrites everything;
-  that is also how new modules get pages.
+  The model runs in a scratch folder holding the notes and a `current-work.md`, with the repos readable (`--add-dir`).
+- Staleness is per source. A page records the version of each source it was written from (`source_state`): the repo's
+  commit, the note's `updated_at`, a fingerprint of session titles and summaries or of pull request states. A page is
+  stale when a file it names changed between its commit and the repo's HEAD (`git diff --name-only`), when its note
+  changed, when the fingerprint changed, or when a source it names is gone. `WikiState.sources` lists the sources as they
+  are now, with `covered: false` for one no page is written from.
+- Refresh (the same call on an existing wiki): only stale pages are rewritten; with none stale and every source covered
+  no model is called. A source added to the project (a repo moved in, a new note) or taken out of it makes the refresh
+  plan again, keeping the slugs that still fit: unchanged pages are kept, pages whose sources are gone are removed with
+  their artifacts (`report.removed`). A page that failed (budget, model error) stays stale (`report.failed`).
+  `full: true` plans from scratch and rewrites everything.
+- Deleting a project deletes its wiki (rows cascade; page artifacts and files go with the project's artifacts).
+  `wikiDelete` removes just the wiki.
 - Sessions read the wiki through the MCP tool `wiki_search { query, page? }` on the cockpit server (matching pages with
-  the matching passage; `page: <slug>` returns one page in full). It runs `cockpit wiki search|page` in the session's folder.
+  the matching passage; `page: <slug>` returns one page in full). It is scoped to the session's project: it runs
+  `cockpit wiki search|page --session <id>` in the session's folder, and the CLI takes the session's project, else the
+  project whose folder, repo or worktree that folder is in. CLI: `cockpit wiki generate|status|tree|page|search|ask|delete`
+  with `--item <project>`, `--session <id>` or `--dir <folder>`.
 
 | `api.` | Signature | Notes |
 | --- | --- | --- |
-| `wikiGenerate` | `(request: WikiRequest) => Promise<WikiReport>` | Generate or refresh; resolves when done (first run: minutes). Rejects when that repository's wiki is already being generated, or the folder is not in a git repository. |
-| `wikiStatus` | `(folder: string) => Promise<WikiState>` | `status` (`empty` before the first run), `commit_sha`, `synced_at`, `head_sha`, `stale`, `stale_pages`, `page_count`, `cost_usd`, `error`. |
-| `wikiList` | `() => Promise<WikiState[]>` | Every repository with a wiki. |
-| `wikiTree` | `(folder: string) => Promise<WikiNode[]>` | Nested by `parent_slug`, in plan order; no bodies. |
-| `wikiPage` | `(folder: string, slug: string) => Promise<WikiPage>` | |
-| `wikiSearch` | `(folder: string, query: string, limit?: number) => Promise<WikiHit[]>` | Word matching over stored pages; no model. |
-| `wikiAsk` | `(folder: string, question: string) => Promise<WikiAnswer>` | One `haiku` call ($0.40 cap) over the best-matching pages, free to read the code; `citations` are wiki pages (`page`, `title`) or files (`file`). |
-| `onWikiProgress` | `(cb: (p: WikiProgress) => void) => Unsubscribe` | Event `cockpit://wiki-progress`: "Planning", "Writing 3/12", "Wrote 12 of 12 pages", "Wiki up to date". |
+| `wikiGenerate` | `(request: WikiRequest) => Promise<WikiReport>` | `request.work_item_id`. Generate or refresh; resolves when done (first run: minutes). Rejects when that project's wiki is already being generated, or the project has nothing to write from. `written`, `kept`, `removed`, `failed`. |
+| `wikiStatus` | `(projectId: string) => Promise<WikiState>` | `status` (`empty` before the first run), `synced_at`, `stale`, `stale_pages`, `sources`, `page_count`, `cost_usd`, `error`. |
+| `wikiList` | `() => Promise<WikiState[]>` | Every project with a wiki. |
+| `wikiTree` | `(projectId: string) => Promise<WikiNode[]>` | Nested by `parent_slug`, in plan order; no bodies; each node has `artifact_id`. |
+| `wikiPage` | `(projectId: string, slug: string) => Promise<WikiPage>` | Body, `sources`, `source_state`, `artifact_id`, `stale`. |
+| `wikiSearch` | `(projectId: string, query: string, limit?: number) => Promise<WikiHit[]>` | Word matching over stored pages; no model. |
+| `wikiAsk` | `(projectId: string, question: string) => Promise<WikiAnswer>` | One `haiku` call ($0.40 cap) over the best-matching pages, free to read the code and notes; `citations` are wiki pages (`page`, `title`) or sources (`file`: `<label>/<path>` or `note:<slug>`). |
+| `wikiPlace` | `(projectId: string, slug: string, x: number, y: number) => Promise<string>` | Puts a written page on the project's canvas; resolves with the canvas node id. Calling it again moves the box. |
+| `wikiDelete` | `(projectId: string) => Promise<void>` | Removes the wiki: pages, their artifacts, files and canvas boxes. |
+| `onWikiProgress` | `(cb: (p: WikiProgress) => void) => Unsubscribe` | Event `cockpit://wiki-progress` (`work_item_id`): "Planning", "Writing 3/12", "Wrote 12 of 12 pages", "Wiki up to date". |
 
 ### Mock (`src/rrw/mock.ts`)
 
@@ -513,16 +544,19 @@ Each page stores the commit it was written at and its `sources` (repo-relative f
   a five-step run, one step every 0.9 s, with progress events; the last step fails. The step images are five real
   screenshots from a verify run of a small counter page (`src/rrw/sample/*.jpeg`); `recordingStepImage` returns their URL.
   `wi-88` has run command `bun run dev`.
-- Wiki: seven pages for folder `~/code/ledger-api` (any folder under it), with Mermaid flowchart, sequence, state and ER
-  diagrams; `invoices-module` is stale, and `wikiGenerate` rewrites it (0.7 s per page). Other folders are `empty`.
+- Wiki: eight pages for project `wi-431` (repo `ledger-api`, one note, sessions, pull requests as sources), with Mermaid
+  flowchart, sequence, state and ER diagrams and a `current-work` page; `invoices-module` is stale, and `wikiGenerate`
+  rewrites it (0.7 s per page). Other projects are `empty`. Page `artifact_id`s are `wiki-<slug>`; the main mock's
+  artifact list and canvas do not hold them, so `wikiPlace` only returns a node id.
 
 ### Verified, and not
 
 Real runs (temp `COCKPIT_HOME`): a five-step verify run of a static counter page with real screenshots, a planted failing
-step, and no process left afterwards; a seven-page wiki of a throwaway repo, a refresh that rewrote exactly the four pages
-whose source changed, search and ask; a five-page wiki of this repo; a two-pass review of a branch with three planted bugs
+step, and no process left afterwards; a project wiki over two throwaway repos and a note (three pages, the overview and architecture pages spanning both
+repos), a second run that called no model, a refresh after a commit in one repo that rewrote exactly the two pages naming
+the changed file and kept the third, and a two-page wiki of a project with two notes and no repo, with search; a two-pass review of a branch with three planted bugs
 and an incremental re-review; `prDetails` with analysis on a public pull request. Not verified: `reviewPost` against real
 GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); the auto-run loop and
 every Tauri command inside the running app (they compile; the services under them are tested); a run command that needs
-longer than 60 s to answer; a test plan derived from a diff on a real app (planner tested with a fake model only).
-Recordings are not yet removed with their session's archive cleanup.
+longer than 60 s to answer; a test plan derived from a diff on a real app (planner tested with a fake model only). `wikiAsk` and `wikiPlace` on a real
+project (tested with a fake model and in the canvas tests only).

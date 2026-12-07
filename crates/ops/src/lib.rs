@@ -42,7 +42,7 @@ const NAMESPACE: &str = "ops";
 
 /// Reviews, recordings and wiki keep their own migration namespace, so their versions never collide with `ops`.
 const RRW_NAMESPACE: &str = "ops_rrw";
-const RRW_MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/rrw/001_init.sql") }];
+const RRW_MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/rrw/001_init.sql") }, Migration { version: 2, sql: include_str!("../migrations/rrw/002_project_wiki.sql") }];
 
 #[cfg(test)]
 pub(crate) fn test_db() -> (tempfile::TempDir, Db) {

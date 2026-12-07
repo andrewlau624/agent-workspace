@@ -174,7 +174,7 @@ impl Tools {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
-    /// The repository's generated wiki, through `cockpit wiki` (the ops crate owns it): the pages
+    /// The project's generated wiki, through `cockpit wiki` (the ops crate owns it): the pages
     /// matching `query`, or with `page` that page in full. Read-only; no model call.
     pub async fn wiki_search(&self, query: &str, page: Option<&str>) -> Result<String> {
         let mut command = tokio::process::Command::new(&self.cockpit_exe);
@@ -185,6 +185,10 @@ impl Tools {
                 command.args(["wiki", "search", query])
             }
         };
+        // The wiki belongs to the session's project; without a session id the folder decides.
+        if let Some(id) = self.session_id() {
+            command.args(["--session", &id]);
+        }
         let output = command.current_dir(&self.cwd).output().await.with_context(|| format!("run {} wiki", self.cockpit_exe.display()))?;
         anyhow::ensure!(output.status.success(), "cockpit wiki failed: {}", String::from_utf8_lossy(&output.stderr).trim());
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -330,7 +334,7 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "Search this repository's generated wiki (overview, architecture, key modules, how to run and test, data model, glossary) before exploring unfamiliar code. Returns the matching pages with the passage that matched; pass `page` with a slug from a result to read that page in full. Pages can be out of date: trust the code where they disagree.")]
+    #[tool(description = "Search the generated wiki of the project this session belongs to (overview, architecture across its repositories, key modules, how to run and test, data model, glossary, current work; written from the project's repos, notes and sessions) before exploring unfamiliar code. Returns the matching pages with the passage that matched; pass `page` with a slug from a result to read that page in full. Pages can be out of date: trust the code where they disagree.")]
     async fn wiki_search(&self, Parameters(p): Parameters<WikiSearchParams>) -> Result<CallToolResult, McpError> {
         match self.tools.wiki_search(&p.query, p.page.as_deref()).await {
             Ok(out) => ok(if out.is_empty() { "No result.".to_owned() } else { out }),
@@ -341,7 +345,7 @@ impl CockpitMcp {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; wiki_search looks things up in the repository's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; wiki_search looks things up in the project's generated wiki."
 )]
 impl ServerHandler for CockpitMcp {}
 
@@ -468,6 +472,10 @@ mod tests {
         let page = tools.wiki_search("", Some("overview")).await.unwrap();
         assert!(page.ends_with("|wiki page overview") && std::path::Path::new(page.split('|').next().unwrap()).canonicalize().unwrap().to_string_lossy() == cwd);
         assert!(tools.wiki_search(" ", None).await.is_err());
+        // With a session, the lookup is scoped to that session's project.
+        let scoped = Tools { session_id: Some("s-42".to_owned()), ..tools };
+        assert!(scoped.wiki_search("retry", None).await.unwrap().ends_with("|wiki search retry --session s-42"));
+        assert!(scoped.wiki_search("", Some("overview")).await.unwrap().ends_with("|wiki page overview --session s-42"));
     }
 
     #[tokio::test]

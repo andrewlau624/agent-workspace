@@ -35,6 +35,9 @@ pub fn mcp_config(cockpit: &std::path::Path, run_id: &str, session_id: &str) -> 
 
 /// Put this in `AgentRequest::env` (any value) and the Claude Code run saves no session file.
 pub const EPHEMERAL_ENV: &str = "COCKPIT_EPHEMERAL";
+/// Put this in `AgentRequest::env` with folders separated by newlines and the Claude Code run may
+/// also read them (`--add-dir`).
+pub const ADD_DIRS_ENV: &str = "COCKPIT_ADD_DIRS";
 
 /// Runs agents through their command-line programs, on the user's own logins.
 #[derive(Default)]
@@ -75,6 +78,11 @@ impl CliAgentRunner {
         // One-off runs (reviews, wiki pages) ask for no transcript on disk.
         if req.env.iter().any(|(k, _)| k == EPHEMERAL_ENV) {
             cmd.arg("--no-session-persistence");
+        }
+        for (_, dirs) in req.env.iter().filter(|(k, _)| k == ADD_DIRS_ENV) {
+            for dir in dirs.lines().filter(|d| !d.trim().is_empty()) {
+                cmd.args(["--add-dir", dir]);
+            }
         }
         cmd.current_dir(&req.cwd).envs(req.env.iter().cloned());
         let out = exec::run_with_input(&mut cmd, Some(&req.prompt), Some(req.timeout))?;

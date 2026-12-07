@@ -95,12 +95,24 @@ pub enum VerifyCmd {
     },
 }
 
+/// Which project a wiki command is about: `--item`, else the project of `--session`, else the
+/// project whose folder, repo or worktree `--dir` (default: here) is in.
+#[derive(clap::Args, Debug)]
+pub struct WikiScope {
+    #[arg(long)]
+    item: Option<String>,
+    #[arg(long)]
+    session: Option<String>,
+    #[arg(long)]
+    dir: Option<PathBuf>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum WikiCmd {
-    /// Generate the repository's wiki, or rewrite the pages whose sources changed.
+    /// Generate the project's wiki, or rewrite the pages whose sources changed.
     Generate {
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
         #[arg(long)]
         full: bool,
         #[arg(long)]
@@ -111,32 +123,37 @@ pub enum WikiCmd {
         max_cost: Option<f64>,
     },
     Status {
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
     },
     Tree {
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
     },
     /// Print one page's Markdown.
     Page {
         slug: String,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
     },
     /// Pages matching the words, with the matching passage. No model call.
     Search {
         query: String,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
         #[arg(long, default_value_t = 5)]
         limit: usize,
     },
     /// Ask a question; the answer cites pages and files.
     Ask {
         question: String,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        scope: WikiScope,
+    },
+    /// Remove the project's wiki (pages, files, canvas boxes).
+    Delete {
+        #[command(flatten)]
+        scope: WikiScope,
     },
 }
 
@@ -175,26 +192,33 @@ pub fn verify(db: &Db, cmd: VerifyCmd) -> Result<()> {
 pub fn wiki(db: &Db, cmd: WikiCmd) -> Result<()> {
     let runner = CliAgentRunner;
     let svc = WikiService::new(db, &runner);
+    let project = |scope: WikiScope| -> Result<String> {
+        if let Some(item) = scope.item {
+            return Ok(item);
+        }
+        let dir = PathBuf::from(here(scope.dir)?);
+        svc.project_for(scope.session.as_deref(), Some(&dir))?.with_context(|| format!("{} does not belong to a project; pass --item", dir.display()))
+    };
     match cmd {
-        WikiCmd::Generate { dir, full, max_pages, model, max_cost } => print(&svc.generate(&WikiRequest { folder: here(dir)?, full, max_pages, model, max_cost }, &|p| eprintln!("{}{}", p.label, p.slug.map(|s| format!("  {s}")).unwrap_or_default()))?),
-        WikiCmd::Status { dir } => print(&svc.status(&here(dir)?)?),
-        WikiCmd::Tree { dir } => print(&svc.tree(&here(dir)?)?),
-        WikiCmd::Page { slug, dir } => {
-            println!("{}", svc.page(&here(dir)?, &slug)?.markdown);
+        WikiCmd::Generate { scope, full, max_pages, model, max_cost } => print(&svc.generate(&WikiRequest { work_item_id: project(scope)?, full, max_pages, model, max_cost }, &|p| eprintln!("{}{}", p.label, p.slug.map(|s| format!("  {s}")).unwrap_or_default()))?),
+        WikiCmd::Status { scope } => print(&svc.status(&project(scope)?)?),
+        WikiCmd::Tree { scope } => print(&svc.tree(&project(scope)?)?),
+        WikiCmd::Page { slug, scope } => {
+            println!("{}", svc.page(&project(scope)?, &slug)?.markdown);
             Ok(())
         }
-        WikiCmd::Search { query, dir, limit } => {
-            let folder = here(dir)?;
-            let hits = svc.search(&folder, &query, limit)?;
+        WikiCmd::Search { query, scope, limit } => {
+            let project = project(scope)?;
+            let hits = svc.search(&project, &query, limit)?;
             if hits.is_empty() {
-                let state = svc.status(&folder)?;
-                println!("{}", if state.page_count == 0 { "This repository has no wiki yet." } else { "No wiki page matches those words." });
+                println!("{}", if svc.status(&project)?.page_count == 0 { "This project has no wiki yet." } else { "No wiki page matches those words." });
             }
             for hit in hits {
                 println!("## {} (page `{}`)\n{}\n", hit.title, hit.slug, hit.excerpt);
             }
             Ok(())
         }
-        WikiCmd::Ask { question, dir } => print(&svc.ask(&here(dir)?, &question, None)?),
+        WikiCmd::Ask { question, scope } => print(&svc.ask(&project(scope)?, &question, None)?),
+        WikiCmd::Delete { scope } => svc.delete(&project(scope)?),
     }
 }

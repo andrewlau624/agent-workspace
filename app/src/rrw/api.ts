@@ -68,17 +68,21 @@ export interface RrwBackend {
   onRecordingProgress(callback: (progress: RecordingProgress) => void): Unsubscribe;
 
   // ── wiki ──
-  /** Generates the wiki, or rewrites only the pages whose sources changed. Resolves with the report when done. */
+  /** Generates the project's wiki, or rewrites only the pages whose sources changed. Resolves with the report when done. */
   wikiGenerate(request: WikiRequest): Promise<WikiReport>;
-  wikiStatus(folder: string): Promise<WikiState>;
-  /** Every repository that has a wiki. */
+  wikiStatus(projectId: string): Promise<WikiState>;
+  /** Every project that has a wiki. */
   wikiList(): Promise<WikiState[]>;
-  wikiTree(folder: string): Promise<WikiNode[]>;
-  wikiPage(folder: string, slug: string): Promise<WikiPage>;
-  /** Word search over the stored pages; no model call. */
-  wikiSearch(folder: string, query: string, limit?: number): Promise<WikiHit[]>;
+  wikiTree(projectId: string): Promise<WikiNode[]>;
+  wikiPage(projectId: string, slug: string): Promise<WikiPage>;
+  /** Word match over the stored pages; no model call. */
+  wikiSearch(projectId: string, query: string, limit?: number): Promise<WikiHit[]>;
   /** One cheap model call; the answer cites pages and files. */
-  wikiAsk(folder: string, question: string): Promise<WikiAnswer>;
+  wikiAsk(projectId: string, question: string): Promise<WikiAnswer>;
+  /** Puts a written page on the project's canvas (an artifact node); resolves with the canvas node id. `canvasRemove` takes it off. */
+  wikiPlace(projectId: string, slug: string, x: number, y: number): Promise<string>;
+  /** Removes the project's wiki: pages, their artifacts and canvas boxes. */
+  wikiDelete(projectId: string): Promise<void>;
   onWikiProgress(callback: (progress: WikiProgress) => void): Unsubscribe;
 }
 
@@ -120,11 +124,13 @@ export const rrwReal: RrwBackend = {
   onRecordingProgress: (callback) => on(RECORDING_PROGRESS, callback),
 
   wikiGenerate: (request) => invoke("wiki_generate", { request }),
-  wikiStatus: (folder) => invoke("wiki_status", { folder }),
+  wikiStatus: (workItemId) => invoke("wiki_status", { workItemId }),
   wikiList: () => invoke("wiki_list"),
-  wikiTree: (folder) => invoke("wiki_tree", { folder }),
-  wikiPage: (folder, slug) => invoke("wiki_page", { folder, slug }),
-  wikiSearch: (folder, query, limit) => invoke("wiki_search", { folder, query, limit: limit ?? null }),
-  wikiAsk: (folder, question) => invoke("wiki_ask", { folder, question }),
+  wikiTree: (workItemId) => invoke("wiki_tree", { workItemId }),
+  wikiPage: (workItemId, slug) => invoke("wiki_page", { workItemId, slug }),
+  wikiSearch: (workItemId, query, limit) => invoke("wiki_search", { workItemId, query, limit: limit ?? null }),
+  wikiAsk: (workItemId, question) => invoke("wiki_ask", { workItemId, question }),
+  wikiPlace: (workItemId, slug, x, y) => invoke("wiki_place", { workItemId, slug, x, y }),
+  wikiDelete: (workItemId) => invoke("wiki_delete", { workItemId }),
   onWikiProgress: (callback) => on(WIKI_PROGRESS, callback),
 };

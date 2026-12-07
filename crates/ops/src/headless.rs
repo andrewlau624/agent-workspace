@@ -1,6 +1,6 @@
 //! One read-only, budgeted, headless model call for reviews, PR analysis, wiki pages and test
 //! plans. A thin request builder over the automations' `AgentRunner`; nothing is run here.
-use crate::workflows::runner::EPHEMERAL_ENV;
+use crate::workflows::runner::{ADD_DIRS_ENV, EPHEMERAL_ENV};
 use crate::workflows::types::PermissionMode;
 use crate::workflows::{AgentOutcome, AgentRequest, AgentRunner};
 use anyhow::{Context, Result};
@@ -43,7 +43,16 @@ pub fn request(ask: &Ask) -> AgentRequest {
 
 /// Runs the call; a failed or over-budget run is an error that names the cause.
 pub fn call(runner: &dyn AgentRunner, ask: &Ask) -> Result<AgentOutcome> {
-    let out = runner.run(&request(ask))?;
+    call_in(runner, ask, &[])
+}
+
+/// Like `call`, with more folders the run may read besides `ask.cwd`.
+pub fn call_in(runner: &dyn AgentRunner, ask: &Ask, dirs: &[std::path::PathBuf]) -> Result<AgentOutcome> {
+    let mut request = request(ask);
+    if !dirs.is_empty() {
+        request.env.push((ADD_DIRS_ENV.to_owned(), dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
+    }
+    let out = runner.run(&request)?;
     if out.budget_exceeded {
         anyhow::bail!("the model call stopped at its ${:.2} budget (spent ${:.2})", ask.max_cost, out.cost_usd);
     }
@@ -55,7 +64,12 @@ pub fn call(runner: &dyn AgentRunner, ask: &Ask) -> Result<AgentOutcome> {
 
 /// Runs the call and reads its structured answer as `T`. Returns the cost with it.
 pub fn call_json<T: DeserializeOwned>(runner: &dyn AgentRunner, ask: &Ask) -> Result<(T, f64)> {
-    let out = call(runner, ask)?;
+    call_json_in(runner, ask, &[])
+}
+
+/// Like `call_json`, with more folders the run may read besides `ask.cwd`.
+pub fn call_json_in<T: DeserializeOwned>(runner: &dyn AgentRunner, ask: &Ask, dirs: &[std::path::PathBuf]) -> Result<(T, f64)> {
+    let out = call_in(runner, ask, dirs)?;
     let value = match out.structured {
         Some(v) => v,
         // A harness without structured output: the answer may still be JSON text.

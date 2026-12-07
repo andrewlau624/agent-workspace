@@ -222,7 +222,7 @@ pub async fn recording_settings_set(db: State<'_, Db>, settings: RecordingSettin
 
 // ───────── wiki ─────────
 
-/// Generates or refreshes the repository's wiki and returns the report (minutes on a first run;
+/// Generates or refreshes the project's wiki and returns the report (minutes on a first run;
 /// no model call when nothing is stale). Progress arrives on `cockpit://wiki-progress`.
 #[tauri::command]
 pub async fn wiki_generate(app: AppHandle, db: State<'_, Db>, request: WikiRequest) -> CmdResult<WikiReport> {
@@ -231,9 +231,9 @@ pub async fn wiki_generate(app: AppHandle, db: State<'_, Db>, request: WikiReque
 }
 
 #[tauri::command]
-pub async fn wiki_status(db: State<'_, Db>, folder: String) -> CmdResult<WikiState> {
+pub async fn wiki_status(db: State<'_, Db>, work_item_id: String) -> CmdResult<WikiState> {
     let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.status(&folder))).await
+    blocking(move || with_wiki(&db, |svc| svc.status(&work_item_id))).await
 }
 
 #[tauri::command]
@@ -243,26 +243,40 @@ pub async fn wiki_list(db: State<'_, Db>) -> CmdResult<Vec<WikiState>> {
 }
 
 #[tauri::command]
-pub async fn wiki_tree(db: State<'_, Db>, folder: String) -> CmdResult<Vec<WikiNode>> {
+pub async fn wiki_tree(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<WikiNode>> {
     let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.tree(&folder))).await
+    blocking(move || with_wiki(&db, |svc| svc.tree(&work_item_id))).await
 }
 
 #[tauri::command]
-pub async fn wiki_page(db: State<'_, Db>, folder: String, slug: String) -> CmdResult<WikiPage> {
+pub async fn wiki_page(db: State<'_, Db>, work_item_id: String, slug: String) -> CmdResult<WikiPage> {
     let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.page(&folder, &slug))).await
+    blocking(move || with_wiki(&db, |svc| svc.page(&work_item_id, &slug))).await
 }
 
 #[tauri::command]
-pub async fn wiki_search(db: State<'_, Db>, folder: String, query: String, limit: Option<usize>) -> CmdResult<Vec<WikiHit>> {
+pub async fn wiki_search(db: State<'_, Db>, work_item_id: String, query: String, limit: Option<usize>) -> CmdResult<Vec<WikiHit>> {
     let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.search(&folder, &query, limit.unwrap_or(5)))).await
+    blocking(move || with_wiki(&db, |svc| svc.search(&work_item_id, &query, limit.unwrap_or(5)))).await
 }
 
 /// One cheap model call over the best-matching pages; the answer cites pages and files.
 #[tauri::command]
-pub async fn wiki_ask(db: State<'_, Db>, folder: String, question: String) -> CmdResult<WikiAnswer> {
+pub async fn wiki_ask(db: State<'_, Db>, work_item_id: String, question: String) -> CmdResult<WikiAnswer> {
     let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.ask(&folder, &question, None))).await
+    blocking(move || with_wiki(&db, |svc| svc.ask(&work_item_id, &question, None))).await
+}
+
+/// Puts a written page on the project's canvas; returns the canvas node id.
+#[tauri::command]
+pub async fn wiki_place(db: State<'_, Db>, work_item_id: String, slug: String, x: f64, y: f64) -> CmdResult<String> {
+    let db = db.inner().clone();
+    blocking(move || with_wiki(&db, |svc| svc.place_on_canvas(&work_item_id, &slug, x, y))).await
+}
+
+/// Removes the project's wiki (pages, their artifacts and canvas boxes).
+#[tauri::command]
+pub async fn wiki_delete(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
+    let db = db.inner().clone();
+    blocking(move || with_wiki(&db, |svc| svc.delete(&work_item_id))).await
 }

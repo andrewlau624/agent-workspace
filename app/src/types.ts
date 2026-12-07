@@ -337,7 +337,8 @@ export interface Workspace {
   work_item_id: string | null;
   created_at: string;
 }
-export type ArtifactKind = "markdown" | "mermaid";
+/** "wiki": a page of the project's generated wiki (see rrw/types.ts). */
+export type ArtifactKind = "markdown" | "mermaid" | "wiki";
 export type ArtifactOrigin = "agent" | "user";
 // cockpit_core::artifacts::Artifact: an agent's artifact or a note the user wrote
 export interface Artifact {

@@ -63,7 +63,7 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: crate::rrw_cli::VerifyCmd,
     },
-    /// The generated wiki of a repository.
+    /// The generated wiki of a project (its repos, notes, sessions and pull requests).
     Wiki {
         #[command(subcommand)]
         cmd: crate::rrw_cli::WikiCmd,
@@ -605,7 +605,10 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
                 println!("{}\t{}\t{}\t{}\t{}\t{}{}{}", item.id, item.status, item.kind.map(|k| k.to_string()).unwrap_or_else(|| "project".into()), place, item.head_ref.as_deref().unwrap_or("-"), item.title, if item.needs_attention { "\t(needs you)" } else { "" }, item.parent_id.as_ref().map(|p| format!("\t(in {p})")).unwrap_or_default());
             }
         }
-        ItemCmd::Archive { id } => ArchiveService::new(db).archive(Archivable::WorkItem, &id)?,
+        ItemCmd::Archive { id } => {
+            crate::recordings::remove_for(db, Some(&id), None)?;
+            ArchiveService::new(db).archive(Archivable::WorkItem, &id)?
+        }
         ItemCmd::Unarchive { id } => ArchiveService::new(db).unarchive(Archivable::WorkItem, &id)?,
         ItemCmd::Remove { id } => svc.remove(&id)?,
     }

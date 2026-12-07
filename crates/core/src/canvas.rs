@@ -78,7 +78,8 @@ impl<'a> CanvasService<'a> {
         }
         let artifacts: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, session_id FROM artifacts WHERE work_item_id = ?1 OR session_id IN (SELECT id FROM sessions WHERE work_item_id = ?1) ORDER BY created_at, id",
+                // Wiki pages (up to thirty a project) get a box only when the user places one (`place_artifact`).
+                "SELECT id, session_id FROM artifacts WHERE kind <> 'wiki' AND (work_item_id = ?1 OR session_id IN (SELECT id FROM sessions WHERE work_item_id = ?1)) ORDER BY created_at, id",
             )?;
             let rows = stmt.query_map([work_item_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
@@ -143,10 +144,29 @@ impl<'a> CanvasService<'a> {
         Ok(())
     }
 
-    /// Removes a note or link (and its lines). Session and artifact boxes cannot be removed here.
+    /// Puts an artifact of the project on its canvas at a place the user chose, linked from the
+    /// project's own box. This is how wiki pages get a box. Placing one that is already there moves it.
+    pub fn place_artifact(&self, work_item_id: &str, artifact_id: &str, x: f64, y: f64) -> Result<String> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let owner: Option<Option<String>> = tx.query_row("SELECT work_item_id FROM artifacts WHERE id = ?1", [artifact_id], |r| r.get(0)).optional()?;
+        anyhow::ensure!(owner.flatten().as_deref() == Some(work_item_id), "artifact {artifact_id} does not belong to project {work_item_id}");
+        let item = ensure_node(&tx, work_item_id, CanvasNodeKind::Item, work_item_id, 0)?;
+        let node = ensure_node(&tx, work_item_id, CanvasNodeKind::Artifact, artifact_id, 2)?;
+        tx.execute("UPDATE canvas_nodes SET x = ?2, y = ?3, updated_at = ?4 WHERE id = ?1", params![node, x, y, crate::now()])?;
+        ensure_edge(&tx, work_item_id, &item, &node)?;
+        tx.commit()?;
+        Ok(node)
+    }
+
+    /// Removes a note or link, or the box of a wiki page (and its lines). Session boxes and the
+    /// boxes of other artifacts come from data and cannot be removed here.
     pub fn remove(&self, node_id: &str) -> Result<()> {
-        let n = self.db.conn()?.execute("DELETE FROM canvas_nodes WHERE id = ?1 AND kind IN ('note', 'link')", [node_id])?;
-        anyhow::ensure!(n == 1, "canvas node {node_id} is not a note or link");
+        let n = self.db.conn()?.execute(
+            "DELETE FROM canvas_nodes WHERE id = ?1 AND (kind IN ('note', 'link') OR (kind = 'artifact' AND ref_id IN (SELECT id FROM artifacts WHERE kind = 'wiki')))",
+            [node_id],
+        )?;
+        anyhow::ensure!(n == 1, "canvas node {node_id} is not a note, a link or a wiki page");
         Ok(())
     }
 
@@ -226,6 +246,32 @@ mod tests {
             .unwrap();
         }
         c.execute("INSERT INTO artifacts (id, session_id, title, kind, path, created_at) VALUES ('a1', 's2', 'Flow', 'markdown', '/x.md', ?1)", [&now]).unwrap();
+    }
+
+    #[test]
+    fn wiki_pages_get_a_box_only_when_placed_and_that_box_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        seed(&db);
+        let now = crate::now();
+        let c = db.conn().unwrap();
+        c.execute("INSERT INTO artifacts (id, work_item_id, title, kind, path, created_at) VALUES ('wk', 'w', 'Overview', 'wiki', '/wiki/overview.md', ?1)", [&now]).unwrap();
+        c.execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES ('other', 'manual', 'O', 'open', ?1, ?1)", [&now]).unwrap();
+        let svc = CanvasService::new(&db);
+        assert_eq!(svc.load("w").unwrap().nodes.len(), 4, "no box for the wiki page by itself");
+        let node = svc.place_artifact("w", "wk", 900.0, 40.0).unwrap();
+        assert!(svc.place_artifact("other", "wk", 0.0, 0.0).is_err() && svc.place_artifact("w", "nope", 0.0, 0.0).is_err());
+        let canvas = svc.load("w").unwrap();
+        let placed = canvas.nodes.iter().find(|n| n.id == node).unwrap();
+        assert_eq!((placed.kind, placed.ref_id.as_deref(), placed.x, placed.y, canvas.nodes.len()), (CanvasNodeKind::Artifact, Some("wk"), 900.0, 40.0, 5));
+        let item = canvas.nodes.iter().find(|n| n.kind == CanvasNodeKind::Item).unwrap();
+        assert!(canvas.edges.iter().any(|e| e.from_node == item.id && e.to_node == node));
+        // Placing again moves the same box; removing it works, removing a published artifact's box does not.
+        assert_eq!(svc.place_artifact("w", "wk", 10.0, 20.0).unwrap(), node);
+        let other = canvas.nodes.iter().find(|n| n.ref_id.as_deref() == Some("a1")).unwrap().id.clone();
+        assert!(svc.remove(&other).is_err());
+        svc.remove(&node).unwrap();
+        assert_eq!(svc.load("w").unwrap().nodes.len(), 4);
     }
 
     #[test]
