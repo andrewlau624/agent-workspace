@@ -43,17 +43,19 @@ export const GROUPS: { key: Group; label: string }[] = [
 /**
  * The one state mark, the same on the board, the sidebar, tabs and the dashboard.
  * needs: blocked on the user. failed: the last turn failed (also the user's move). running: an agent is working.
- * unseen: it finished since the user last looked. ready: nothing to say.
+ * unseen: something changed since the user last opened it (a turn finished, an artifact arrived; on a project also
+ * a comment, a check result, a merge). ready: nothing to say.
+ * One mark per row. When several apply, the first in MARK_ORDER wins: running hides unseen until the run stops.
  */
 export type Mark = "needs" | "failed" | "running" | "unseen" | "ready";
-export const MARK_LABEL: Record<Mark, string> = { needs: "Needs you", failed: "Failed", running: "Running", unseen: "Finished", ready: "Ready" };
+export const MARK_LABEL: Record<Mark, string> = { needs: "Needs you", failed: "Failed", running: "Running", unseen: "New since you last looked", ready: "Ready" };
 const MARK_ORDER: Mark[] = ["needs", "failed", "running", "unseen", "ready"];
 /** "The process exited" (`done`) is not shown: a session that is not running, blocked or failed is ready for the next message. */
-export function sessionMark(s: Session, blocked: boolean, unseen = false): Mark {
+export function sessionMark(s: Session, blocked: boolean): Mark {
   if (blocked || s.state === "waiting") return "needs";
   if (s.state === "failed") return "failed";
   if (s.state === "working") return "running";
-  return unseen ? "unseen" : "ready";
+  return s.changed_since_seen ? "unseen" : "ready";
 }
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
 
@@ -101,8 +103,8 @@ export const sessionRoute = (s: Session): Route => (s.work_item_id ? { view: "it
 const groupOfMark = (m: Mark): Group => (m === "needs" || m === "failed" ? "needs" : m === "running" ? "running" : "ready");
 export const WEEK = 7 * 86_400_000;
 
-/** Sessions and work items together, session-first: a work item is optional context. `unseen`: ids of sessions that finished since the user last looked. */
-export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts, unseen: ReadonlySet<string> = new Set()): Entry[] {
+/** Sessions and work items together, session-first: a work item is optional context. */
+export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts): Entry[] {
   const bySession = new Map<string, InboxItem[]>();
   const byItem = new Map<string, InboxItem[]>();
   for (const i of openInbox) {
@@ -116,8 +118,9 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
     if (item.parent_id) continue;
     const own = sessions.filter((s) => s.work_item_id === item.id);
     const waiting = [...(byItem.get(item.id) ?? []), ...own.flatMap((s) => bySession.get(s.id) ?? [])];
-    const marks = own.map((s) => sessionMark(s, bySession.has(s.id), unseen.has(s.id)));
-    const mark = waiting.length || item.needs_attention ? "needs" : worstMark(marks);
+    const marks = own.map((s) => sessionMark(s, bySession.has(s.id)));
+    // A project carries the dot of its own news and of any of its sessions.
+    const mark = waiting.length || item.needs_attention ? "needs" : worstMark([...marks, item.changed_since_seen ? "unseen" : "ready"]);
     const live = mark === "needs" || mark === "running";
     const done = item.status !== "open" && !live;
     const first = own.find((s) => s.cwd && !isScratch(s.cwd));
@@ -127,7 +130,7 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
       title: item.title,
       place: item.repo ? baseName(item.repo) : first ? sessionPlace(first) : "",
       placeFull: item.repo ?? first?.cwd ?? "",
-      mark: done ? "ready" : mark,
+      mark: done && mark !== "unseen" ? "ready" : mark,
       // A synced ticket nobody has started waits in "To pick up".
       group: done ? null : item.source === "github" && own.length === 0 && !waiting.length ? "pickup" : groupOfMark(mark),
       done,
@@ -142,7 +145,7 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
     // A finished session nobody ever wrote to (a probe the backend ran) is not the user's work.
     if (s.state === "done" && !s.title && !prompts[s.id]) continue;
     const waiting = bySession.get(s.id) ?? [];
-    const mark = sessionMark(s, waiting.length > 0, unseen.has(s.id));
+    const mark = sessionMark(s, waiting.length > 0);
     entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: isScratch(s.cwd) ? "" : (s.cwd ?? s.repo ?? ""), mark, group: groupOfMark(mark), done: false, updated_at: s.updated_at, item: null, sessions: [s], waiting });
   }
   return entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));

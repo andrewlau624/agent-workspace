@@ -8,6 +8,7 @@ mod commands;
 mod insight;
 mod inspect;
 mod learn;
+mod menu;
 mod ops;
 mod types;
 mod watch;
@@ -21,6 +22,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(db.clone())
         .setup(move |app| {
+            menu::init(app)?;
             agents::init(app, &db)?;
             inspect::init(app);
             ops::init(app, &db)?;
@@ -43,6 +45,7 @@ pub fn run() {
             commands::inbox_answer,
             commands::inbox_dismiss,
             commands::session_rename,
+            commands::session_mark_seen,
             commands::session_set_project,
             commands::search,
             commands::artifacts_list,
@@ -70,6 +73,25 @@ pub fn run() {
             agents::session_interrupt,
             agents::session_prompts,
             agents::session_owner,
+            agents::session_live_follow,
+            agents::session_live_unfollow,
+            agents::session_live_state,
+            agents::session_queue,
+            agents::session_queue_remove,
+            agents::session_queue_send_now,
+            agents::session_commands,
+            agents::session_account,
+            agents::session_mcp_servers,
+            agents::session_plan_usage,
+            agents::session_stop_task,
+            agents::session_background_task,
+            agents::session_compact,
+            agents::session_checklist,
+            agents::session_checkpoints,
+            agents::session_rewind_preview,
+            agents::session_rewind,
+            agents::file_suggest,
+            agents::prompt_history,
             inspect::session_inspect,
             inspect::session_inspect_follow,
             inspect::session_inspect_unfollow,
@@ -116,8 +138,6 @@ pub fn run() {
             ops::repo_list,
             ops::repo_remove,
             ops::github_status,
-            ops::catch_up,
-            ops::mark_seen,
             // learn
             learn::learn_list,
             learn::learn_apply,

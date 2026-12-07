@@ -3,7 +3,7 @@
 //! The format is internal to Claude Code and changes between versions, so this parser is
 //! display-only and defensive: a line that is not JSON, or a record type it does not know,
 //! is skipped and never an error. Nothing here is a source of truth.
-use crate::types::{Block, Message, Role, SessionSummary};
+use crate::types::{Block, Message, Role, SessionSummary, TodoItem, TodoStatus, ToolDetail};
 use anyhow::{Context, Result};
 use cockpit_core::types::Harness;
 use serde_json::Value;
@@ -187,9 +187,231 @@ pub fn names(path: &Path) -> Result<Names> {
 
 /// Every displayable message in a transcript, in file order.
 pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
+    read_messages_at(path, None)
+}
+
+/// `read_messages` for a conversation that may have been rewound and not continued yet.
+pub fn read_messages_at(path: &Path, rewound: Option<&RewindPoint>) -> Result<Vec<Message>> {
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    let records = read_records(path)?;
+    let live = on_live_branch(&records, rewound);
+    Ok(records.iter().zip(live).filter(|(_, live)| *live).filter_map(|(record, _)| parse_record(record, &session_id)).collect())
+}
+
+fn read_records(path: &Path) -> Result<Vec<Value>> {
     let bytes = std::fs::read(path).with_context(|| format!("read transcript {}", path.display()))?;
-    Ok(String::from_utf8_lossy(&bytes).lines().filter_map(|line| parse_line(line, &session_id)).collect())
+    Ok(String::from_utf8_lossy(&bytes).lines().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect())
+}
+
+fn record_parent<'a>(record: &'a Value) -> Option<&'a str> {
+    ["parentUuid", "logicalParentUuid"].iter().find_map(|k| record.get(*k).and_then(Value::as_str))
+}
+
+/// Which records belong to the conversation as it stands. A transcript is a tree: every record
+/// names its parent, and resuming from an earlier entry (a conversation rewind) appends a new branch
+/// and leaves the old one in the file. The live branch is the chain from the last record up to the
+/// root, plus what hangs off it sideways: the other tool calls of a response that made several at
+/// once, and their results. Records that name no parent (older transcripts, a compaction boundary)
+/// continue with the record before them. Records with no uuid cannot be placed and are kept.
+///
+/// A conversation that was rewound and not continued yet has nothing new in its file: `rewound`
+/// names the entry it now ends at, and holds for as long as the file still ends where it did then.
+fn on_live_branch(records: &[Value], rewound: Option<&RewindPoint>) -> Vec<bool> {
+    fn uuid(r: &Value) -> Option<&str> {
+        r.get("uuid").and_then(Value::as_str)
+    }
+    let kind = |r: &Value, k: &str| r.get("type").and_then(Value::as_str) == Some(k);
+    let linked = |i: usize| uuid(&records[i]).is_some() && !records[i].get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+    let position: std::collections::HashMap<&str, usize> = records.iter().enumerate().filter_map(|(i, r)| Some((uuid(r)?, i))).collect();
+    let parent_of = |i: usize| record_parent(&records[i]).and_then(|p| position.get(p).copied()).filter(|j| *j < i);
+    let mut keep = vec![false; records.len()];
+    let mut at = (0..records.len()).rev().find(|i| linked(*i));
+    if let (Some(point), Some(last)) = (rewound, at) {
+        if uuid(&records[last]) == Some(point.old_leaf.as_str()) {
+            at = position.get(point.resume_at.as_str()).copied().or(at);
+        }
+    }
+    while let Some(i) = at {
+        keep[i] = true;
+        at = parent_of(i).or_else(|| (0..i).rev().find(|j| linked(*j)));
+    }
+    let response = |r: &Value| r.pointer("/message/id").and_then(Value::as_str).map(str::to_owned);
+    let responses: std::collections::HashSet<String> = records.iter().zip(&keep).filter(|(r, keep)| **keep && kind(r, "assistant")).filter_map(|(r, _)| response(r)).collect();
+    for i in 0..records.len() {
+        if keep[i] {
+            continue;
+        }
+        let record = &records[i];
+        let is_tool_result = kind(record, "user") && record.pointer("/message/content").and_then(Value::as_array).is_some_and(|c| c.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")));
+        keep[i] = !linked(i) || (kind(record, "assistant") && response(record).is_some_and(|id| responses.contains(&id))) || (is_tool_result && parent_of(i).is_some_and(|j| keep[j]));
+    }
+    keep
+}
+
+/// Where a conversation was rewound to, until its next message is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindPoint {
+    /// The entry the conversation now ends at.
+    pub resume_at: String,
+    /// The last entry of the file when it was rewound. A file that ends elsewhere has moved on.
+    pub old_leaf: String,
+}
+
+/// The uuid of the transcript's last conversation entry.
+pub fn leaf(path: &Path) -> Result<Option<String>> {
+    Ok(read_records(path)?.iter().rev().find(|r| r.get("uuid").is_some() && !r.get("isSidechain").and_then(Value::as_bool).unwrap_or(false)).and_then(|r| r.get("uuid")?.as_str().map(str::to_owned)))
+}
+
+/// A prompt the session can be rewound to.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Checkpoint {
+    /// The prompt's uuid: what `rewind` takes.
+    pub message_id: String,
+    pub prompt: String,
+    pub timestamp: Option<String>,
+    /// Claude Code backed up files for this prompt, so they can be restored to how they were when it
+    /// was sent. `false` for prompts sent before checkpointing was on (or from a terminal without it).
+    pub files: bool,
+    /// The entry before the prompt: where the conversation resumes when it is rewound to here.
+    /// `None` for the first prompt of a session, which cannot be rewound past.
+    pub resume_at: Option<String>,
+}
+
+/// The prompts of the conversation as it stands, oldest first.
+pub fn checkpoints(path: &Path, rewound: Option<&RewindPoint>) -> Result<Vec<Checkpoint>> {
+    let records = read_records(path)?;
+    let live = on_live_branch(&records, rewound);
+    let text = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
+    let backed_up: std::collections::HashSet<&str> = records.iter().filter(|r| r.get("type").and_then(Value::as_str) == Some("file-history-snapshot")).filter_map(|r| r.get("messageId").and_then(Value::as_str)).collect();
+    // Hook output and other attachments sit between a prompt and the entry it answers: the
+    // conversation resumes from the last chat entry before the prompt.
+    let chat = |r: &Value| matches!(r.get("type").and_then(Value::as_str), Some("user" | "assistant"));
+    Ok(records
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| live[*i])
+        .filter_map(|(i, record)| {
+            let prompt = prompt_text(record)?;
+            let message_id = text(record, "uuid")?;
+            let resume_at = (0..i).rev().find(|j| live[*j] && chat(&records[*j]) && records[*j].get("uuid").is_some() && !records[*j].get("isSidechain").and_then(Value::as_bool).unwrap_or(false)).and_then(|j| text(&records[j], "uuid"));
+            Some(Checkpoint { files: backed_up.contains(message_id.as_str()), message_id, prompt: truncate(&crate::inspect::transcript::as_typed(&prompt).split_whitespace().collect::<Vec<_>>().join(" "), 200), timestamp: text(record, "timestamp"), resume_at })
+        })
+        .collect())
+}
+
+/// What the user typed, for a record that is one of their prompts (not a tool result, not injected context).
+fn prompt_text(record: &Value) -> Option<String> {
+    let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
+    if record.get("type")?.as_str()? != "user" || flag("isSidechain") || flag("isMeta") {
+        return None;
+    }
+    let text = match record.pointer("/message/content")? {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) if !blocks.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) => {
+            blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        }
+        _ => return None,
+    };
+    (!text.trim().is_empty() && !text.starts_with("<local-command-")).then_some(text)
+}
+
+/// The session's checklist as it stands after these messages: the last `TodoWrite` list, or the
+/// task list built up by `TaskCreate` / `TaskUpdate` calls.
+pub fn checklist(messages: &[Message]) -> Vec<TodoItem> {
+    let mut items: Vec<TodoItem> = Vec::new();
+    let status = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|s| s.parse::<TodoStatus>().ok());
+    for block in messages.iter().flat_map(|m| &m.blocks) {
+        match block {
+            Block::ToolCall { name, input, .. } if name == "TodoWrite" => {
+                if let Some(todos) = input.get("todos").and_then(Value::as_array) {
+                    items = todos.iter().filter_map(todo_item).collect();
+                }
+            }
+            // The result of a create names the new task's id; an update's input says what changed.
+            Block::ToolCall { name, input, .. } if name == "TaskUpdate" => {
+                let Some(id) = input.get("taskId").and_then(Value::as_str) else { continue };
+                if input.get("status").and_then(Value::as_str) == Some("deleted") {
+                    items.retain(|t| t.id.as_deref() != Some(id));
+                } else if let Some(item) = items.iter_mut().find(|t| t.id.as_deref() == Some(id)) {
+                    item.status = status(input.get("status")).unwrap_or(item.status);
+                    if let Some(subject) = input.get("subject").and_then(Value::as_str) {
+                        item.content = subject.to_owned();
+                    }
+                    if let Some(active) = input.get("activeForm").and_then(Value::as_str) {
+                        item.active_form = Some(active.to_owned());
+                    }
+                }
+            }
+            Block::ToolResult { detail: Some(ToolDetail::Todos { todos }), .. } => items = todos.clone(),
+            Block::ToolResult { detail: Some(ToolDetail::TaskChange { id, content, status }), .. } => match items.iter_mut().find(|t| t.id.as_deref() == Some(id.as_str())) {
+                Some(item) => {
+                    item.status = status.unwrap_or(item.status);
+                    if let Some(content) = content {
+                        item.content = content.clone();
+                    }
+                }
+                None => items.push(TodoItem { id: Some(id.clone()), content: content.clone().unwrap_or_default(), status: status.unwrap_or(TodoStatus::Pending), active_form: None }),
+            },
+            _ => {}
+        }
+    }
+    items
+}
+
+fn todo_item(todo: &Value) -> Option<TodoItem> {
+    let text = |k: &str| todo.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(TodoItem {
+        id: text("id").or_else(|| text("taskId")),
+        content: text("content").or_else(|| text("subject"))?,
+        status: text("status").and_then(|s| s.parse().ok()).unwrap_or(TodoStatus::Pending),
+        active_form: text("activeForm"),
+    })
+}
+
+/// A tool's structured output (`tool_use_result` / `toolUseResult`) in the shape the UI draws.
+pub fn tool_detail(result: &Value) -> Option<ToolDetail> {
+    /// A structured result with no shape of its own is passed on whole only when it is small.
+    const OTHER_MAX_BYTES: usize = 8 * 1024;
+    let fields = result.as_object()?;
+    let text = |k: &str| fields.get(k).and_then(Value::as_str).map(str::to_owned);
+    if let (Some(file_path), Some(patch)) = (text("filePath"), fields.get("structuredPatch")) {
+        let created = fields.get("type").and_then(Value::as_str) == Some("create") || (fields.contains_key("originalFile") && fields["originalFile"].is_null());
+        return Some(ToolDetail::FileChange {
+            file_path,
+            created,
+            hunks: serde_json::from_value(patch.clone()).unwrap_or_default(),
+            old_string: text("oldString"),
+            new_string: text("newString"),
+            content: if created { text("content") } else { None },
+        });
+    }
+    if let Some(todos) = fields.get("newTodos").or_else(|| fields.get("tasks")).and_then(Value::as_array) {
+        return Some(ToolDetail::Todos { todos: todos.iter().filter_map(todo_item).collect() });
+    }
+    if let Some(task) = fields.get("task").filter(|t| t.get("id").is_some()) {
+        let id = task.get("id").map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string()))?;
+        return Some(ToolDetail::TaskChange { id, content: task.get("subject").and_then(Value::as_str).map(str::to_owned), status: task.get("status").and_then(Value::as_str).and_then(|s| s.parse().ok()) });
+    }
+    if let Some(id) = text("taskId") {
+        let status = fields.get("statusChange").and_then(|c| c.get("to")).and_then(Value::as_str).and_then(|s| s.parse().ok());
+        return Some(ToolDetail::TaskChange { id, content: None, status });
+    }
+    if let Some(stdout) = text("stdout") {
+        return Some(ToolDetail::Command { stdout, stderr: text("stderr").unwrap_or_default(), interrupted: fields.get("interrupted").and_then(Value::as_bool).unwrap_or(false), background_task_id: text("backgroundTaskId") });
+    }
+    (result.to_string().len() <= OTHER_MAX_BYTES).then(|| ToolDetail::Other { raw: result.clone() })
+}
+
+/// `normalize_content`, with the record's structured tool result attached to its tool-result block.
+pub fn normalize_with_result(content: &Value, tool_use_result: Option<&Value>) -> Vec<Block> {
+    let mut blocks = normalize_content(content);
+    let detail = tool_use_result.and_then(tool_detail);
+    let mut results = blocks.iter_mut().filter_map(|b| if let Block::ToolResult { detail, .. } = b { Some(detail) } else { None });
+    // One record holds one tool result; with more than one there is no telling whose the output is.
+    if let (Some(slot), None) = (results.next(), results.next()) {
+        *slot = detail;
+    }
+    blocks
 }
 
 /// One JSONL line → a message, or `None` for anything that is not a displayable chat record.
@@ -208,7 +430,7 @@ fn parse_record(record: &Value, session_id: &str) -> Option<Message> {
     if flag("isSidechain") || flag("isMeta") {
         return None; // subagent threads and injected context are not part of the visible conversation
     }
-    let blocks = normalize_content(record.get("message")?.get("content")?);
+    let blocks = normalize_with_result(record.get("message")?.get("content")?, record.get("toolUseResult"));
     if blocks.is_empty() {
         return None;
     }
@@ -246,6 +468,7 @@ fn normalize_block(block: &Value) -> Option<Block> {
             tool_call_id: text("tool_use_id").unwrap_or_default(),
             text: result_text(block.get("content").unwrap_or(&Value::Null)),
             is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+            detail: None,
         }),
         "image" => Some(Block::Text { text: "[image]".into() }),
         "document" => Some(Block::Text { text: "[document]".into() }),
@@ -303,6 +526,11 @@ pub enum FollowFrom {
 /// needs no watcher and survives the file not existing yet, being truncated or being replaced.
 /// The background task stops when the returned stream is dropped.
 pub fn follow(path: PathBuf, from: FollowFrom) -> ReceiverStream<Message> {
+    follow_at(path, from, None)
+}
+
+/// `follow` for a conversation that may have been rewound and not continued yet.
+pub fn follow_at(path: PathBuf, from: FollowFrom, rewound: Option<RewindPoint>) -> ReceiverStream<Message> {
     let (tx, rx) = mpsc::channel(256);
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
     tokio::spawn(async move {
@@ -311,16 +539,31 @@ pub fn follow(path: PathBuf, from: FollowFrom) -> ReceiverStream<Message> {
             FollowFrom::End => tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0),
         };
         let mut partial: Vec<u8> = Vec::new();
+        // Read from the start, the file as it is now is filtered to the conversation's live branch
+        // (see `on_live_branch`); what is appended afterwards continues that branch.
+        let mut whole = from == FollowFrom::Start;
         loop {
             match read_from(&path, offset).await {
                 Ok(Some((bytes, len))) => {
                     if len < offset {
                         offset = 0; // truncated or replaced: start over
                         partial.clear();
+                        whole = true;
                         continue;
                     }
                     offset += bytes.len() as u64;
                     partial.extend_from_slice(&bytes);
+                    if std::mem::take(&mut whole) {
+                        let end = partial.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                        let complete: Vec<u8> = partial.drain(..end).collect();
+                        let records: Vec<Value> = String::from_utf8_lossy(&complete).lines().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect();
+                        let live = on_live_branch(&records, rewound.as_ref());
+                        for message in records.iter().zip(live).filter(|(_, live)| *live).filter_map(|(record, _)| parse_record(record, &session_id)) {
+                            if tx.send(message).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
                     // Only complete lines are parsed; a half-written last line waits for its newline.
                     while let Some(newline) = partial.iter().position(|b| *b == b'\n') {
                         let line: Vec<u8> = partial.drain(..=newline).collect();
@@ -365,6 +608,99 @@ mod tests {
     use futures::StreamExt;
     use std::io::Write;
 
+    /// A session that answered a prompt with two tool calls at once, ran `/context`, and was then
+    /// rewound to before `/context` and continued: the shape Claude Code 2.1.337 writes.
+    fn rewound_transcript(continued: bool) -> String {
+        let mut lines = vec![
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"rename it"}}"#,
+            r#"{"type":"file-history-snapshot","messageId":"u1","snapshot":{}}"#,
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/w/note.txt"}}]}}"#,
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/w/note.txt"}}]}}"#,
+            r#"{"type":"user","uuid":"r2","parentUuid":"a2","toolUseResult":{"filePath":"/w/note.txt","oldString":"hello world","newString":"hello cockpit","originalFile":"hello world\n","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-hello world","+hello cockpit"]}],"userModified":false,"replaceAll":false},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"updated"}]}}"#,
+            r#"{"type":"user","uuid":"r1","parentUuid":"a1","toolUseResult":{"type":"text","file":{"filePath":"/w/note.txt"}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"hello world"}]}}"#,
+            r#"{"type":"attachment","uuid":"x1","parentUuid":"r1"}"#,
+            r#"{"type":"assistant","uuid":"a3","parentUuid":"x1","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"Renamed."}]}}"#,
+            r#"{"type":"system","uuid":"s1","parentUuid":"a3","subtype":"stop_hook_summary"}"#,
+            r#"{"type":"user","uuid":"u2","parentUuid":"s1","message":{"role":"user","content":"/context"}}"#,
+            r#"{"type":"assistant","uuid":"a4","parentUuid":"u2","message":{"id":"msg_3","role":"assistant","content":[{"type":"text","text":"Context Usage"}]}}"#,
+        ];
+        if continued {
+            lines.push(r#"{"type":"user","uuid":"u3","parentUuid":"a3","message":{"role":"user","content":"now undo it"}}"#);
+            lines.push(r#"{"type":"assistant","uuid":"a5","parentUuid":"u3","message":{"id":"msg_4","role":"assistant","content":[{"type":"text","text":"Undone."}]}}"#);
+        }
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_rewound_conversation_reads_without_the_branch_it_left_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let ids = |messages: Vec<Message>| messages.into_iter().map(|m| m.id.unwrap()).collect::<Vec<_>>();
+        std::fs::write(&path, rewound_transcript(true)).unwrap();
+        // Both tool calls of the one response and both results stay, although only one pair is on the parent chain.
+        assert_eq!(ids(read_messages(&path).unwrap()), ["u1", "a1", "a2", "r2", "r1", "a3", "u3", "a5"]);
+
+        // Rewound and not continued yet: the file still ends on the old branch, the stored point says where it stops.
+        std::fs::write(&path, rewound_transcript(false)).unwrap();
+        assert_eq!(ids(read_messages(&path).unwrap()).last().unwrap(), "a4");
+        let point = RewindPoint { resume_at: "a3".into(), old_leaf: leaf(&path).unwrap().unwrap() };
+        assert_eq!(point.old_leaf, "a4");
+        assert_eq!(ids(read_messages_at(&path, Some(&point)).unwrap()), ["u1", "a1", "a2", "r2", "r1", "a3"]);
+        let prompts = checkpoints(&path, Some(&point)).unwrap();
+        assert_eq!(prompts, [Checkpoint { message_id: "u1".into(), prompt: "rename it".into(), timestamp: None, files: true, resume_at: None }]);
+        assert_eq!(checkpoints(&path, None).unwrap()[1], Checkpoint { message_id: "u2".into(), prompt: "/context".into(), timestamp: None, files: false, resume_at: Some("a3".into()) });
+        // Once the conversation went on, the file ends elsewhere and the old point no longer applies.
+        std::fs::write(&path, rewound_transcript(true)).unwrap();
+        assert_eq!(ids(read_messages_at(&path, Some(&point)).unwrap()).last().unwrap(), "a5");
+    }
+
+    #[tokio::test]
+    async fn follow_from_the_start_skips_the_abandoned_branch_and_then_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, rewound_transcript(true)).unwrap();
+        let mut stream = follow(path.clone(), FollowFrom::Start);
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap().id.unwrap());
+        }
+        assert_eq!(seen, ["u1", "a1", "a2", "r2", "r1", "a3", "u3", "a5"]);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"type":"user","uuid":"u4","parentUuid":"a5","message":{{"role":"user","content":"thanks"}}}}"#).unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap().id.unwrap(), "u4");
+    }
+
+    #[test]
+    fn structured_tool_results_become_details_and_a_checklist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, rewound_transcript(true)).unwrap();
+        let messages = read_messages(&path).unwrap();
+        let Block::ToolResult { detail: Some(ToolDetail::FileChange { file_path, created, hunks, old_string, .. }), .. } = &messages[3].blocks[0] else { panic!("{:?}", messages[3]) };
+        assert_eq!((file_path.as_str(), *created, hunks[0].lines.as_slice(), old_string.as_deref()), ("/w/note.txt", false, ["-hello world".to_owned(), "+hello cockpit".to_owned()].as_slice(), Some("hello world")));
+        assert!(matches!(&messages[4].blocks[0], Block::ToolResult { detail: Some(ToolDetail::Other { .. }), .. }));
+
+        use serde_json::json;
+        assert!(matches!(tool_detail(&json!({"type": "create", "filePath": "/w/new.txt", "content": "hi\n", "structuredPatch": [], "originalFile": null})), Some(ToolDetail::FileChange { created: true, content: Some(c), .. }) if c == "hi\n"));
+        assert!(matches!(tool_detail(&json!({"stdout": "ok", "stderr": "", "interrupted": false})), Some(ToolDetail::Command { stdout, .. }) if stdout == "ok"));
+        assert_eq!(tool_detail(&json!("plain text")), None);
+        assert_eq!(tool_detail(&json!({"blob": "x".repeat(10_000)})), None);
+
+        let call = |name: &str, input: Value| Block::ToolCall { id: "t".into(), name: name.into(), input_summary: String::new(), input };
+        let result = |detail: Value| Block::ToolResult { tool_call_id: "t".into(), text: String::new(), is_error: false, detail: tool_detail(&detail) };
+        let message = |blocks: Vec<Block>| Message { id: None, session_id: "s".into(), role: Role::Assistant, blocks, timestamp: None };
+        // TodoWrite replaces the list; the task tools build one up.
+        let todos = checklist(&[message(vec![call("TodoWrite", json!({"todos": [{"content": "Write tests", "status": "in_progress", "activeForm": "Writing tests"}, {"content": "Ship", "status": "pending", "activeForm": "Shipping"}]}))])]);
+        assert_eq!((todos.len(), todos[0].status, todos[0].active_form.as_deref()), (2, TodoStatus::InProgress, Some("Writing tests")));
+        let tasks = checklist(&[message(vec![
+            result(json!({"task": {"id": "1", "subject": "Read the code"}})),
+            result(json!({"task": {"id": "2", "subject": "Fix it"}})),
+            call("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+            call("TaskUpdate", json!({"taskId": "2", "status": "deleted"})),
+        ])]);
+        assert_eq!(tasks, [TodoItem { id: Some("1".into()), content: "Read the code".into(), status: TodoStatus::Completed, active_form: None }]);
+    }
+
     const USER: &str = r#"{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/work/app","gitBranch":"main","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":"fix the login bug"}}"#;
     const ASSISTANT: &str = r#"{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"look first"},{"type":"text","text":"Reading it."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"rg  login\n src","description":"search"}}]}}"#;
     const RESULT: &str = r#"{"type":"user","uuid":"u2","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"no matches"},{"type":"image","source":{}}]}]}}"#;
@@ -380,7 +716,7 @@ mod tests {
         let Block::ToolCall { name, input_summary, id, .. } = &assistant.blocks[2] else { panic!() };
         assert_eq!((name.as_str(), input_summary.as_str(), id.as_str()), ("Bash", "rg login src", "t1"));
         let result = parse_line(RESULT, "x").unwrap();
-        assert_eq!(result.blocks[0], Block::ToolResult { tool_call_id: "t1".into(), text: "no matches\n[image]".into(), is_error: true });
+        assert_eq!(result.blocks[0], Block::ToolResult { tool_call_id: "t1".into(), text: "no matches\n[image]".into(), is_error: true, detail: None });
     }
 
     #[test]

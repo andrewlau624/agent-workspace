@@ -1,7 +1,7 @@
 //! This crate's top-level `cockpit` subcommands. Thin: parse, call a service, print.
 use crate::claude::transcript::FollowFrom;
 use crate::service::AgentService;
-use crate::types::{AgentEvent, Block, Message, PermissionMode, StartOpts};
+use crate::types::{AgentEvent, Block, Message, PermissionMode, Reply, StartOpts};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
@@ -196,6 +196,78 @@ pub enum SessionsCmd {
         #[arg(long)]
         send: Option<String>,
     },
+    /// Drive a session through several turns and print every event: the live path end to end.
+    /// Permission requests are allowed as they come; a plan is answered as --plan says.
+    Drive {
+        /// The first prompt; with --resume, the next message of that session.
+        prompt: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Continue this session instead of starting one.
+        #[arg(long)]
+        resume: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        permission_mode: Option<PermissionMode>,
+        /// Sent as soon as the first turn is running, so it is queued behind it. Repeatable.
+        #[arg(long)]
+        queue: Vec<String>,
+        /// Sent after everything before it has finished (e.g. `/context`). Repeatable.
+        #[arg(long)]
+        then: Vec<String>,
+        /// An image or PDF to send with the first prompt. Repeatable.
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+        /// How to answer a plan: a permission mode to approve it in (accept_edits, auto, default),
+        /// or `keep:<feedback>` to keep planning.
+        #[arg(long, default_value = "accept_edits")]
+        plan: String,
+        /// Print streamed text as it arrives instead of one line per event.
+        #[arg(long)]
+        text: bool,
+    },
+    /// The commands, skills and agents Claude Code accepts in a folder (or in a session).
+    Commands {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The account Claude Code is signed in with.
+    Account,
+    /// Files and folders matching a query, as the composer's `@` menu lists them.
+    Files {
+        query: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// The prompts sent from the app in a folder, newest first.
+    History {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        query: Option<String>,
+    },
+    /// The prompts a session can be rewound to.
+    Checkpoints { id: String },
+    /// The session's checklist (TodoWrite / task list) as it stands.
+    Checklist { id: String },
+    /// Rewind a session to a prompt (a message id from `checkpoints`): its files, its conversation, or both.
+    Rewind {
+        id: String,
+        message_id: String,
+        #[arg(long)]
+        files: bool,
+        #[arg(long)]
+        conversation: bool,
+        /// Only say what restoring the files would change.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -364,7 +436,7 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
                 None => std::env::current_dir()?,
             };
             let mcp_servers = mcp_config.map(|c| serde_json::from_str(&c).context("--mcp-config is not JSON")).transpose()?;
-            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env };
+            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env, attachments: Vec::new() };
             // Subscribe before starting so no event of the first turn is missed.
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
@@ -409,7 +481,223 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
         SessionsCmd::SetModel { id, model, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_model(&id, &model).await })).await,
         SessionsCmd::SetPermissionMode { id, mode, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_permission_mode(&id, mode).await })).await,
         SessionsCmd::SetEffort { id, effort, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_effort(&id, effort).await })).await,
+        SessionsCmd::Drive { prompt, dir, resume, model, permission_mode, queue, then, attach, plan, text } => {
+            let attachments = attach.iter().map(|path| read_attachment(path)).collect::<Result<Vec<_>>>()?;
+            let outcome = drive(&service, Drive { prompt, dir, resume, model, permission_mode, queue, then, attachments, plan, text }).await;
+            service.shutdown().await;
+            outcome
+        }
+        SessionsCmd::Commands { dir, session, json } => {
+            let dir = match (&session, dir) {
+                (None, None) => Some(std::env::current_dir()?),
+                (_, dir) => dir,
+            };
+            let list = service.commands(session.as_deref(), dir.as_deref()).await;
+            service.shutdown().await;
+            let list = list?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            for c in &list.commands {
+                println!("/{:<32} {:<10} {}", format!("{} {}", c.name, c.argument_hint).trim(), if c.builtin { "built-in" } else { "" }, crate::claude::transcript::truncate(&c.description.replace('\n', " "), 90));
+            }
+            println!("({} commands, {} agents: {}; source: {})", list.commands.len(), list.agents.len(), list.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "), list.source);
+            Ok(())
+        }
+        SessionsCmd::Account => {
+            let account = service.account(None).await;
+            service.shutdown().await;
+            println!("{}", serde_json::to_string_pretty(&account?)?);
+            Ok(())
+        }
+        SessionsCmd::Files { query, dir, limit } => {
+            let dir = match dir {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            for file in service.file_suggest(&dir, &query, limit).await? {
+                println!("{}", file.path);
+            }
+            Ok(())
+        }
+        SessionsCmd::History { dir, query } => {
+            let dir = match dir {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            for entry in service.prompt_history(&dir.canonicalize()?.to_string_lossy(), query.as_deref(), 50)? {
+                println!("{}  {}", entry.created_at, crate::claude::transcript::truncate(&entry.text.replace('\n', " "), 120));
+            }
+            Ok(())
+        }
+        SessionsCmd::Checkpoints { id } => {
+            for c in service.checkpoints(&id)? {
+                println!("{}  files={:<5} {}", c.message_id, c.files, c.prompt);
+            }
+            Ok(())
+        }
+        SessionsCmd::Checklist { id } => {
+            for item in service.checklist(&id).await? {
+                println!("[{}] {}", match item.status { crate::types::TodoStatus::Completed => "x", crate::types::TodoStatus::InProgress => "~", crate::types::TodoStatus::Pending => " " }, item.content);
+            }
+            Ok(())
+        }
+        SessionsCmd::Rewind { id, message_id, files, conversation, dry_run } => {
+            let outcome = match dry_run {
+                true => service.rewind_preview(&id, &message_id).await.and_then(|p| Ok(serde_json::to_string_pretty(&p)?)),
+                false => service.rewind(&id, &message_id, crate::live::RewindOptions { files, conversation }).await.and_then(|o| Ok(serde_json::to_string_pretty(&o)?)),
+            };
+            service.shutdown().await;
+            println!("{}", outcome?);
+            Ok(())
+        }
     }
+}
+
+struct Drive {
+    prompt: String,
+    dir: Option<PathBuf>,
+    resume: Option<String>,
+    model: Option<String>,
+    permission_mode: Option<PermissionMode>,
+    queue: Vec<String>,
+    then: Vec<String>,
+    attachments: Vec<crate::types::Attachment>,
+    plan: String,
+    text: bool,
+}
+
+fn read_attachment(path: &std::path::Path) -> Result<crate::types::Attachment> {
+    let media_type = match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        _ => anyhow::bail!("{}: attach a png, jpg, gif, webp or pdf", path.display()),
+    };
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(crate::types::Attachment { media_type: media_type.into(), data: base64(&bytes), name: path.file_name().map(|n| n.to_string_lossy().into_owned()) })
+}
+
+/// Standard base64 with padding (the CLI's only use of it: `drive --attach`).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Runs the turns of `drive` and prints what arrives. No inbox is involved: requests are answered here.
+async fn drive(service: &Arc<AgentService>, d: Drive) -> Result<()> {
+    use crate::live::LiveEvent;
+    let mut events = service.subscribe();
+    let id = match &d.resume {
+        Some(id) => {
+            service.send_message(id, &d.prompt, &d.attachments).await?;
+            id.clone()
+        }
+        None => {
+            let dir = match &d.dir {
+                Some(dir) => dir.clone(),
+                None => std::env::current_dir()?,
+            };
+            let opts = StartOpts { model: d.model.clone(), permission_mode: d.permission_mode, attachments: d.attachments.clone(), ..Default::default() };
+            service.start(Harness::ClaudeCode, &dir.canonicalize()?, &d.prompt, opts).await?
+        }
+    };
+    println!("session {id}");
+    for text in &d.queue {
+        let outcome = service.send_message(&id, text, &[]).await?;
+        println!("[sent] queued={} {text}", outcome.queued);
+    }
+    // One `finished` per message that became a turn.
+    let mut turns_left = 1 + d.queue.len();
+    let mut then = d.then.into_iter();
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut streamed = String::new();
+    loop {
+        let event = tokio::select! {
+            event = events.next() => event.context("event stream ended")?,
+            _ = tokio::signal::ctrl_c() => {
+                let _ = service.interrupt(&id).await;
+                anyhow::bail!("interrupted");
+            }
+        };
+        if event.session_id() != id {
+            continue;
+        }
+        match &event {
+            AgentEvent::Live { event, .. } => {
+                let json = serde_json::to_value(event)?;
+                let kind = json["kind"].as_str().unwrap_or("?").to_owned();
+                *counts.entry(kind.clone()).or_default() += 1;
+                match event {
+                    LiveEvent::Delta { text, block, .. } if d.text => {
+                        streamed.push_str(text);
+                        println!("[delta {block}] {text:?}");
+                    }
+                    LiveEvent::Delta { .. } => {}
+                    _ => println!("[{kind}] {}", crate::claude::transcript::truncate(&json.to_string(), 600)),
+                }
+            }
+            AgentEvent::Message { message, .. } => {
+                print_message(message);
+                for block in &message.blocks {
+                    if let Block::ToolResult { detail: Some(detail), .. } = block {
+                        println!("[tool detail] {}", crate::claude::transcript::truncate(&serde_json::to_string(detail)?, 600));
+                    }
+                }
+            }
+            AgentEvent::PermissionRequested(p) => {
+                println!("[permission {}] {} suggestions={:?} agent={:?}", p.kind, p.tool_name, p.suggestions.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), p.agent_id);
+                let reply = match (p.kind, d.plan.strip_prefix("keep:")) {
+                    (crate::types::PermissionKind::Plan, Some(feedback)) => {
+                        println!("[plan]\n{}\n[plan answer] keep planning: {feedback}", p.plan.as_deref().unwrap_or("(no plan text)"));
+                        Reply::Deny { message: Some(feedback.to_owned()), interrupt: false }
+                    }
+                    (crate::types::PermissionKind::Plan, None) => {
+                        println!("[plan]\n{}\n[plan answer] approve, continue in {}", p.plan.as_deref().unwrap_or("(no plan text)"), d.plan);
+                        Reply::Allow { always: false, updated_input: None, session: false, mode: Some(d.plan.parse().context("--plan is a permission mode or keep:<feedback>")?), suggestions: None }
+                    }
+                    _ => Reply::Allow { always: false, updated_input: None, session: false, mode: None, suggestions: None },
+                };
+                service.reply(p.harness, &p.request_id, reply).await?;
+            }
+            AgentEvent::QuestionAsked(q) => {
+                println!("[question] {} (cancelled: drive answers no questions)", q.questions.first().map(|x| x.question.as_str()).unwrap_or("?"));
+                service.reply(q.harness, &q.request_id, Reply::Cancel).await?;
+            }
+            AgentEvent::StateChanged { state, .. } => println!("[state] {state}"),
+            AgentEvent::Compacted { pre_tokens, post_tokens, .. } => println!("[compacted] {pre_tokens:?} -> {post_tokens:?} tokens"),
+            AgentEvent::Finished { ok, error, .. } => {
+                println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
+                turns_left -= 1;
+                if turns_left == 0 {
+                    match then.next() {
+                        Some(text) => {
+                            let outcome = service.send_message(&id, &text, &[]).await?;
+                            println!("[sent] queued={} {text}", outcome.queued);
+                            turns_left = 1;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::RequestCancelled { .. } => {}
+        }
+    }
+    if d.text {
+        println!("[streamed text] {streamed:?}");
+    }
+    println!("[live events] {}", counts.iter().map(|(kind, n)| format!("{kind}={n}")).collect::<Vec<_>>().join(" "));
+    Ok(())
 }
 
 type Change = futures::future::BoxFuture<'static, Result<crate::inspect::SettingChange>>;
@@ -485,6 +773,9 @@ async fn stream_turn(service: &AgentService, id: &str, mut events: futures::stre
             AgentEvent::Usage(u) => println!("[usage {}] {} in {} out {} cache read {} cache write {}{}", u.kind.map(|k| k.to_string()).unwrap_or_default(), u.model.as_deref().unwrap_or("-"), u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd.map(|c| format!(" cost ${c:.4}")).unwrap_or_default()),
             AgentEvent::Init(i) => println!("[init] model={} mode={} tools={} mcp={} skills={}", i.model.as_deref().unwrap_or("?"), i.permission_mode.map(|m| m.to_string()).unwrap_or_else(|| "?".into()), i.tools.len(), i.mcp_servers.len(), i.skills.len()),
             AgentEvent::Compacted { pre_tokens, post_tokens, .. } => println!("[compacted] {pre_tokens:?} -> {post_tokens:?} tokens"),
+            // Streamed text would be one line per flush: `sessions drive` prints the live events.
+            AgentEvent::Live { event: crate::live::LiveEvent::Delta { .. } | crate::live::LiveEvent::BlockStart { .. } | crate::live::LiveEvent::BlockFinal { .. }, .. } => {}
+            AgentEvent::Live { event, .. } => println!("[live] {}", crate::claude::transcript::truncate(&serde_json::to_string(event)?, 300)),
             AgentEvent::Finished { ok, result, error, .. } => {
                 println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
                 break if *ok { Ok(result.clone()) } else { Err(anyhow::anyhow!("session failed: {}", error.as_deref().unwrap_or("unknown error"))) };

@@ -1,8 +1,7 @@
 // Small shared pieces. One icon set (24px grid, 1.75 stroke), drawn here so nothing is fetched.
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useFocusTrap } from "../lib/hooks";
-import { MARK_LABEL, sessionMark, type Mark, type Tone } from "../lib/model";
-import type { Session, SessionState } from "../types";
+import { MARK_LABEL, type Mark, type Tone } from "../lib/model";
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const ICONS = {
@@ -105,10 +104,6 @@ export function StateMark({ mark, space }: { mark: Mark; space?: boolean }) {
       {mark === "failed" && <Icon name="x-circle" size={13} />}
     </span>
   );
-}
-/** A session's mark from its row alone (the canvas and other places that have no inbox at hand). */
-export function StateIcon({ state }: { state: SessionState; size?: number }) {
-  return <StateMark mark={sessionMark({ state } as Session, false)} />;
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

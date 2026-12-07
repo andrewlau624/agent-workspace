@@ -8,7 +8,7 @@ use crate::claude::ClaudeAdapter;
 use crate::inspect::types::{Applied, Effort, InspectUpdate, ModelInfo, ModelsSource, SessionInspection, SettingChange};
 use crate::inspect::{store as settings, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
-use crate::types::{AgentEvent, Message, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
+use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::sessions::{Derived, Session, SessionSeen, SessionService};
@@ -21,6 +21,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod live;
 
 /// `payload.source` of inbox items created from adapter events.
 pub const ADAPTER_SOURCE: &str = "adapter";
@@ -82,6 +84,10 @@ pub fn reopen_settings(db: &Db, session_id: &str) -> Result<serde_json::Map<Stri
     }
     if let Some(effort) = stored.effort {
         params.insert("effort".into(), json!(effort));
+    }
+    // Checked against the transcript by the adapter, which turns it into `resumeSessionAt` while it holds.
+    if let Some(point) = crate::compose::store::rewind(db, session_id)? {
+        params.insert("rewind".into(), json!({ "resume_at": point.resume_at, "old_leaf": point.old_leaf }));
     }
     Ok(params)
 }
@@ -160,13 +166,16 @@ impl AgentService {
     }
 
     pub async fn messages(&self, id: &str) -> Result<Vec<Message>> {
-        self.adapter(self.harness_of(id)?)?.messages(&id.to_owned()).await
+        match self.harness_of(id)? {
+            Harness::ClaudeCode => self.claude_messages(id).await,
+            harness => self.adapter(harness)?.messages(&id.to_owned()).await,
+        }
     }
 
     /// New messages of a Claude Code session as its transcript grows, including sessions running in a terminal.
     pub fn follow(&self, id: &str, from: FollowFrom) -> Result<BoxStream<'static, Message>> {
         anyhow::ensure!(self.harness_of(id)? == Harness::ClaudeCode, "follow reads Claude Code transcripts; use subscribe() for OpenCode");
-        self.claude.as_ref().context("no Claude Code adapter")?.follow(id, from)
+        self.claude_follow(id, from)
     }
 
     /// What the user first asked a Claude Code session, for naming one that has no title. `None` for other harnesses.
@@ -251,6 +260,7 @@ impl AgentService {
         }
         let id = self.adapter(harness)?.start(dir, prompt, opts).await?;
         let cwd = dir.to_string_lossy();
+        crate::compose::store::add_prompt(&self.db, &cwd, Some(&id), prompt)?;
         let sessions = SessionService::new(&self.db);
         sessions.seen(&SessionSeen { id: &id, harness, origin, state: SessionState::Working, cwd: Some(&cwd), transcript_path: None })?;
         if let Some(model) = model {
@@ -486,7 +496,9 @@ impl AgentService {
             }
             // The session's cost and context window as of this turn, for when it is no longer live.
             AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window),
-            AgentEvent::Message { .. } | AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } => Ok(()),
+            // The mode changed inside Claude Code (a plan was approved, a rule switched it): a reopen starts in it.
+            AgentEvent::Live { session_id, event: crate::live::LiveEvent::Status { permission_mode: Some(mode), .. } } => settings::set_permission_mode(&self.db, session_id, *mode),
+            AgentEvent::Message { .. } | AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
     }
 
@@ -496,11 +508,16 @@ impl AgentService {
             kind: InboxKind::Permission,
             session_id: Some(p.session_id.clone()),
             work_item_id: None,
-            title: p.title.clone().unwrap_or_else(|| format!("Allow {}?", p.tool_name)),
+            title: p.title.clone().unwrap_or_else(|| if p.kind == PermissionKind::Plan { "Review the plan".to_owned() } else { format!("Allow {}?", p.tool_name) }),
             body: p.description.clone().filter(|d| !d.is_empty()).unwrap_or(summary),
+            // Everything the request carries, for the card: `request_kind: "plan"` with `plan` is a
+            // plan to approve; `suggestions` are the rules an "always allow" would save.
             payload: json!({
                 "source": ADAPTER_SOURCE, "harness": p.harness, "request_id": p.request_id, "tool_name": p.tool_name,
                 "input": p.input, "can_always_allow": p.can_always_allow, "answerable": true,
+                "request_kind": p.kind, "plan": p.plan, "plan_file_path": p.plan_file_path, "tool_use_id": p.tool_use_id,
+                "display_name": p.display_name, "decision_reason": p.decision_reason, "blocked_path": p.blocked_path,
+                "suggestions": p.suggestions, "agent_id": p.agent_id, "mcp_server": p.mcp_server, "default_to_no": p.default_to_no,
             }),
         })?;
         self.pending.lock().unwrap().insert(id, PendingRequest { harness: p.harness, request_id: p.request_id.clone() });
@@ -589,6 +606,7 @@ mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
         (Arc::new(AgentService::new(db.clone(), Some(claude), vec![])), peer, dir, db)
     }
@@ -598,6 +616,7 @@ mod tests {
         let (sidecar, peer) = fake_sidecar(|_, _| Ok(json!({ "ok": true })));
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
         let project = dir.path().join("projects").join("-work-app");
         std::fs::create_dir_all(&project).unwrap();
         let lines = [

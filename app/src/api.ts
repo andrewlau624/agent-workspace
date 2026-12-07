@@ -7,11 +7,25 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { MOCK_MODE } from "./mock/flag";
 import { mock } from "./mock";
 import type {
+  AccountInfo,
+  Attachment,
+  Checkpoint,
+  CommandList,
+  FileSuggestion,
+  LiveEvent,
+  LiveState,
+  McpServerDetail,
+  PromptEntry,
+  QueuedMessage,
+  RewindOptions,
+  RewindOutcome,
+  RewindPreview,
+  SendOutcome,
+  TodoItem,
   ActivityItem,
   AppInfo,
   Artifact,
   ArtifactContent,
-  CatchUp,
   Cleanup,
   Effort,
   GithubStatus,
@@ -101,11 +115,15 @@ export interface Backend {
   transcriptMessages(sessionId: string): Promise<Message[]>;
   /** The whole transcript, then every new message as it is written, in batches. */
   transcriptFollow(sessionId: string, onMessages: (batch: Message[]) => void): Unsubscribe;
-  /** Sends a message; a session the app is not hosting any more is reopened first. */
-  sessionSend(sessionId: string, text: string): Promise<void>;
+  /**
+   * Sends a message, with images or PDFs; a session the app is not hosting any more is reopened first.
+   * While a turn runs the message is queued (`queued: true`) and sent when the turn ends.
+   */
+  sessionSend(sessionId: string, text: string, attachments?: Attachment[]): Promise<SendOutcome>;
   sessionStart(request: StartSessionRequest): Promise<Session>;
   sessionResume(sessionId: string): Promise<void>;
-  sessionFork(sessionId: string): Promise<Session>;
+  /** A copy of the session; with `upToMessageId` (a `Message.id`, Claude Code) the copy ends at that message. */
+  sessionFork(sessionId: string, upToMessageId?: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
   /** Derived names by session id: Claude Code's own title (generated or `/rename`d), else the first prompt. `Session.title`, set by the user, wins over it. */
@@ -126,6 +144,42 @@ export interface Backend {
   sessionSetEffort(sessionId: string, effort: Effort): Promise<SettingChange>;
   /** Who has the session open: this app, a terminal (with the process id), or nobody. Only `terminal` blocks sending. */
   sessionOwner(sessionId: string): Promise<SessionOwner>;
+
+  // ── parity round: the live session path (see app/WIRING.md) ──
+  /** Every live event of the session from now on, in batches: streamed text, activity, limits, subagents, the queue. */
+  sessionLiveFollow(sessionId: string, onEvents: (batch: LiveEvent[]) => void): Unsubscribe;
+  /** What a view that opens mid-turn missed: the text being streamed, the queue, running tasks. */
+  sessionLiveState(sessionId: string): Promise<LiveState>;
+  sessionQueue(sessionId: string): Promise<QueuedMessage[]>;
+  /** Takes a queued message back. false: it was already sent. */
+  sessionQueueRemove(sessionId: string, queueId: string): Promise<boolean>;
+  /** Hands a queued message to Claude Code now. Returns its message id, or null when it was no longer queued. */
+  sessionQueueSendNow(sessionId: string, queueId: string): Promise<string | null>;
+  /** The slash menu: commands, skills and agents of a session, or of a folder before one exists. */
+  sessionCommands(target: { sessionId?: string; cwd?: string }): Promise<CommandList>;
+  sessionAccount(sessionId?: string): Promise<AccountInfo>;
+  /** MCP servers with their tools; null when the session is not open in the app. */
+  sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>;
+  /** The plan's usage windows as the SDK reports them (experimental there: the shape may change; rejects when unavailable). */
+  sessionPlanUsage(sessionId: string): Promise<unknown>;
+  /** Stops one subagent or background task. false: the session is not open in the app. */
+  sessionStopTask(sessionId: string, taskId: string): Promise<boolean>;
+  /** Moves a running tool call (or all of them) to the background so the turn goes on. */
+  sessionBackgroundTask(sessionId: string, toolUseId?: string): Promise<boolean>;
+  /** Compacts the conversation now, keeping what `instructions` asks for. */
+  sessionCompact(sessionId: string, instructions?: string): Promise<SendOutcome>;
+  /** The checklist as it stands (the last TodoWrite list, or the task list). */
+  sessionChecklist(sessionId: string): Promise<TodoItem[]>;
+  /** The prompts the session can be rewound to, oldest first. */
+  sessionCheckpoints(sessionId: string): Promise<Checkpoint[]>;
+  /** What restoring the files to a prompt would change. Changes nothing. */
+  sessionRewindPreview(sessionId: string, messageId: string): Promise<RewindPreview>;
+  /** Rewinds files, conversation or both to a prompt. Re-subscribe `transcriptFollow` afterwards. */
+  sessionRewind(sessionId: string, messageId: string, options: RewindOptions): Promise<RewindOutcome>;
+  /** Files and folders under `cwd` matching `query`, for @ mentions (respects .gitignore). */
+  fileSuggest(cwd: string, query: string, limit?: number): Promise<FileSuggestion[]>;
+  /** The prompts sent from the app in `cwd`, newest first. */
+  promptHistory(cwd: string, query?: string, limit?: number): Promise<PromptEntry[]>;
   /** Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links; archived ones are flagged. */
   search(query: string, limit?: number): Promise<SearchHit[]>;
   /** Archives or restores a session or a project. Archived things leave the default lists. */
@@ -167,6 +221,8 @@ export interface Backend {
   projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
   /** The user looked at the project: what was said so far stops asking for attention. */
   projectMarkSeen(workItemId: string): Promise<void>;
+  /** The user opened the session: its unseen dot clears. */
+  sessionMarkSeen(sessionId: string): Promise<void>;
   /** Picks a project up: worktrees (a pull request's on its head branch), then a session whose first prompt explains the ticket. Idempotent. */
   workItemStart(workItemId: string): Promise<StartedWork>;
   /** Removes every worktree of the project; ones with uncommitted work are kept and reported unless `force`. */
@@ -178,10 +234,6 @@ export interface Backend {
   repoRemove(repo: string): Promise<void>;
   /** Linked repos with their last sync and its error, and the state of the last sync as a whole. */
   githubStatus(): Promise<GithubStatus>;
-  /** What happened since `since` (default: the last markSeen), grouped by project. */
-  catchUp(since?: string): Promise<CatchUp>;
-  /** Records that the user has seen everything up to now; resolves to that moment. */
-  markSeen(): Promise<string>;
   /** Creates the item's worktree, or returns the one it already has. */
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
   /** The current check runs of the project's pull requests, running ones included. */
@@ -281,7 +333,30 @@ const real: Backend = {
     // Unfollow only after the follow is registered, or a quick unmount would leave it running.
     return () => void started.finally(() => invoke("transcript_unfollow", { channelId: onMessagesChannel.id }));
   },
-  sessionSend: (sessionId, text) => invoke("session_send", { sessionId, text }),
+  sessionSend: (sessionId, text, attachments) => invoke("session_send", { sessionId, text, attachments: attachments ?? null }),
+  sessionLiveFollow: (sessionId, onEvents) => {
+    const onEventsChannel = new Channel<LiveEvent[]>(onEvents);
+    const started = invoke("session_live_follow", { sessionId, onEvents: onEventsChannel });
+    started.catch((e) => console.error("session_live_follow", e));
+    return () => void started.finally(() => invoke("session_live_unfollow", { channelId: onEventsChannel.id }));
+  },
+  sessionLiveState: (sessionId) => invoke("session_live_state", { sessionId }),
+  sessionQueue: (sessionId) => invoke("session_queue", { sessionId }),
+  sessionQueueRemove: (sessionId, queueId) => invoke("session_queue_remove", { sessionId, queueId }),
+  sessionQueueSendNow: (sessionId, queueId) => invoke("session_queue_send_now", { sessionId, queueId }),
+  sessionCommands: (target) => invoke("session_commands", { sessionId: target.sessionId ?? null, cwd: target.cwd ?? null }),
+  sessionAccount: (sessionId) => invoke("session_account", { sessionId: sessionId ?? null }),
+  sessionMcpServers: (sessionId) => invoke("session_mcp_servers", { sessionId }),
+  sessionPlanUsage: (sessionId) => invoke("session_plan_usage", { sessionId }),
+  sessionStopTask: (sessionId, taskId) => invoke("session_stop_task", { sessionId, taskId }),
+  sessionBackgroundTask: (sessionId, toolUseId) => invoke("session_background_task", { sessionId, toolUseId: toolUseId ?? null }),
+  sessionCompact: (sessionId, instructions) => invoke("session_compact", { sessionId, instructions: instructions ?? null }),
+  sessionChecklist: (sessionId) => invoke("session_checklist", { sessionId }),
+  sessionCheckpoints: (sessionId) => invoke("session_checkpoints", { sessionId }),
+  sessionRewindPreview: (sessionId, messageId) => invoke("session_rewind_preview", { sessionId, messageId }),
+  sessionRewind: (sessionId, messageId, options) => invoke("session_rewind", { sessionId, messageId, options }),
+  fileSuggest: (cwd, query, limit) => invoke("file_suggest", { cwd, query, limit: limit ?? null }),
+  promptHistory: (cwd, query, limit) => invoke("prompt_history", { cwd, query: query ?? null, limit: limit ?? null }),
   sessionPrompts: () => invoke("session_prompts"),
   sessionOwner: (sessionId) => invoke("session_owner", { sessionId }),
   // ── inspector (src-tauri/src/inspect.rs) ──
@@ -304,7 +379,7 @@ const real: Backend = {
   recentHide: (key) => invoke("recent_hide", { key }),
   sessionStart: (request) => invoke("session_start", { request }),
   sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
-  sessionFork: (sessionId) => invoke("session_fork", { sessionId }),
+  sessionFork: (sessionId, upToMessageId) => invoke("session_fork", { sessionId, upToMessageId: upToMessageId ?? null }),
   sessionInterrupt: (sessionId) => invoke("session_interrupt", { sessionId }),
   artifactsList: (subject) => invoke("artifacts_list", { sessionId: subject.session_id ?? null, workItemId: subject.work_item_id ?? null }),
   artifactRead: (id) => invoke("artifact_read", { id }),
@@ -340,14 +415,13 @@ const real: Backend = {
   projectPlace: (workItemId) => invoke("project_place", { workItemId }),
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
+  sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),
   workItemStart: (workItemId) => invoke("work_item_start", { workItemId }),
   workItemCleanup: (workItemId, force) => invoke("work_item_cleanup", { workItemId, force }),
   repoAdd: (folder) => invoke("repo_add", { folder }),
   repoList: () => invoke("repo_list"),
   repoRemove: (repo) => invoke("repo_remove", { repo }),
   githubStatus: () => invoke("github_status"),
-  catchUp: (since) => invoke("catch_up", { since: since ?? null }),
-  markSeen: () => invoke("mark_seen"),
   workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
   workItemPullRequests: (workItemId) => invoke("work_item_pull_requests", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),

@@ -4,7 +4,9 @@
 pub mod adapter;
 pub mod claude;
 pub mod cli;
+pub mod compose;
 pub mod inspect;
+pub mod live;
 pub mod mcp;
 pub mod opencode;
 pub mod service;
@@ -20,7 +22,10 @@ use cockpit_core::Db;
 
 /// This crate's own tables. Add `migrations/NNN_name.sql` files and list them here.
 /// (Sessions, inbox items and artifacts live in core's tables.)
-pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_session_settings.sql") }];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, sql: include_str!("../migrations/001_session_settings.sql") },
+    Migration { version: 2, sql: include_str!("../migrations/002_parity.sql") },
+];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
 pub fn init(db: &Db) -> Result<()> {

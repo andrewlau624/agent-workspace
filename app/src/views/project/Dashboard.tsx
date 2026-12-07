@@ -73,14 +73,6 @@ function prText(p: PrState): string {
   if (p.checks_total > 0) return "Checks passed";
   return p.upstream_state === "merged" ? "Merged" : p.upstream_state === "closed" ? "Closed" : "Open";
 }
-/** One line over several pull requests, saying only what the counts say. */
-function prRollup(rows: PrRow[]): string | null {
-  const checked = rows.filter((r) => r.state.checks_total > 0);
-  const passing = checked.filter((r) => r.state.checks_failed === 0 && r.state.checks_running === 0).length;
-  const changes = rows.filter((r) => decided(r.state, "changes_requested")).length;
-  const parts = [checked.length > 0 && `${passing} of ${rows.length} passing`, changes > 0 && `${changes} ${changes === 1 ? "needs" : "need"} changes`].filter(Boolean);
-  return parts.length ? parts.join(" · ") : null;
-}
 const prTitle = (repo: string | null, number: number | null, title: string) => (repo ? `${baseName(repo)}${number ? ` #${number}` : ""}` : title);
 const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, state: r.item! });
 function prOfItem(pr: WorkItem): PrRow {
@@ -126,12 +118,13 @@ function addressPrompt(a: ActivityItem): string {
 }
 
 /** The project at a glance: what waits for you first, then plain lists where a click goes there. */
-export function Dashboard({ item, sessions, artifacts, onOpen, children }: { item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; children?: ReactNode }) {
+export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, children }: { item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
   const app = useApp();
   const project = item;
   const [act, busy] = useAction(app.fail);
   const resources = useQuery(() => api.projectResources(item.id), [item.id]);
   const activity = useQuery(() => api.projectActivity(item.id), [item.id]);
+  const checks = useQuery(() => api.workItemChecks(item.id), [item.id]);
   // Only when the resources cannot be read: the pull requests the item itself knows of.
   const fallback = useQuery(() => (resources.error ? api.workItemPullRequests(item.id) : Promise.resolve<WorkItem[]>([])), [item.id, !!resources.error]);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -148,9 +141,10 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
     .slice(0, MOVE_TARGETS);
   const listed = (resources.data ?? []).filter((r) => !removed.includes(r.id));
   const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
-  const rollup = prs.length > 1 ? prRollup(prs) : null;
+  // Checks that say something: the failed ones and the ones still running. Passed ones are the pull request's "Checks passed".
+  const loud = (checks.data ?? []).filter((c) => c.failed || c.status !== "completed");
   const feed = [...(activity.data ?? [])].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-  const loadError = resources.error ?? activity.error;
+  const loadError = resources.error ?? activity.error ?? checks.error;
 
   const update = (patch: ProjectPatch) => act(() => api.projectUpdate(item.id, patch));
   const addResource = (kind: ResourceKind, value: string) => act(async () => (await api.projectResourceAdd(item.id, kind, value), resources.reload()));
@@ -196,7 +190,9 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
               items={[
                 { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
                 { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
+                onCleanup && { label: "Remove worktrees", icon: "trash", onSelect: onCleanup },
                 { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
+                { label: "Delete project", icon: "trash", danger: true, onSelect: onDelete },
               ]}
             />
           </div>
@@ -340,17 +336,16 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
             )}
           </section>
 
-          <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), fallback.reload())} />
+          <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), checks.reload(), fallback.reload())} />
 
           {prs.length > 0 && (
             <section className="dash-section">
               <h2 className="label">Pull requests</h2>
-              {rollup && <p className="dash-quiet">{rollup}</p>}
               <ul className="list">
                 {prs.map((pr) => (
                   <li key={pr.key} className={`row dash-pr ${pr.url ? "" : "row-static"}`} onClick={() => pr.url && open(pr.url)}>
                     <span className="row-icon">
-                      <StateMark mark={pr.state.checks_failed > 0 ? "failed" : "ready"} space />
+                      <StateMark mark={pr.state.checks_failed > 0 ? "failed" : pr.state.checks_running > 0 ? "running" : "ready"} space />
                     </span>
                     <span className="row-main">
                       <span className="row-title" title={pr.tip}>
@@ -358,6 +353,25 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
                       </span>
                     </span>
                     <span className="row-end">{prText(pr.state)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {loud.length > 0 && (
+            <section className="dash-section">
+              <h2 className="label">Checks</h2>
+              <ul className="list">
+                {loud.map((c) => (
+                  <li key={`${c.work_item_id}:${c.name}`} className={`row dash-check ${c.url ? "" : "row-static"}`} onClick={() => c.url && open(c.url)}>
+                    <span className="row-icon">
+                      <StateMark mark={c.failed ? "failed" : "running"} space />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title">{c.name}</span>
+                    </span>
+                    <span className="row-end">{c.failed ? "Failed" : "Running"}</span>
                   </li>
                 ))}
               </ul>

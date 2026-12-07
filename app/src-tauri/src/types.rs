@@ -27,6 +27,9 @@ pub struct StartSessionRequest {
     /// More folders the agent may work in.
     #[serde(default)]
     pub additional_dirs: Vec<String>,
+    /// Images and PDFs sent with the first prompt (Claude Code).
+    #[serde(default)]
+    pub attachments: Vec<cockpit_agents::types::Attachment>,
 }
 
 /// A note the user writes: into a project, kept from a session, or on its own.

@@ -11,7 +11,7 @@ const MEMBERS: &str = "(SELECT w.id UNION SELECT r.ref_id FROM project_resources
 /// GitHub events a person has to look at.
 const ATTENTION_KINDS: &str = "('pr_review_comment', 'issue_comment', 'pr_review', 'bot_review')";
 
-/// `SELECT ... FROM work_items w`: every stored column plus `parent_id` and `needs_attention`.
+/// `SELECT ... FROM work_items w`: every stored column plus `parent_id`, `needs_attention` and `changed_since_seen`.
 /// A project needs attention while it is open and one of its own pull requests (not one the user
 /// only reviews) has a failed check, an unresolved review thread or requested changes, or
 /// something was said on it since the user last looked.
@@ -24,7 +24,8 @@ fn select() -> String {
                    EXISTS (SELECT 1 FROM work_items m WHERE m.id IN {MEMBERS} AND m.upstream_state = 'open' AND COALESCE(m.role, '') <> 'review'
                              AND (COALESCE(m.unresolved_threads, 0) > 0 OR m.review_decision = 'changes_requested'
                                   OR EXISTS (SELECT 1 FROM pr_checks c WHERE c.work_item_id = m.id AND c.failed = 1)))
-                   OR EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.kind IN {ATTENTION_KINDS} AND e.occurred_at > COALESCE(w.seen_at, '')))) AS needs_attention
+                   OR EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.kind IN {ATTENTION_KINDS} AND e.occurred_at > COALESCE(w.seen_at, '')))) AS needs_attention,
+                EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.occurred_at > COALESCE(w.seen_at, w.created_at)) AS changed_since_seen
          FROM work_items w"
     )
 }
@@ -33,7 +34,7 @@ fn from_row(r: &Row) -> rusqlite::Result<WorkItem> {
     Ok(WorkItem {
         id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, url: r.get(4)?, repo: r.get(5)?, number: r.get(6)?, status: r.get(7)?, created_at: r.get(8)?, updated_at: r.get(9)?,
         description: r.get(10)?, pinned_at: r.get(11)?, upstream_state: r.get(12)?, role: r.get(13)?, author: r.get(14)?, body: r.get(15)?, head_ref: r.get(16)?, head_sha: r.get(17)?,
-        base_ref: r.get(18)?, review_decision: r.get(19)?, unresolved_threads: r.get(20)?, seen_at: r.get(21)?, parent_id: r.get(22)?, needs_attention: r.get(23)?,
+        base_ref: r.get(18)?, review_decision: r.get(19)?, unresolved_threads: r.get(20)?, seen_at: r.get(21)?, parent_id: r.get(22)?, needs_attention: r.get(23)?, changed_since_seen: r.get(24)?,
     })
 }
 

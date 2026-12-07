@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { defaults } from "./lib/modes";
 import { api } from "./api";
-import { CommandPalette } from "./components/CommandPalette";
+import { CommandPalette, viewCommand } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
+import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { IconButton } from "./components/ui";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
@@ -163,7 +164,8 @@ export function App() {
     (entry: Parameters<AppState["archive"]>[0]) => {
       const [kind, id] = entry.item ? (["item", entry.item.id] as const) : (["session", entry.sessions![0]!.id] as const);
       const running = (entry.sessions ?? []).filter((s) => s.state === "working");
-      void Promise.all(running.map((s) => api.sessionInterrupt(s.id).catch(() => {})))
+      // A run that had already stopped is not a reason to keep it out of the archive.
+      void Promise.all(running.map((s) => api.sessionInterrupt(s.id).catch(fail)))
         .then(() => api.archiveSet(kind, id, true))
         .then(() => {
           // The page of something archived is gone; the lists reload on the database change.
@@ -180,11 +182,66 @@ export function App() {
     for (const e of entries) {
       if (!e.done || !e.item || swept.current.has(e.key) || Date.now() - Date.parse(e.updated_at) < WEEK) continue;
       swept.current.add(e.key);
-      void api.archiveSet("item", e.item.id, true).catch(() => {});
+      void api.archiveSet("item", e.item.id, true).catch(fail);
     }
-  }, [entries]);
+  }, [entries, fail]);
 
   const toggleSidebar = useCallback(() => (narrow ? setPeek((p) => !p) : setSideOpen((open) => !open)), [narrow, setSideOpen]);
+
+  // Looking at something is what clears its dot: the session on screen, and the project whose page is open, while the window has the user.
+  const [focused, setFocused] = useState(() => document.hasFocus());
+  useEffect(() => {
+    const on = () => setFocused(document.hasFocus());
+    window.addEventListener("focus", on);
+    window.addEventListener("blur", on);
+    return () => (window.removeEventListener("focus", on), window.removeEventListener("blur", on));
+  }, []);
+  const shownSession = route.view === "session" ? route.id : route.view === "item" && route.tab?.startsWith("s:") ? route.tab.slice(2) : null;
+  const shownItem = route.view === "item" ? route.id : null;
+  const sessionUnseen = !!shownSession && !!sessions.data?.find((s) => s.id === shownSession)?.changed_since_seen;
+  const itemUnseen = !!shownItem && !!items.data?.find((i) => i.id === shownItem)?.changed_since_seen;
+  useEffect(() => {
+    if (focused && sessionUnseen && shownSession) void api.sessionMarkSeen(shownSession).catch(fail);
+  }, [focused, sessionUnseen, shownSession, fail]);
+  useEffect(() => {
+    if (focused && itemUnseen && shownItem) void api.projectMarkSeen(shownItem).catch(fail);
+  }, [focused, itemUnseen, shownItem, fail]);
+
+  // One list of commands, reached from the menu bar (the `menu` event of src-tauri/src/menu.rs) and from the keyboard.
+  // Whichever of the two hears a keystroke first runs it; the other is ignored.
+  const ran = useRef({ id: "", at: 0 });
+  const command = useCallback(
+    (id: string) => {
+      const now = performance.now();
+      if (ran.current.id === id && now - ran.current.at < 120) return;
+      ran.current = { id, at: now };
+      if (id === "search") return setPalette((p) => (p ? false : "search"));
+      // A dialog owns the window until it is answered.
+      if (document.querySelector("[data-modal]")) return;
+      const run: Record<string, (() => void) | undefined> = {
+        "new-chat": () => newChat(),
+        "new-session": () => newChat(route.view === "item" ? route.id : undefined),
+        "new-project": newProject,
+        "open-folder": openFolder,
+        settings: () => go({ view: "settings" }),
+        "toggle-sidebar": toggleSidebar,
+        back: () => history.back(),
+        forward: () => history.forward(),
+      };
+      // Anything else belongs to the view on screen (close-tab, reopen-tab, tab-3).
+      (run[id] ?? (() => viewCommand(id)))();
+    },
+    [go, newChat, newProject, openFolder, route, toggleSidebar],
+  );
+  const commandRef = useRef(command);
+  commandRef.current = command;
+  useEffect(() => {
+    if (MOCK_MODE === "all") return;
+    let off: (() => void) | undefined;
+    let gone = false;
+    void import("@tauri-apps/api/event").then(({ listen }) => listen<string>("menu", (e) => commandRef.current(e.payload))).then((un) => (gone ? un() : (off = un)), fail);
+    return () => ((gone = true), off?.());
+  }, [fail]);
 
   // Global keys. Chords work everywhere; "g" then a letter only where nobody is typing and no message box is on screen.
   const gAt = useRef(0);
@@ -193,16 +250,20 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       if (mod && !e.altKey) {
-        const chord: Record<string, (() => void) | undefined> = {
-          k: () => setPalette((p) => (p ? false : "search")),
-          b: toggleSidebar,
-          n: e.shiftKey ? undefined : () => newChat(route.view === "item" ? route.id : undefined),
-          o: e.shiftKey ? undefined : openFolder,
-          "[": () => history.back(),
-          "]": () => history.forward(),
+        const chord: Record<string, string | undefined> = {
+          k: "search",
+          f: e.shiftKey ? undefined : "search",
+          b: "toggle-sidebar",
+          n: e.shiftKey ? "new-project" : "new-chat",
+          t: e.shiftKey ? "reopen-tab" : "new-session",
+          o: e.shiftKey ? undefined : "open-folder",
+          w: e.shiftKey ? undefined : "close-tab",
+          ",": "settings",
+          "[": "back",
+          "]": "forward",
         };
-        const run = chord[key];
-        if (run) (e.preventDefault(), run());
+        const id = chord[key] ?? (/^[1-9]$/.test(e.key) ? `tab-${e.key}` : undefined);
+        if (id) (e.preventDefault(), command(id));
         return;
       }
       if (e.altKey || isTyping(e.target) || document.querySelector("[data-modal], [data-composer]")) return;
@@ -218,7 +279,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, newChat, openFolder, route, toggleSidebar]);
+  }, [go, command]);
 
   const state: AppState = {
     ...toaster,

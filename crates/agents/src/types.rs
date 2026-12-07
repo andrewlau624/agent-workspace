@@ -106,7 +106,107 @@ pub enum Block {
     Text { text: String },
     Thinking { text: String },
     ToolCall { id: String, name: String, input_summary: String, input: Value },
-    ToolResult { tool_call_id: String, text: String, is_error: bool },
+    ToolResult {
+        tool_call_id: String,
+        text: String,
+        is_error: bool,
+        /// The tool's structured output when Claude Code recorded one: an edit's patch, the todo list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<ToolDetail>,
+    },
+}
+
+/// One hunk of a file change, as `diff -u` counts lines. `lines` start with ` `, `-` or `+`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DiffHunk {
+    #[serde(alias = "oldStart")]
+    pub old_start: u32,
+    #[serde(alias = "oldLines")]
+    pub old_lines: u32,
+    #[serde(alias = "newStart")]
+    pub new_start: u32,
+    #[serde(alias = "newLines")]
+    pub new_lines: u32,
+    pub lines: Vec<String>,
+}
+
+text_enum!(TodoStatus { Pending, InProgress, Completed });
+
+/// One line of the session's checklist (a `TodoWrite` entry or a task of the task list).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TodoItem {
+    /// The task's id in the task list; `None` for `TodoWrite` entries, which have none.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub content: String,
+    pub status: TodoStatus,
+    /// The wording to show while it is in progress ("Running tests").
+    #[serde(default)]
+    pub active_form: Option<String>,
+}
+
+/// What a tool call did, in the shape the UI draws: `tool_use_result` of the SDK's user message,
+/// `toolUseResult` of the transcript record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolDetail {
+    /// Edit, Write, MultiEdit, NotebookEdit. `hunks` is empty for a file that was created: its
+    /// whole text is `content`.
+    FileChange {
+        file_path: String,
+        created: bool,
+        hunks: Vec<DiffHunk>,
+        #[serde(default)]
+        old_string: Option<String>,
+        #[serde(default)]
+        new_string: Option<String>,
+        #[serde(default)]
+        content: Option<String>,
+    },
+    /// TodoWrite, TaskList: the whole list after the call.
+    Todos { todos: Vec<TodoItem> },
+    /// TaskCreate, TaskUpdate: one task that was added or changed (`status`/`content` only when known).
+    TaskChange {
+        id: String,
+        #[serde(default)]
+        content: Option<String>,
+        #[serde(default)]
+        status: Option<TodoStatus>,
+    },
+    /// Bash and other shells.
+    Command {
+        stdout: String,
+        stderr: String,
+        interrupted: bool,
+        /// Set when the command went on in the background.
+        #[serde(default)]
+        background_task_id: Option<String>,
+    },
+    /// Any other structured result, as the tool gave it (left out when it is large).
+    Other { raw: Value },
+}
+
+/// An image or PDF sent with a message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Attachment {
+    /// `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `application/pdf`.
+    #[serde(alias = "mediaType")]
+    pub media_type: String,
+    /// Base64 without a `data:` prefix.
+    pub data: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What became of a message that was sent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SendOutcome {
+    /// A turn is running: the message waits in the queue (`queue_id`) until it ends.
+    pub queued: bool,
+    pub queue_id: Option<String>,
+    /// The message's id in the transcript, known as soon as it is handed to Claude Code. This is the
+    /// id a rewind takes.
+    pub uuid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -144,6 +244,72 @@ pub struct StartOpts {
     /// Extra environment for the agent process, e.g. `COCKPIT_WORK_ITEM_URL`.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// Claude Code: images and PDFs sent with the first prompt.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+text_enum!(
+    /// `Plan`: Claude finished planning (`ExitPlanMode`) and asks to start; the request carries the plan.
+    PermissionKind { Tool, Plan }
+);
+
+/// One rule (or mode change) Claude Code offers to save with an "always allow" answer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PermissionSuggestion {
+    /// addRules | replaceRules | removeRules | setMode | addDirectories | removeDirectories
+    pub kind: String,
+    /// allow | deny | ask (rule suggestions).
+    pub behavior: Option<String>,
+    /// Where it would be saved: session | localSettings | projectSettings | userSettings | cliArg.
+    pub destination: String,
+    /// The rules as Claude Code writes them, e.g. `Bash(npm test:*)`.
+    pub rules: Vec<String>,
+    pub mode: Option<PermissionMode>,
+    pub directories: Vec<String>,
+    /// A sentence for the menu: "Always allow Bash(npm test:*) in this project (just you)".
+    pub label: String,
+}
+
+impl PermissionSuggestion {
+    /// From one entry of the SDK's `suggestions` (`PermissionUpdate`).
+    pub fn from_sdk(update: &Value) -> Self {
+        let text = |k: &str| update.get(k).and_then(Value::as_str).map(str::to_owned);
+        let rules: Vec<String> = update
+            .get("rules")
+            .and_then(Value::as_array)
+            .map(|rules| {
+                rules
+                    .iter()
+                    .filter_map(|r| {
+                        let tool = r.get("toolName")?.as_str()?;
+                        Some(match r.get("ruleContent").and_then(Value::as_str) {
+                            Some(content) => format!("{tool}({content})"),
+                            None => tool.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let directories: Vec<String> = update.get("directories").and_then(Value::as_array).map(|d| d.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let (kind, destination) = (text("type").unwrap_or_default(), text("destination").unwrap_or_default());
+        let mode = text("mode").and_then(|m| PermissionMode::from_sdk_name(&m));
+        let place = match destination.as_str() {
+            "session" => "for this session",
+            "localSettings" => "in this project (just you)",
+            "projectSettings" => "in this project (shared)",
+            "userSettings" => "everywhere",
+            _ => "",
+        };
+        let what = match kind.as_str() {
+            "setMode" => format!("Switch to {}", mode.map(|m| m.to_string().replace('_', " ")).unwrap_or_else(|| text("mode").unwrap_or_default())),
+            "addDirectories" => format!("Allow working in {}", directories.join(", ")),
+            "removeDirectories" => format!("Stop working in {}", directories.join(", ")),
+            "removeRules" => format!("Remove the rule {}", rules.join(", ")),
+            _ => format!("Always {} {}", text("behavior").unwrap_or_else(|| "allow".into()), rules.join(", ")),
+        };
+        PermissionSuggestion { label: format!("{what} {place}").trim().to_owned(), kind, behavior: text("behavior"), destination, rules, mode, directories }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -159,6 +325,68 @@ pub struct PermissionRequest {
     pub description: Option<String>,
     /// Whether an "always allow" reply is meaningful for this request.
     pub can_always_allow: bool,
+    #[serde(default = "PermissionRequest::tool_kind")]
+    pub kind: PermissionKind,
+    /// `Plan` only: the plan, as Markdown, and the file Claude Code saved it to.
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_file_path: Option<String>,
+    /// The tool call waiting for the answer.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    /// A readable name for the tool when it differs from `tool_name` (MCP tools).
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Why Claude Code asks (a rule matched, the path is outside the folder, ...).
+    #[serde(default)]
+    pub decision_reason: Option<String>,
+    /// The path that needs permission, when the request is about one.
+    #[serde(default)]
+    pub blocked_path: Option<String>,
+    /// What "always allow" would save. `Reply::Allow::suggestions` picks from these by index.
+    #[serde(default)]
+    pub suggestions: Vec<PermissionSuggestion>,
+    /// Set when a subagent asks, not the main thread.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// The MCP server the tool belongs to: `{ name, source }`.
+    #[serde(default)]
+    pub mcp_server: Option<Value>,
+    /// Claude Code suggests "no" as the default answer.
+    #[serde(default)]
+    pub default_to_no: bool,
+}
+
+impl PermissionRequest {
+    fn tool_kind() -> PermissionKind {
+        PermissionKind::Tool
+    }
+
+    /// A plain tool permission with nothing but the required fields.
+    pub fn tool(request_id: RequestId, session_id: SessionId, harness: Harness, tool_name: String, input: Value) -> Self {
+        PermissionRequest {
+            request_id,
+            session_id,
+            harness,
+            tool_name,
+            input,
+            title: None,
+            description: None,
+            can_always_allow: false,
+            kind: PermissionKind::Tool,
+            plan: None,
+            plan_file_path: None,
+            tool_use_id: None,
+            display_name: None,
+            decision_reason: None,
+            blocked_path: None,
+            suggestions: Vec::new(),
+            agent_id: None,
+            mcp_server: None,
+            default_to_no: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -216,6 +444,8 @@ pub enum AgentEvent {
     Init(InitInfo),
     /// Claude Code compacted the conversation.
     Compacted { session_id: SessionId, trigger: Option<String>, pre_tokens: Option<u64>, post_tokens: Option<u64> },
+    /// Everything else a running session says: streamed text, activity, limits, subagents, the queue.
+    Live { session_id: SessionId, event: crate::live::LiveEvent },
 }
 
 impl AgentEvent {
@@ -225,6 +455,7 @@ impl AgentEvent {
             | AgentEvent::StateChanged { session_id, .. }
             | AgentEvent::RequestCancelled { session_id, .. }
             | AgentEvent::Compacted { session_id, .. }
+            | AgentEvent::Live { session_id, .. }
             | AgentEvent::Finished { session_id, .. } => session_id,
             AgentEvent::PermissionRequested(p) => &p.session_id,
             AgentEvent::QuestionAsked(q) => &q.session_id,
@@ -250,6 +481,13 @@ pub enum Reply {
         /// nothing is written to settings files).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         session: bool,
+        /// Claude: the permission mode to continue in. Approving a plan with `accept_edits`, `auto`
+        /// or `default` is how the plan card picks what happens next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<PermissionMode>,
+        /// Claude: which of the request's `suggestions` to save, by index. Without it `always` saves them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestions: Option<Vec<usize>>,
     },
     Deny {
         #[serde(default)]
@@ -280,8 +518,8 @@ mod tests {
 
     #[test]
     fn reply_parses_inbox_answers() {
-        assert_eq!(Reply::from_answer(&json!({"type": "allow"})).unwrap(), Reply::Allow { always: false, updated_input: None, session: false });
-        assert_eq!(Reply::from_answer(&json!({"type": "allow", "session": true})).unwrap(), Reply::Allow { always: false, updated_input: None, session: true });
+        assert_eq!(Reply::from_answer(&json!({"type": "allow"})).unwrap(), Reply::Allow { always: false, updated_input: None, session: false, mode: None, suggestions: None });
+        assert_eq!(Reply::from_answer(&json!({"type": "allow", "session": true})).unwrap(), Reply::Allow { always: false, updated_input: None, session: true, mode: None, suggestions: None });
         assert_eq!(
             Reply::from_answer(&json!({"type": "deny", "message": "no"})).unwrap(),
             Reply::Deny { message: Some("no".into()), interrupt: false }

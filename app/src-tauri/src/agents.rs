@@ -4,7 +4,10 @@ use crate::types::StartSessionRequest;
 use cockpit_agents::claude::owner::SessionOwner;
 use anyhow::Context;
 use cockpit_agents::claude::transcript::FollowFrom;
-use cockpit_agents::types::{AgentEvent, Message, StartOpts};
+use cockpit_agents::claude::transcript::Checkpoint;
+use cockpit_agents::compose::{FileSuggestion, PromptEntry};
+use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview};
+use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, StartOpts, TodoItem};
 use cockpit_agents::AgentService;
 use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
@@ -29,6 +32,10 @@ pub struct Follows(Mutex<HashMap<u32, JoinHandle<()>>>);
 const FOLLOW_BATCH: usize = 512;
 /// How often a session whose transcript file does not exist yet is looked for again.
 const TRANSCRIPT_WAIT: Duration = Duration::from_millis(300);
+/// Live events that are ready together go to the UI as one IPC message.
+const LIVE_BATCH: usize = 64;
+const FILE_SUGGEST_LIMIT: usize = 30;
+const PROMPT_HISTORY_LIMIT: usize = 100;
 
 /// Runs this crate's migrations, starts the adapters and the event bridge. Called once from `lib.rs` setup.
 pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
@@ -165,7 +172,7 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
         Some(workspace) => shape(workspace_place(&db, workspace))?,
         None => None,
     };
-    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, ..Default::default() };
+    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, ..Default::default() };
     let id = shape(agents.start(request.harness, &dir, &request.prompt, opts).await)?;
     let sessions = SessionService::new(&db);
     if request.prompt.trim().is_empty() {
@@ -189,9 +196,134 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     shape(session_row(&db, &id))
 }
 
+/// Sends a message from the composer, with images or PDFs. While a turn runs it is queued and
+/// sent when the turn ends (`SendOutcome::queued`).
 #[tauri::command]
-pub async fn session_send(agents: State<'_, Agents>, session_id: String, text: String) -> CmdResult<()> {
-    shape(agents.send(&session_id, &text).await)
+pub async fn session_send(agents: State<'_, Agents>, session_id: String, text: String, attachments: Option<Vec<Attachment>>) -> CmdResult<SendOutcome> {
+    shape(agents.send_message(&session_id, &text, &attachments.unwrap_or_default()).await)
+}
+
+/// Every live event of the session from now on, in batches over `on_events` until
+/// `session_live_unfollow`: streamed text, activity, limits, subagents, the queue.
+#[tauri::command]
+pub async fn session_live_follow(agents: State<'_, Agents>, follows: State<'_, Follows>, session_id: String, on_events: Channel<Vec<LiveEvent>>) -> CmdResult<()> {
+    let mut batches = agents.live_events(&session_id).ready_chunks(LIVE_BATCH);
+    let key = on_events.id();
+    let task = tauri::async_runtime::spawn(async move {
+        while let Some(batch) = batches.next().await {
+            if on_events.send(batch).is_err() {
+                return;
+            }
+        }
+    });
+    if let Some(old) = follows.0.lock().unwrap().insert(key, task) {
+        old.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn session_live_unfollow(follows: State<'_, Follows>, channel_id: u32) -> CmdResult<()> {
+    transcript_unfollow(follows, channel_id).await
+}
+
+/// What a view that opens in the middle of a turn missed: the text being streamed, the queue, running tasks.
+#[tauri::command]
+pub async fn session_live_state(agents: State<'_, Agents>, session_id: String) -> CmdResult<LiveState> {
+    shape(agents.live_state(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_queue(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<QueuedMessage>> {
+    shape(agents.queue(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_queue_remove(agents: State<'_, Agents>, session_id: String, queue_id: String) -> CmdResult<bool> {
+    shape(agents.queue_remove(&session_id, &queue_id).await)
+}
+
+#[tauri::command]
+pub async fn session_queue_send_now(agents: State<'_, Agents>, session_id: String, queue_id: String) -> CmdResult<Option<String>> {
+    shape(agents.queue_send_now(&session_id, &queue_id).await)
+}
+
+/// The slash menu: commands, skills and agents of a session, or of a folder before one exists.
+#[tauri::command]
+pub async fn session_commands(agents: State<'_, Agents>, session_id: Option<String>, cwd: Option<String>) -> CmdResult<CommandList> {
+    let dir = match cwd.as_deref() {
+        Some(cwd) => Some(shape(session_dir(Some(cwd)))?),
+        None => None,
+    };
+    shape(agents.commands(session_id.as_deref(), dir.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn session_account(agents: State<'_, Agents>, session_id: Option<String>) -> CmdResult<AccountInfo> {
+    shape(agents.account(session_id.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn session_mcp_servers(agents: State<'_, Agents>, session_id: String) -> CmdResult<Option<Vec<McpServerDetail>>> {
+    shape(agents.mcp_servers(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_plan_usage(agents: State<'_, Agents>, session_id: String) -> CmdResult<serde_json::Value> {
+    shape(agents.plan_usage(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_stop_task(agents: State<'_, Agents>, session_id: String, task_id: String) -> CmdResult<bool> {
+    shape(agents.stop_task(&session_id, &task_id).await)
+}
+
+#[tauri::command]
+pub async fn session_background_task(agents: State<'_, Agents>, session_id: String, tool_use_id: Option<String>) -> CmdResult<bool> {
+    shape(agents.background_task(&session_id, tool_use_id.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn session_compact(agents: State<'_, Agents>, session_id: String, instructions: Option<String>) -> CmdResult<SendOutcome> {
+    shape(agents.compact(&session_id, instructions.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn session_checklist(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<TodoItem>> {
+    shape(agents.checklist(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_checkpoints(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<Checkpoint>> {
+    let service = agents.inner().clone();
+    match tauri::async_runtime::spawn_blocking(move || service.checkpoints(&session_id)).await {
+        Ok(checkpoints) => shape(checkpoints),
+        Err(e) => Err(format!("reading checkpoints failed: {e}")),
+    }
+}
+
+#[tauri::command]
+pub async fn session_rewind_preview(agents: State<'_, Agents>, session_id: String, message_id: String) -> CmdResult<RewindPreview> {
+    shape(agents.rewind_preview(&session_id, &message_id).await)
+}
+
+#[tauri::command]
+pub async fn session_rewind(agents: State<'_, Agents>, session_id: String, message_id: String, options: RewindOptions) -> CmdResult<RewindOutcome> {
+    shape(agents.rewind(&session_id, &message_id, options).await)
+}
+
+/// Files and folders under `cwd` that match `query`, for `@` mentions.
+#[tauri::command]
+pub async fn file_suggest(agents: State<'_, Agents>, cwd: String, query: String, limit: Option<usize>) -> CmdResult<Vec<FileSuggestion>> {
+    let dir = shape(session_dir(Some(&cwd)))?;
+    shape(agents.file_suggest(&dir, &query, limit.unwrap_or(FILE_SUGGEST_LIMIT)).await)
+}
+
+/// The prompts sent from the app in `cwd`, newest first.
+#[tauri::command]
+pub async fn prompt_history(agents: State<'_, Agents>, cwd: String, query: Option<String>, limit: Option<usize>) -> CmdResult<Vec<PromptEntry>> {
+    let dir = shape(session_dir(Some(&cwd)))?;
+    shape(agents.prompt_history(&dir.to_string_lossy(), query.as_deref(), limit.unwrap_or(PROMPT_HISTORY_LIMIT)))
 }
 
 /// Reopens a session the sidecar is not hosting (after an app restart, or one that ended in a terminal).
@@ -201,9 +333,13 @@ pub async fn session_resume(agents: State<'_, Agents>, session_id: String) -> Cm
 }
 
 /// The fork gets its own row, in the same place and on the same work item as the session it came from, which it names as its parent.
+/// With `up_to_message_id` (Claude Code) the fork ends at that message: "branch from here".
 #[tauri::command]
-pub async fn session_fork(db: State<'_, Db>, agents: State<'_, Agents>, session_id: String) -> CmdResult<Session> {
-    let id = shape(agents.fork(&session_id).await)?;
+pub async fn session_fork(db: State<'_, Db>, agents: State<'_, Agents>, session_id: String, up_to_message_id: Option<String>) -> CmdResult<Session> {
+    let id = match up_to_message_id.as_deref() {
+        Some(up_to) => shape(agents.fork_at(&session_id, Some(up_to)).await)?,
+        None => shape(agents.fork(&session_id).await)?,
+    };
     let sessions = SessionService::new(&db);
     let parent = shape(sessions.get(&session_id))?;
     let harness = shape(agents.harness_of(&session_id))?;

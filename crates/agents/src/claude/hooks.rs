@@ -148,7 +148,7 @@ fn permission_request(db: &Db, event: &HookEvent, wait: Duration) -> Result<Opti
 /// The stdout JSON for a `PermissionRequest` hook, or `None` for "no decision".
 pub(crate) fn decision_json(reply: &Reply, suggestions: &Value) -> Option<Value> {
     let decision = match reply {
-        Reply::Allow { always, updated_input, session } => {
+        Reply::Allow { always, updated_input, session, .. } => {
             let mut decision = json!({ "behavior": "allow" });
             if let Some(input) = updated_input {
                 decision["updatedInput"] = input.clone();

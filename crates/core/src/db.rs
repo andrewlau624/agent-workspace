@@ -13,6 +13,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { version: 2, sql: include_str!("../migrations/002_canvas.sql") },
     Migration { version: 3, sql: include_str!("../migrations/003_archive.sql") },
     Migration { version: 4, sql: include_str!("../migrations/004_projects.sql") },
+    Migration { version: 5, sql: include_str!("../migrations/005_seen.sql") },
 ];
 
 /// Handle to the database file. Cheap to clone; every call opens a short-lived

@@ -59,6 +59,10 @@ pub struct WorkItem {
     /// Something on one of the project's pull requests or issues waits for the user: a failed
     /// check, an unresolved review thread, requested changes, or a comment or review not seen yet.
     pub needs_attention: bool,
+    /// Something happened on GitHub (a comment, a review, a check result, merged, closed, reopened)
+    /// since the user last opened the project (`mark_seen`).
+    #[serde(default)]
+    pub changed_since_seen: bool,
 }
 
 /// One check run on a pull request's head commit, as of the last sync (running ones included).

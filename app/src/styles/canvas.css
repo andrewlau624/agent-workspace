@@ -11,7 +11,6 @@
 .edge[data-selected] { stroke-width: 2.25; opacity: 1; }
 [data-origin="user"] .edge[data-selected] { stroke: var(--accent); }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: default; }
-[data-origin="user"] .edge-hit { cursor: pointer; }
 .edge-ask { stroke: var(--accent); opacity: 0.9; }
 .edge-draft { stroke: var(--accent); stroke-width: 1.75; stroke-dasharray: 5 4; opacity: 1; }
 .edge-end { fill: var(--accent); }
@@ -74,7 +73,7 @@
 .canvas-tools { position: absolute; left: 50%; bottom: var(--space-5); transform: translateX(-50%); display: flex; gap: var(--space-1); padding: var(--space-1) var(--space-2); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-2); cursor: default; }
 .canvas-tools .icon-btn { width: 40px; height: 36px; color: var(--ink); }
 .canvas-zoom { position: absolute; right: var(--space-4); bottom: var(--space-5); display: grid; justify-items: center; gap: var(--space-1); cursor: default; }
-.canvas-zoom-level { padding: 2px 4px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--text-xs); font-variant-numeric: tabular-nums; cursor: pointer; }
+.canvas-zoom-level { padding: 2px 4px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .canvas-zoom-level:hover { color: var(--ink); }
 .node[data-editing] .node-handle { display: none; }
 .node-edit:focus-visible { outline: none; }

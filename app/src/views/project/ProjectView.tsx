@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useApp } from "../../App";
+import { useApp, type AppState } from "../../App";
 import { api } from "../../api";
-import { Empty, Icon, IconButton, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
+import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
+import { humanError } from "../../lib/errors";
 import { useAction, useQuery, useStored, useViewCommands } from "../../lib/hooks";
 import { baseName, isScratch, sessionMark, sessionTitle, type Mark } from "../../lib/model";
 import type { Session, WorkItem, Workspace } from "../../types";
@@ -15,7 +16,7 @@ export const PROJECT_SHORTCUTS = [
   { keys: "⌘1 – ⌘9", label: "Go to that tab" },
   { keys: "⌘W", label: "Close the tab" },
   { keys: "⌘⇧T", label: "Reopen the tab closed last" },
-  { keys: "⌘N", label: "New chat in the project" },
+  { keys: "⌘T", label: "New session in the project" },
 ];
 
 /** A folder a project's chats and terminals can run in: a worktree, or a folder its chats already use. */
@@ -33,6 +34,14 @@ export function projectPlaces(workspaces: Workspace[], sessions: Session[]): Pla
   for (const w of workspaces) add(w.path, w.repo ? `${baseName(w.repo)}${w.branch ? ` · ${w.branch}` : ""}` : null, w.id);
   for (const s of sessions) add(s.cwd, null, s.workspace_id ?? undefined);
   return places;
+}
+
+/** Removes every worktree of a project. One with uncommitted work is kept, and says so with the way to remove it anyway. */
+export async function removeWorktrees(app: Pick<AppState, "notify" | "fail">, itemId: string, after: () => void, force = false): Promise<void> {
+  const done = await api.workItemCleanup(itemId, force);
+  after();
+  const kept = done.kept[0];
+  if (kept) app.notify(humanError(kept.reason), { label: "Remove anyway", run: () => void removeWorktrees(app, itemId, after, true).catch((e) => app.fail(humanError(e))) });
 }
 
 /** The project's "new" tab: the message box, in the project's folder without asking; a quiet chooser only when there are several. */
@@ -69,7 +78,8 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const app = useApp();
   const item = app.items.find((i) => i.id === itemId);
   const [open, setOpen] = useStored<string[]>(`cockpit.tabs.${itemId}`, []);
-  const [act] = useAction(app.fail);
+  const [act, busy] = useAction(app.fail);
+  const [deleting, setDeleting] = useState(false);
   const closed = useRef<string[]>([]);
   const dragged = useRef<string | null>(null);
   const sessions = useMemo(() => app.sessions.filter((s) => s.work_item_id === itemId), [app.sessions, itemId]);
@@ -122,21 +132,12 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   };
   const all = ["dashboard", "canvas", ...tabs.map((t) => t.key)];
 
-  useViewCommands({ "close-tab": closable ? () => close(tab) : undefined });
-  const keyState = useRef({ all, tab, closable, close, go });
-  keyState.current = { all, tab, closable, close, go };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      const k = keyState.current;
-      const key = e.key.toLowerCase();
-      if (key === "w" && k.closable) (e.preventDefault(), k.close(k.tab));
-      else if (key === "t" && e.shiftKey && closed.current.length) (e.preventDefault(), k.go(closed.current.pop()!));
-      else if (/^[1-9]$/.test(e.key) && k.all[Number(e.key) - 1]) (e.preventDefault(), k.go(k.all[Number(e.key) - 1]!));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  // ⌘W, ⌘⇧T and ⌘1–⌘9 arrive as commands: from the menu bar or the keyboard (App.tsx), or from the palette.
+  useViewCommands({
+    "close-tab": closable ? () => close(tab) : undefined,
+    "reopen-tab": () => closed.current.length > 0 && go(closed.current.pop()!),
+    ...Object.fromEntries(all.slice(0, 9).map((key, n) => [`tab-${n + 1}`, () => go(key)])),
+  });
 
   if (!item) {
     // A session whose project is not listed still opens, on its own.
@@ -145,6 +146,8 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }
 
   const worktree = workspaces.data?.find((w) => w.kind === "worktree");
+  const cleanup = worktree && item.status !== "open" ? () => act(() => removeWorktrees(app, item.id, workspaces.reload)) : undefined;
+  const archive = () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions });
   const reorder = (onto: string) => {
     const from = dragged.current;
     dragged.current = null;
@@ -204,8 +207,9 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
           <Menu
             items={[
               item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
-              worktree && item.status !== "open" && { label: "Remove worktree", icon: "trash", danger: true, title: worktree.path ?? undefined, onSelect: () => act(async () => (await api.workspaceRemove(worktree.id, false), workspaces.reload())) },
-              { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
+              cleanup && { label: "Remove worktrees", icon: "trash", onSelect: cleanup },
+              { label: "Archive", icon: "archive", onSelect: archive },
+              { label: "Delete project", icon: "trash", danger: true, onSelect: () => setDeleting(true) },
             ]}
           />
         </span>
@@ -232,11 +236,27 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             </div>
           </div>
         ) : (
-          <Dashboard item={item} sessions={sessions} artifacts={artifacts.data ?? []} onOpen={go}>
+          <Dashboard item={item} sessions={sessions} artifacts={artifacts.data ?? []} onOpen={go} onCleanup={cleanup} onDelete={() => setDeleting(true)}>
             <QueryError error={artifacts.error ?? workspaces.error} retry={() => (artifacts.reload(), workspaces.reload())} />
           </Dashboard>
         )}
       </div>
+      {deleting && (
+        <Dialog
+          title={`Delete ${item.title}?`}
+          onClose={() => setDeleting(false)}
+          footer={
+            <>
+              <Button onClick={() => setDeleting(false)}>Cancel</Button>
+              <Button variant="danger" busy={busy} data-autofocus onClick={() => act(async () => (await api.projectDelete(item.id), setDeleting(false), app.go({ view: "work" })))}>
+                Delete
+              </Button>
+            </>
+          }
+        >
+          Its notes and canvas are deleted. Its chats stay.
+        </Dialog>
+      )}
     </div>
   );
 }

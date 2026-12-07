@@ -10,9 +10,9 @@ import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
-import { Chip, Icon, IconButton, Live, StateIcon } from "../../components/ui";
+import { Chip, Icon, IconButton, Live, StateMark } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
-import { baseName, sessionTitle } from "../../lib/model";
+import { baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { CanvasEdge, CanvasNode, InboxItem, Session, WorkItem } from "../../types";
 
 export const CANVAS_SHORTCUTS = [
@@ -182,7 +182,7 @@ const Box = memo(function Box({ node, item, session, title, selected, target, ed
         <span className="node-pill">
           <Icon name={node.kind === "session" ? "chat" : "file"} size={13} />
           <span className="chip-text">{title}</span>
-          {session && (session.state === "working" ? <Live /> : <StateIcon state={session.state} size={13} />)}
+          {session && (session.state === "working" ? <Live /> : <StateMark mark={sessionMark(session, false)} />)}
         </span>
       )}
       <div className="node-body">

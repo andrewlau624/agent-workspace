@@ -1,8 +1,9 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import type { Backend } from "../api";
-import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, CatchUpEntry, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
+import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
+import { createLiveMock } from "./live";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -55,7 +56,7 @@ function need<T>(v: T | undefined, what: string): T {
 /** A project as the backend would create it. */
 const newItem = (title: string): WorkItem => ({
   id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
-  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false,
+  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false,
 });
 const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
 const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
@@ -69,7 +70,6 @@ let repos: LinkedRepo[] = [
   { repo: "acme/console", path: "~/code/console", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
   { repo: "acme/ledger-api", path: "~/code/ledger-api", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
 ];
-let lastSeen = data.ago(16 * 60);
 /** The project's own issue or pull request first, the way the backend lists it. */
 function resourcesOf(wid: string): ProjectResource[] {
   const item = itemOf(wid);
@@ -245,6 +245,19 @@ const hiddenRecents: Record<string, string> = {};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
 const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
 
+const liveMock = createLiveMock({
+  id,
+  now: nowIso,
+  transcript,
+  push,
+  setState: (sid, to) => {
+    const ses = state.sessions.find((x) => x.id === sid);
+    if (ses) Object.assign(ses, { state: to, updated_at: nowIso() });
+    changed();
+  },
+  cwdOf: (sid) => state.sessions.find((x) => x.id === sid)?.cwd ?? null,
+});
+
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
 
@@ -368,15 +381,13 @@ export const mock: Backend = {
       if (timer) clearInterval(timer);
     };
   },
-  sessionSend: async (sid, text) => {
-    push(sid, said(sid, "user", text));
-    setTimeout(() => push(sid, said(sid, "assistant", "Mock reply: the browser preview has no agent behind it.")), 700);
-  },
+  // sessionSend and the rest of the live session path: ./live.ts (spread in below).
+  ...liveMock,
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
       title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
@@ -387,7 +398,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false,
     };
     state.sessions.unshift(ses);
     data.forkOf[ses.id] = sid;
@@ -405,6 +416,7 @@ export const mock: Backend = {
   },
   sessionResume: async () => {},
   sessionInterrupt: async (sid) => {
+    liveMock.interrupt(sid);
     const ses = state.sessions.find((x) => x.id === sid);
     if (ses) Object.assign(ses, { state: "idle", updated_at: nowIso() });
     changed();
@@ -529,8 +541,12 @@ export const mock: Backend = {
   },
   projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {
-    Object.assign(itemOf(wid), { seen_at: nowIso() });
+    Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });
     changed();
+  },
+  sessionMarkSeen: async (id) => {
+    const x = state.sessions.find((x) => x.id === id);
+    if (x?.changed_since_seen) ((x.changed_since_seen = false), changed());
   },
   workItemStart: async (wid) => {
     const item = itemOf(wid);
@@ -561,44 +577,6 @@ export const mock: Backend = {
     changed();
   },
   githubStatus: () => delay({ repos, login: "mock-user", last_synced_at: repos.length ? data.ago(1) : null, last_error: null }),
-  catchUp: async (since) => {
-    const from = since ?? lastSeen;
-    const name = (x: Session) => x.title ?? data.prompts[x.id] ?? "Session";
-    const found: Array<[string | null, boolean, CatchUpEntry]> = [];
-    for (const x of state.sessions.filter((x) => x.updated_at > from && live("session", x.id) && ["idle", "done", "failed"].includes(x.state))) {
-      found.push([x.work_item_id, true, { kind: x.state === "failed" ? "session_failed" : "session_finished", at: x.updated_at, title: name(x), summary: x.summary, target: { type: "session", session_id: x.id, work_item_id: x.work_item_id }, inbox_item_id: null, session_id: x.id, item: null, needs_you: x.state === "failed" }]);
-    }
-    for (const i of state.inbox.filter((i) => i.state === "open" && ["question", "permission", "decision"].includes(i.kind))) {
-      const ses = state.sessions.find((x) => x.id === i.session_id);
-      const project = ses?.work_item_id ?? i.work_item_id;
-      found.push([project, !!ses, { kind: "session_blocked", at: i.created_at, title: ses ? name(ses) : i.title, summary: i.title, target: { type: "inbox", inbox_item_id: i.id, session_id: i.session_id, work_item_id: project }, inbox_item_id: i.id, session_id: i.session_id, item: null, needs_you: true }]);
-    }
-    for (const a of state.artifacts.filter((a) => a.created_at > from && a.origin === "agent")) {
-      const project = a.work_item_id ?? state.sessions.find((x) => x.id === a.session_id)?.work_item_id ?? null;
-      found.push([project, !!a.session_id, { kind: "artifact", at: a.created_at, title: a.title, summary: null, target: { type: "artifact", artifact_id: a.id, work_item_id: project, session_id: a.session_id }, inbox_item_id: null, session_id: a.session_id, item: null, needs_you: false }]);
-    }
-    for (const w of state.workItems.filter((w) => w.kind === "pr")) {
-      for (const act of activityOf(w.id).filter((x) => x.occurred_at > from && (x.kind !== "check" || x.needs_attention))) {
-        found.push([w.parent_id ?? w.id, true, { kind: act.kind === "check" ? "ci_failed" : "review_comment", at: act.occurred_at, title: act.name ?? act.author ?? "", summary: act.kind === "check" ? act.state : act.body, target: act.url ? { type: "url", url: act.url, work_item_id: w.id } : { type: "project", work_item_id: w.id }, inbox_item_id: null, session_id: null, item: { work_item_id: w.id, repo: w.repo, number: w.number, title: w.title }, needs_you: act.needs_attention }]);
-      }
-    }
-    for (const r of state.runs.filter((r) => r.finished_at && r.finished_at > from && r.status !== "running")) {
-      found.push([null, false, { kind: r.status === "failed" ? "workflow_failed" : "workflow_succeeded", at: r.finished_at ?? r.started_at, title: r.workflow, summary: r.error ?? r.output_tail.split("\n").pop() ?? null, target: { type: "workflow_run", workflow: r.workflow, run_id: r.id }, inbox_item_id: null, session_id: r.session_id, item: null, needs_you: r.status === "failed" }]);
-    }
-    const order = (entries: CatchUpEntry[]) => entries.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || b.at.localeCompare(a.at));
-    const groups = new Map<string, CatchUpEntry[]>();
-    for (const [project, , entry] of found) if (project) groups.set(project, [...(groups.get(project) ?? []), entry]);
-    const projects = [...groups].map(([wid, entries]) => ({ work_item_id: wid, title: state.workItems.find((w) => w.id === wid)?.title ?? "Deleted project", needs_you: entries.some((e) => e.needs_you), entries: order(entries) }));
-    projects.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || (b.entries[0]?.at ?? "").localeCompare(a.entries[0]?.at ?? ""));
-    const loose = order(found.filter(([project, ofSession]) => !project && ofSession).map(([, , e]) => e));
-    const other = order(found.filter(([project, ofSession]) => !project && !ofSession).map(([, , e]) => e));
-    return structuredClone({ since: from, until: nowIso(), projects, loose: { work_item_id: null, title: "Chats", needs_you: loose.some((e) => e.needs_you), entries: loose }, other, total: found.length, needs_you: found.filter(([, , e]) => e.needs_you).length });
-  },
-  markSeen: async () => {
-    lastSeen = nowIso();
-    changed();
-    return lastSeen;
-  },
   archivedWorkItems: () => delay(state.workItems.filter((w) => !live("item", w.id))),
   archivedSessions: () => delay(state.sessions.filter((x) => !live("session", x.id))),
   archiveSet: async (kind, id, on) => {

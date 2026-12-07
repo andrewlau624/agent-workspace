@@ -1,6 +1,5 @@
 /* The project dashboard and a note's head. Tokens only. */
 .page-title.inline-edit-input { font-size: var(--text-2xl); font-weight: 600; line-height: 1.2; }
-.dash-quiet { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
 .dash-more { justify-self: start; margin-left: var(--space-2); font-size: var(--text-sm); }
 .dash-add .input { flex: 1; min-width: 0; }
 .row .quiet-add { flex: none; height: 26px; }

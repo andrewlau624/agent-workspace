@@ -145,10 +145,14 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>` (changed): "Run now" for a GitHub-triggered workflow, on the chosen project.
 - `GithubEventKind` gains `merged | closed | reopened`. Inline review comments that arrive together start one workflow run per pull request, not one per comment.
 
-### Catch-up (`ops.rs`)
+### Unseen (`commands.rs`, `ops.rs`)
 
-- `catchUp(since?: string): Promise<CatchUp>` → `catch_up`: what happened since `since` (default: the last `markSeen`), grouped by project, then chats, then other; each entry has a `NavTarget`, and blocked ones an `inbox_item_id` to answer in place.
-- `markSeen(): Promise<string>` → `mark_seen`: records now as seen; resolves to that time.
+- `Session.changed_since_seen`: a turn ended (finished, blocked, failed) or the agent published an artifact after the user last opened the session (`sessions.changed_at > seen_at`). In every session list and get.
+- `sessionMarkSeen(sessionId: string): Promise<void>` → `session_mark_seen`: the user opened it; does not move `updated_at`.
+- `WorkItem.changed_since_seen`: any GitHub event (comment, review, check result, merged / closed / reopened) on the project's issues and pull requests after the user last opened it; events older than the project are not news. Cleared by `projectMarkSeen` → `work_item_mark_seen`, like `needs_attention`'s "said since you last looked".
+- `workItemStart` names the session after the ticket.
+- The catch-up report (`cockpit catch-up`, `cockpit mark-seen`) is CLI only; the app has no command for it.
+- The dot is the `unseen` state mark (`lib/model.ts`, `.mark-unseen`), not a second one. One mark per row, first of: needs you (accent), failed, running, unseen (ink). A project shows the mark of its own news or of any of its sessions. `App.tsx` calls `sessionMarkSeen` / `projectMarkSeen` for the session and project on screen while the window is focused.
 
 ### Inspector and model control (`inspect.rs`)
 
@@ -182,6 +186,12 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 | `#/session/<id>` | `views/SessionView.tsx` | A session with no project, full screen. A session that has a project is redirected to its tab. |
 | `#/inbox`, `#/skills`, `#/brag`, `#/workflows`, `#/learnings`, `#/archived` | `views/*View.tsx` | One heading, plain lists. The inbox holds only what blocks a running session (`blocksSession`); Archived restores what "Archive" put away. |
 
+## Window and menu bar
+
+- `tauri.conf.json`: `titleBarStyle: "Overlay"`, `hiddenTitle`, `trafficLightPosition`. The window buttons sit in the sidebar's top row (`.side-head`); with the sidebar closed the tab strip and a loose session's top line leave room for them (`--lights`, set while `<html data-chrome="overlay">`: macOS, not full screen).
+- `lib/native.ts` (before React): the top 40 px drag the window where no control sits (`startDragging`), a double click there zooms it (`toggleMaximize`); the system context menu only on fields and selectable text; no page zoom outside the canvas; nothing drags out unless it is `draggable`. The rest is CSS at the top of `styles/app.css` (no overscroll, no selection on chrome, arrow cursor, instant press states, system scrollbars).
+- `src-tauri/src/menu.rs`: the menu bar. Items with an id emit `menu` with that id; `App.tsx` `command(id)` runs it, the same function its key handler calls (a keystroke heard by both runs once). Ids: `new-chat` ⌘N, `new-session` ⌘T, `new-project` ⌘⇧N, `open-folder` ⌘O, `close-tab` ⌘W, `reopen-tab` ⌘⇧T, `search` ⌘F / ⌘K, `settings` ⌘,, `toggle-sidebar` ⌘B, `back` ⌘[, `forward` ⌘], and `tab-1`…`tab-9` (keys only). Ids `App.tsx` does not know go to the view on screen (`useViewCommands`).
+
 Keyboard shortcuts are listed only in the palette (⌘K → "Keyboard shortcuts"); each view exports its own list (`*_SHORTCUTS`).
 
 ## Dev self-test
@@ -202,3 +212,184 @@ and `COCKPIT_CLAUDE_DIR` as the app. `project` opens the work item `VITE_COCKPIT
 session and a fork in it, edits its canvas and reloads the page; it expects that item (and, once it has sessions, two `artifacts` rows)
 to be inserted into the database from outside. `question` answers the first open question in the inbox. `archive` archives and restores a seeded loose session and the item, removes a row from Recent, and closes the item's session tabs. Do not edit files under `src/` while it runs: Vite reloads the page
 and the steps start again.
+
+## Parity round
+
+Backend for `docs/audit/parity.md` P0. Types are in `src/liveTypes.ts` (re-exported from `src/types.ts`),
+commands in `src-tauri/src/agents.rs`, logic in `crates/agents` (`live.rs`, `service/live.rs`, `compose/`),
+the SDK side in `sidecar/claude/index.ts` + `stream.ts`. Every function below has a mock (`src/mock/live.ts`;
+the header of that file lists which prompt text triggers which sequence).
+
+What changed under existing calls:
+
+- Sessions now run with Claude Code's own system prompt. Before, the SDK sent none (measured: no "System prompt"
+  category in `getContextUsage`, 3.1k tokens with the preset). Settings sources are named: user, project, local.
+- `sessionSend` returns `SendOutcome` and **queues while a turn runs** (it used to push straight to the CLI).
+- `Block` of type `tool_result` may carry `detail` (see 5). `Reply` `allow` takes `mode` and `suggestions`.
+- `transcriptFollow` / `transcriptMessages` leave out what a conversation rewind abandoned.
+
+### 0. One event channel
+
+```ts
+api.sessionLiveFollow(sessionId: string, onEvents: (batch: LiveEvent[]) => void): Unsubscribe
+api.sessionLiveState(sessionId: string): Promise<LiveState>   // { live, busy, streaming: delta[], queue, queue_held, tasks: task_started[], permission_mode }
+```
+
+`LiveEvent` is a union on `kind` (full list with fields: `src/liveTypes.ts`). Events arrive from the moment of
+subscribing, nothing is replayed: call `sessionLiveState` once after subscribing to pick up a turn already running.
+An SDK message nobody shaped arrives as `{ kind: "other", sdk_type, raw }`: count these in the Inspector, never drop them.
+Which SDK type becomes what is the table `SDK_COVERAGE` in `crates/agents/src/live.rs`; its test reads the installed
+`sdk.d.ts` and fails when the SDK adds a type with no decision (41 types: 27 forwarded, 9 shaped, 5 ignored with a reason).
+
+### 1. Streaming
+
+```ts
+{ kind: "block_start", message_id, index, block: "text" | "thinking" | "tool_use", tool_use_id, tool_name, parent_tool_use_id }
+{ kind: "delta", message_id, index, block, text, parent_tool_use_id }      // append text; one per block per ~40 ms
+{ kind: "block_final", message_id, index, uuid, parent_tool_use_id }       // uuid === Message.id of the stored message
+{ kind: "stream_end", message_id, stop_reason, output_tokens, parent_tool_use_id }
+applyStream(blocks: StreamedBlock[], event: LiveEvent, stored?: ReadonlySet<string>): StreamedBlock[]
+```
+
+Use: keep `StreamedBlock[]` in state, fold every event with `applyStream`, pass the set of `Message.id`s already in
+the transcript as `stored`. Draw the remaining blocks after the stored messages as provisional rows (text and
+thinking grow; a `tool_use` block is "calling <tool_name>"). A block is dropped exactly when its stored message is on
+screen, so nothing shows twice. `parent_tool_use_id !== null` is a subagent's stream: draw it under that Agent call or skip it.
+
+### 2. Activity line
+
+```ts
+{ kind: "status", status: "compacting" | "requesting" | null, permission_mode: PermissionMode | null, compact_result, compact_error }
+{ kind: "api_retry", attempt, max_retries, retry_delay_ms, error_status, error }
+{ kind: "thinking_tokens", estimated_tokens, estimated_tokens_delta }
+{ kind: "tool_progress", tool_use_id, tool_name, elapsed_time_seconds, task_id, ... }
+{ kind: "rate_limit", status: "allowed" | "allowed_warning" | "rejected", rate_limit_type, resets_at /* unix s */, utilization /* 0..1 */, raw }
+{ kind: "assistant_error", error, text }      // authentication_failed | billing_error | rate_limit | overloaded | ...
+{ kind: "auth_status", is_authenticating, output, error }
+{ kind: "turn_result", ok, subtype, terminal_reason, api_error_status, errors, permission_denials, local_command, ... }
+{ kind: "permission_denied", tool_name, tool_use_id, agent_id, decision_reason, message }   // auto / don't-ask refusals
+{ kind: "hook" | "notification" | "informational" | "model_refusal" | "session_writes_lost" | ... }
+```
+
+Use: one line where the dots are. `status.status` "compacting" → "Compacting…"; `api_retry` → "Retrying 3/10 in 8s";
+`thinking_tokens` → "Thinking · 2.1k tokens"; a running tool → its `block_start` (`tool_use`) or `task_started`, with
+the elapsed time counted in the UI (the CLI sent no `tool_progress` for a 12 s Bash call in testing; it is forwarded
+when it comes). `status.permission_mode` non-null = the mode changed, whoever changed it: update the mode chip (the
+backend stores it too). `turn_result` with `ok: false` names the cause: show `terminal_reason` / `errors` /
+`assistant_error.text` instead of "The last turn failed". `rate_limit` `rejected` → alert row with the reset time.
+
+### 3. Permission requests and plan approval
+
+A permission inbox item's `payload` now also carries `PermissionPayload`:
+`request_kind: "tool" | "plan"`, `plan` (Markdown), `plan_file_path`, `suggestions: PermissionSuggestion[]`
+(each with a ready `label`, e.g. "Always allow Bash(npm test:*) in this project (just you)"), `agent_id` (a subagent
+asks), `display_name`, `decision_reason`, `blocked_path`, `tool_use_id`, `mcp_server`, `default_to_no`.
+
+```ts
+api.inboxAnswer(id, { type: "allow", mode: "accept_edits" | "auto" | "default" })   // approve a plan and pick what happens next
+api.inboxAnswer(id, { type: "deny", message: "feedback" })                        // keep planning
+api.inboxAnswer(id, { type: "allow", suggestions: [0] })                          // allow and save suggestion 0 only
+```
+
+Use: `request_kind === "plan"` → the plan card (render `plan`, three approve buttons, "Keep planning" with a note).
+Otherwise label the "always allow" choices from `suggestions[i].label`; show "asked by a subagent" when `agent_id` is set.
+
+### 4. Slash menu, command output, account, MCP
+
+```ts
+api.sessionCommands(target: { sessionId?: string; cwd?: string }): Promise<CommandList>   // { commands: SlashCommand[], agents: AgentInfo[], skills: string[], source }
+api.sessionAccount(sessionId?: string): Promise<AccountInfo>
+api.sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>     // null: session not open in the app
+api.sessionPlanUsage(sessionId: string): Promise<unknown>                        // SDK-experimental shape; rejects when unavailable
+api.modelsList()                                                                  // unchanged
+{ kind: "local_command_output", content /* Markdown */, uuid }
+{ kind: "commands_changed", commands: SlashCommand[] }
+```
+
+Use: `/` at position 0 opens a menu over `commands` (name, `argument_hint`, description; `builtin: false` = skill or
+plugin command). Before a session exists pass `{ cwd }` (first call per folder starts a short-lived process: 1–2 s,
+then cached). Sending `/context`, `/cost`, `/compact …` is a normal `sessionSend`; what it prints arrives as
+`local_command_output`: draw it as an assistant-style row. Its `turn_result` has `local_command` set.
+
+### 5. Tool results
+
+```ts
+type ToolDetail =
+  | { kind: "file_change", file_path, created, hunks: DiffHunk[], old_string, new_string, content }
+  | { kind: "todos", todos: TodoItem[] } | { kind: "task_change", id, content, status }
+  | { kind: "command", stdout, stderr, interrupted, background_task_id } | { kind: "other", raw }
+api.sessionChecklist(sessionId: string): Promise<TodoItem[]>    // { id, content, status: "pending" | "in_progress" | "completed", active_form }
+```
+
+Use: a `tool_result` block with `detail.kind === "file_change"` renders `hunks` as a diff (`lines` start with " ", "-",
+"+"; `created` → show `content`). The pinned checklist is `sessionChecklist`, refetched when a message with a
+TodoWrite / TaskCreate / TaskUpdate call or result arrives.
+
+### 6. Subagents and background tasks
+
+```ts
+{ kind: "task_started", task_id, tool_use_id, description, subagent_type, task_type, is_backgrounded, prompt }
+{ kind: "task_progress", task_id, tool_use_id, description, usage: { total_tokens, tool_uses, duration_ms }, last_tool_name, summary }
+{ kind: "task_updated", task_id, patch: { status, error, is_backgrounded, ... } }
+{ kind: "task_notification", task_id, tool_use_id, status: "completed" | "failed" | "stopped", summary, output_file, usage }
+{ kind: "background_tasks_changed", tasks: BackgroundTask[] }
+{ kind: "subagent_message", parent_tool_use_id, agent_id, subagent_type, message: Message }
+api.sessionStopTask(sessionId: string, taskId: string): Promise<boolean>
+api.sessionBackgroundTask(sessionId: string, toolUseId?: string): Promise<boolean>
+```
+
+Use: join on `tool_use_id` to the Agent / Bash tool row: "description · 7 tools · 31k · 1m20s" plus `summary`.
+`subagent_message`s nest under the Agent row with the same `parent_tool_use_id`. A "Running" list is every
+`task_started` without a `task_notification` (or `sessionLiveState().tasks` on open), each with Stop.
+An interrupt no longer kills background tasks; they are stopped one by one.
+
+### 7. Composer
+
+```ts
+api.sessionSend(sessionId: string, text: string, attachments?: Attachment[]): Promise<SendOutcome>   // Attachment { media_type, data /* base64 */, name? }; SendOutcome { queued, queue_id, uuid }
+StartSessionRequest.attachments?: Attachment[]
+api.sessionQueue(sessionId): Promise<QueuedMessage[]>          // { id, text, attachments, queued_at }
+api.sessionQueueRemove(sessionId, queueId): Promise<boolean>
+api.sessionQueueSendNow(sessionId, queueId): Promise<string | null>
+{ kind: "queue_changed", items: QueuedMessage[], held }  { kind: "queue_delivered", id, uuid, text }
+api.fileSuggest(cwd: string, query: string, limit?: number): Promise<FileSuggestion[]>    // { path, is_dir }
+api.promptHistory(cwd: string, query?: string, limit?: number): Promise<PromptEntry[]>    // { text, session_id, created_at }
+```
+
+Use: images (png, jpeg, gif, webp) and PDFs only. `queued: true` → show the message as a dimmed row above the
+composer from `queue_changed` (Remove, Send now); it becomes a normal message at `queue_delivered`. `held: true`
+after an interrupt: the queue waits until the next turn ends or "Send now". Editing a queued message = remove + put
+the text back. `@` opens `fileSuggest(session.cwd, textAfterAt)`; insert `@path` (Claude Code expands it). Up on an
+empty box walks `promptHistory(session.cwd)` (prompts sent from the app only).
+
+### 8. Compact
+
+```ts
+api.sessionCompact(sessionId: string, instructions?: string): Promise<SendOutcome>
+```
+
+Use: a menu item with an optional focus line. Progress is `status` "compacting", then `compact_result`
+("failed" + `compact_error` is an alert row), and the existing `compacted` inspect event with the token counts.
+
+### 9. Rewind
+
+```ts
+api.sessionCheckpoints(sessionId: string): Promise<Checkpoint[]>     // { message_id, prompt, timestamp, files, resume_at }
+api.sessionRewindPreview(sessionId: string, messageId: string): Promise<RewindPreview>   // { can_rewind, error, files_changed, insertions, deletions }
+api.sessionRewind(sessionId: string, messageId: string, options: { files: boolean; conversation: boolean }): Promise<RewindOutcome>   // { files, conversation, prompt }
+api.sessionFork(sessionId: string, upToMessageId?: string): Promise<Session>   // "branch from here"
+```
+
+Use: `message_id` is the `Message.id` of a user prompt. Hover a prompt → preview ("3 files, +40 −12") → Restore code /
+Restore conversation / Both. Offer "files" only when `checkpoint.files`, "conversation" only when `resume_at` is not
+null (the first prompt cannot be rewound past). After a conversation rewind **unsubscribe and call `transcriptFollow`
+again** (the stream cannot take messages back), and put `outcome.prompt` in the composer. Same session, same id.
+
+### Not possible through the SDK (not faked)
+
+- Thinking that the model does not summarize, and live tool input (`input_json_delta` is not forwarded).
+- Taking back a message Claude Code already has (`queue_delivered` is final); mid-turn steering beyond "Send now".
+- `/btw`, "summarize from here", listing permission rules or hooks from the live session, MCP sign-in, `/login`.
+- File suggestions and prompt history come from the app, not the SDK; history has no terminal prompts.
+- Rewinding files to a prompt sent before checkpointing was on (`files: false`), or the conversation past its first prompt.
+- A todo/task list only exists when the session has those tools; the test account's sessions had none.

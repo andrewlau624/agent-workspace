@@ -6,7 +6,7 @@ import { Button, Chip, Icon, Menu, Page, StateMark } from "../components/ui";
 import { useAction, useKeys, useQuery } from "../lib/hooks";
 import { ago, GROUPS, WEEK, type Entry } from "../lib/model";
 import type { Workspace } from "../types";
-import { CatchUp } from "./CatchUp";
+import { removeWorktrees } from "./project/ProjectView";
 import { DraftView } from "./session/Draft";
 
 export const WORK_SHORTCUTS = [
@@ -81,7 +81,7 @@ function Card({ entry, selected, worktree, onWorktreeChange }: { entry: Entry; s
         items={[
           item && item.status === "open" && entry.group !== "pickup" && { label: "New chat", icon: "plus", onSelect: () => app.newChat(item.id) },
           item?.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },
-          item && worktree && item.status !== "open" && settled && { label: "Remove worktree", icon: "trash", danger: true, title: worktree.path ?? undefined, onSelect: () => act(async () => (await api.workspaceRemove(worktree.id, false), onWorktreeChange())) },
+          item && worktree && item.status !== "open" && settled && { label: "Remove worktrees", icon: "trash", onSelect: () => act(() => removeWorktrees(app, item.id, onWorktreeChange)) },
           { label: "Archive", icon: "archive", onSelect: () => app.archive(entry) },
         ]}
       />
@@ -105,15 +105,13 @@ function DoneThisWeek({ entries }: { entries: Entry[] }) {
       <button type="button" className="done-line" aria-expanded={open} disabled={entries.length === 0} onClick={() => setOpen(!open)}>
         <Icon name={open ? "chevron-down" : "chevron-right"} size={13} />
         Done this week
-        {entries.length > 0 && <span className="lane-count">{entries.length}</span>}
+        {entries.some((e) => e.mark === "unseen") && <StateMark mark="unseen" />}
       </button>
       {open && (
         <ul className="list">
           {entries.map((e) => (
             <li key={e.key} className="row" onClick={() => app.go(e.route)}>
-              <span className="row-icon">
-                <Icon name={e.item?.kind === "pr" ? "pr" : "check"} size={14} />
-              </span>
+              <span className="row-icon">{e.mark === "unseen" ? <StateMark mark="unseen" /> : <Icon name={e.item?.kind === "pr" ? "pr" : "check"} size={14} />}</span>
               <span className="row-main">
                 <span className="row-title">{e.title}</span>
               </span>
@@ -176,13 +174,11 @@ export function WorkView() {
 
   return (
     <Page title="Work" wide actions={<NewMenu />}>
-      <CatchUp />
       <div className="board" ref={board} style={{ ["--lanes" as string]: lanes.length }}>
         {lanes.map((lane) => (
           <section key={lane.key} className="lane" data-lane={lane.key} aria-label={lane.label}>
             <h2 className="lane-head">
               <span className="lane-pill">{lane.label}</span>
-              <span className="lane-count">{app.loaded && lane.entries.length > 0 ? lane.entries.length : ""}</span>
             </h2>
             <ul className="list lane-cards" role="listbox" aria-label={lane.label}>
               {lane.entries.map((e) => (

@@ -56,11 +56,13 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   [
     "Anywhere",
     [
-      { keys: "⌘K", label: "Search and commands" },
+      { keys: "⌘K / ⌘F", label: "Search and commands" },
       { keys: "⌘N", label: "New chat" },
+      { keys: "⌘⇧N", label: "New project" },
       { keys: "⌘O", label: "Open a folder" },
       { keys: "⌘[ / ⌘]", label: "Back, forward" },
       { keys: "⌘B", label: "Show or hide the sidebar" },
+      { keys: "⌘,", label: "Settings" },
       { keys: "?", label: "Keyboard shortcuts" },
       ...TABS.map(([, label, , keys]) => ({ keys, label })),
     ],
@@ -110,14 +112,14 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       session && { id: "notes", label: "Show or hide notes", icon: "file" as const, run: () => viewCommand("artifacts") },
       session && { id: "inspector", label: "Show or hide the inspector", icon: "gauge" as const, run: () => viewCommand("inspector") },
       session && { id: "branch", label: "Branch from here", icon: "branch" as const, run: () => app.branch(session) },
-      app.route.view === "item" && { id: "new-here", label: "New chat in this project", hint: "⌘N", icon: "plus" as const, run: () => app.newChat((app.route as { id: string }).id) },
+      app.route.view === "item" && { id: "new-here", label: "New chat in this project", hint: "⌘T", icon: "plus" as const, run: () => app.newChat((app.route as { id: string }).id) },
       tab && /^[sa]:/.test(tab) && { id: "close-tab", label: "Close tab", hint: "⌘W", icon: "x" as const, run: () => viewCommand("close-tab") },
       open && { id: "archive", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
     ].filter(Boolean) as Command[];
     const general: Command[] = [
       { id: "new", label: "New chat", hint: "⌘N", icon: "chat", run: () => app.newChat() },
       { id: "open", label: "Open folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
-      { id: "new-project", label: "New project", icon: "layout", run: app.newProject },
+      { id: "new-project", label: "New project", hint: "⌘⇧N", icon: "layout", run: app.newProject },
       ...here,
       { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
       ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),

@@ -7,7 +7,6 @@ use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::types::StartOpts;
 use cockpit_core::types::Harness;
-use cockpit_ops::catchup::{CatchUp, CatchUpService};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{CliAgentRunner, Workflow, WorkflowRun, WorkflowService};
@@ -522,20 +521,6 @@ pub async fn work_item_mark_seen(db: State<'_, Db>, work_item_id: String) -> Cmd
 pub async fn work_item_cleanup(db: State<'_, Db>, work_item_id: String, force: bool) -> CmdResult<Cleanup> {
     let db = db.inner().clone();
     blocking(move || WorkItemService::new(&db).cleanup(&Config::load()?, &work_item_id, force)).await
-}
-
-// ───────── catch-up ─────────
-
-/// What happened since `since` (default: the last `mark_seen`), grouped by project.
-#[tauri::command]
-pub async fn catch_up(db: State<'_, Db>, since: Option<String>) -> CmdResult<CatchUp> {
-    shape(CatchUpService::new(&db).catch_up(since.as_deref()))
-}
-
-/// Records that the user has seen everything up to now. Returns that moment.
-#[tauri::command]
-pub async fn mark_seen(db: State<'_, Db>) -> CmdResult<String> {
-    shape(CatchUpService::new(&db).mark_seen())
 }
 
 #[cfg(test)]

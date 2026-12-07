@@ -128,7 +128,7 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 /// A slash command is stored as tagged markup; a turn is named by what was typed: `/explain <args>`.
-fn as_typed(prompt: &str) -> String {
+pub(crate) fn as_typed(prompt: &str) -> String {
     let tag = |name: &str| {
         let (open, close) = (format!("<{name}>"), format!("</{name}>"));
         let start = prompt.find(&open)? + open.len();

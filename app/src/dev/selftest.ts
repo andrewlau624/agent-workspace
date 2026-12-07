@@ -6,7 +6,7 @@
 //
 //   VITE_COCKPIT_SELFTEST       comma-separated steps to run, in order: session,permission,terminal,learning,skills,brag,workflows,fork,canvas,project,question
 //   VITE_COCKPIT_SELFTEST_ITEM  id of the seeded work item the `project` step opens
-//   Audit-round walks: chat, again (after a restart), walkb, walkc, walkd, walke, walkf, model
+//   Audit-round walks: chat, again (after a restart), walkb, walkc, walkd, walkf, model
 //   VITE_COCKPIT_SELFTEST_REPO  a throwaway clone for walkc; VITE_COCKPIT_SELFTEST_TICKET text of the ticket to start
 //   VITE_COCKPIT_SELFTEST_DIR   folder the test session starts in (an empty temp folder)
 //   VITE_COCKPIT_SELFTEST_FLOW  name of the workflow "Run now" is clicked on
@@ -85,7 +85,7 @@ const steps: Record<string, () => Promise<void>> = {
   async permission() {
     const session = location.hash;
     send("Use the Write tool to create a file named hello.txt in the current folder containing exactly: hi");
-    const asked = await until(() => state() === "waiting" || texts(".nav-count").some((b) => b !== "" && b !== "0"), 120_000);
+    const asked = await until(() => state() === "waiting" || Boolean(document.querySelector(".nav-row .mark-needs")), 120_000);
     await go("#/inbox");
     const listed = await until(() => all(".inbox-list .row").length > 0, 30_000);
     await sleep(300);
@@ -332,7 +332,7 @@ Object.assign(steps, {
     document.querySelector<HTMLElement>(".inbox-detail .option")?.click();
     const cleared = await until(() => !texts(".inbox-list .row-meta").some((t) => t.startsWith("Question")), 10_000);
     const answered = (await api.inboxList("answered")).filter((i) => i.kind === "question");
-    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), count: texts(".nav-count"), toasts: texts(".toast") });
+    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), dot: Boolean(document.querySelector(".nav-row .mark-needs")), toasts: texts(".toast") });
   },
 });
 
@@ -537,34 +537,6 @@ Object.assign(steps, {
     await go(`#/item/${encodeURIComponent(item.id)}/${encodeURIComponent(`s:${sid}`)}`);
     await sleep(1500);
     await report("d permission", { asked, card, shown, cleared, state: final?.state, tools: texts(".tool-head").map((t) => t.slice(0, 80)), lastAssistant: texts(".msg-assistant").slice(-1), toasts: texts(".toast") });
-  },
-  /** (e) Marked seen; one session finishes and another blocks; back on the board both are under "Since you were away" and the blocked one is answered there. */
-  async walke() {
-    await api.markSeen();
-    const start = (prompt: string) => api.sessionStart({ harness: "claude_code", cwd: env.VITE_COCKPIT_SELFTEST_DIR ?? null, prompt, model: null, permission_mode: null, work_item_id: null, workspace_id: null });
-    const quick = await start("reply with the single word ok");
-    const blocked = await start(WRITE.replace("hello.txt", "away.txt"));
-    await go("#/settings");
-    let ready = false;
-    for (let n = 0; n < 360 && !ready; n++) {
-      await sleep(500);
-      const [a, b] = [await api.sessionsGet(quick.id), await api.sessionsGet(blocked.id)];
-      ready = a?.state !== "working" && (await api.inboxList("open")).some((i) => i.session_id === b?.id);
-    }
-    const data = await api.catchUp();
-    await go("#/work");
-    const shown = await until(() => all(".cu-row").length >= 2, 10_000);
-    const rows = texts(".cu-row");
-    const ask = all<HTMLElement>(".cu-row").find((r) => r.getAttribute("aria-expanded") !== null);
-    ask?.click();
-    const card = await until(() => all(".cu-under .ask").length > 0, 3000);
-    click(".cu-under .ask .btn", "Allow");
-    let after = await api.sessionsGet(blocked.id);
-    for (let n = 0; n < 240 && after && (after.state === "working" || after.state === "waiting"); n++) (await sleep(500), (after = await api.sessionsGet(blocked.id)));
-    await report("e catch-up", { ready, total: data.total, needsYou: data.needs_you, kinds: [...data.projects.flatMap((g) => g.entries), ...data.loose.entries, ...data.other].map((e) => [e.kind, e.session_id === quick.id ? "quick" : e.session_id === blocked.id ? "blocked" : e.title]), shown, heading: texts(".cu-head h2, .catchup h2"), rows, card, blockedAfter: after?.state, toasts: texts(".toast") });
-    click(".btn", "Dismiss");
-    const gone = await until(() => all(".cu-row").length === 0, 5000);
-    await report("e dismissed", { gone, again: (await api.catchUp()).total });
   },
   /** (f) Typing in a session is only ever typing; a command that fails says so and keeps what was typed. */
   async walkf() {

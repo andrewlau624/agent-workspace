@@ -61,6 +61,12 @@ pub async fn session_rename(db: State<'_, Db>, session_id: String, title: Option
     shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))
 }
 
+/// The user opened the session: its unseen dot (`changed_since_seen`) goes.
+#[tauri::command]
+pub async fn session_mark_seen(db: State<'_, Db>, session_id: String) -> CmdResult<()> {
+    shape(SessionService::new(&db).mark_seen(&session_id))
+}
+
 /// Puts a session in a project, moves it to another, or (`None`) makes it a chat of its own.
 /// Artifacts the session published move with it.
 #[tauri::command]

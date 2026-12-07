@@ -2,9 +2,10 @@
 use super::sidecar::{Sidecar, SIDECAR_EXITED};
 use super::transcript::{self, FollowFrom};
 use crate::adapter::AgentAdapter;
+use crate::live::{self, LiveEvent};
 use crate::types::{
-    AgentEvent, InitInfo, InitMcpServer, Message, PermissionMode, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts, UsageEvent,
-    UsageKind,
+    AgentEvent, Attachment, InitInfo, InitMcpServer, Message, PermissionKind, PermissionMode, PermissionRequest, PermissionSuggestion, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role,
+    SendOutcome, SessionId, SessionSummary, StartOpts, UsageEvent, UsageKind,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -48,6 +49,14 @@ impl ClaudeAdapter {
     /// `{ sessionId, cwd, ...reopen params }` for a session the sidecar is not hosting.
     fn reopen_params(&self, id: &str) -> Result<Value> {
         let mut params = self.reopen.as_ref().map(|f| f(id)).unwrap_or_default();
+        // A conversation that was rewound and not continued yet is reopened where it was rewound to
+        // (`{ resume_at, old_leaf }`), for as long as its transcript still ends where it did then.
+        if let Some(rewind) = params.remove("rewind") {
+            let point = transcript::RewindPoint { resume_at: rewind["resume_at"].as_str().unwrap_or_default().to_owned(), old_leaf: rewind["old_leaf"].as_str().unwrap_or_default().to_owned() };
+            if self.transcript_path(id).and_then(|path| transcript::leaf(&path)).ok().flatten().as_deref() == Some(point.old_leaf.as_str()) {
+                params.insert("resumeSessionAt".into(), json!(point.resume_at));
+            }
+        }
         params.insert("sessionId".into(), json!(id));
         params.insert("cwd".into(), json!(self.session_cwd(id)?));
         Ok(Value::Object(params))
@@ -68,7 +77,75 @@ impl ClaudeAdapter {
 
     /// New messages as the transcript file grows: the live view for sessions the app does not drive.
     pub fn follow(&self, id: &str, from: FollowFrom) -> Result<BoxStream<'static, Message>> {
-        Ok(transcript::follow(self.transcript_path(id)?, from).boxed())
+        self.follow_at(id, from, None)
+    }
+
+    /// `follow` for a conversation that may have been rewound and not continued yet.
+    pub fn follow_at(&self, id: &str, from: FollowFrom, rewound: Option<transcript::RewindPoint>) -> Result<BoxStream<'static, Message>> {
+        Ok(transcript::follow_at(self.transcript_path(id)?, from, rewound).boxed())
+    }
+
+    /// The parameters of a `send`: the sidecar reopens the session itself when it is not live (same
+    /// id, the SDK's `resume`) and needs the cwd and the session's extra folders for that. They go
+    /// along even when the session looks live here: the sidecar closes a session that sat idle for a
+    /// while without saying so, and then reopens it from these.
+    fn send_params(&self, id: &str) -> Result<Value> {
+        match self.reopen_params(id) {
+            Ok(params) => Ok(params),
+            // Started a moment ago: no transcript yet, and the sidecar still has it open.
+            Err(_) if self.is_live(id) => Ok(json!({ "sessionId": id })),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sends a message with its attachments. With `queue`, a message sent while a turn runs waits
+    /// in the sidecar's queue until the turn ends; without it Claude Code gets it at once.
+    pub async fn send_message(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool) -> Result<SendOutcome> {
+        let mut params = self.send_params(id)?;
+        params["text"] = json!(text);
+        if !attachments.is_empty() {
+            params["attachments"] = attachments_json(attachments);
+        }
+        if queue {
+            params["queue"] = json!(true);
+        }
+        let answer = self.sidecar.request("send", params).await?;
+        self.live.lock().unwrap().insert(id.to_owned());
+        let text = |k: &str| answer.get(k).and_then(Value::as_str).map(str::to_owned);
+        Ok(SendOutcome { queued: answer.get("queued").and_then(Value::as_bool).unwrap_or(false), queue_id: text("queueId"), uuid: text("uuid") })
+    }
+
+    /// Asks the sidecar something about a session it has open. `Ok(None)`: the session is not live
+    /// there (the answer's `flag` is not `true`), and it is forgotten here.
+    pub async fn ask_live(&self, method: &str, id: &str, mut params: Value, flag: &str) -> Result<Option<Value>> {
+        if !self.is_live(id) {
+            return Ok(None);
+        }
+        params["sessionId"] = json!(id);
+        let answer = self.sidecar.request(method, params).await?;
+        if answer.get(flag).and_then(Value::as_bool) != Some(true) {
+            // A request that names something else that is gone (a queued message, a task) does not mean the session is.
+            if flag == "live" {
+                self.live.lock().unwrap().remove(id);
+            }
+            return Ok(None);
+        }
+        Ok(Some(answer))
+    }
+
+    /// A sidecar request that needs no live session (`commands`, `account`).
+    pub async fn ask(&self, method: &str, params: Value) -> Result<Value> {
+        self.sidecar.request(method, params).await
+    }
+
+    /// Closes the session's process and reopens it so that the conversation continues from the
+    /// transcript entry `resume_at`. Everything after it stays in the file as an abandoned branch.
+    pub async fn rewind_conversation(&self, id: &str, resume_at: &str) -> Result<()> {
+        let mut params = self.reopen_params(id)?;
+        params["resumeSessionAt"] = json!(resume_at);
+        self.sidecar.request("rewind_conversation", params).await?;
+        self.live.lock().unwrap().insert(id.to_owned());
+        Ok(())
     }
 
     /// What the user first asked the session; `None` while it has no transcript or no prompt yet.
@@ -140,6 +217,16 @@ impl ClaudeAdapter {
         Ok(Some(answer))
     }
 
+    /// A copy of the session under a new id: all of it, or only up to and including the message `up_to`.
+    pub async fn fork_at(&self, id: &str, up_to: Option<&str>) -> Result<SessionId> {
+        let mut params = json!({ "sessionId": id });
+        if let Some(up_to) = up_to {
+            params["upToMessageId"] = json!(up_to);
+        }
+        let result = self.sidecar.request("fork", params).await?;
+        Ok(result.get("sessionId").and_then(Value::as_str).context("sidecar fork returned no sessionId")?.to_owned())
+    }
+
     /// Stops the sidecar. Its sessions stay as they are on disk (resumable); they are not failed.
     pub async fn shutdown(&self) {
         self.live.lock().unwrap().clear();
@@ -159,15 +246,20 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 Some("user") => Role::User,
                 _ => Role::Assistant,
             };
-            let blocks = transcript::normalize_content(raw.pointer("/message/content").unwrap_or(&Value::Null));
+            let blocks = transcript::normalize_with_result(raw.pointer("/message/content").unwrap_or(&Value::Null), raw.get("toolUseResult").filter(|r| !r.is_null()));
             if blocks.is_empty() {
                 return Vec::new();
             }
-            vec![AgentEvent::Message {
-                session_id: session_id.clone(),
-                message: Message { id: text("uuid"), session_id, role, blocks, timestamp: Some(cockpit_core::now()) },
-            }]
+            let message = Message { id: text("uuid"), session_id: session_id.clone(), role, blocks, timestamp: Some(cockpit_core::now()) };
+            match text("parentToolUseId") {
+                // A subagent's own conversation: not part of the main one, sent on with the call it runs under.
+                Some(parent_tool_use_id) => vec![AgentEvent::Live { session_id, event: LiveEvent::SubagentMessage { parent_tool_use_id, agent_id: text("agentId"), subagent_type: text("subagentType"), message } }],
+                None => vec![AgentEvent::Message { session_id, message }],
+            }
         }
+        // Shaped by the sidecar (streamed text, a turn's result, the queue), and every other SDK message as it came.
+        "live" => vec![AgentEvent::Live { session_id, event: live::from_sidecar(raw.get("event").unwrap_or(&Value::Null)) }],
+        "sdk" => live::from_sdk(&text("sdkType").unwrap_or_default(), raw.get("payload").unwrap_or(&Value::Null)).map(|event| AgentEvent::Live { session_id, event }).into_iter().collect(),
         "state" => {
             let Some(state) = text("state").and_then(|s| s.parse::<SessionState>().ok()) else { return Vec::new() };
             if matches!(state, SessionState::Done | SessionState::Failed) {
@@ -176,14 +268,21 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             vec![AgentEvent::StateChanged { session_id, harness, state }]
         }
         "permission_requested" => vec![AgentEvent::PermissionRequested(PermissionRequest {
-            request_id: text("requestId").unwrap_or_default(),
-            session_id,
-            harness,
-            tool_name: text("toolName").unwrap_or_default(),
-            input: raw.get("input").cloned().unwrap_or(Value::Null),
             title: text("title"),
             description: text("description").or_else(|| text("decisionReason")),
             can_always_allow: raw.get("canAlwaysAllow").and_then(Value::as_bool).unwrap_or(false),
+            kind: text("requestKind").and_then(|k| k.parse().ok()).unwrap_or(PermissionKind::Tool),
+            plan: text("plan"),
+            plan_file_path: text("planFilePath"),
+            tool_use_id: text("toolUseId"),
+            display_name: text("displayName"),
+            decision_reason: text("decisionReason"),
+            blocked_path: text("blockedPath"),
+            suggestions: raw.get("suggestions").and_then(Value::as_array).map(|s| s.iter().map(PermissionSuggestion::from_sdk).collect()).unwrap_or_default(),
+            agent_id: text("agentId"),
+            mcp_server: raw.get("mcpServer").filter(|m| !m.is_null()).cloned(),
+            default_to_no: raw.get("defaultToNo").and_then(Value::as_bool).unwrap_or(false),
+            ..PermissionRequest::tool(text("requestId").unwrap_or_default(), session_id, harness, text("toolName").unwrap_or_default(), raw.get("input").cloned().unwrap_or(Value::Null))
         })],
         "question_asked" => {
             let raw_questions = raw.get("questions").cloned().unwrap_or(Value::Null);
@@ -247,6 +346,10 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
         }
         _ => Vec::new(),
     }
+}
+
+fn attachments_json(attachments: &[Attachment]) -> Value {
+    json!(attachments.iter().map(|a| json!({ "mediaType": a.media_type, "data": a.data, "name": a.name })).collect::<Vec<_>>())
 }
 
 /// The sidecar's `init` payload (also the `init` part of its `inspect` answer) → `InitInfo`.
@@ -350,6 +453,9 @@ impl AgentAdapter for ClaudeAdapter {
         if !opts.env.is_empty() {
             fields.insert("env".into(), json!(opts.env));
         }
+        if !opts.attachments.is_empty() {
+            fields.insert("attachments".into(), attachments_json(&opts.attachments));
+        }
         let result = self.sidecar.request("start", params).await?;
         let id = result.get("sessionId").and_then(Value::as_str).context("sidecar start returned no sessionId")?.to_owned();
         self.live.lock().unwrap().insert(id.clone());
@@ -357,20 +463,7 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn send(&self, id: &SessionId, text: &str) -> Result<()> {
-        // The sidecar reopens the session itself when it is not live (same id, the SDK's `resume`),
-        // and needs the cwd and the session's extra folders for that.
-        // They go along even when the session looks live here: the sidecar closes a session that sat
-        // idle for a while without saying so, and then reopens it from these.
-        let mut params = match self.reopen_params(id) {
-            Ok(params) => params,
-            // Started a moment ago: no transcript yet, and the sidecar still has it open.
-            Err(_) if self.is_live(id) => json!({ "sessionId": id }),
-            Err(e) => return Err(e),
-        };
-        params["text"] = json!(text);
-        self.sidecar.request("send", params).await?;
-        self.live.lock().unwrap().insert(id.clone());
-        Ok(())
+        self.send_message(id, text, &[], false).await.map(|_| ())
     }
 
     async fn resume(&self, id: &SessionId) -> Result<()> {
@@ -380,9 +473,9 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn fork(&self, id: &SessionId) -> Result<SessionId> {
-        let result = self.sidecar.request("fork", json!({ "sessionId": id })).await?;
-        Ok(result.get("sessionId").and_then(Value::as_str).context("sidecar fork returned no sessionId")?.to_owned())
+        self.fork_at(id, None).await
     }
+
 
     async fn interrupt(&self, id: &SessionId) -> Result<()> {
         self.sidecar.request("interrupt", json!({ "sessionId": id })).await?;
@@ -447,7 +540,7 @@ mod tests {
         assert_eq!((q.questions[0].key.as_str(), q.questions[0].options.len(), q.questions[0].allow_custom), ("Which db?", 2, true));
         assert!(matches!(next(&mut events).await, AgentEvent::Finished { ok: true, .. }));
 
-        adapter.reply(&"r1".to_string(), Reply::Allow { always: true, updated_input: None, session: false }).await.unwrap();
+        adapter.reply(&"r1".to_string(), Reply::Allow { always: true, updated_input: None, session: false, mode: None, suggestions: None }).await.unwrap();
         let reply = loop {
             let request = peer.requests.recv().await.unwrap();
             if request["method"] == "reply" {
@@ -483,6 +576,40 @@ mod tests {
         assert!(matches!(&events[1], AgentEvent::StateChanged { state: SessionState::Failed, .. }));
         assert!(live.lock().unwrap().is_empty());
         assert!(translate(&json!({"type": "something_new", "sessionId": "s1"}), &live).is_empty());
+    }
+
+    #[test]
+    fn live_sdk_and_subagent_events_are_translated() {
+        let live = Mutex::default();
+        let one = |raw: Value| {
+            let mut events = translate(&raw, &live);
+            assert_eq!(events.len(), 1, "{events:?}");
+            events.remove(0)
+        };
+        // Shaped by the sidecar, and an SDK message passed on as it came.
+        assert!(matches!(one(json!({"type": "live", "sessionId": "s1", "event": {"kind": "delta", "message_id": "msg_1", "index": 0, "block": "text", "text": "Hel", "parent_tool_use_id": null}})), AgentEvent::Live { event: LiveEvent::Delta { text, .. }, .. } if text == "Hel"));
+        assert!(matches!(one(json!({"type": "sdk", "sessionId": "s1", "sdkType": "system/api_retry", "payload": {"attempt": 3, "max_retries": 10, "retry_delay_ms": 8000, "error_status": 529, "error": "overloaded"}})), AgentEvent::Live { event: LiveEvent::ApiRetry { attempt: 3, error_status: Some(529), .. }, .. }));
+        assert!(matches!(one(json!({"type": "sdk", "sessionId": "s1", "sdkType": "never_seen", "payload": {"a": 1}})), AgentEvent::Live { event: LiveEvent::Other { sdk_type, .. }, .. } if sdk_type == "never_seen"));
+        assert!(translate(&json!({"type": "sdk", "sessionId": "s1", "sdkType": "system/files_persisted", "payload": {}}), &live).is_empty());
+
+        // A subagent's message is not part of the main conversation; a tool result keeps its structured output.
+        let AgentEvent::Live { event: LiveEvent::SubagentMessage { parent_tool_use_id, subagent_type, message, .. }, .. } =
+            one(json!({"type": "message", "sessionId": "s1", "role": "assistant", "uuid": "m9", "parentToolUseId": "toolu_agent", "subagentType": "Explore", "message": {"content": [{"type": "text", "text": "Looking."}]}}))
+        else {
+            panic!()
+        };
+        assert_eq!((parent_tool_use_id.as_str(), subagent_type.as_deref(), message.text().as_str()), ("toolu_agent", Some("Explore"), "Looking."));
+        let AgentEvent::Message { message, .. } = one(json!({"type": "message", "sessionId": "s1", "role": "user", "uuid": "m2", "parentToolUseId": null, "toolUseResult": {"filePath": "/a", "oldString": "x", "newString": "y", "originalFile": "x", "structuredPatch": [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-x", "+y"]}]}, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "updated"}]}})) else { panic!() };
+        assert!(matches!(&message.blocks[0], Block::ToolResult { detail: Some(crate::types::ToolDetail::FileChange { hunks, .. }), .. } if hunks[0].lines == ["-x", "+y"]));
+
+        // A plan asking for approval, and a permission that says what "always allow" would save and who asks.
+        let AgentEvent::PermissionRequested(plan) = one(json!({"type": "permission_requested", "sessionId": "s1", "requestId": "r1", "requestKind": "plan", "plan": "# Plan\n1. Edit", "planFilePath": "/p.md", "toolName": "ExitPlanMode", "input": {"plan": "# Plan\n1. Edit"}, "toolUseId": "t5"})) else { panic!() };
+        assert_eq!((plan.kind, plan.plan.as_deref(), plan.tool_use_id.as_deref()), (PermissionKind::Plan, Some("# Plan\n1. Edit"), Some("t5")));
+        let AgentEvent::PermissionRequested(bash) = one(json!({"type": "permission_requested", "sessionId": "s1", "requestId": "r2", "toolName": "Bash", "input": {"command": "npm test"}, "agentId": "agent-7", "blockedPath": "/etc", "canAlwaysAllow": true,
+            "suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}], "behavior": "allow", "destination": "localSettings"}, {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]})) else { panic!() };
+        assert_eq!((bash.kind, bash.agent_id.as_deref(), bash.blocked_path.as_deref()), (PermissionKind::Tool, Some("agent-7"), Some("/etc")));
+        assert_eq!(bash.suggestions.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Always allow Bash(npm test:*) in this project (just you)", "Switch to accept edits for this session"]);
+        assert_eq!(serde_json::to_value(Reply::Allow { always: false, updated_input: None, session: false, mode: Some(PermissionMode::AcceptEdits), suggestions: Some(vec![0]) }).unwrap(), json!({"type": "allow", "always": false, "updated_input": null, "mode": "accept_edits", "suggestions": [0]}));
     }
 
     #[test]

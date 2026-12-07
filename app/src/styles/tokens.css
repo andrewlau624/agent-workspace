@@ -45,6 +45,7 @@
 
   --column: 760px; /* the one centred reading column */
   --side-w: 256px;
+  --lights: 0px; /* room the window buttons take at the top left of the window */
 
   --paper: oklch(96.8% 0.006 80);
   --raised: oklch(99.6% 0.002 80);
@@ -115,3 +116,6 @@
   --term-fg: oklch(90% 0.005 80);
   --term-select: oklch(36% 0.02 70);
 }
+
+/* The title bar is overlaid on the page (lib/native.ts sets this on macOS, outside full screen). */
+:root[data-chrome="overlay"] { --lights: 68px; }

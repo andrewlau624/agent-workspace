@@ -83,17 +83,17 @@ export function Sidebar() {
   const learnings = useQuery(() => api.learnList(), []);
   const view = app.route.view;
   const current = view === "item" ? `#/item/${encodeURIComponent(app.route.id)}` : routeHash(app.route as Route);
-  const waitingLearnings = learnings.data?.waiting.length ?? 0;
-  const count = (v: Tab) => (v === "inbox" ? app.openInbox.length : v === "learnings" ? waitingLearnings : 0);
+  // Something in the page waits for the user: the accent dot, never a number.
+  const waits = (v: Tab) => (v === "inbox" ? app.openInbox.length > 0 : v === "learnings" && (learnings.data?.waiting.length ?? 0) > 0);
   const link = ([v, label, icon]: [Tab, string, IconName]) => (
     <a key={v} className="nav-row" href={`#/${v}`} aria-current={view === v ? "page" : undefined}>
       <Icon name={icon} />
       <span className="nav-label">{label}</span>
-      {count(v) > 0 && <span className={`nav-count ${v === "inbox" ? "" : "nav-count-quiet"}`}>{count(v)}</span>}
+      {waits(v) && <StateMark mark="needs" />}
     </a>
   );
   // Closed, "More" still shows the page you are on and anything in it that waits for you.
-  const shownMore = MORE.filter(([v]) => more || v === view || count(v) > 0);
+  const shownMore = MORE.filter(([v]) => more || v === view || waits(v));
 
   return (
     <aside className="sidebar">

@@ -485,6 +485,10 @@ impl<'a> WorkItemService<'a> {
                 sessions.seen(&SessionSeen { id: &session_id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: place.cwd.as_deref(), transcript_path: None })?;
             }
             sessions.set_work_item(&session_id, Some(&project.id))?;
+            // The row is called what the ticket is called, not "New chat".
+            if sessions.get(&session_id)?.is_some_and(|s| s.title.is_none()) {
+                sessions.rename(&session_id, Some(&project.title))?;
+            }
             for (column, value) in [("workspace_id", &place.workspace_id), ("repo", &place.repo), ("branch", &place.branch)] {
                 if let Some(value) = value {
                     sessions.set_field(&session_id, column, Some(value))?;
@@ -720,7 +724,13 @@ pub(crate) mod tests {
         );
         assert_eq!((feed[2].path.as_deref(), feed[2].line, feed[2].author.as_deref(), feed[2].item_title.as_str()), (Some("a.rs"), Some(3), Some("ann"), "Keyset pagination"));
         assert_eq!(svc.activity("pr-web", 50).unwrap(), feed, "asking through a pull request of the project gives the project's feed");
+        // Unseen: anything that happened on GitHub after the user last opened the project (what predates the project is not news).
+        let changed = || svc.get(&project.id).unwrap().unwrap().changed_since_seen;
+        assert!(!changed());
+        conn.execute("UPDATE work_items SET created_at = '2026-01-01T00:00:00Z' WHERE id = ?1", [&project.id]).unwrap();
+        assert!(changed() && svc.list().unwrap().iter().any(|w| w.id == project.id && w.changed_since_seen));
         svc.mark_seen(&project.id).unwrap();
+        assert!(!changed());
         assert!(!needs() && svc.activity(&project.id, 50).unwrap().iter().all(|a| !a.needs_attention));
 
         // Done only when every pull request is merged or closed; the user can always reopen.
@@ -778,6 +788,7 @@ pub(crate) mod tests {
         assert_eq!((request.cwd.as_deref(), request.env.get("COCKPIT_WORK_ITEM_URL").map(String::as_str)), (Some(worktree.as_path()), Some("https://github.com/acme/web/pull/7")));
         let row = SessionService::new(&db).get(&started.session_id).unwrap().unwrap();
         assert_eq!((row.work_item_id.as_deref(), row.workspace_id.as_deref(), row.branch.as_deref(), row.repo.as_deref()), (Some("pr7"), Some(started.workspaces[0].id.as_str()), Some("feat/keyset"), Some("acme/web")));
+        assert_eq!(row.title.as_deref(), Some("Keyset pagination"), "the session is called what the ticket is called");
 
         // Start again: the same session, nothing new.
         let again = svc.start(&config, "pr7", &starter).unwrap();

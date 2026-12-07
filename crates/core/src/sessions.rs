@@ -22,6 +22,9 @@ pub struct Session {
     pub started_at: String,
     pub updated_at: String,
     pub ended_at: Option<String>,
+    /// It finished, got blocked, failed or published an artifact since the user last opened it (`mark_seen`).
+    #[serde(default)]
+    pub changed_since_seen: bool,
 }
 
 /// Fields known when a session is first seen. Later sightings only fill gaps.
@@ -35,13 +38,14 @@ pub struct SessionSeen<'a> {
     pub transcript_path: Option<&'a str>,
 }
 
-const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at";
+const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen";
 
 fn from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
+        changed_since_seen: r.get(16)?,
     })
 }
 
@@ -55,6 +59,8 @@ impl<'a> SessionService<'a> {
     }
 
     /// Inserts the session or updates its state; never overwrites origin, and keeps known cwd/transcript.
+    /// A turn that ends (finished, blocked or failed) is a change the user has not seen yet. The database stamps it
+    /// (trigger `sessions_turn_ended`, migration 005), so it holds whichever binary writes the state: the app or a hook's CLI.
     pub fn seen(&self, s: &SessionSeen) -> Result<()> {
         let now = crate::now();
         let ended = matches!(s.state, SessionState::Done | SessionState::Failed).then(|| now.clone());
@@ -66,6 +72,13 @@ impl<'a> SessionService<'a> {
                ended_at = excluded.ended_at",
             params![s.id, s.harness, s.origin, s.state, s.cwd, s.transcript_path, now, ended],
         )?;
+        Ok(())
+    }
+
+    /// The user opened the session: nothing in it is new to them. Does not move it in "recent".
+    pub fn mark_seen(&self, id: &str) -> Result<()> {
+        let n = self.db.conn()?.execute("UPDATE sessions SET seen_at = ?2 WHERE id = ?1", params![id, crate::now()])?;
+        anyhow::ensure!(n == 1, "no session {id}");
         Ok(())
     }
 
@@ -183,6 +196,36 @@ mod tests {
         svc.set_field("s1", "title", Some("hi")).unwrap();
         assert!(svc.set_field("s1", "state", Some("x")).is_err());
         assert_eq!(svc.list(Some(SessionState::Done), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_session_is_unseen_from_the_end_of_a_turn_until_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let svc = SessionService::new(&db);
+        let put = |state| svc.seen(&SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state, cwd: None, transcript_path: None }).unwrap();
+        let unseen = || svc.get("s1").unwrap().unwrap().changed_since_seen;
+        put(SessionState::Idle);
+        assert!(!unseen(), "a session first sighted at rest is not news");
+        put(SessionState::Working);
+        assert!(!unseen());
+        for end in [SessionState::Idle, SessionState::Waiting, SessionState::Failed, SessionState::Done] {
+            put(SessionState::Working);
+            svc.mark_seen("s1").unwrap();
+            put(end);
+            assert!(unseen() && svc.list(None, 10).unwrap()[0].changed_since_seen, "{end}");
+        }
+        let before = svc.get("s1").unwrap().unwrap().updated_at;
+        svc.mark_seen("s1").unwrap();
+        assert!(!unseen() && svc.get("s1").unwrap().unwrap().updated_at == before);
+        put(SessionState::Done);
+        assert!(!unseen(), "the same state again is no change");
+        put(SessionState::Idle);
+        put(SessionState::Failed);
+        assert!(unseen(), "failing is a change from any state");
+        svc.set_field("s1", "title", Some("renamed")).unwrap();
+        svc.mark_seen("s1").unwrap();
+        assert!(!unseen() && svc.mark_seen("nope").is_err());
     }
 
     #[test]

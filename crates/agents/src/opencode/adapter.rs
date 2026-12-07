@@ -115,10 +115,10 @@ fn tool_blocks(id: &str, name: &str, state: &Value) -> Vec<Block> {
     let input = state.get("input").cloned().unwrap_or(Value::Null);
     let mut blocks = vec![Block::ToolCall { id: id.to_owned(), name: name.to_owned(), input_summary: crate::claude::transcript::summarize_input(name, &input), input }];
     match state.get("status").and_then(Value::as_str) {
-        Some("completed") => blocks.push(Block::ToolResult { tool_call_id: id.to_owned(), text: content_text(state.get("content").unwrap_or(&Value::Null)), is_error: false }),
+        Some("completed") => blocks.push(Block::ToolResult { tool_call_id: id.to_owned(), text: content_text(state.get("content").unwrap_or(&Value::Null)), is_error: false, detail: None }),
         Some("error") => {
             let error = state.get("error").map(|e| text_of(e, "message").unwrap_or_else(|| content_text(e))).unwrap_or_default();
-            blocks.push(Block::ToolResult { tool_call_id: id.to_owned(), text: error, is_error: true });
+            blocks.push(Block::ToolResult { tool_call_id: id.to_owned(), text: error, is_error: true, detail: None });
         }
         _ => {}
     }
@@ -155,14 +155,16 @@ pub(crate) fn permission_from(p: &Value) -> Option<PermissionRequest> {
     let (id, session_id) = (text_of(p, "id")?, text_of(p, "sessionID")?);
     let resources: Vec<String> = p.get("resources").and_then(Value::as_array).map(|r| r.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     Some(PermissionRequest {
-        request_id: permission_request_id(&session_id, &id),
-        session_id,
-        harness: HARNESS,
-        tool_name: text_of(p, "action").unwrap_or_else(|| "permission".into()),
-        input: json!({ "resources": resources, "metadata": p.get("metadata").cloned().unwrap_or(Value::Null) }),
         title: text_of(p, "message"),
         description: (!resources.is_empty()).then(|| resources.join(", ")),
         can_always_allow: true,
+        ..PermissionRequest::tool(
+            permission_request_id(&session_id, &id),
+            session_id,
+            HARNESS,
+            text_of(p, "action").unwrap_or_else(|| "permission".into()),
+            json!({ "resources": resources, "metadata": p.get("metadata").cloned().unwrap_or(Value::Null) }),
+        )
     })
 }
 
@@ -341,7 +343,7 @@ impl Inner {
                 } else {
                     content_text(data.get("content").unwrap_or(&Value::Null))
                 };
-                self.emit(assistant_message(vec![Block::ToolResult { tool_call_id: id.clone(), text, is_error: failed }], &format!(":{id}:result")));
+                self.emit(assistant_message(vec![Block::ToolResult { tool_call_id: id.clone(), text, is_error: failed, detail: None }], &format!(":{id}:result")));
             }
             "permission.asked" => self.announce_permission(data),
             "permission.replied" => {
@@ -601,7 +603,7 @@ pub(crate) mod tests {
         assert_eq!(messages[0].timestamp.as_deref(), Some("2026-12-06T19:34:47Z"));
         assert_eq!(messages[1].blocks.len(), 4);
         assert!(matches!(&messages[1].blocks[2], Block::ToolCall { name, input_summary, .. } if name == "bash" && input_summary == "ls"));
-        assert_eq!(messages[1].blocks[3], Block::ToolResult { tool_call_id: "call_1".into(), text: "a.txt".into(), is_error: false });
+        assert_eq!(messages[1].blocks[3], Block::ToolResult { tool_call_id: "call_1".into(), text: "a.txt".into(), is_error: false, detail: None });
 
         let dir = tempfile::tempdir().unwrap();
         let opts = StartOpts { model: Some("opencode-go/deepseek-v4.1-flash".into()), ..Default::default() };
@@ -609,11 +611,11 @@ pub(crate) mod tests {
         adapter.send(&id, "again").await.unwrap();
         assert_eq!(adapter.fork(&id).await.unwrap(), "ses_fork");
         adapter.interrupt(&id).await.unwrap();
-        adapter.reply(&format!("perm:{id}:per_1"), Reply::Allow { always: true, updated_input: None, session: false }).await.unwrap();
+        adapter.reply(&format!("perm:{id}:per_1"), Reply::Allow { always: true, updated_input: None, session: false, mode: None, suggestions: None }).await.unwrap();
         adapter.reply(&format!("perm:{id}:per_2"), Reply::Deny { message: Some("no".into()), interrupt: false }).await.unwrap();
         adapter.reply(&format!("form:{id}:frm_1"), Reply::Answers { answers: json!({"db": "sqlite"}).as_object().unwrap().clone() }).await.unwrap();
         adapter.reply(&format!("form:{id}:frm_2"), Reply::Cancel).await.unwrap();
-        assert!(adapter.reply(&format!("form:{id}:frm_3"), Reply::Allow { always: false, updated_input: None, session: false }).await.is_err());
+        assert!(adapter.reply(&format!("form:{id}:frm_3"), Reply::Allow { always: false, updated_input: None, session: false, mode: None, suggestions: None }).await.is_err());
         assert!(adapter.reply(&"garbage".to_string(), Reply::Cancel).await.is_err());
 
         assert_eq!(
@@ -671,7 +673,7 @@ pub(crate) mod tests {
         assert_eq!((messages[0].role, messages[0].text().as_str()), (Role::User, "hi"));
         assert_eq!(messages[1].text(), "ok");
         assert!(matches!(&messages[2].blocks[0], Block::ToolCall { name, .. } if name == "bash"));
-        assert_eq!(messages[3].blocks[0], Block::ToolResult { tool_call_id: "call_1".into(), text: "exit 1".into(), is_error: true });
+        assert_eq!(messages[3].blocks[0], Block::ToolResult { tool_call_id: "call_1".into(), text: "exit 1".into(), is_error: true, detail: None });
 
         let AgentEvent::QuestionAsked(q) = got.iter().find(|e| matches!(e, AgentEvent::QuestionAsked(_))).unwrap() else { panic!() };
         assert_eq!((q.request_id.as_str(), q.questions[0].key.as_str(), q.questions[0].allow_custom), (format!("form:{SESSION}:frm_1").as_str(), "db", false));

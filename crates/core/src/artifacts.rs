@@ -130,6 +130,10 @@ impl<'a> ArtifactService<'a> {
                 params![crate::new_id(), work_item_id, new.session_id, title, ArtifactKind::Markdown, path_text, new.origin, now],
             )?;
         }
+        // What an agent published is news on its session until the user opens it.
+        if let (Some(session), ArtifactOrigin::Agent) = (new.session_id, new.origin) {
+            conn.execute("UPDATE sessions SET changed_at = ?2, seen_at = NULL WHERE id = ?1", params![session, now])?;
+        }
         Ok(conn.query_row(&format!("SELECT {COLS} FROM artifacts WHERE path = ?1"), [&path_text], from_row)?)
     }
 
@@ -278,6 +282,8 @@ mod tests {
         // From a session of the project (an agent's explainer): the project comes from the session.
         let explainer = svc.publish(&new("Fix: login (#42)", "# Problem\n", None, Some("in-project"), ArtifactOrigin::Agent)).unwrap();
         assert_eq!((explainer.origin, explainer.work_item_id.as_deref()), (ArtifactOrigin::Agent, Some("w1")));
+        let unseen = |id: &str| SessionService::new(&db).get(id).unwrap().unwrap().changed_since_seen;
+        assert!(unseen("in-project") && !unseen("chat"), "an agent's artifact is news on its session; a user's note is not");
         assert!(explainer.path.ends_with("projects/w1/artifacts/fix-login-42.md"));
         // An answer kept from a chat.
         let kept = svc.publish(&new("Amortized analysis", "It averages out.\n", None, Some("chat"), ArtifactOrigin::User)).unwrap();

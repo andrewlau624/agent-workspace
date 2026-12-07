@@ -32,6 +32,8 @@ export interface Session {
   started_at: string;
   updated_at: string;
   ended_at: string | null;
+  /** Something changed since the user last opened it: a turn finished, failed or blocked, or an artifact arrived. */
+  changed_since_seen: boolean;
 }
 
 // cockpit_core::inbox::InboxItem
@@ -93,6 +95,8 @@ export interface StartSessionRequest {
   workspace_id: string | null;
   /** More folders the agent may work in. A project's other worktrees and folders are added by the backend. */
   additional_dirs?: string[];
+  /** Images and PDFs sent with the first prompt (Claude Code). */
+  attachments?: import("./liveTypes").Attachment[];
 }
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
@@ -129,7 +133,13 @@ export interface Question {
 }
 /** cockpit_agents::types::Reply: what a permission or question item is answered with. */
 export type Reply =
-  | { type: "allow"; always?: boolean; /** allow every similar call for the rest of this session */ session?: boolean }
+  | {
+      type: "allow";
+      always?: boolean;
+      /** allow every similar call for the rest of this session */ session?: boolean;
+      /** the permission mode to continue in; approving a plan with accept_edits | auto | default picks what happens next */ mode?: PermissionMode;
+      /** which of the payload's `suggestions` to save, by index; without it `always` saves them all */ suggestions?: number[];
+    }
   | { type: "deny"; message?: string }
   | { type: "answers"; answers: Record<string, string | string[]> };
 /** decision: the MCP tool hands the JSON to the agent as is. */
@@ -177,6 +187,8 @@ export interface WorkItem {
   parent_id: string | null;
   /** A failed check, an open review thread, requested changes, or something said since the user last looked. */
   needs_attention: boolean;
+  /** Anything happened on its issues and pull requests since the user last opened the project. */
+  changed_since_seen: boolean;
 }
 /** `work_items::Project` in the UI's words. */
 export type Project = WorkItem;
@@ -311,35 +323,6 @@ export interface SearchHit {
   target: NavTarget;
 }
 
-// cockpit_ops::catchup
-export type CatchUpKind = "session_finished" | "session_blocked" | "session_failed" | "artifact" | "review_comment" | "review" | "bot_review" | "comment" | "review_requested" | "ci_failed" | "ci_passed" | "pr_merged" | "pr_closed" | "workflow_succeeded" | "workflow_failed" | "learning_applied";
-export interface CatchUpEntry {
-  kind: CatchUpKind;
-  at: string;
-  title: string;
-  summary: string | null; // one or two lines: a session's result, a comment's first lines, a run's error
-  target: NavTarget;
-  inbox_item_id: string | null; // blocked sessions: answer it in place with inboxAnswer
-  session_id: string | null;
-  item: { work_item_id: string; repo: string | null; number: number | null; title: string } | null; // GitHub entries: which pull request or issue
-  needs_you: boolean;
-}
-export interface CatchUpGroup {
-  work_item_id: string | null; // null: sessions that belong to no project
-  title: string;
-  needs_you: boolean;
-  entries: CatchUpEntry[]; // what waits for the user first, then newest first
-}
-export interface CatchUp {
-  since: string;
-  until: string;
-  projects: CatchUpGroup[];
-  loose: CatchUpGroup;
-  other: CatchUpEntry[]; // scheduled workflow runs, applied learnings
-  total: number;
-  needs_you: number;
-}
-
 // cockpit_agents::claude::owner::SessionOwner
 export interface SessionOwner {
   owner: "app" | "terminal" | "none"; // terminal: a `claude` process in a terminal has it open
@@ -396,7 +379,7 @@ export type Block =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_call"; id: string; name: string; input_summary: string; input: unknown }
-  | { type: "tool_result"; tool_call_id: string; text: string; is_error: boolean };
+  | { type: "tool_result"; tool_call_id: string; text: string; is_error: boolean; /** the tool's structured output: an edit's patch, the todo list */ detail?: import("./liveTypes").ToolDetail };
 export interface Message {
   id: string | null;
   session_id: string;
@@ -949,3 +932,6 @@ export type InspectEvent =
   | { type: "compacted"; session_id: string; trigger: string | null; pre_tokens: number | null; post_tokens: number | null };
 
 export type InspectUpdate = { type: "snapshot"; inspection: SessionInspection } | { type: "event"; event: InspectEvent };
+
+// The live session path: streaming, activity, queue, slash menu, rewind (app/WIRING.md "Parity round").
+export * from "./liveTypes";
