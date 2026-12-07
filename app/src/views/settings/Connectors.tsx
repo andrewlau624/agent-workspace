@@ -10,7 +10,7 @@ export function ConnectorsSection() {
   return (
     <section className="set-section" aria-label="Connectors">
       <QueryError error={connectors.error} retry={connectors.reload} />
-      <ul className="list">
+      {(list ?? []).length > 0 && <ul className="list set-group">
         {(list ?? []).map((c) => (
           <li key={c.name} className="row row-static">
             <span className="row-main">
@@ -19,7 +19,7 @@ export function ConnectorsSection() {
             </span>
           </li>
         ))}
-      </ul>
+      </ul>}
       {!list && !connectors.error && <Empty>Checking connectors…</Empty>}
       {list?.length === 0 && <Empty>No connectors yet</Empty>}
     </section>

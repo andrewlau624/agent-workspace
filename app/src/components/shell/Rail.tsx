@@ -36,7 +36,7 @@ function UsageRing({ ratio }: { ratio: number }) {
   const r = 7;
   const len = 2 * Math.PI * r;
   return (
-    <svg className="usage-ring" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+    <svg className="usage-ring size-lg" viewBox="0 0 20 20" aria-hidden="true">
       <circle className="usage-track" cx="10" cy="10" r={r} />
       <circle className="usage-used" cx="10" cy="10" r={r} strokeDasharray={`${Math.max(0.02, ratio) * len} ${len}`} />
     </svg>
@@ -66,7 +66,7 @@ export function Rail() {
   const entry = (key: string, label: string, icon: IconName, props: { href?: string; onClick?: () => void; active?: boolean; dot?: "needs" | "unread" }) => {
     const inner = (
       <>
-        <Icon name={icon} size={open ? 16 : 20} />
+        <Icon name={icon} size="lg" />
         {open && <span className="side-label">{label}</span>}
         {props.dot && <span className="rail-dot" data-dot={props.dot} />}
       </>
@@ -97,7 +97,7 @@ export function Rail() {
           items={MORE.map(([view, label, icon]) => ({ label, icon, checked: app.route.view === view, onSelect: () => app.go({ view } as Route) }))}
           trigger={
             <span className="rail-btn" data-rail="more" aria-current={at === "more" ? "page" : undefined} title={open ? undefined : "More"}>
-              <Icon name="more" size={open ? 16 : 20} />
+              <Icon name="more" size="lg" />
               {open && <span className="side-label">More</span>}
               {waiting && <span className="rail-dot" data-dot="unread" />}
             </span>
@@ -108,7 +108,7 @@ export function Rail() {
         <div className="side-lists">
           <div className="side-head">
             <span className="side-title">Projects</span>
-            <IconButton icon="plus" label="New project" size={14} onClick={app.newProject} />
+            <IconButton icon="plus" label="New project" onClick={app.newProject} />
           </div>
           {app.namingProject && (
             <span className="pane-row pane-edit" data-new-project>

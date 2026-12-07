@@ -1,4 +1,4 @@
-// Small shared pieces. One icon set (24px grid, 1.75 stroke), drawn here so nothing is fetched.
+// Small shared pieces. One icon set (24-unit grid, drawn at --icon-sm/md/lg with a 1.5px stroke at every size), drawn here so nothing is fetched.
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useFocusTrap } from "../lib/hooks";
 import type { Mark, Tone } from "../lib/model";
@@ -74,15 +74,19 @@ const ICONS = {
   panel: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM15 3v18",
   "arrow-left": "M19 12H5M11 6l-6 6 6 6",
   "arrow-right": "M5 12h14M13 6l6 6-6 6",
+  updown: "m7 15 5 5 5-5M7 9l5-5 5 5",
   repeat: "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
   plug: "M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5",
 } as const;
 export type IconName = keyof typeof ICONS;
 
 /** `stroke`: the line width on screen in px (1.5 by default, as the glyphs). */
-export function Icon({ name, size = 16, stroke = 1.5 }: { name: IconName; size?: number; stroke?: number }) {
+/** The three icon sizes (tokens --icon-sm 12 for chevrons, --icon-md 16 inline, --icon-lg 18 for nav and headers). */
+export type IconSize = "sm" | "md" | "lg";
+/** `stroke` is in screen pixels: the paths keep it at any size (vector-effect: non-scaling-stroke in app.css). */
+export function Icon({ name, size = "md", stroke = 1.5 }: { name: IconName; size?: IconSize; stroke?: number }) {
   return (
-    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={((name === "more" ? 2.2 : stroke) * 24) / size} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={`icon size-${size}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === "more" ? 3 : stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
   );
@@ -92,7 +96,7 @@ export function Icon({ name, size = 16, stroke = 1.5 }: { name: IconName; size?:
 export function Chip({ tone = "neutral", icon, title, children }: { tone?: Tone; icon?: IconName; title?: string; children: ReactNode }) {
   return (
     <span className={`chip chip-${tone}`} title={title}>
-      {icon && <Icon name={icon} size={12} />}
+      {icon && <Icon name={icon} size="sm" />}
       <span className="chip-text">{children}</span>
     </span>
   );
@@ -117,14 +121,14 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 export function Button({ variant = "default", icon, busy, children, disabled, ...rest }: ButtonProps) {
   return (
     <button type="button" className={`btn btn-${variant}`} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
-      {icon && <Icon name={icon} size={14} />}
+      {icon && <Icon name={icon} />}
       {children && <span className="btn-label">{children}</span>}
     </button>
   );
 }
 
 /** An icon alone. `label` is its accessible name and its tooltip; it is not drawn. */
-export function IconButton({ icon, label, size = 16, active, ...rest }: { icon: IconName; label: string; size?: number; active?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function IconButton({ icon, label, size = "md", active, ...rest }: { icon: IconName; label: string; size?: IconSize; active?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button type="button" className="icon-btn" aria-label={label} title={label} aria-pressed={active} {...rest}>
       <Icon name={icon} size={size} />
@@ -185,7 +189,7 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
   return (
     <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => (e.stopPropagation(), e.preventDefault())} onDoubleClick={(e) => e.stopPropagation()}>
       <button type="button" className={trigger ? "menu-trigger" : "icon-btn"} aria-label={label} title={trigger ? undefined : label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {trigger ?? <Icon name={icon} size={16} />}
+        {trigger ?? <Icon name={icon} />}
       </button>
       {open && (
         <span className={`menu-pop menu-${align}`} role="menu">
@@ -207,9 +211,9 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
                 item.onSelect();
               }}
             >
-              {item.icon && <Icon name={item.icon} size={14} />}
+              {item.icon && <Icon name={item.icon} />}
               <span className="menu-label">{item.label}</span>
-              {item.checked && <Icon name="check" size={14} />}
+              {item.checked && <Icon name="check" />}
             </button>,
           ])}
         </span>
@@ -227,21 +231,6 @@ export function Segmented<T extends string>({ value, onChange, options, label }:
           {o.label}
         </button>
       ))}
-    </div>
-  );
-}
-
-/** One screen in the main column: one heading, no subtitle. `wide` drops the reading-column width. */
-export function Page({ title, actions, wide, children }: { title: string; actions?: ReactNode; wide?: boolean; children: ReactNode }) {
-  return (
-    <div className="page">
-      <div className={`page-inner ${wide ? "page-wide" : ""}`}>
-        <header className="page-head">
-          <h1 className="page-title">{title}</h1>
-          {actions && <div className="page-actions">{actions}</div>}
-        </header>
-        {children}
-      </div>
     </div>
   );
 }

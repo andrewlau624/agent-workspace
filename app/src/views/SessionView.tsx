@@ -156,7 +156,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             ) : (
               <span className="crumb-project">Chats</span>
             )}
-            <Icon name="chevron-right" size={12} />
+            <Icon name="chevron-right" size="sm" />
             {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
             <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
           </span>

@@ -71,7 +71,7 @@ function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extra
           {canOpen ? (
             <button type="button" className="now-label now-open" aria-expanded={open} onClick={() => setOpen(!open)}>
               {label}
-              <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+              <Icon name={open ? "chevron-down" : "chevron-right"} size="sm" />
             </button>
           ) : (
             <span className="now-label" title={call?.title}>
@@ -330,8 +330,8 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                     actions={
                       row.streaming ? undefined : (
                         <>
-                          <IconButton icon="copy" label="Copy" size={14} onClick={() => copy(row.text)} />
-                          {onKeep && <IconButton icon="bookmark" label="Keep this answer" size={14} onClick={() => onKeep(row.text)} />}
+                          <IconButton icon="copy" label="Copy" onClick={() => copy(row.text)} />
+                          {onKeep && <IconButton icon="bookmark" label="Keep this answer" onClick={() => onKeep(row.text)} />}
                         </>
                       )
                     }
@@ -355,7 +355,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                 ) : row.kind === "quiet" ? (
                   <div className="tool">
                     <button type="button" className="tool-head" aria-expanded={opened.has(row.key)} disabled={!row.step.text} onClick={() => toggle(row.key)}>
-                      <Icon name={opened.has(row.key) ? "chevron-down" : "chevron-right"} size={13} />
+                      <Icon name={opened.has(row.key) ? "chevron-down" : "chevron-right"} size="sm" />
                       <span className="tool-name">{row.step.name}</span>
                       <span className="tool-summary">{row.step.summary}</span>
                     </button>
@@ -369,7 +369,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                   <PrCard row={row} item={cardItem(row)} onOpen={pr && pr.number === row.number && pr.repo === row.repo ? () => onOpen("pr") : undefined} />
                 ) : row.kind === "denied" ? (
                   <p className="quiet-row" data-denied title={row.reason}>
-                    <Icon name="shield" size={13} />
+                    <Icon name="shield" />
                     <span className="tool-name">Not allowed</span>
                     <span className="tool-summary">{[row.tool, row.subagent && "subagent", row.reason].filter(Boolean).join(" · ")}</span>
                   </p>
@@ -379,14 +379,14 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                   </p>
                 ) : row.kind === "alert" ? (
                   <p className="turn-failed" role="alert">
-                    <Icon name="alert" size={14} />
+                    <Icon name="alert" />
                     {row.text}
                   </p>
                 ) : row.kind === "now" ? (
                   <Now live={live} calls={built.calls} onStopTask={stopTask} />
                 ) : (
                   <p className="turn-failed" role="alert" data-failed>
-                    <Icon name="x-circle" size={14} />
+                    <Icon name="x-circle" />
                     {failure}
                     {built.lastPrompt && (
                       <button type="button" className="link" onClick={() => deliver(built.lastPrompt!)}>
@@ -412,7 +412,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
       <div className="composer-wrap" ref={wrap}>
         {!atBottom && (
           <button type="button" className="jump" aria-label="Latest" title="Latest" onClick={() => ((stick.current = true), scroller.current && (scroller.current.scrollTop = scroller.current.scrollHeight))}>
-            <Icon name="chevron-down" size={16} />
+            <Icon name="chevron-down" />
           </button>
         )}
         {asks.length > 0 && (
@@ -459,8 +459,8 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                 >
                   {q.text || (q.attachments === 1 ? "1 attachment" : `${q.attachments} attachments`)}
                 </button>
-                <IconButton icon="arrow-up" label="Send now" size={13} onClick={() => void api.sessionQueueSendNow(session.id, q.id).catch(app.fail)} />
-                <IconButton icon="x" label="Remove from the queue" size={13} onClick={() => void api.sessionQueueRemove(session.id, q.id).catch(app.fail)} />
+                <IconButton icon="arrow-up" label="Send now" onClick={() => void api.sessionQueueSendNow(session.id, q.id).catch(app.fail)} />
+                <IconButton icon="x" label="Remove from the queue" onClick={() => void api.sessionQueueRemove(session.id, q.id).catch(app.fail)} />
               </li>
             ))}
           </ul>

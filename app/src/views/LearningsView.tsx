@@ -3,7 +3,8 @@ import "../styles/learnings.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, IconButton, Page } from "../components/ui";
+import { Button, Empty, Icon, IconButton } from "../components/ui";
+import { Page } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { relTime } from "../lib/model";
 import type { LearnChange } from "../types";
@@ -39,7 +40,7 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
     <li>
       <div className="row learn-row" aria-selected={selected} aria-expanded={open} onClick={onToggle}>
         <span className="row-icon lib-chevron">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} />
         </span>
         <span className="row-main">
           <span className="row-title">{change.title}</span>

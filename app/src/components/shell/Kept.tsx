@@ -45,7 +45,7 @@ function Starting({ id }: { id: string }) {
             ) : (
               <span className="crumb-project">Chats</span>
             )}
-            <Icon name="chevron-right" size={12} />
+            <Icon name="chevron-right" size="sm" />
             <span className="crumb-title">{session ? sessionTitle(session, app.prompts) : "New session"}</span>
           </span>
         </header>

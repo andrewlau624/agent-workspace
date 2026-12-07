@@ -7,7 +7,8 @@ import { api } from "../api";
 import { Glyph } from "../components/glyphs";
 import { ListPane, PaneEmpty, PaneRow } from "../components/shell/ListPane";
 import { viewCommand } from "../components/CommandPalette";
-import { Button, Empty, Icon, IconButton, Page, type IconName } from "../components/ui";
+import { Button, Empty, Icon, IconButton, type IconName } from "../components/ui";
+import { Page, Section } from "../components/layout";
 import { useQuery, useViewCommands } from "../lib/hooks";
 import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
 import type { Automation, AutomationOptions, Autonomy, LinkedRepo, RunStatus, WorkflowRun } from "../types";
@@ -115,7 +116,7 @@ function RunRow({ run }: { run: WorkflowRun }) {
     <li>
       <div className="row run-row" aria-expanded={sessionId ? undefined : open} onClick={() => (sessionId ? app.go({ view: "session", id: sessionId }) : setOpen(!open))}>
         <span className={`row-icon tone-${RUN_TONE[run.status]}`} title={RUN_LABEL[run.status]}>
-          <Icon name={RUN_ICON[run.status]} size={14} />
+          <Icon name={RUN_ICON[run.status]} />
         </span>
         <span className="row-main">
           <span className="row-title">{said || RUN_LABEL[run.status]}</span>
@@ -231,8 +232,7 @@ export function AutomationsMain({ name }: { name?: string }) {
           <Detail a={a} onRun={() => runNow(a)} onOptions={(options) => change(a, a.enabled, options)} />
         </div>
       )}
-      <section className="auto-recent">
-        <div className="auto-label">Recent runs</div>
+      <Section className="auto-recent" title="Recent runs">
         {runs.error && <p className="inline-error">{runs.error}</p>}
         {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
         {list.length > shown && (
@@ -240,7 +240,7 @@ export function AutomationsMain({ name }: { name?: string }) {
             Show more
           </Button>
         )}
-      </section>
+      </Section>
     </Page>
   );
 }

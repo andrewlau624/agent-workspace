@@ -16,16 +16,29 @@
   --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --text-xs: 0.75rem; /* 12 / 16 */
-  --text-sm: 0.8125rem; /* 13 / 18 */
-  --text-md: 0.875rem; /* 14 / 20 */
-  --text-lg: 0.9375rem; /* 15 / 20 */
-  --text-xl: 1.375rem; /* 22 / 28 */
-  --text-2xl: 1.75rem; /* 28 / 34 */
+  /* Type. UI text never goes above 15 (--text-md); --text-lg is transcript prose only; xl/2xl are titles.
+   * Each size has its own line height (--lh-*); elsewhere only --lh-tight (titles, wrapped labels) and --lh-body (prose, code). */
+  --text-xs: 12px;
+  --text-sm: 13px; /* meta, captions, controls */
+  --text-md: 15px; /* body, rows, settings */
+  --text-lg: 16px; /* transcript and panel prose */
+  --text-xl: 22px; /* page title */
+  --text-2xl: 26px; /* hero */
+  --lh-xs: 16px;
+  --lh-sm: 18px;
+  --lh-md: 22px;
+  --lh-lg: 24px;
+  --lh-xl: 28px;
+  --lh-2xl: 32px;
+  --lh-tight: 1.25;
+  --lh-body: 1.45;
+  --track-title: -0.01em;
   --w-regular: 400;
   --w-medium: 500;
   --w-semibold: 600;
 
+  /* Space: a 4px grid. --space-0 is for hairline-adjacent nudges only. */
+  --space-0: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -34,14 +47,42 @@
   --space-6: 32px;
   --space-7: 48px;
   --space-8: 72px;
+  --hair: 1px; /* table rows and inset separators only */
+  --stroke: 1.5px; /* drawn strokes: checkbox boxes, resize corners */
+  --ring-w: 2px; /* drag-over outlines */
 
+  --r-2xs: 4px; /* inline code, tiny bars */
   --r-xs: 6px; /* chips, tags */
   --r-sm: 8px; /* rows, rail buttons, small buttons */
-  --r-md: 12px; /* cards in the panel, the list pane corner */
+  --r-md: 10px; /* cards, groups, menus */
   --r-lg: 14px; /* PR card, user bubble */
-  --r-xl: 18px; /* composer */
-  --r-2xl: 20px; /* floating panel */
+  --r-xl: 18px; /* composer, dialogs */
+  --r-2xl: 20px; /* the stage, the floating panel */
   --r-full: 999px;
+
+  /* Controls and rows: one height per role. Sidebar rows and list rows share --row-h. */
+  --ctl-xs: 20px; /* tab close, toast close */
+  --ctl-sm: 24px; /* small icon buttons in headers */
+  --ctl-md: 28px; /* icon buttons, segments, tabs */
+  --ctl-lg: 32px; /* buttons, pop-ups, round send */
+  --row-h: 36px; /* sidebar rows, list rows, inputs */
+  --row-h-lg: 44px; /* settings rows */
+  --icon-sm: 12px; /* chevrons */
+  --icon-md: 16px; /* inline, menus, buttons */
+  --icon-lg: 18px; /* sidebar nav, header */
+  --avatar: 36px;
+  --thumb: 56px; /* attachment thumbnails */
+
+  /* Measures: widths and caps, smallest to largest. */
+  --measure-2xs: 48px;
+  --measure-xs: 96px;
+  --measure-sm: 160px;
+  --measure-md: 200px;
+  --measure-lg: 240px;
+  --measure-xl: 320px;
+  --measure-2xl: 440px;
+  --measure-3xl: 600px;
+  --page-wide: 1480px;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
@@ -51,12 +92,29 @@
 
   --column: 720px; /* the text column of a conversation and of a page */
   --rail-w: 52px;
-  --pane-w: 304px;
+  --side-w: 232px; /* the labelled sidebar */
+  --pane-w: 304px; /* list pane: default, then its drag limits (App.tsx reads these) */
+  --pane-min: 240px;
+  --pane-max: 400px;
+  --panel-w: 480px; /* floating panel: default, then its drag limits (Workspace.tsx reads these) */
+  --panel-min: 360px;
+  --panel-max: 720px;
   --bar-h: 44px; /* the title bar */
-  --head-h: 48px; /* pane header, breadcrumb header */
+  --head-h: 48px; /* pane header, tab strip, breadcrumb header */
+  --stage-inset: var(--space-3); /* the stage floats this far from the window's right and bottom edges */
   --lights: 0px; /* room the window buttons take at the top left of the window */
 
-  --chrome: #f9f9f9;
+  /* The page frame (components/layout.tsx): every screen starts at the same left edge with the same rhythm. */
+  --page-x: var(--space-5); /* rows' edge, left (and on wide pages right); text sits --space-2 further in, at 32 */
+  --page-top: var(--space-6);
+  --page-bottom: var(--space-8);
+  --page-head-h: 40px; /* the page header row: title plus actions */
+  --page-gap: var(--space-5); /* between the header and sections, and between sections */
+  --section-gap: var(--space-2); /* between a section heading and its rows */
+  --composer-min-h: 104px;
+  --composer-input-h: 52px;
+
+  --chrome: #f3f3f3;
   --surface: #ffffff;
   --raised: #ffffff;
   --fill: #f5f5f5;
@@ -85,15 +143,29 @@
   --danger-tint: #fdf0ef;
   --needs-tint: #fdf4ea;
 
-  --shadow-1: 0 0 0 1px var(--rule);
-  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.08), 0 0 0 1px var(--rule);
-  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.14), 0 2px 8px rgb(0 0 0 / 0.06);
-  --scrim: rgb(0 0 0 / 0.22);
+  /* Elevation, never a ring. In dark, elevation also comes from a lighter surface (--raised). */
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.06);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.06);
+  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.12), 0 2px 8px rgb(0 0 0 / 0.05);
+  /* Keyboard focus: a soft 3px halo that follows the control's own radius. */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--focus) 35%, transparent);
+  --scrim: rgb(0 0 0 / 0.18);
   --dot: #e2e2e2; /* canvas grid */
 
   --term-bg: #1d1d1d;
   --term-fg: #ededed;
   --term-select: #4a4a4a;
+
+  /* An agent's tint (views/agents): its avatar and its dot. */
+  --tint-neutral: #8a8a8a;
+  --tint-slate: #6b7a8c;
+  --tint-amber: #d99635;
+  --tint-teal: #3e9b93;
+  --tint-violet: #8a6bc4;
+  --tint-rose: #c26478;
+  --tint-green: #5f9a5b;
+  --tint-blue: #5585c4;
+  --tint-orange: #cf7c47;
 }
 
 :root[data-theme="dark"] {
@@ -126,8 +198,9 @@
   --danger-tint: #3a2321;
   --needs-tint: #37291c;
 
-  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.4), 0 0 0 1px var(--rule);
-  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px var(--rule);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-float: 0 24px 64px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.3);
   --scrim: rgb(0 0 0 / 0.5);
   --dot: #333333;
 

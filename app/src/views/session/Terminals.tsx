@@ -10,16 +10,18 @@ import { useAction, useQuery } from "../../lib/hooks";
 import { baseName } from "../../lib/model";
 import type { Session, TerminalInfo } from "../../types";
 import type { Place } from "../project/ProjectView";
+import { cssVar, tokenPx } from "../../lib/tokens";
 
 const SCROLLBACK = 5000; // spec §3.4; the backend keeps the same number of lines
 const [COLS, ROWS] = [80, 24]; // until the first fit
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 /** A colour token as sRGB: xterm's WebGL renderer misreads `oklch()` (the whole screen came out in the selection colour). */
 const rgb = (name: string) => {
-  const g = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
-  if (!g) return css(name);
-  g.fillStyle = css(name);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const g = canvas.getContext("2d", { willReadFrequently: true });
+  if (!g) return cssVar(name);
+  g.fillStyle = cssVar(name);
   g.fillRect(0, 0, 1, 1);
   const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
   return `rgb(${r}, ${gr}, ${b})`;
@@ -50,8 +52,8 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
     if (!id || !el) return;
     const term = new Terminal({
       scrollback: SCROLLBACK,
-      fontFamily: css("--font-mono"),
-      fontSize: 12.5,
+      fontFamily: cssVar("--font-mono"),
+      fontSize: tokenPx("--text-sm"),
       cursorBlink: true,
       allowProposedApi: false,
       theme: theme(),
@@ -132,10 +134,10 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
       <div className="side-panel-head terminals" role="tablist" aria-label="Terminals">
         {terminals.map((t) => (
           <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} title={t.cwd} onClick={() => setActiveId(t.id)}>
-            <Icon name="terminal" size={13} />
+            <Icon name="terminal" />
             <span className="tab-title">{label(t, several)}</span>
             <button type="button" className="tab-close" aria-label={`Close ${label(t, several)}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
-              <Icon name="x" size={12} />
+              <Icon name="x" size="sm" />
             </button>
           </span>
         ))}

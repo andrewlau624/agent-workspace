@@ -27,7 +27,7 @@ export function Changes({ changes }: { changes: SessionChanges | null }) {
         return (
           <section key={f.path} className="change" data-change>
             <button type="button" className="change-head" aria-expanded={shown} title={f.path} onClick={() => toggle(f.path)}>
-              <Icon name={shown ? "chevron-down" : "chevron-right"} size={13} />
+              <Icon name={shown ? "chevron-down" : "chevron-right"} size="sm" />
               <span className="change-name">{baseName(f.path)}</span>
               <span className="change-dir">{[STATUS[f.status], dir].filter(Boolean).join(" · ")}</span>
               <Counts add={f.insertions} del={f.deletions} />

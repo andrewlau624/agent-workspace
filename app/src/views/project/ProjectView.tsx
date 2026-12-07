@@ -160,7 +160,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         </span>
         {fixed.map(([key, label, icon]) => (
           <button key={key} type="button" role="tab" aria-selected={view === key} className="tab tab-fixed" data-tab={key} onClick={() => go(key)}>
-            <Icon name={icon} size={14} />
+            <Icon name={icon} />
             {label}
           </button>
         ))}
@@ -182,16 +182,16 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             onAuxClick={(e) => e.button === 1 && close(t.key)}
             onPointerEnter={() => t.key.startsWith("s:") && prefetchSession(t.key.slice(2))}
           >
-            {t.glyph && t.glyph.kind !== "idle" ? <Glyph {...t.glyph} /> : <Icon name={t.icon} size={14} />}
+            {t.glyph && t.glyph.kind !== "idle" ? <Glyph {...t.glyph} /> : <Icon name={t.icon} />}
             <span className="tab-title">{t.title}</span>
             <button type="button" className="tab-close" aria-label={`Close ${t.title}`} onClick={(e) => (e.stopPropagation(), close(t.key))}>
-              <Icon name="x" size={12} />
+              <Icon name="x" size="sm" />
             </button>
           </span>
         ))}
         {tab === "new" && (
           <span role="tab" aria-selected className="tab tab-fixed" data-tab="new">
-            <Icon name="chat" size={14} />
+            <Icon name="chat" />
             New session
           </span>
         )}

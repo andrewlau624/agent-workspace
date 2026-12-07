@@ -118,7 +118,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
         {pr.base_ref && pr.head_ref && (
           <span className="prx-refs">
             <span className="tag">{pr.base_ref}</span>
-            <Icon name="arrow-left" size={14} />
+            <Icon name="arrow-left" />
             <span className="tag">{pr.head_ref}</span>
           </span>
         )}
@@ -168,7 +168,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
         <ul className="prx-list prx-checks" aria-label="Checks">
           {runs.map((c) => (
             <li key={c.name} className="prx-check" data-state={c.failed ? "failed" : c.status !== "completed" ? "running" : "ok"}>
-              <Glyph kind={c.failed ? "step-failed" : c.status !== "completed" ? "step-running" : "step-done"} size={14} />
+              <Glyph kind={c.failed ? "step-failed" : c.status !== "completed" ? "step-running" : "step-done"} />
               {c.url ? (
                 <a className="prx-name" href={c.url} target="_blank" rel="noreferrer">
                   {c.name}
@@ -283,7 +283,7 @@ function FindingItem({ finding, open, onToggle, onDismiss, onSend, onReopen, sel
           <span className="prx-finding-text">{finding.title}</span>
           {finding.validated && (
             <span className="prx-valid" title={finding.validation_note ?? "Confirmed by the second pass"}>
-              <Icon name="check" size={12} /> Confirmed
+              <Icon name="check" size="sm" /> Confirmed
             </span>
           )}
           <span className="prx-where" title={finding.file}>

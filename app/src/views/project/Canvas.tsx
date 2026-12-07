@@ -180,7 +180,7 @@ const Box = memo(function Box({ node, item, session, title, selected, target, ed
     <div className={`node node-${node.kind}`} data-node={node.id} data-selected={selected || undefined} data-target={target || undefined} data-editing={editing || undefined} style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
       {pill && (
         <span className="node-pill">
-          <Icon name={node.kind === "session" ? "chat" : "file"} size={13} />
+          <Icon name={node.kind === "session" ? "chat" : "file"} />
           <span className="chip-text">{title}</span>
           {session && (session.state === "working" ? <Live /> : <StateMark mark={sessionMark(session, false)} />)}
         </span>
@@ -188,7 +188,7 @@ const Box = memo(function Box({ node, item, session, title, selected, target, ed
       <div className="node-body">
         {text && !editing && (
           <span className="node-mark">
-            <Icon name={node.kind === "link" ? "link" : "note"} size={12} />
+            <Icon name={node.kind === "link" ? "link" : "note"} size="sm" />
           </span>
         )}
         {node.kind === "item" && (
@@ -845,7 +845,7 @@ function Board({ item, onOpen }: CanvasProps) {
       data-panning={panning || undefined}
       data-space={space || undefined}
       data-linking={line ? "" : undefined}
-      style={{ backgroundSize: `${24 * v.k}px ${24 * v.k}px`, backgroundPosition: `${v.x}px ${v.y}px` }}
+      style={{ "--zoom": v.k, backgroundPosition: `${v.x}px ${v.y}px` } as React.CSSProperties}
       onPointerDown={down}
       onMouseDown={keepFocus}
       onDoubleClick={doubleClick}
@@ -885,9 +885,9 @@ function Board({ item, onOpen }: CanvasProps) {
 
       {/* The floating controls do not take the keyboard focus on a click: space, ⌫ and the arrows stay with the canvas. */}
       <div className="canvas-tools" role="toolbar" aria-label="Canvas" onMouseDown={(e) => e.preventDefault()}>
-        <IconButton icon="note" label="Add a note" size={18} onClick={() => add("note")} />
-        <IconButton icon="link" label="Add a link" size={18} onClick={() => add("link")} />
-        <IconButton icon="trash" label="Delete" size={18} disabled={!removable} onClick={remove} />
+        <IconButton icon="note" label="Add a note" size="lg" onClick={() => add("note")} />
+        <IconButton icon="link" label="Add a link" size="lg" onClick={() => add("link")} />
+        <IconButton icon="trash" label="Delete" size="lg" disabled={!removable} onClick={remove} />
       </div>
       <div className="canvas-zoom" onMouseDown={(e) => e.preventDefault()}>
         <IconButton icon="fit" label="Fit" onClick={fit} />
