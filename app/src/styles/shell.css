@@ -118,13 +118,13 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .composer-tools .icon-btn { color: var(--ink-2); }
 .menu-trigger:hover .composer-chip, .menu-trigger[aria-expanded="true"] .composer-chip { background: var(--fill); color: var(--ink); }
 .composer-end { flex: none; padding: 0 var(--space-1); color: var(--ink-3); font-size: var(--text-md); }
-.send-pill { display: inline-flex; align-items: center; flex: none; height: 30px; border-radius: var(--r-full); background: var(--button); color: var(--on-ink); }
-.send-go { display: grid; place-items: center; width: 34px; height: 30px; padding-left: 2px; border-radius: var(--r-full) 0 0 var(--r-full); color: inherit; }
-.send-pill:not(:has(.menu)) .send-go { width: 40px; padding: 0; border-radius: var(--r-full); }
+/* Send: a dark circle; "more ways to send" is a separate ghost chevron before it. */
+.send-pill { display: inline-flex; flex-direction: row-reverse; align-items: center; gap: var(--space-1); flex: none; }
+.send-go { display: grid; place-items: center; width: var(--space-6); height: var(--space-6); border-radius: var(--r-full); background: var(--button); color: var(--on-ink); }
 .send-go:disabled { opacity: 0.55; }
-.send-go:not(:disabled):hover, .send-pill .menu .icon-btn:hover { background: var(--button-hover); }
-.send-pill .menu .icon-btn { width: 24px; height: 30px; padding-right: 2px; border-radius: 0 var(--r-full) var(--r-full) 0; color: inherit; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--on-ink) 15%, transparent); background: none; }
-.send-pill .menu .icon-btn[aria-expanded="true"] { background: var(--button-hover); color: inherit; }
+.send-go:not(:disabled):hover { background: var(--button-hover); }
+.send-pill .menu .icon-btn { width: var(--space-5); height: var(--space-5); border-radius: var(--r-full); color: var(--ink-3); background: none; }
+.send-pill .menu .icon-btn:hover, .send-pill .menu .icon-btn[aria-expanded="true"] { background: var(--fill); color: var(--ink); }
 .round-btn.stop { background: var(--fill-2); color: var(--ink); }
 .attach-row { padding: var(--space-3) 20px 0; }
 
@@ -148,6 +148,14 @@ input.crumb-title { width: 280px; height: 24px; }
 .crumb-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 var(--space-2); border-radius: var(--r-xs); color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .crumb-chip:hover { background: var(--fill); color: var(--ink); }
 .crumb-end { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
+/* In a project the session's tags, chips, "…" and panel toggle sit at the right of the tab strip (SessionView portals them). */
+.tabstrip-session { display: flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: 0; margin-left: auto; padding-left: var(--space-2); }
+.tabstrip-session:empty { display: none; }
+/* The strip scrolls sideways, so its menus open from the window's main column, under the strip, at the right. */
+.tabstrip-session .menu { position: static; }
+.tabstrip-session .menu-pop, .tabstrip-session .menu-pop[data-flip] { top: calc(var(--head-h) - var(--space-1)); right: var(--space-3); left: auto; }
+
+.tabstrip-session:not(:empty) + .tabstrip-end { display: none; }
 @container (max-width: 640px) { .crumb-project { max-width: 120px; } }
 @container (max-width: 500px) { .crumb-tags { display: none; } }
 @container (max-width: 400px) { .crumb-chips { display: none; } }
@@ -169,7 +177,8 @@ input.crumb-title { width: 280px; height: 24px; }
 .pr-card .btn { margin-top: 10px; }
 
 /* ───────── the floating panel ───────── */
-.panel { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; max-width: 55vw; margin: var(--space-3) var(--space-3) var(--space-3) 0; border-radius: var(--r-2xl); background: var(--surface); box-shadow: var(--shadow-float); overflow: hidden; animation: panel-in var(--dur-2) var(--ease-out); }
+/* It floats over the stage, inset on three sides; the conversation keeps clear of it when there is room (SessionView). */
+.panel { position: absolute; z-index: 6; top: var(--space-3); right: var(--space-3); bottom: var(--space-3); display: flex; flex-direction: column; min-width: 0; max-width: calc(100% - var(--space-5)); border-radius: var(--r-2xl); background: var(--raised); box-shadow: var(--shadow-float); overflow: hidden; container-type: inline-size; animation: panel-in var(--dur-2) var(--ease-out); }
 @keyframes panel-in { from { opacity: 0; transform: translateX(8px); } }
 .panel-grip { position: absolute; z-index: 2; top: var(--space-5); bottom: var(--space-5); left: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .panel-grip:hover, .panel-grip:focus-visible { background: var(--fill-2); outline: none; }
@@ -207,10 +216,6 @@ input.crumb-title { width: 280px; height: 24px; }
 .prx-refs, .prx-size { display: inline-flex; align-items: center; gap: var(--space-2); }
 .prx-checks { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
 
-@media (max-width: 1100px) {
-  /* Too little room to reserve the panel's width: it lies over the conversation. */
-  .panel { position: absolute; z-index: 6; top: 0; right: 0; bottom: 0; max-width: calc(100% - var(--space-5)); }
-}
 @media (max-width: 700px) {
   .panel { width: auto !important; left: var(--space-3); max-width: none; }
   .panel-grip { display: none; }
@@ -285,7 +290,9 @@ input.crumb-title { width: 280px; height: 24px; }
 .project-body > .page, .project-body > .start { flex: 1; min-height: 0; overflow-y: auto; }
 /* A session that is a project tab sits under the strip. */
 .main[data-tabs] > .kept { top: var(--head-h); }
-.main[data-tabs] > .kept .crumb-project, .main[data-tabs] > .kept .crumb-path > .icon { display: none; }
+/* One header bar: the strip's. A session's breadcrumb is only for a chat outside a project. */
+.main[data-tabs] > .kept .crumb { display: none; }
+
 
 /* ───────── Home: the dashboard under the message box ───────── */
 

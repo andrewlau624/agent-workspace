@@ -3,19 +3,22 @@ import { useApp } from "../../../App";
 import { api } from "../../../api";
 import { Glyph } from "../../../components/glyphs";
 import { Markdown } from "../../../components/Markdown";
-import { Button, Dialog, Empty, Icon, Menu, QueryError } from "../../../components/ui";
+import { Button, Dialog, Empty, Icon, Menu, QueryError, type MenuItem } from "../../../components/ui";
 import { optimistic } from "../../../lib/cache";
 import { useAction, useQuery } from "../../../lib/hooks";
 import { ago, baseName, prTone } from "../../../lib/model";
 import type { Finding, Severity } from "../../../rrw/types";
 import type { SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
+import { usePanelMenu } from "./menu";
 
 const REVIEW: Record<string, string> = { approved: "Approved", changes_requested: "Changes requested", review_required: "Review required" };
 const TALK = new Set(["review_comment", "review", "bot_review", "comment"]);
 const STATE: Record<string, string> = { open: "PR Open", merged: "PR Merged", closed: "PR Closed" };
 const SEVERITY: Record<Severity, string> = { p0: "P0", p1: "P1", p2: "P2", p3: "P3" };
 const RISK: Record<string, string> = { low: "Low risk", medium: "Medium risk", high: "High risk" };
+/** The "src/invoices/cursor.ts: " a check item may start with: the item says what to check, not where. */
+const CHECK_PATH = /^`?[\w.@/-]+\.\w+(?::\d+)?`?:\s+/;
 
 /** The pull request on the session's branch: its state, what it changes, its checks, what reviewers said,
  *  the analysis, and the review findings (with the actions that dismiss, send or post them). */
@@ -87,6 +90,22 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
       app.notify(out.inline ? "Posted with inline comments" : "Posted (line comments refused; in the review body)");
       findings.reload();
     });
+  // The findings' actions: in the panel's "…" (the panel is too narrow for a row of them); on a tab of its own, in the header.
+  const many = chosen.length === 1 ? "" : ` ${chosen.length}`;
+  const actions: MenuItem[] =
+    pr.repo && pr.number !== null
+      ? [
+          ...(chosen.length > 0
+            ? [
+                { label: chosen.length === 1 ? "Have the agent address this" : `Have the agent address these${many}`, icon: "bot" as const, disabled: busy, section: "Findings", onSelect: () => void send(chosenIds) },
+                { label: `Dismiss${many}`, icon: "x" as const, disabled: busy, onSelect: () => void setFindingState(chosenIds, false) },
+                { label: "Post to GitHub…", icon: "up" as const, disabled: busy, onSelect: () => setPosting(true) },
+              ]
+            : []),
+          { label: latest ? "Run review again" : "Run review", icon: "search", disabled: busy, onSelect: () => void runReview() },
+        ]
+      : [];
+  const inPanel = usePanelMenu(actions);
   const toggle = (id: string) =>
     setOpenFindings((now) => {
       const next = new Set(now);
@@ -152,14 +171,15 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
               {d.analysis.what_to_check.length > 0 && (
                 <ul className="prx-check-list">
                   {d.analysis.what_to_check.map((w) => (
-                    <li key={w}>{w}</li>
+                    <li key={w}>
+                      <Markdown source={w.replace(CHECK_PATH, "")} />
+                    </li>
                   ))}
                 </ul>
               )}
-              <p className="set-note">Generated for {d.analysis.head_sha.slice(0, 8)}{d.analysis.cost_usd > 0 ? ` · $${d.analysis.cost_usd.toFixed(3)}` : ""}</p>
             </div>
           ) : (
-            <p className="set-note">{analyzing ? "Reading the diff…" : "Not analyzed yet. One cheap model call."}</p>
+            analyzing && <p className="set-note">Reading the diff…</p>
           )}
         </section>
       )}
@@ -188,34 +208,25 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
               Findings {active.length > 0 && <span className="pane-count">{active.length}</span>}
               {latest?.status === "running" && " · reviewing…"}
             </span>
-            <span className="prx-actions">
-              <Button variant="ghost" icon="search" busy={busy} disabled={busy} onClick={() => void runReview()}>
-                {latest ? "Run review again" : "Run review"}
-              </Button>
-            </span>
+            {!inPanel && <Menu label="Findings actions" items={actions} />}
           </header>
           <QueryError error={reviews.error ?? findings.error} retry={() => (reviews.reload(), findings.reload())} />
           {latest?.status === "failed" && <p className="set-note set-bad">{latest.error ?? "The review failed"}</p>}
-          {latest?.summary && <p className="set-note">{latest.summary}</p>}
-          {chosen.length > 0 && (
-            <div className="prx-actions" data-finding-actions>
-              <Button icon="bot" disabled={busy} onClick={() => void send(chosenIds)}>
-                {chosen.length === 1 ? "Have the agent address this" : `Have the agent address these ${chosen.length}`}
-              </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => void setFindingState(chosenIds, false)}>
-                Dismiss
-              </Button>
-              <Button variant="ghost" icon="up" disabled={busy} onClick={() => setPosting(true)}>
-                Post to GitHub
-              </Button>
-            </div>
-          )}
           <ul className="prx-findings">
             {active.map((f) => (
               <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onDismiss={() => void setFindingState([f.id], false)} onSend={() => void send([f.id])} selected={selected.has(f.id)} onSelect={() => select(f.id)} />
             ))}
           </ul>
-          {findings.data && active.length === 0 && latest?.status !== "running" && <p className="set-note">No findings open. {latest ? "Nothing raised, or all dismissed." : "Run a review to look for bugs."}</p>}
+          {findings.data && active.length === 0 && latest?.status !== "running" &&
+            (latest ? (
+              <p className="set-note">No findings open</p>
+            ) : (
+              <span>
+                <Button variant="ghost" icon="search" busy={busy} disabled={busy} onClick={() => void runReview()}>
+                  Run review
+                </Button>
+              </span>
+            ))}
           {dismissed.length > 0 && (
             <details className="prx-dismissed">
               <summary>{dismissed.length} dismissed</summary>
@@ -286,9 +297,10 @@ function FindingItem({ finding, open, onToggle, onDismiss, onSend, onReopen, sel
               <Icon name="check" size={12} /> Confirmed
             </span>
           )}
-          <span className="prx-where" title={finding.file}>
-            {finding.file}:{finding.line_start}
+          <span className="prx-where" title={`${finding.file}:${finding.line_start}`}>
+            {baseName(finding.file)}:{finding.line_start}
           </span>
+
         </button>
         {!dormant && (
           <Menu

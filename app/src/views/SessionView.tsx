@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
@@ -8,13 +9,13 @@ import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection } from "../types";
-import { projectPlaces } from "./project/ProjectView";
-import { ContextMenu } from "./session/Inspector";
+import { projectPlaces, renameTab, useTabstripSlot } from "./project/ProjectView";
+import { ContextMenu, contextUse } from "./session/Inspector";
 import { useLive } from "./session/live";
 import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl } from "./session/ModelMenu";
 import { Transcript } from "./session/Transcript";
 import { Counts } from "./session/Work";
-import { useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
+import { MIN_COLUMN, useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
 
 export const SESSION_SHORTCUTS = [
   { keys: "↵", label: "Send the message (queued while a turn runs)" },
@@ -28,7 +29,11 @@ export const SESSION_SHORTCUTS = [
   { keys: "esc", label: "Close the panel (with the panel focused)" },
 ];
 
-/** A session in the conversation column: a breadcrumb header, the conversation in one centred column, the message box below it, and the floating panel beside it. */
+/**
+ * A session in the conversation column: the conversation in one centred column, the message box below it, and the
+ * floating panel over the stage at the right. Its header is one bar: in a project, the tab strip's right side (the
+ * session's tags, chips, "…" and panel toggle are portalled there); for a chat outside a project, a breadcrumb.
+ */
 export function SessionView({ sessionId }: { sessionId: string }) {
   const app = useApp();
   const [ws, setWs] = useWorkspace(sessionId);
@@ -143,31 +148,41 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const blocked = app.openInbox.some((i) => i.session_id === session.id);
   const glyph = sessionGlyph(session, blocked, app.items);
   const title = sessionTitle(session, app.prompts);
+  // In a project, the controls go to the tab strip; only the session on screen puts them there.
+  const strip = useTabstripSlot();
+  const active = useActive();
+  const inStrip = !!strip && !!project && active;
+  // The panel floats over the stage; the conversation keeps clear of it while what is left is at least MIN_COLUMN wide.
+  const box = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const inset = parseFloat(getComputedStyle(el).getPropertyValue("--space-3")) || 0;
+      const need = ws.width + 2 * inset;
+      setRoom(ws.open && el.clientWidth - need >= MIN_COLUMN ? need : 0);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ws.open, ws.width]);
+  // The context ring is said only once it matters.
+  const fuller = (contextUse(inspection)?.ratio ?? 0) >= 0.5;
 
-  return (
-    <div className="session" data-state={session.state} data-workspace-open={ws.open || undefined}>
-      <div className="session-main">
-        <header className="crumb" data-crumb>
-          <span className="crumb-path">
-            {project ? (
-              <a className="crumb-project" href={routeHash({ view: "item", id: project.id })}>
-                {project.title}
-              </a>
-            ) : (
-              <span className="crumb-project">Chats</span>
-            )}
-            <Icon name="chevron-right" size={12} />
-            {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
-            <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
-          </span>
+  const controls = (
+    <>
           <span className="crumb-tags">
             {claude && <TagMenu control={model} label="Model" />}
-            <ContextMenu
-              inspection={inspection}
-              onInspect={() => show("inspector")}
-              onCompact={claude ? () => void api.sessionCompact(session.id).catch(app.fail) : undefined}
-              onCompactWith={() => window.dispatchEvent(new CustomEvent("cockpit:compose", { detail: "/compact " }))}
-            />
+            {fuller && (
+              <ContextMenu
+                inspection={inspection}
+                onInspect={() => show("inspector")}
+                onCompact={claude ? () => void api.sessionCompact(session.id).catch(app.fail) : undefined}
+                onCompactWith={() => window.dispatchEvent(new CustomEvent("cockpit:compose", { detail: "/compact " }))}
+              />
+            )}
             <TagMenu control={mode} label="Permission mode" mode={mode.mode} />
             {agent.data && (
               <a className="tag" href={routeHash({ view: "agents", id: agent.data.profile_id })} title={`Started from the ${agent.data.profile_name} agent`}>
@@ -190,6 +205,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           <span className="crumb-end">
             <Menu
               items={[
+                inStrip && { label: "Rename", icon: "edit", onSelect: () => renameTab(`s:${session.id}`) },
                 { label: "Terminal", icon: "terminal", onSelect: () => show("terminal") },
                 { label: kids.data?.length ? `Child sessions (${kids.data.length})` : "Child sessions", icon: "fork", onSelect: () => setChildrenOpen(true) },
                 { label: "Notes", icon: "file", onSelect: () => show("notes") },
@@ -199,8 +215,37 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             />
             <IconButton icon="panel" label={ws.open ? "Close the panel" : "Open the panel"} active={ws.open} data-top="panel" onClick={() => setWs({ open: !ws.open })} />
           </span>
-        </header>
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
+    </>
+  );
+
+  return (
+    <div className="session" ref={box} data-state={session.state} data-workspace-open={ws.open || undefined} style={room ? ({ "--panel-room": `${room}px` } as React.CSSProperties) : undefined}>
+      <div className="session-main">
+        {inStrip ? (
+          createPortal(controls, strip)
+        ) : (
+          <header className="crumb" data-crumb>
+            <span className="crumb-path">
+              {project ? (
+                <a className="crumb-project" href={routeHash({ view: "item", id: project.id })}>
+                  <Icon name="layout" size={14} />
+                  {project.title}
+                </a>
+              ) : (
+                <span className="crumb-project">
+                  <Icon name="chat" size={14} />
+                  Chats
+                </span>
+              )}
+              <Icon name="chevron-right" size={12} />
+              {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
+              <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
+            </span>
+            {controls}
+          </header>
+        )}
+
+        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
         {childrenOpen && <ChildrenDialog session={session} kids={kids.data ?? []} onClose={() => setChildrenOpen(false)} onRefresh={kids.reload} />}
       </div>
       {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr, recordings: recordings.data?.length ?? 0 }} state={ws} onChange={setWs} />}

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApp, type AppState } from "../../App";
 import { api } from "../../api";
 import { Glyph, sessionGlyph, type RowGlyph } from "../../components/glyphs";
 import { prefetchSession } from "../../components/shell/Kept";
-import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, type IconName } from "../../components/ui";
+import { Button, Dialog, Empty, Icon, IconButton, InlineEdit, Menu, QueryError, type IconName } from "../../components/ui";
 import { humanError } from "../../lib/errors";
 import { useAction, useQuery, useStored, useViewCommands } from "../../lib/hooks";
 import { baseName, isScratch, sessionTitle } from "../../lib/model";
@@ -38,6 +38,23 @@ export function projectPlaces(workspaces: Workspace[], sessions: Session[]): Pla
   return places;
 }
 
+// The right side of the tab strip, where the session on screen puts its tags, chips, "…" and panel toggle (SessionView).
+let slot: HTMLElement | null = null;
+const slotListeners = new Set<() => void>();
+const setSlot = (el: HTMLElement | null) => {
+  if (slot === el) return;
+  slot = el;
+  slotListeners.forEach((l) => l());
+};
+/** The tab strip's session slot, or null outside a project. */
+export const useTabstripSlot = () =>
+  useSyncExternalStore(
+    (l) => (slotListeners.add(l), () => void slotListeners.delete(l)),
+    () => slot,
+  );
+/** Asks the project on screen to rename a session's tab in place (from the session's "…"). */
+export const renameTab = (key: string) => window.dispatchEvent(new CustomEvent("cockpit:rename-tab", { detail: key }));
+
 /** Removes every worktree of a project. One with uncommitted work is kept, and says so with the way to remove it anyway. */
 export async function removeWorktrees(app: Pick<AppState, "notify" | "fail">, itemId: string, after: () => void, force = false): Promise<void> {
   const done = await api.workItemCleanup(itemId, force);
@@ -63,6 +80,12 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const [act] = useAction(app.fail);
   const [deleting, setDeleting] = useState(false);
   const closed = useRef<string[]>([]);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setRenaming((e as CustomEvent<string>).detail);
+    window.addEventListener("cockpit:rename-tab", on);
+    return () => window.removeEventListener("cockpit:rename-tab", on);
+  }, []);
   const dragged = useRef<string | null>(null);
   const sessions = useMemo(() => app.sessions.filter((s) => s.work_item_id === itemId), [app.sessions, itemId]);
   const artifacts = useQuery(() => api.artifactsList({ work_item_id: itemId }), [itemId], `artifacts:${itemId}`);
@@ -93,11 +116,11 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
 
   const blocked = new Set(app.openInbox.map((i) => i.session_id));
   const prItem = tab.startsWith("p:") ? app.items.find((x) => x.id === tab.slice(2)) : undefined;
-  const describe = (key: string): { title: string; icon: IconName; glyph?: RowGlyph } | null => {
+  const describe = (key: string): { title: string; icon: IconName; glyph?: RowGlyph; session?: Session } | null => {
     const id = key.slice(2);
     if (key.startsWith("s:")) {
       const s = sessions.find((x) => x.id === id);
-      return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.items) } : key === tab ? { title: "New chat", icon: "chat" } : null;
+      return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.items), session: s } : key === tab ? { title: "New chat", icon: "chat" } : null;
     }
     if (key.startsWith("p:")) {
       // A pull request no session owns (a ticket's, or someone else's to review) opens as a tab of its own.
@@ -178,12 +201,17 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             onDragOver={(e) => dragged.current && e.preventDefault()}
             onDrop={() => reorder(t.key)}
             onClick={() => go(t.key)}
-            onKeyDown={(e) => e.key === "Enter" && go(t.key)}
+            onDoubleClick={() => t.key.startsWith("s:") && setRenaming(t.key)}
+            onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && go(t.key)}
             onAuxClick={(e) => e.button === 1 && close(t.key)}
             onPointerEnter={() => t.key.startsWith("s:") && prefetchSession(t.key.slice(2))}
           >
             {t.glyph && t.glyph.kind !== "idle" ? <Glyph {...t.glyph} /> : <Icon name={t.icon} size={14} />}
-            <span className="tab-title">{t.title}</span>
+            {renaming === t.key && t.session ? (
+              <InlineEdit className="tab-title" label="Rename" value={t.title} editing onSave={(next) => (setRenaming(null), app.renameSession(t.session!, next))} onCancel={() => setRenaming(null)} />
+            ) : (
+              <span className="tab-title">{t.title}</span>
+            )}
             <button type="button" className="tab-close" aria-label={`Close ${t.title}`} onClick={(e) => (e.stopPropagation(), close(t.key))}>
               <Icon name="x" size={12} />
             </button>
@@ -196,7 +224,9 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
           </span>
         )}
         <IconButton icon="plus" label="New session" onClick={() => app.newChat(item.id)} />
+        <span className="tabstrip-session" ref={setSlot} />
         <span className="tabstrip-end">
+
           <Menu
             items={[
               item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },

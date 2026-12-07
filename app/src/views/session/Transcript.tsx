@@ -17,6 +17,22 @@ import type { Live } from "./live";
 import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
 
+const MARK = new URL("../../../src-tauri/icons/128x128.png", import.meta.url).href;
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** Who is speaking, before the first block of each assistant turn: the app's mark, the agent's name, the time. */
+const TurnHead = memo(function TurnHead({ name, at }: { name: string; at: number }) {
+  return (
+    <p className="turn-head" data-turn-head>
+      <img className="turn-mark" src={MARK} alt="" aria-hidden="true" />
+      <span className="turn-name">{name}</span>
+      <time className="turn-time" dateTime={new Date(at).toISOString()}>
+        {clock(at)}
+      </time>
+    </p>
+  );
+});
+
 const TextRow = memo(function TextRow({ text, streaming, actions }: { text: string; streaming?: boolean; actions?: ReactNode }) {
   return (
     <div className="msg msg-assistant" data-streaming={streaming || undefined}>
@@ -137,9 +153,11 @@ interface TranscriptProps {
   /** The effort, said beside the send control. */
   effort?: string | null;
   mode?: { mode: PermissionMode; pick: (mode: PermissionMode) => void };
+  /** The name an assistant turn is said under: the agent profile that started the session, else the harness. */
+  agentName?: string;
 }
 
-export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, settings, effort, mode }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, settings, effort, mode, agentName }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -160,7 +178,8 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
   const asks = app.openInbox.filter((i) => i.session_id === session.id && i.kind !== "notice");
 
   const stored = useMemo(() => new Set(messages.flatMap((m) => (m.id ? [m.id] : []))), [messages]);
-  const users = useMemo(() => messages.filter((m) => m.role === "user" && m.blocks.some((b) => b.type === "text")).length, [messages]);
+  // Counted with the ones let go (live.ts HELD), so a message of yours still shows as arriving when an old one is dropped.
+  const users = useMemo(() => live.trimmedUsers + messages.filter((m) => m.role === "user" && m.blocks.some((b) => b.type === "text")).length, [messages, live.trimmedUsers]);
   // The typed message shows at once and gives way to the real one when the transcript delivers it.
   useEffect(() => {
     if (pending && users > pending.users) setPending(null);
@@ -180,6 +199,17 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
     return rows;
   }, [built, live.notices, live.blocks, live.activity.status, stored, pending, working, failure]);
   const count = rowList.length;
+  // The first assistant row after each message of yours (or at the very start) opens a turn and gets its identity line.
+  const turnStarts = useMemo(() => {
+    const starts = new Set<string>();
+    let open = true;
+    for (const r of rowList) {
+      if (r.kind === "user") open = true;
+      else if (open && (r.kind === "work" || r.kind === "text")) (starts.add(r.key), (open = false));
+    }
+    return starts;
+  }, [rowList]);
+  const speaker = agentName ?? HARNESS_LABEL[session.harness];
 
   // Only the rows near the viewport are in the DOM; a 10k-message transcript costs the same as a short one.
   const rows = useVirtualizer({
@@ -213,6 +243,8 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     stick.current = bottom;
     setAtBottom(bottom);
+    // Scrolled up to the oldest message held: read the earlier ones.
+    if (live.trimmed > 0 && messages.length > 0 && el.scrollTop === 0 && el.scrollHeight > el.clientHeight) live.loadEarlier();
   };
   const toggle = useCallback(
     (id: string) =>
@@ -309,7 +341,14 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
     <>
       <div className="session-scroll" ref={scroller} onScroll={onScroll}>
         <div className="session-col" style={{ height: total }}>
-          {live.earlier > 0 && (
+          {live.trimmed > 0 ? (
+            <p className="transcript-earlier">
+              <button type="button" className="link" onClick={live.loadEarlier}>
+                Load earlier messages
+              </button>
+            </p>
+          ) : live.earlier > 0 && (
+
             <p className="transcript-earlier">
               The first {Math.max(1, Math.round(live.earlier / (1024 * 1024)))} MB of this conversation are not loaded.
               <button type="button" className="link" onClick={live.loadAll}>
@@ -321,7 +360,9 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
             const row = rowList[v.index]!;
             return (
               <div key={v.key} data-index={v.index} data-row={row.kind} ref={rows.measureElement} className="transcript-row" style={{ transform: `translateY(${v.start}px)` }}>
+                {turnStarts.has(row.key) && <TurnHead name={speaker} at={row.at} />}
                 {row.kind === "work" ? (
+
                   <Work row={row} open={opened} onToggle={toggle} tasks={live.tasks} onStopTask={stopTask} />
                 ) : row.kind === "text" ? (
                   <TextRow

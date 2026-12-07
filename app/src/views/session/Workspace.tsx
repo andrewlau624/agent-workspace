@@ -1,10 +1,12 @@
 // The floating panel beside the conversation: a card with its own tabs (views/session/panel/registry.tsx).
-// Closed until asked for; its width and tab are remembered per session. It reserves its width: the conversation
-// reflows beside it and never sits underneath, except in a narrow window where it lies over the conversation.
+// Closed until asked for; its width and tab are remembered per session. It floats over the stage, inset on three sides;
+// the conversation re-centres in the room left beside it, and is never squeezed below MIN_COLUMN: in a window too
+// narrow for both, the panel lies over the conversation instead (SessionView reserves the room).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { IconButton, Menu } from "../../components/ui";
+import { IconButton, Menu, type MenuItem } from "../../components/ui";
 import type { FileChange, Message, Session, SessionChanges } from "../../types";
+import { PanelMenu } from "./panel/menu";
 import { PANEL_TAB_IDS, PANEL_TABS, type PanelContext, type PanelTab } from "./panel/registry";
 import { changeSize } from "./rows";
 
@@ -16,12 +18,16 @@ export interface WorkspaceState {
   width: number;
 }
 const key = (sessionId: string) => `cockpit.workspace.${sessionId}`;
-const [MIN, MAX, START] = [360, 720, 480];
+const [MIN, MAX, START] = [360, 720, 580];
+/** The narrowest the conversation beside the panel may get before the panel lies over it instead. */
+export const MIN_COLUMN = 560;
+/** 480 was the old default, stored with every open and close: it is not a width anyone chose. */
+const OLD_START = 480;
 export function useWorkspace(sessionId: string) {
   const load = (): WorkspaceState => {
     try {
       const v = JSON.parse(localStorage.getItem(key(sessionId)) ?? "null") as Partial<WorkspaceState> | null;
-      return { open: v?.open === true, tab: v?.tab && PANEL_TAB_IDS.includes(v.tab) ? v.tab : "changes", width: typeof v?.width === "number" ? Math.min(MAX, Math.max(MIN, v.width)) : START };
+      return { open: v?.open === true, tab: v?.tab && PANEL_TAB_IDS.includes(v.tab) ? v.tab : "changes", width: typeof v?.width === "number" && v.width !== OLD_START ? Math.min(MAX, Math.max(MIN, v.width)) : START };
     } catch {
       return { open: false, tab: "changes", width: START };
     }
@@ -96,6 +102,9 @@ export function Workspace({ ctx, state, onChange }: WorkspaceProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onChange]);
+  // The open tab's own actions (panel/menu.ts), shown first in the "…".
+  const [own, setOwn] = useState<MenuItem[] | null>(null);
+  const others = PANEL_TABS.filter((t) => t.behindMenu && t.id !== tab.id).map((t, n): MenuItem => ({ label: t.label, onSelect: () => onChange({ tab: t.id }), section: n === 0 && own?.length ? "Panel" : undefined }));
   const Body = tab.Body;
   return (
     <aside className="panel" style={{ width: state.width }} data-panel data-workspace data-tab={tab.id} aria-label="Panel">
@@ -122,11 +131,13 @@ export function Workspace({ ctx, state, onChange }: WorkspaceProps) {
           </button>
         ))}
         <span className="panel-end">
-          <Menu items={PANEL_TABS.filter((t) => t.behindMenu && t.id !== tab.id).map((t) => ({ label: t.label, onSelect: () => onChange({ tab: t.id }) }))} />
+          <Menu label="Panel actions" items={[...(own ?? []), ...others]} />
           <IconButton icon="x" label="Close the panel" onClick={() => onChange({ open: false })} />
         </span>
       </div>
-      <Body ctx={ctx} />
+      <PanelMenu.Provider value={setOwn}>
+        <Body ctx={ctx} />
+      </PanelMenu.Provider>
     </aside>
   );
 }

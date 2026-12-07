@@ -103,7 +103,7 @@ const steps: Record<string, () => Promise<void>> = {
     await report("11 session", { opened, answered, sid, cwd: session?.cwd, inFolder: session?.cwd === dir, model: session?.model, said: texts(".kept[data-kept=shown] .msg-assistant").map((t) => t.slice(0, 60)), tabs: all(".tabstrip [data-tab]").map((e) => e.dataset.tab), errors: texts(".send-error, .toast") });
     await shot("r03-session-tab");
     const K = ".kept[data-kept=shown] ";
-    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(K + '[data-top="panel"]')?.click();
+    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(`${K}[data-top="panel"], .tabstrip-session [data-top="panel"]`)?.click();
     await sleep(600);
     const panelTabs = all(K + "[data-panel-tab]").map((e) => e.dataset.panelTab);
     document.querySelector<HTMLElement>(K + '[data-panel-tab="changes"]')?.click();
@@ -186,7 +186,7 @@ const steps: Record<string, () => Promise<void>> = {
     // One recording, watched live in the session's Recording tab.
     await go(`#/item/${encodeURIComponent(id)}/s:${encodeURIComponent(sid)}`);
     await sleep(800);
-    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(K + '[data-top="panel"]')?.click();
+    if (!document.querySelector(K + "[data-panel]")) document.querySelector<HTMLElement>(`${K}[data-top="panel"], .tabstrip-session [data-top="panel"]`)?.click();
     await sleep(400);
     document.querySelector<HTMLElement>(K + '[data-panel-tab="recording"]')?.click();
     await sleep(800);
@@ -266,7 +266,7 @@ const steps: Record<string, () => Promise<void>> = {
   /** 3. A terminal tab runs `echo`, the output streams back, and the PTY follows a resize of the panel. */
   async terminal() {
     await openSession();
-    if (!document.querySelector(".panel .terminals")) press("t"); // opening the panel with no terminal starts one
+    if (!document.querySelector('.panel[data-tab="terminal"]')) press("t"); // opening the panel with no terminal starts one
     const shown = await until(() => Boolean(document.querySelector(".xterm canvas, .xterm-rows")), 10_000);
     await sleep(1500); // the shell prints its prompt
     const dir = env.VITE_COCKPIT_SELFTEST_DIR ?? null;
@@ -343,12 +343,14 @@ const steps: Record<string, () => Promise<void>> = {
   /** 6. Workflows tab lists the YAML files; a row opens on its runs, and "Run now" there on a shell-step workflow records a run. */
   async workflows() {
     await go("#/workflows");
-    const loaded = await until(() => all(".workflow-row").length > 0, 15_000);
+    const rowSel = '[data-pane-row^="automation:"]';
+    const loaded = await until(() => all(rowSel).length > 0, 15_000);
     const name = env.VITE_COCKPIT_SELFTEST_FLOW ?? "";
-    await report("workflows listed", { loaded, names: texts(".workflow-row .row-title"), rows: texts(".workflow-row"), toasts: texts(".toast") });
-    all(".workflow-row").find((r) => r.querySelector(".row-title")?.textContent?.trim() === name)?.click();
-    await until(() => Boolean(document.querySelector(`[aria-label="Run ${name} now"]`)), 3000);
-    const ran = document.querySelector<HTMLElement>(`[aria-label="Run ${name} now"]`);
+    await report("workflows listed", { loaded, names: all(rowSel).map((r) => r.getAttribute("data-pane-row")?.slice("automation:".length) ?? ""), rows: texts(`${rowSel} .pane-row-title`), toasts: texts(".toast") });
+    document.querySelector<HTMLElement>(`[data-pane-row="automation:${name}"]`)?.click();
+    const runNow = '.main [aria-label^="Run "][aria-label$=" now"]';
+    await until(() => Boolean(document.querySelector(runNow)), 3000);
+    const ran = document.querySelector<HTMLElement>(runNow);
     ran?.click();
     await sleep(6000);
     await report("workflow run", { clicked: Boolean(ran), runs: await api.workflowRuns(name), shown: texts(".run-row").slice(0, 4), toasts: texts(".toast") });
@@ -449,11 +451,11 @@ Object.assign(steps, {
     for (let n = 0; n < 150 && artifacts < 2; n++, await sleep(200)) artifacts = (await api.artifactsList({ work_item_id: itemId })).length;
     all(".tabstrip .tab-close").forEach((b) => b.click());
     await sleep(300);
-    click(".tabstrip .tab", "Dashboard");
+    click(".tabstrip [data-tab=dashboard]");
     await until(() => all(".dash-artifact").length >= 2, 5000);
     await report("dashboard", { tabsAfterClosing: tabs(), lists: texts(".dash-section .label"), sessions: texts(".dash-session"), artifacts: texts(".dash-artifact"), pr: texts(".dash-pr"), waiting: texts(".dash-section:first-child .row") });
     for (const n of [0, 1]) {
-      click(".tabstrip .tab", "Dashboard");
+      click(".tabstrip [data-tab=dashboard]");
       await sleep(300);
       all(".dash-session")[n]?.click();
       await until(() => Boolean(document.querySelector(".session")), 5000);
@@ -493,9 +495,9 @@ Object.assign(steps, {
     const listed = await until(() => texts("[data-pane-row^=inbox]-meta").some((t) => t.startsWith("Question")), 15_000);
     click("[data-pane-row^=inbox]", "Question");
     await sleep(300);
-    const shown = { title: texts(".main .detail-title"), options: texts(".main .option") };
+    const shown = { title: texts(".main .ask-title"), options: texts(".main .ask-option") };
     const before = (await api.inboxList("answered")).length;
-    document.querySelector<HTMLElement>(".main .option")?.click();
+    document.querySelector<HTMLElement>(".main .ask-option")?.click();
     const cleared = await until(() => !texts("[data-pane-row^=inbox]-meta").some((t) => t.startsWith("Question")), 10_000);
     const answered = (await api.inboxList("answered")).filter((i) => i.kind === "question");
     await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), dot: Boolean(document.querySelector(".rail-dot[data-dot=needs]")), toasts: texts(".toast") });
@@ -543,7 +545,7 @@ Object.assign(steps, {
     await go(`#/item/${encodeURIComponent(itemId)}`);
     await until(() => all(".dash-session").length >= 2, 10_000);
     for (const n of [0, 1]) {
-      click(".tabstrip .tab", "Dashboard");
+      click(".tabstrip [data-tab=dashboard]");
       await sleep(300);
       all(".dash-session")[n]?.click();
       await until(() => Boolean(document.querySelector(".session")), 5000);
@@ -613,7 +615,7 @@ Object.assign(steps, {
     const sid = sessionIdOfHash();
     const session = await api.sessionsGet(sid);
     await report("b session", { opened, ok, chooser, cwd: session?.cwd, inFolder: session?.cwd === env.VITE_COCKPIT_SELFTEST_DIR, project: session?.work_item_id === id, errors: texts(".send-error, .toast") });
-    click(".tabstrip .tab", "Dashboard");
+    click(".tabstrip [data-tab=dashboard]");
     await sleep(400);
     document.querySelector<HTMLElement>(".page-title.inline-edit, .page-title .inline-edit, h1.inline-edit")?.click();
     await sleep(200);
@@ -667,7 +669,7 @@ Object.assign(steps, {
     const session = await api.sessionsGet(sid);
     const spaces = (await api.workspacesList()).filter((w) => w.work_item_id === itemId);
     await report("c started", { title, landed, hash: location.hash, explained, user: texts(".msg-user").map((t) => t.slice(0, 120)), assistant: texts(".msg-assistant").map((t) => t.slice(0, 300)), cwd: session?.cwd, branch: session?.branch, worktrees: spaces.map((w) => [w.kind, w.path, w.branch]), errors: texts(".send-error, .toast, .turn-failed") });
-    click(".tabstrip .tab", "Dashboard");
+    click(".tabstrip [data-tab=dashboard]");
     await sleep(1500);
     await report("c dashboard", { sections: texts(".dash-section .label"), rows: texts(".dash-section .row").map((t) => t.slice(0, 140)), resources: await api.projectResources(itemId), activity: (await api.projectActivity(itemId)).slice(0, 5).map((a) => [a.kind, a.author, a.occurred_at]) });
   },
@@ -679,9 +681,9 @@ Object.assign(steps, {
     await until(() => texts(".msg-user").length > 0, 15_000);
     await sleep(1000);
     await report("c session", { user: texts(".msg-user").map((t) => t.slice(0, 200)), tab: texts('.tabstrip .tab[aria-selected="true"]'), state: state(), asks: texts(".session .ask-title"), evidence: texts(".session .ask pre").map((t) => t.slice(0, 200)), tools: texts(".tool-head").map((t) => t.slice(0, 80)) });
-    click(".tabstrip .tab", "Dashboard");
+    click(".tabstrip [data-tab=dashboard]");
     await sleep(3000);
-    await report("c dashboard", { sections: texts(".dash-section .label, .dash-section h2"), rows: texts(".dash-section li").map((t) => t.slice(0, 140)), quiet: texts(".dash-quiet"), errors: texts(".load-error, .inline-error") });
+    await report("c dashboard", { sections: texts(".dash-section .label, .dash-section h2"), rows: texts(".dash-section li").map((t) => t.slice(0, 140)), quiet: texts(".dash-desc, .dash-section .row-meta"), errors: texts(".load-error, .inline-error") });
   },
   /** (d) A permission asked in a project is answered from the dashboard's card; the session goes on. */
   async walkd() {
@@ -692,7 +694,7 @@ Object.assign(steps, {
     await until(() => /s(%3A|:)/.test(location.hash), 60_000);
     const sid = sessionIdOfHash();
     const asked = await until(() => all(".session .ask").length > 0, 180_000);
-    click(".tabstrip .tab", "Dashboard");
+    click(".tabstrip [data-tab=dashboard]");
     const card = await until(() => all(".dash .ask").length > 0, 5000);
     const shown = { title: texts(".dash .ask-title"), evidence: texts(".dash .ask pre").map((t) => t.slice(0, 160)), buttons: texts(".dash .ask .btn") };
     click(".dash .ask .btn", "Allow");
@@ -792,14 +794,18 @@ Object.assign(steps, {
   /** (13) The model is changed on a real session, the next turn runs on it, and the inspector's numbers are the transcript's. */
   async model() {
     await openSession();
-    await until(() => Boolean(document.querySelector(".crumb-tags .menu-trigger")), 15_000);
+    // The session on screen's tags: in the tab strip inside a project, in the breadcrumb for a chat.
+    const tags = ".tabstrip-session .crumb-tags, .kept[data-kept=shown] .crumb .crumb-tags";
+    const trigger = tags.split(", ").map((t) => `${t} .menu-trigger`).join(", ");
+    await until(() => Boolean(document.querySelector(trigger)), 15_000);
     const sid = sessionIdOfHash();
     const before = await api.sessionInspect(sid);
-    const was = texts(".crumb-tags .menu-trigger");
-    document.querySelector<HTMLElement>(".crumb-tags .menu-trigger")?.click();
+    const was = texts(trigger);
+    document.querySelector<HTMLElement>(trigger)?.click();
     await sleep(300);
-    const offered = texts(".session-lead .menu-item");
-    const picked = click(".session-lead .menu-item", "Haiku");
+    const items = tags.split(", ").map((t) => `${t} .menu-item`).join(", ");
+    const offered = texts(items);
+    const picked = click(items, "Haiku");
     await sleep(800);
     const had = texts(".msg-assistant").length;
     send("reply with the single word model");
@@ -813,7 +819,8 @@ Object.assign(steps, {
     await sleep(400);
     const messages = await api.transcriptMessages(sid);
     const calls = messages.flatMap((m) => m.blocks).filter((b) => b.type === "tool_call").length;
-    await report("model", { was, offered, picked, ok, now: texts(".crumb-tags .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, userTexts: texts(".msg-user").map((t) => t.slice(0, 40)), turnModels: after.usage.turns.map((t) => t.model), panel: texts(".side-panel-title"), inspectorButtons: all('[aria-label="Inspector"]').map((e) => e.tagName + "." + e.className), toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
+    await report("model", { was, offered, picked, ok, now: texts(trigger),
+ chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, userTexts: texts(".msg-user").map((t) => t.slice(0, 40)), turnModels: after.usage.turns.map((t) => t.model), panel: texts(".side-panel-title"), inspectorButtons: all('[aria-label="Inspector"]').map((e) => e.tagName + "." + e.className), toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
   },
 });
 

@@ -167,6 +167,9 @@ impl AgentService {
 
     /// `messages` for a Claude Code session, without what a rewind left behind.
     pub(super) async fn claude_messages(&self, id: &str) -> Result<Vec<Message>> {
+        if self.transcript_pending(id) {
+            return Ok(Vec::new());
+        }
         let path = self.claude.as_ref().context("no Claude Code adapter")?.transcript_path(id)?;
         let rewound = self.rewound(id);
         tokio::task::spawn_blocking(move || transcript::read_messages_at(&path, rewound.as_ref())).await?

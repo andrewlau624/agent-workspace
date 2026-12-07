@@ -127,7 +127,8 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       { id: "new-project", label: "New project", hint: "⌘⇧N", icon: "layout", run: app.newProject },
       ...here,
       { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
-      ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint: hint || undefined, icon, run: () => app.go(route) })),
+      // No "g h" legends on these rows: sequences are listed under Keyboard shortcuts only.
+      ...TABS.map(([route, label, icon]) => ({ id: label, label, icon, run: () => app.go(route) })),
       { id: "theme", label: currentTheme() === "dark" ? "Switch to light" : "Switch to dark", icon: "theme", run: toggleTheme },
       { id: "sidebar", label: "Show or hide the list", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
     ];

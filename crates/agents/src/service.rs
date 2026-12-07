@@ -192,9 +192,20 @@ impl AgentService {
     /// (the whole history for other harnesses). For previews: never reads a long transcript whole.
     pub async fn tail_messages(&self, id: &str, max_bytes: u64) -> Result<Vec<Message>> {
         match (&self.claude, self.harness_of(id)?) {
+            (Some(_), Harness::ClaudeCode) if self.transcript_pending(id) => Ok(Vec::new()),
             (Some(claude), Harness::ClaudeCode) => claude.tail_messages(id, max_bytes),
             _ => self.messages(id).await,
         }
+    }
+
+    /// A Claude Code session this app has (a row, or open in the sidecar) whose transcript file is
+    /// not written yet. Claude Code writes it with the session's first record, seconds after the
+    /// start returns (or never, for a session opened without a message): until then it has an
+    /// empty conversation, not a missing one. An id the app does not know still fails to read.
+    pub(crate) fn transcript_pending(&self, id: &str) -> bool {
+        let Some(claude) = &self.claude else { return false };
+        matches!(crate::claude::transcript::find_transcript(claude.projects_root(), id), Ok(None))
+            && (claude.is_live(id) || SessionService::new(&self.db).get(id).ok().flatten().is_some())
     }
 
     /// What the user first asked a Claude Code session, for naming one that has no title. `None` for other harnesses.
@@ -692,6 +703,26 @@ mod tests {
         let row = sessions.get("term-1").unwrap().unwrap();
         assert_eq!((row.title, row.summary.as_deref()), (None, Some("The session lookup runs twice per request.")));
         assert_eq!(db.conn().unwrap().query_row("SELECT first_prompt FROM sessions WHERE id = 'term-1'", [], |r| r.get::<_, String>(0)).unwrap(), "why is the login slow");
+    }
+
+    #[tokio::test]
+    async fn a_session_started_a_moment_ago_reads_as_empty_until_its_transcript_is_written() {
+        let (service, _peer, dir, _db) = service();
+        let id = service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts::default()).await.unwrap();
+
+        // Claude Code has not written the transcript yet: an empty conversation, not an error.
+        assert!(service.tail_messages(&id, 1024).await.unwrap().is_empty());
+        assert!(service.messages(&id).await.unwrap().is_empty());
+        assert!(service.checklist(&id).await.unwrap().is_empty());
+        // An id nobody started is still not found.
+        assert!(service.tail_messages("unknown", 1024).await.unwrap_err().to_string().contains("no Claude Code transcript"));
+
+        // Once it is written, it is read.
+        let project = dir.path().join("projects").join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{id}.jsonl")), json!({"type": "user", "cwd": "/work/app", "message": {"content": "hi"}}).to_string() + "\n").unwrap();
+        assert_eq!(service.tail_messages(&id, 1024).await.unwrap().len(), 1);
+        assert_eq!(service.messages(&id).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

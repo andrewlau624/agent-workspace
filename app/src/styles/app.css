@@ -177,7 +177,7 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 
 /* ───────── session: one centred column, the message box pinned below it (the frame around it is in shell.css) ───────── */
 .session { position: relative; flex: 1; min-height: 0; display: flex; }
-.session-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.session-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; margin-right: var(--panel-room, 0); }
 .session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quiet-pick { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 var(--space-2); border-radius: var(--r-sm); color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; }
 .quiet-pick:hover, [aria-expanded="true"] > .quiet-pick { background: var(--fill); color: var(--ink); }
@@ -208,10 +208,10 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .session-scroll > .load-error { position: absolute; inset: 30% 0 auto; }
 .transcript-earlier { position: absolute; inset: var(--space-6) 0 auto; color: var(--ink-3); font-size: var(--text-sm); text-align: center; }
 .transcript-earlier .link { margin-left: var(--space-3); }
-.composer-wrap { position: absolute; z-index: 3; left: 50%; bottom: var(--space-4); transform: translateX(-50%); width: min(calc(var(--column) + 80px), calc(100% - 2 * var(--space-5))); display: grid; justify-items: center; gap: var(--space-3); pointer-events: none; }
+.composer-wrap { position: absolute; z-index: 3; left: 50%; bottom: var(--space-4); transform: translateX(-50%); width: min(var(--column), calc(100% - 2 * var(--space-6))); display: grid; justify-items: center; gap: var(--space-3); pointer-events: none; }
 .ask-stack { width: 100%; max-height: 46vh; overflow-y: auto; display: grid; gap: var(--space-2); padding: 2px; scrollbar-width: none; }
 .composer-wrap > * { pointer-events: auto; }
-.composer { width: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 104px; border-radius: var(--r-xl); background: var(--raised); box-shadow: 0 0 0 1px var(--rule), 0 2px 6px rgb(0 0 0 / 0.03); }
+.composer { width: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: calc(var(--space-8) + var(--space-6) + var(--space-2)); border-radius: var(--r-xl); background: var(--raised); box-shadow: 0 0 0 1px var(--rule), 0 2px 6px rgb(0 0 0 / 0.03); }
 .composer-input { width: 100%; min-height: 52px; max-height: 40vh; padding: var(--space-4) 20px var(--space-1); border: 0; outline: none; resize: none; background: none; font-size: var(--text-md); line-height: 1.5; }
 .composer-input::placeholder { color: var(--ink-3); }
 .composer-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-3) var(--space-2); }
@@ -230,7 +230,8 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .meter .meter-track { stroke: var(--fill-2); }
 .meter .meter-used { stroke: currentColor; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
 
-.term-mount { flex: 1; min-height: 0; padding: var(--space-3) 0 var(--space-3) var(--space-4); background: var(--term-bg); }
+.term-mount { flex: 1; min-height: 0; margin: 0 var(--space-3) var(--space-3); padding: var(--space-3) 0 var(--space-3) var(--space-4); border-radius: var(--r-lg); background: var(--term-bg); overflow: hidden; }
+
 .term-host { width: 100%; height: 100%; }
 
 /* ───────── markdown (agent output, artifacts) ───────── */
