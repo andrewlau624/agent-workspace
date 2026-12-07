@@ -1,7 +1,7 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import type { Backend } from "../api";
-import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
+import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
 
@@ -23,6 +23,7 @@ const state = {
   invocations: [...data.skillInvocations],
   workflows: [...data.workflows],
   runs: [...data.workflowRuns],
+  automations: structuredClone(data.automations),
   artifacts: [...data.artifacts],
   transcripts: new Map<string, Message[]>(),
   followers: new Map<string, Set<(batch: Message[]) => void>>(),
@@ -256,7 +257,16 @@ const liveMock = createLiveMock({
     changed();
   },
   cwdOf: (sid) => state.sessions.find((x) => x.id === sid)?.cwd ?? null,
+  ask: (sid, title, payload) =>
+    new Promise((resolve) => {
+      const item: InboxItem = { id: id("in"), kind: "permission", state: "open", session_id: sid, work_item_id: state.sessions.find((x) => x.id === sid)?.work_item_id ?? null, title, body: "", payload, answer: null, notified_at: null, created_at: nowIso(), answered_at: null };
+      state.inbox.push(item);
+      asked.set(item.id, resolve);
+      changed();
+    }),
 });
+/** Permission requests the live mock waits on, by inbox item. */
+const asked = new Map<string, (answer: InboxAnswer) => void>();
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
@@ -271,6 +281,8 @@ export const mock: Backend = {
     if (ses && ses.state === "waiting") Object.assign(ses, { state: "working", updated_at: nowIso() });
     if (ses && note?.trim()) push(ses.id, said(ses.id, "user", note.trim()));
     changed();
+    asked.get(iid)?.(answer);
+    asked.delete(iid);
     return ses ? structuredClone(ses) : null;
   },
   sessionInspect: (sid) => delay(mockInspection(sid)),
@@ -619,12 +631,35 @@ export const mock: Backend = {
     return structuredClone(ws);
   },
 
+  runsRecent: (limit) => delay(state.runs.slice(0, limit ?? 20)),
+  projectRuns: (workItemId, limit) => delay(state.runs.filter((r) => r.work_item_id === workItemId && r.status !== "skipped").slice(0, limit ?? 20)),
+  automationsList: () => delay(state.automations),
+  automationEnable: (name, on, options) => {
+    const a = need(state.automations.find((x) => x.name === name), `automation ${name}`);
+    Object.assign(a, { enabled: on, installed: true });
+    if (a.workflow) {
+      a.workflow.enabled = on;
+      if (options?.repos && a.workflow.trigger.type === "github") a.workflow.trigger.repos = options.repos;
+      if (options?.folder) a.workflow.folder = options.folder;
+    }
+    a.state ??= { name, next_run: null, event_cursor: 0, trigger_sig: null, running_run_id: null, consecutive_failures: 0, paused_reason: null };
+    if (on) Object.assign(a.state, { paused_reason: null, consecutive_failures: 0 });
+    changed();
+    return delay(state.automations);
+  },
+  automationResume: (name) => {
+    const a = need(state.automations.find((x) => x.name === name), `automation ${name}`);
+    if (a.state) Object.assign(a.state, { paused_reason: null, consecutive_failures: 0 });
+    changed();
+    return delay(state.automations);
+  },
+  automationPropose: (description) => delay({ inbox_item_id: id("in"), name: "new-automation", yaml: "", summary: description, cost_usd: 0.02 }),
   workflowsList: () => delay(state.workflows),
   workflowsValidate: () => delay(state.workflows.map((e) => ({ ...e, last_run: null }))),
   workflowRuns: (name) => delay(state.runs.filter((r) => r.workflow === name)),
   workflowRun: (name, _workItemId) => {
-    const entry = need(state.workflows.find((e) => e.workflow?.name === name), `workflow ${name}`);
-    const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null };
+    const entry = need(state.automations.find((e) => e.name === name), `workflow ${name}`);
+    const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null, scope_key: "", work_item_id: null, outcome: null, summary: null, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null };
     state.runs.unshift(r);
     entry.last_run = r;
     if (entry.state) entry.state.running_run_id = r.id;
@@ -632,7 +667,7 @@ export const mock: Backend = {
     // Like the backend: resolves when the run has finished.
     return new Promise((resolve) =>
       setTimeout(() => {
-        Object.assign(r, { status: "succeeded", finished_at: nowIso(), output_tail: "Mock run finished" });
+        Object.assign(r, { status: "succeeded", outcome: "done", summary: "Mock run finished", finished_at: nowIso(), output_tail: "Mock run finished" });
         if (entry.state) entry.state.running_run_id = null;
         changed();
         resolve(structuredClone(r));

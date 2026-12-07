@@ -1,0 +1,25 @@
+# Starts work on an issue when you put the label `agent` on it: a plan first, which you approve,
+# then the change in the issue's own worktree. Agent Cockpit runs the checks and opens the pull
+# request (a draft when they fail), after asking you.
+name: issue-pickup
+description: Start on an issue when I label it "agent".
+trigger: { github: [label_added], label: "agent" }
+missed: run_once
+model: sonnet
+workspace: item_worktree
+edits: true
+publish: true
+checkin: always
+max_cost: 5.00
+max_runs_per_hour: 2
+timeout: 45m
+allow: ["Read", "Grep", "Glob", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(gh issue view:*)", "Bash(cargo test:*)", "Bash(cargo check:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(bun test:*)", "Bash(bun run:*)", "Bash(pytest:*)", "Bash(go test:*)"]
+prompt: |
+  I labelled {{issue.url}} ("{{issue.title}}", {{repo}}) for you. You are in a fresh worktree for it.
+
+  1. Read the issue: `gh issue view {{issue.number}} --repo {{repo}} --comments`. Read the code it touches.
+  2. Write a plan: what you will change, in which files, how you will know it works. Ask me to
+     approve it before you change anything.
+  3. After my answer, make the change as approved. Keep it to what the issue asks.
+
+  Summary: what you built and how you checked it.

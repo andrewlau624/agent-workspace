@@ -1,0 +1,14 @@
+# A two-pass review of a branch before anyone else reads it. Pass 1 lists findings on the diff;
+# pass 2, a second model, checks each one against the code and the unconvincing ones are dropped.
+# Later runs review only what changed since the last one. The result is an artifact in the
+# project ("Review of <branch>"). Reads only; `comment: true` also posts it on the pull request.
+#
+# Starts when you open a pull request, or by hand on any project ("Run on…").
+name: pre-pr-review
+description: Review my branch in two passes before others do.
+trigger: { github: [pr_opened] }
+missed: run_once
+workspace: item_worktree
+review: { model: sonnet, validator: opus, comment: false }
+max_cost: 1.50
+timeout: 20m

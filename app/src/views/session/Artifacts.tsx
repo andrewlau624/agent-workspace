@@ -58,7 +58,7 @@ export function Note({ id, bare, onDelete }: { id: string; bare?: boolean; onDel
 }
 
 /** The session's notes, in the side panel: one tab each. */
-export function Artifacts({ session, onClose }: { session: Session; onClose: () => void }) {
+export function Artifacts({ session, onClose }: { session: Session; onClose?: () => void }) {
   const app = useApp();
   const list = useQuery(() => api.artifactsList({ session_id: session.id, work_item_id: session.work_item_id ?? undefined }), [session.id, session.work_item_id]);
   const [picked, setPicked] = useState<string | null>(null);
@@ -78,9 +78,11 @@ export function Artifacts({ session, onClose }: { session: Session; onClose: () 
             <span className="tab-title">{a.title}</span>
           </button>
         ))}
-        <span className="tabstrip-end">
-          <IconButton icon="x" label="Close" onClick={onClose} />
-        </span>
+        {onClose && (
+          <span className="tabstrip-end">
+            <IconButton icon="x" label="Close" onClick={onClose} />
+          </span>
+        )}
       </div>
       <div className="side-panel-body">
         <QueryError error={list.error} retry={list.reload} />

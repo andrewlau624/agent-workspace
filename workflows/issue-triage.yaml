@@ -1,0 +1,24 @@
+# Looks into an issue when it is assigned to you: duplicates, likely cause, files involved, size.
+# Writes the result as an artifact on the issue's project. Never comments on GitHub.
+name: issue-triage
+description: Look into issues assigned to me and note what they involve.
+trigger: { github: [issue_assigned] }
+missed: run_once
+model: haiku
+workspace: none
+permission_mode: dont_ask
+checkin: never
+max_cost: 0.30
+timeout: 10m
+allow: ["Read", "Grep", "Glob", "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh pr list:*)", "Bash(gh search:*)"]
+prompt: |
+  Issue {{issue.url}} ("{{issue.title}}", {{repo}}) was assigned to me. Look, change nothing, post nothing.
+
+  1. Read it: `gh issue view {{issue.number}} --repo {{repo}} --comments`.
+  2. Duplicates: `gh issue list --repo {{repo}} --state open --search "<key words>"` and
+     `gh pr list --repo {{repo}} --state open --search "<key words>"`.
+  3. Publish a short note with `mcp__cockpit__publish_artifact`, titled "Triage: {{issue.title}}":
+     what is being asked, possible duplicates with links, the likely cause, the files probably
+     involved, and a size guess (small / medium / large) with one line of reasoning.
+
+  Summary: the size guess and whether it looks like a duplicate.

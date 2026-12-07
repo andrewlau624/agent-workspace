@@ -232,6 +232,29 @@ impl<'a> GithubService<'a> {
         Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
     }
 
+    /// `pr_opened`, `issue_assigned` and `label_added`: each once per item (and per label), read
+    /// from the issue JSON the sync already has. They are the user's own acts, so they carry no author.
+    fn emit_item_events(&self, ctx: &RepoCtx, repo: &str, issue: &Value, work_item_id: &str) -> Result<()> {
+        let Some(number) = issue["number"].as_i64() else { return Ok(()) };
+        let url = text(issue, &["html_url"]);
+        let is_pr = issue.get("pull_request").is_some_and(|p| !p.is_null());
+        let event = |key: String, kind: GithubEventKind, occurred_at: String, payload: Value| NewGithubEvent {
+            key, kind, repo: repo.to_owned(), number: Some(number), work_item_id: Some(work_item_id.to_owned()), url: Some(url.clone()), author: None,
+            title: text(issue, &["title"]), body: String::new(), payload, occurred_at,
+        };
+        let mine = |list: &Value| list.as_array().is_some_and(|l| l.iter().any(|u| text(u, &["login"]).eq_ignore_ascii_case(ctx.login)));
+        if is_pr && text(issue, &["user", "login"]).eq_ignore_ascii_case(ctx.login) {
+            self.emit(ctx, event(format!("pr_opened:{repo}:{number}"), GithubEventKind::PrOpened, text(issue, &["created_at"]), json!({ "item_url": url, "draft": issue["draft"] })))?;
+        }
+        if !is_pr && mine(&issue["assignees"]) {
+            self.emit(ctx, event(format!("issue_assigned:{repo}:{number}:{}", ctx.login), GithubEventKind::IssueAssigned, text(issue, &["updated_at"]), json!({ "item_url": url })))?;
+        }
+        for label in issue["labels"].as_array().into_iter().flatten().map(|l| text(l, &["name"])).filter(|l| !l.is_empty()) {
+            self.emit(ctx, event(format!("label_added:{repo}:{number}:{label}"), GithubEventKind::LabelAdded, text(issue, &["updated_at"]), json!({ "item_url": url, "label": label })))?;
+        }
+        Ok(())
+    }
+
     fn sync_repo(&self, repo: &str, login: &str, now: DateTime<Utc>) -> Result<()> {
         let since = self.store.first_synced_at(repo, &rfc3339(now))?;
         let ctx = RepoCtx { login, since: &since };
@@ -239,9 +262,11 @@ impl<'a> GithubService<'a> {
         for (param, role) in [("creator", WorkItemRole::Author), ("assignee", WorkItemRole::Assignee)] {
             for issue in self.list(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
                 let Some(seen) = Seen::from_issue(&issue) else { bail!("issue without a number in {repo}") };
-                if !items.contains_key(&seen.number) {
-                    items.insert(seen.number, self.track(&ctx, repo, seen, Some(role))?);
+                let number = seen.number;
+                if !items.contains_key(&number) {
+                    items.insert(number, self.track(&ctx, repo, seen, Some(role))?);
                 }
+                self.emit_item_events(&ctx, repo, &issue, &items[&number].work_item_id)?;
             }
         }
 
@@ -632,6 +657,33 @@ mod tests {
         api.set(PULLS, json!([{ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "updated_at": "2026-02-06T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def" }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "me" }] }]));
         svc.sync(at("2026-02-07T00:00:00Z")).unwrap();
         assert_eq!(status(9), "open");
+    }
+
+    #[test]
+    fn opening_a_pull_request_an_assignment_and_a_label_are_events_once() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-03-01T00:00:00Z")).unwrap();
+        assert!(svc.events(None, 50).unwrap().is_empty(), "items that were there before the first sync are history");
+
+        let pr7 = json!({ "number": 7, "title": "New thing", "state": "open", "html_url": "https://github.com/o/n/pull/7", "body": "", "user": { "login": "me" }, "created_at": "2026-03-02T00:00:00Z", "updated_at": "2026-03-02T00:00:00Z", "pull_request": { "merged_at": null }, "draft": true, "labels": [] });
+        let issue8 = json!({ "number": 8, "title": "Crash", "state": "open", "html_url": "https://github.com/o/n/issues/8", "body": "", "user": { "login": "ann" }, "created_at": "2026-03-02T00:00:00Z", "updated_at": "2026-03-02T01:00:00Z", "assignees": [{ "login": "Me" }], "labels": [{ "name": "agent" }, { "name": "bug" }] });
+        api.set(ISSUES, json!([pr5(), issue3(), pr7]));
+        api.set("repos/o/n/issues?state=open&assignee=me&sort=updated&direction=desc&per_page=100", json!([issue8]));
+        let seen = |svc: &GithubService| {
+            let mut kinds: Vec<(String, i64, String)> = svc.events(None, 50).unwrap().into_iter().map(|e| (e.kind.to_string(), e.number.unwrap(), e.payload["label"].as_str().unwrap_or_default().to_owned())).collect();
+            kinds.sort();
+            kinds
+        };
+        svc.sync(at("2026-03-02T02:00:00Z")).unwrap();
+        let expected = [("issue_assigned".to_owned(), 8, String::new()), ("label_added".into(), 8, "agent".into()), ("label_added".into(), 8, "bug".into()), ("pr_opened".into(), 7, String::new())];
+        assert_eq!(seen(&svc), expected);
+        let assigned = svc.events(Some(GithubEventKind::IssueAssigned), 1).unwrap().remove(0);
+        assert!(assigned.work_item_id.is_some() && assigned.author.is_none(), "it is the user's own act, so the own-author guard must not drop it");
+        svc.sync(at("2026-03-02T03:00:00Z")).unwrap();
+        assert_eq!(seen(&svc), expected, "a later sync repeats nothing");
     }
 
     #[test]

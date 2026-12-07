@@ -182,6 +182,37 @@ pub enum WorkflowCmd {
         #[arg(long, default_value_t = 10)]
         limit: u32,
     },
+    /// The automations that ship with the app and your own, with their switch and health.
+    Library,
+    /// Switch an automation on (writing its library file if needed) or off.
+    Enable {
+        name: String,
+        #[arg(long)]
+        off: bool,
+        /// Limit a GitHub-triggered automation to these repositories (owner/name or owner/*). `--repo all` clears the limit.
+        #[arg(long = "repo")]
+        repos: Vec<String>,
+        /// Limit it to these projects (work item ids).
+        #[arg(long = "project")]
+        projects: Vec<String>,
+        /// Time of day (HH:MM) for a scheduled automation.
+        #[arg(long)]
+        at: Option<String>,
+        /// The repository folder of an automation that runs in one.
+        #[arg(long)]
+        folder: Option<String>,
+    },
+    /// Un-pause an automation that paused itself after failing.
+    Resume { name: String },
+    /// Continue a parked run whose question was answered (the scheduler does this by itself).
+    Continue { run_id: String },
+    /// Turn a sentence into an automation and file a decision asking whether to add it.
+    Propose {
+        description: String,
+        /// The session that asked (the decision card is shown on it).
+        #[arg(long)]
+        session: Option<String>,
+    },
     /// Loop forever: GitHub sync, scheduler tick, inbox notifications. For running without the app.
     Daemon {
         /// Seconds between passes.
@@ -298,7 +329,20 @@ fn describe(workflow: &Workflow) -> String {
 fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
     let config = Config::load()?;
     let runner = CliAgentRunner;
-    let svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), config.clone(), &runner);
+    // `COCKPIT_PR_DRY_RUN=1`: push for real, but only print the pull request that would be opened.
+    let dry = crate::workflows::FakePrHost::default();
+    let mut svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), config.clone(), &runner);
+    if std::env::var_os("COCKPIT_PR_DRY_RUN").is_some() {
+        svc = svc.with_pr_host(&dry);
+    }
+    let result = workflow_cmd_with(db, &svc, &config, cmd);
+    for call in dry.calls.lock().expect("dry host lock").iter() {
+        println!("pull request step (dry run): {call}");
+    }
+    result
+}
+
+fn workflow_cmd_with(db: &Db, svc: &WorkflowService, config: &Config, cmd: WorkflowCmd) -> Result<()> {
     match cmd {
         WorkflowCmd::List => {
             let states: BTreeMap<String, _> = SchedulerService::new(db).states()?.into_iter().map(|s| (s.name.clone(), s)).collect();
@@ -307,7 +351,7 @@ fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
                     Ok(wf) => {
                         let state = states.get(&wf.name);
                         let next = state.and_then(|s| s.next_run.clone()).unwrap_or_else(|| "-".into());
-                        let status = if !wf.enabled { "disabled" } else if state.is_some_and(|s| s.running_run_id.is_some()) { "running" } else { "idle" };
+                        let status = if !wf.enabled { "disabled" } else if state.is_some_and(|s| s.paused_reason.is_some()) { "paused" } else if state.is_some_and(|s| s.running_run_id.is_some()) { "running" } else { "idle" };
                         println!("{}\t{status}\tnext={next}\tmissed={}\t{}", wf.name, wf.missed, describe(&wf));
                     }
                     Err(e) => println!("{}\tINVALID\t{e:#}", path.display()),
@@ -365,7 +409,33 @@ fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
                 print_run(&run);
             }
         }
-        WorkflowCmd::Daemon { interval } => daemon(db, &svc, &config, interval)?,
+        WorkflowCmd::Library => {
+            for a in svc.automations()? {
+                let state = match (&a.error, a.enabled, a.state.as_ref().and_then(|s| s.paused_reason.clone())) {
+                    (Some(_), _, _) => "INVALID".to_owned(),
+                    (_, _, Some(why)) => format!("paused ({why})"),
+                    (_, true, _) => "on".to_owned(),
+                    _ => "off".to_owned(),
+                };
+                let (trigger, autonomy) = a.workflow.as_ref().map(|w| (crate::workflows::library::trigger_words(&w.trigger), w.autonomy().to_string())).unwrap_or_default();
+                println!("{}\t{state}\t{autonomy}\t{trigger}\t{} runs, {} ok, ${:.2} this week\t{}", a.name, a.week.runs, a.week.ok, a.week.cost_usd, a.error.unwrap_or(a.description));
+            }
+        }
+        WorkflowCmd::Enable { name, off, repos, projects, at, folder } => {
+            let all = |list: Vec<String>| (!list.is_empty()).then(|| if list.iter().any(|r| r == "all") { vec![] } else { list });
+            let workflow = svc.enable(&name, !off, &crate::workflows::EnableOptions { repos: all(repos), projects: all(projects), at, folder })?;
+            println!("{} is {}\n{}", workflow.name, if workflow.enabled { "on" } else { "off" }, crate::workflows::library::describe(&workflow));
+        }
+        WorkflowCmd::Resume { name } => {
+            svc.resume_automation(&name)?;
+            println!("{name} resumed");
+        }
+        WorkflowCmd::Continue { run_id } => print_run(&svc.resume(&run_id)?),
+        WorkflowCmd::Propose { description, session } => {
+            let proposal = svc.propose(&description, session.as_deref())?;
+            println!("Proposed \"{}\" (decision {}). It is created only when the user answers Add.\n\n{}\n\n{}", proposal.name, proposal.inbox_item_id, proposal.summary, proposal.yaml);
+        }
+        WorkflowCmd::Daemon { interval } => daemon(db, svc, config, interval)?,
         WorkflowCmd::Notify { title, body } => {
             let notifier = OsascriptNotifier;
             let notify = NotifyService::new(db, &notifier);
@@ -401,23 +471,23 @@ fn daemon(db: &Db, svc: &WorkflowService, config: &Config, interval: u64) -> Res
                 for error in errors {
                     log("workflow", anyhow::anyhow!(error));
                 }
-                // One thread per workflow, so a long agent run does not hold up the others;
-                // several due runs of the same workflow go one after another.
-                let mut by_workflow: BTreeMap<String, Vec<(Workflow, DueReason)>> = BTreeMap::new();
-                for (workflow, reason) in due {
-                    by_workflow.entry(workflow.name.clone()).or_default().push((workflow, reason));
+                // One thread per (workflow, issue or pull request), so a long agent run holds up neither
+                // other workflows nor other pull requests; several due runs on the same one go in order.
+                let mut by_key: BTreeMap<(String, String), Vec<crate::workflows::Job>> = BTreeMap::new();
+                for job in due {
+                    by_key.entry(job.key()).or_default().push(job);
                 }
-                for (name, batch) in by_workflow {
+                for ((name, _), batch) in by_key {
                     let (db, config) = (db.clone(), config.clone());
                     std::thread::Builder::new().name(format!("workflow-{name}")).spawn(move || {
                         let runner = CliAgentRunner;
                         let svc = WorkflowService::new(&db, cockpit_core::paths::workflows_dir(), config, &runner);
-                        for (workflow, reason) in batch {
-                            match svc.run(&workflow, reason, &[]) {
+                        for job in batch {
+                            match svc.run_job(&job) {
                                 Ok(run) => eprintln!("cockpit daemon: {} {} ({})", run.workflow, run.status, run.id),
                                 Err(e) => {
-                                    eprintln!("cockpit daemon: {}: {e:#}", workflow.name);
-                                    db.log_error("daemon.run", &format!("{}: {e:#}", workflow.name));
+                                    eprintln!("cockpit daemon: {name}: {e:#}");
+                                    db.log_error("daemon.run", &format!("{name}: {e:#}"));
                                 }
                             }
                         }

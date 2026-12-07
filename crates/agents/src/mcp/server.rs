@@ -39,11 +39,25 @@ pub struct Tools {
     session_id: Option<String>,
     /// The `cockpit` binary `learn` shells out to.
     cockpit_exe: PathBuf,
+    /// Set for a headless automation run (`COCKPIT_RUN_ID`): nobody is there to answer, so a
+    /// decision is parked on the run instead of waited for.
+    run_id: Option<String>,
 }
 
 impl Tools {
     pub fn new(db: Db, cwd: PathBuf, session_id: Option<String>, cockpit_exe: PathBuf) -> Self {
-        Tools { db, cwd, home: cockpit_core::paths::home(), session_id, cockpit_exe }
+        Tools { db, cwd, home: cockpit_core::paths::home(), session_id, cockpit_exe, run_id: None }
+    }
+
+    /// Marks these tools as serving the headless automation run `run_id`.
+    pub fn for_run(mut self, run_id: Option<String>) -> Self {
+        self.run_id = run_id.filter(|r| !r.is_empty());
+        self
+    }
+
+    /// The automation run a decision is parked on, when this is a headless run.
+    pub fn parks(&self) -> Option<&str> {
+        self.run_id.as_deref()
     }
 
     /// Writes artifacts under this cockpit home instead of the default one (tests).
@@ -58,7 +72,7 @@ impl Tools {
             None => std::env::current_dir().context("current directory")?,
         };
         let session_id = SESSION_ENV.iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
-        Ok(Tools::new(db, cwd, session_id, std::env::current_exe().context("current exe")?))
+        Ok(Tools::new(db, cwd, session_id, std::env::current_exe().context("current exe")?).for_run(std::env::var("COCKPIT_RUN_ID").ok()))
     }
 
     /// The env-provided id, else the session most recently seen working in this directory.
@@ -97,8 +111,23 @@ impl Tools {
             work_item_id: None,
             title: crate::claude::transcript::truncate(question, 140),
             body: context.unwrap_or_default().to_owned(),
-            payload: json!({ "source": MCP_SOURCE, "question": question, "options": options, "context": context, "cwd": self.cwd }),
+            // `workflow_run` is how the automation's run finds the question it is parked on.
+            payload: json!({ "source": MCP_SOURCE, "question": question, "options": options, "context": context, "cwd": self.cwd, "workflow_run": self.run_id }),
         })
+    }
+
+    /// Plain-words setup: `cockpit workflow propose` (the ops crate owns automations) turns the
+    /// sentence into a definition and files the decision card. Nothing is created here.
+    pub async fn automation_propose(&self, description: &str) -> Result<String> {
+        anyhow::ensure!(!description.trim().is_empty(), "description is empty");
+        let mut command = tokio::process::Command::new(&self.cockpit_exe);
+        command.args(["workflow", "propose", description]).current_dir(&self.cwd);
+        if let Some(id) = self.session_id() {
+            command.args(["--session", &id]);
+        }
+        let output = command.output().await.with_context(|| format!("run {} workflow propose", self.cockpit_exe.display()))?;
+        anyhow::ensure!(output.status.success(), "cockpit workflow propose failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     /// Polls the database until the item is answered or dismissed. `None` = dismissed without an answer.
@@ -186,6 +215,12 @@ pub struct LearnParams {
     pub evidence: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AutomationProposeParams {
+    /// What the automation should do and when, in a sentence: "every weekday at 8 summarize my open pull requests".
+    pub description: String,
+}
+
 #[derive(Debug, Serialize)]
 struct DecisionResult<'a> {
     inbox_item: &'a str,
@@ -219,6 +254,10 @@ impl CockpitMcp {
             Ok(item) => item,
             Err(e) => return failed(e),
         };
+        // A headless automation run does not wait: no process, timer or lock is held while the user is away.
+        if self.tools.parks().is_some() {
+            return ok(format!("Parked as inbox item {item}. Nobody is watching this run, so the question is not answered now. End your turn immediately: change nothing more, and finish with outcome `needs_decision` and a one-line summary of what you asked. You will be resumed in this same session with the user's answer."));
+        }
         match self.tools.wait_for_decision(&item).await {
             Ok(answer) => {
                 let result = DecisionResult { inbox_item: &item, answered: answer.is_some(), answer };
@@ -249,6 +288,14 @@ impl CockpitMcp {
         }
     }
 
+    #[tool(description = "Propose a new Agent Cockpit automation from a plain-words description (what it should do, and when or on what GitHub event). The description is turned into a definition and validated, and the user gets a decision card showing its trigger, scope, autonomy and budget. It is created only if they approve; this tool never creates or enables anything by itself. Use it when the user asks for something to happen on a schedule or whenever something happens on GitHub.")]
+    async fn automation_propose(&self, Parameters(p): Parameters<AutomationProposeParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.automation_propose(&p.description).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
     #[tool(description = "Record something the user corrected or said they prefer, so future sessions get it right: how they like code written, or how they like things explained. Queues it for review; it does not change any rule by itself.")]
     async fn learn(&self, Parameters(p): Parameters<LearnParams>) -> Result<CallToolResult, McpError> {
         match self.tools.learn(&p.note, p.evidence.as_deref()).await {
@@ -260,7 +307,7 @@ impl CockpitMcp {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve."
 )]
 impl ServerHandler for CockpitMcp {}
 
@@ -326,6 +373,17 @@ mod tests {
         let second = tools.request_decision("Again?", &[], None).unwrap();
         InboxService::new(&db).dismiss(&second).unwrap();
         assert_eq!(tools.wait_for_decision(&second).await.unwrap(), None);
+    }
+
+    #[test]
+    fn a_headless_run_parks_its_decision_on_the_run() {
+        let (_dir, _db, tools) = tools(Some("ses1"));
+        assert!(tools.parks().is_none(), "a session someone is watching waits for the answer");
+        let tools = tools.for_run(Some("run9".into()));
+        assert_eq!(tools.parks(), Some("run9"));
+        let id = tools.request_decision("Rename it?", &["yes".into(), "no".into()], None).unwrap();
+        let item = InboxService::new(&tools.db).get(&id).unwrap().unwrap();
+        assert_eq!((item.payload["workflow_run"].as_str(), item.session_id.as_deref(), item.state), (Some("run9"), Some("ses1"), InboxState::Open));
     }
 
     #[test]

@@ -110,6 +110,8 @@ function activityTitle(a: ActivityItem): string {
       return `${who} commented`;
   }
 }
+/** A one-line summary without its markdown marks. */
+const plain = (text: string) => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 const firstLine = (text: string) => text.split("\n").find((l) => l.trim())?.trim() ?? "";
 function addressPrompt(a: ActivityItem): string {
   const where = [a.path && `${a.path}${a.line ? `:${a.line}` : ""}`, a.url].filter(Boolean).join(" · ");
@@ -228,7 +230,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                     ) : (
                       <span className="row-title">{sessionTitle(s, app.prompts)}</span>
                     )}
-                    {s.summary && <span className="row-meta">{s.summary}</span>}
+                    {s.summary && <span className="row-meta">{plain(s.summary)}</span>}
                   </span>
                   <span className="row-end">{ago(s.updated_at)}</span>
                   <Menu

@@ -26,8 +26,9 @@ pub enum Trigger {
     Every { seconds: u32 },
     /// Local wall-clock time on the given days.
     At { hour: u32, minute: u32, days: Vec<Day> },
-    /// Fires once per matching `github_events` row. `repos` entries are `owner/name` or `owner/*`; empty means any.
-    Github { kind: GithubEventKind, repos: Vec<String> },
+    /// Fires on `github_events` rows of any of `kinds`, once per issue or pull request they arrive on.
+    /// `repos` entries are `owner/name` or `owner/*`; empty means any. `label` narrows `label_added`.
+    Github { kinds: Vec<GithubEventKind>, repos: Vec<String>, label: Option<String> },
     Manual,
 }
 
@@ -38,8 +39,9 @@ struct RawTrigger {
     every: Option<serde_yaml_ng::Value>,
     at: Option<serde_yaml_ng::Value>,
     days: Option<serde_yaml_ng::Value>,
-    github: Option<String>,
+    github: Option<serde_yaml_ng::Value>,
     repos: Option<Vec<String>>,
+    label: Option<String>,
 }
 
 /// `90s`, `5m`, `2h`, `1d` → seconds.
@@ -77,7 +79,8 @@ fn parse_days(value: Option<&serde_yaml_ng::Value>) -> Result<Vec<Day>> {
 }
 
 impl Trigger {
-    /// Parses `manual`, `{ every: 5m }`, `{ at: "09:00", days: weekdays }` or `{ github: ci_failed, repos: [o/n] }`.
+    /// Parses `manual`, `{ every: 5m }`, `{ at: "09:00", days: weekdays }`, `{ github: ci_failed, repos: [o/n] }`
+    /// or `{ github: [pr_review, pr_review_comment] }`.
     pub fn from_yaml(value: &serde_yaml_ng::Value) -> Result<Trigger> {
         if let Some(word) = value.as_str() {
             ensure!(word == "manual", "trigger `{word}` is not known; use manual, or a mapping with every, at or github");
@@ -101,16 +104,47 @@ impl Trigger {
             use chrono::Timelike;
             return Ok(Trigger::At { hour: time.hour(), minute: time.minute(), days: parse_days(raw.days.as_ref())? });
         }
-        let kind = raw.github.expect("one of three is set");
-        let kind: GithubEventKind = kind.parse().map_err(|_| {
-            anyhow::anyhow!("github event `{kind}` is not known; use pr_review_comment, issue_comment, pr_review, bot_review, ci_completed, ci_failed or review_requested")
-        })?;
+        ensure!(raw.label.is_none() || raw.github.is_some(), "`label` only applies to a `github` trigger");
+        let names: Vec<String> = match raw.github.expect("one of three is set") {
+            serde_yaml_ng::Value::Sequence(list) => list.into_iter().map(word).collect(),
+            one => vec![word(one)],
+        };
+        ensure!(!names.is_empty(), "`github` names no event");
+        let mut kinds = vec![];
+        for name in names {
+            let kind: GithubEventKind = name.parse().map_err(|_| {
+                anyhow::anyhow!("github event `{name}` is not known; use pr_opened, pr_review_comment, issue_comment, pr_review, bot_review, ci_completed, ci_failed, review_requested, issue_assigned or label_added")
+            })?;
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        ensure!(raw.label.is_none() || kinds.contains(&GithubEventKind::LabelAdded), "`label` needs the `label_added` event");
         let repos = raw.repos.unwrap_or_default();
         for repo in &repos {
             let parts: Vec<&str> = repo.split('/').collect();
             ensure!(parts.len() == 2 && !parts[0].is_empty() && !parts[0].contains('*') && (parts[1] == "*" || (!parts[1].is_empty() && !parts[1].contains('*'))), "repo filter `{repo}` must be owner/name or owner/*");
         }
-        Ok(Trigger::Github { kind, repos })
+        Ok(Trigger::Github { kinds, repos, label: raw.label })
+    }
+
+    /// The mapping this trigger is written as in a workflow file (one line, flow style).
+    pub fn to_yaml(&self) -> String {
+        match self {
+            Trigger::Manual => "manual".to_owned(),
+            Trigger::Every { seconds } => format!("{{ every: {seconds}s }}"),
+            Trigger::At { hour, minute, days } => format!("{{ at: \"{hour:02}:{minute:02}\", days: [{}] }}", days.iter().map(Day::to_string).collect::<Vec<_>>().join(", ")),
+            Trigger::Github { kinds, repos, label } => {
+                let mut parts = vec![format!("github: [{}]", kinds.iter().map(GithubEventKind::to_string).collect::<Vec<_>>().join(", "))];
+                if !repos.is_empty() {
+                    parts.push(format!("repos: [{}]", repos.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", ")));
+                }
+                if let Some(label) = label {
+                    parts.push(format!("label: \"{label}\""));
+                }
+                format!("{{ {} }}", parts.join(", "))
+            }
+        }
     }
 
     pub fn matches_repo(filters: &[String], repo: &str) -> bool {
@@ -124,6 +158,8 @@ pub struct Schedule {
     pub name: String,
     pub trigger: Trigger,
     pub missed: Missed,
+    /// The run is a headless agent session, so it counts against the concurrent cap.
+    pub agent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,6 +175,8 @@ pub enum DueReason {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Due {
     pub workflow: String,
+    /// The issue or pull request the run is about (work item id, else `owner/name#n`); empty for none.
+    pub scope: String,
     pub reason: DueReason,
 }
 
@@ -148,7 +186,12 @@ pub struct WorkflowState {
     pub next_run: Option<String>,
     pub event_cursor: i64,
     pub trigger_sig: Option<String>,
+    /// A run that holds one of this workflow's locks, if any.
     pub running_run_id: Option<String>,
+    /// Failed runs in a row; any success resets it.
+    pub consecutive_failures: u32,
+    /// Why the automation paused itself. `None`: not paused.
+    pub paused_reason: Option<String>,
 }
 
 #[cfg(test)]
@@ -166,7 +209,13 @@ mod tests {
         assert_eq!(trigger("{ at: \"09:00\", days: weekdays }").unwrap(), Trigger::At { hour: 9, minute: 0, days: Day::ALL[..5].to_vec() });
         assert_eq!(trigger("{ at: \"17:30\", days: [fri, sun] }").unwrap(), Trigger::At { hour: 17, minute: 30, days: vec![Day::Fri, Day::Sun] });
         assert_eq!(trigger("{ at: \"00:05\" }").unwrap(), Trigger::At { hour: 0, minute: 5, days: Day::ALL.to_vec() });
-        assert_eq!(trigger("{ github: pr_review_comment, repos: [acme/*, o/n] }").unwrap(), Trigger::Github { kind: GithubEventKind::PrReviewComment, repos: vec!["acme/*".into(), "o/n".into()] });
+        assert_eq!(trigger("{ github: pr_review_comment, repos: [acme/*, o/n] }").unwrap(), Trigger::Github { kinds: vec![GithubEventKind::PrReviewComment], repos: vec!["acme/*".into(), "o/n".into()], label: None });
+        let many = trigger("{ github: [pr_review, label_added, pr_review], label: agent }").unwrap();
+        assert_eq!(many, Trigger::Github { kinds: vec![GithubEventKind::PrReview, GithubEventKind::LabelAdded], repos: vec![], label: Some("agent".into()) });
+        // What the switch writes back reads the same.
+        for t in [many, trigger("{ at: \"09:05\", days: weekdays }").unwrap(), trigger("{ every: 5m }").unwrap(), trigger("{ github: ci_failed, repos: [o/n] }").unwrap(), Trigger::Manual] {
+            assert_eq!(trigger(&t.to_yaml()).unwrap(), t);
+        }
     }
 
     #[test]
@@ -180,6 +229,7 @@ mod tests {
         assert!(err("{ at: \"09:00\", days: [funday] }").contains("unknown day `funday`"));
         assert!(err("{ every: 5m, days: weekdays }").contains("only applies"));
         assert!(err("{ github: push }").contains("not known"));
+        assert!(err("{ github: ci_failed, label: agent }").contains("label_added"));
         assert!(err("{ github: ci_failed, repos: [\"*/x\"] }").contains("owner/name or owner/*"));
         assert!(err("{ evry: 5m }").contains("evry"));
         assert!(err("hourly").contains("not known"));

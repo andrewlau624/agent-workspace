@@ -2,8 +2,11 @@
 // Shapes are the assumed phase-2 contracts recorded in app/WIRING.md.
 import type {
   Artifact,
+  Automation,
   BragEntry,
   Check,
+  Day,
+  GithubEventKind,
   InboxItem,
   LearnChange,
   Learnings,
@@ -60,7 +63,7 @@ export const sessions: Session[] = [
   s({ id: "ses-keyset-tests", state: "done", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(4 * H), updated_at: ago(2 * H), ended_at: ago(2 * H) }),
   s({ id: "ses-dark", state: "working", title: "Dark mode tokens", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(42), updated_at: ago(0) }),
   s({ id: "ses-bench", state: "working", title: "Benchmark JSON parsers", harness: "opencode", model: "opencode-go/qwen3-coder", workspace_id: "ws-scratch", cwd: "~/code/scratch/bench", started_at: ago(18), updated_at: ago(1) }),
-  s({ id: "ses-feedback", state: "working", title: "workflow: pr-feedback", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
+  s({ id: "ses-feedback", state: "working", title: "Pr feedback on #88", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
   s({ id: "ses-term", state: "idle", title: "Rebase onto main", origin: "terminal", cwd: "~/code/ledger-api", repo: "acme/ledger-api", branch: "main", started_at: ago(7 * H), updated_at: ago(52) }),
   s({ id: "ses-regex", state: "idle", changed_since_seen: true, cwd: null, started_at: ago(26 * H), updated_at: ago(25 * H) }),
   s({ id: "ses-handbook", state: "idle", changed_since_seen: true, title: "On-call handbook outline", work_item_id: "wi-m1", cwd: "~/notes", started_at: ago(27 * H), updated_at: ago(26 * H) }),
@@ -189,47 +192,68 @@ export const bragEntries: BragEntry[] = [
   brag({ id: "br-9", date: day(40), title: "Cut CI time on ledger-api", problem: "", action: "Split the integration suite across four runners.", result: "", tags: ["infra", "perf"], repo: "acme/ledger-api", confidence: 0.4, status: "hidden" }),
 ];
 
-const run = (id: string, workflow: string, status: WorkflowRun["status"], startedMin: number, lengthMin: number | null, output: string, session_id: string | null = null): WorkflowRun => ({
+const run = (id: string, workflow: string, status: WorkflowRun["status"], startedMin: number, lengthMin: number | null, output: string, session_id: string | null = null, more: Partial<WorkflowRun> = {}): WorkflowRun => ({
   id, workflow, reason: { type: "scheduled", at: ago(startedMin) }, status, pid: null, session_id, event_id: null, cwd: null,
-  output_tail: status === "failed" ? "" : output, error: status === "failed" ? output : null,
+  output_tail: status === "failed" ? "" : output, error: status === "failed" || status === "skipped" ? output : null,
   started_at: ago(startedMin), finished_at: lengthMin === null ? null : ago(startedMin - lengthMin),
+  scope_key: "", work_item_id: null, outcome: status === "succeeded" ? "done" : status === "waiting" ? "needs_decision" : status === "failed" ? "blocked" : null, summary: output, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null,
+  ...more,
 });
 
 export const workflowRuns: WorkflowRun[] = [
-  run("r-101", "pr-feedback", "running", 3, null, "Addressing 2 new review comments on console#88", "ses-feedback"),
-  run("r-100", "pr-feedback", "succeeded", 8, 1, "No new comments"),
-  run("r-099", "pr-feedback", "succeeded", 13, 1, "No new comments"),
-  run("r-098", "pr-feedback", "succeeded", 48, 6, "Asked for a decision on the border token", "ses-feedback"),
-  run("r-097", "pr-feedback", "succeeded", 53, 1, "No new comments"),
-  run("r-096", "pr-feedback", "failed", 3 * H, 2, "gh: HTTP 502 from api.github.com"),
-  run("r-095", "pr-feedback", "succeeded", 3 * H + 5, 1, "No new comments"),
-  run("r-090", "morning-triage", "failed", 7 * H, 4, "gh: could not resolve host api.github.com"),
-  run("r-080", "morning-triage", "succeeded", 31 * H, 5, "No new issues"),
-  run("r-060", "weekly-deps", "succeeded", 4 * D, 12, "Bumped 9 packages; CI green", "ses-deps"),
-  run("r-050", "weekly-deps", "failed", 11 * D, 7, "Type errors after bumping typescript"),
-  run("r-040", "learn-prune", "succeeded", 2 * D, 3, "Flagged 2 duplicate rules, 1 contradicted rule"),
+  run("r-101", "pr-feedback", "running", 3, null, "Working through 2 review comments on #88", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.21 }),
+  run("r-100", "pr-feedback", "waiting", 48, null, "Two reviewers disagree about the border token", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.38, inbox_item_id: "in-3", stage: "agent" }),
+  run("r-099", "pre-pr-review", "succeeded", 2 * H, 4, "2 findings · 1 dropped", "ses-retry", { work_item_id: "wi-412", scope_key: "wi-412", cost_usd: 0.74 }),
+  run("r-096", "ci-fix", "failed", 3 * H, 2, "Verify failed: `bun run test`", null, { cost_usd: 1.12, published: { branch: "fix/retry-queue", commit: "4395bbc", pr_url: "https://github.com/acme/ledger-api/pull/417", draft: true } }),
+  run("r-095", "ci-fix", "skipped", 3 * H + 20, 0, "Over 3 runs an hour"),
+  run("r-090", "morning-brief", "succeeded", 7 * H, 2, "Review Priya's ledger change first; 3 more for today", null, { cost_usd: 0.09 }),
+  run("r-080", "pr-feedback", "succeeded", 26 * H, 6, "Renamed the token as Tomás asked; left Priya's comment open", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.52, published: { branch: "88-dark-tokens", commit: "9e1c2aa", pr_url: "https://github.com/acme/console/pull/88", draft: false } }),
+  run("r-060", "dependency-bumps", "succeeded", 4 * D, 12, "Raised 9 packages; tests pass", "ses-deps", { cost_usd: 0.41, published: { branch: "cockpit/dependency-bumps-1202", commit: "77aa01c", pr_url: "https://github.com/acme/console/pull/91", draft: false } }),
+  run("r-050", "ci-fix", "failed", 5 * D, 7, "Stopped at its budget: $2.03 of $2.00 spent", null, { cost_usd: 2.03 }),
+  run("r-040", "learn-prune", "succeeded", 2 * D, 3, "2 duplicate rules merged, 1 flagged"),
   run("r-030", "brag-digest", "succeeded", 20 * H, 2, "5 entries this week, 1 of them delegated"),
 ];
 
-const lastRun = (name: string) => workflowRuns.find((r) => r.workflow === name) ?? null;
-const wf = (name: string, trigger: Workflow["trigger"], agent: Workflow["agent"], checkin: Workflow["checkin"], nextMin: number | null, enabled = true): WorkflowEntry => {
+const lastRun = (name: string) => workflowRuns.find((r) => r.workflow === name && r.status !== "skipped") ?? null;
+const WF: Omit<Workflow, "name" | "description" | "trigger"> = {
+  missed: "run_once", agent: "claude_code", model: "sonnet", workspace: "item_worktree", folder: null, step: { type: "agent", prompt: "(mock)" }, checkin: "before_push", permission_mode: "accept_edits", timeout_seconds: 1800, enabled: true,
+  edits: true, publish: true, verify: null, max_cost: 2, max_runs_per_hour: 6, pause_after: 3, allow: [], projects: [],
+};
+const READS: Partial<Workflow> = { edits: false, publish: false, permission_mode: "dont_ask", checkin: "never", workspace: "none", model: "haiku" };
+const SHELL: Partial<Workflow> = { ...READS, step: { type: "shell", run: "cockpit (mock)" }, model: null };
+const gh = (kinds: GithubEventKind[], repos: string[] = [], label: string | null = null): Workflow["trigger"] => ({ type: "github", kinds, repos, label });
+const at = (hour: number, days: Day[]): Workflow["trigger"] => ({ type: "at", hour, minute: 0, days });
+const WEEKDAYS: Day[] = ["mon", "tue", "wed", "thu", "fri"];
+const auto = (name: string, description: string, trigger: Workflow["trigger"], over: Partial<Workflow>, on: boolean, nextMin: number | null = null, more: Partial<Automation> = {}): Automation => {
+  const workflow: Workflow = { ...WF, name, description, trigger, ...over, enabled: on };
+  const runs = workflowRuns.filter((r) => r.workflow === name && r.status !== "skipped");
   const last_run = lastRun(name);
   return {
-    path: `~/.cockpit/workflows/${name}.yaml`,
-    workflow: { name, description: "", trigger, missed: "run_once", agent, model: null, workspace: "none", folder: null, step: { type: "agent", prompt: "(mock)" }, checkin, permission_mode: "auto", timeout_seconds: 1800, enabled },
-    error: null,
-    state: { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null },
-    last_run,
+    name, description, library: true, installed: on, enabled: on, error: null, workflow,
+    autonomy: workflow.step.type === "shell" ? "shell" : workflow.publish ? "publishes" : workflow.edits ? "edits" : "reads",
+    state: on ? { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null, consecutive_failures: 0, paused_reason: null } : null,
+    last_run, week: { runs: runs.length, ok: runs.filter((r) => r.status === "succeeded").length, cost_usd: runs.reduce((sum, r) => sum + r.cost_usd, 0) }, path: `~/.cockpit/workflows/${name}.yaml`,
+    ...more,
   };
 };
-export const workflows: WorkflowEntry[] = [
-  wf("pr-feedback", { type: "every", seconds: 300 }, "claude_code", "on_decision", 2),
-  wf("morning-triage", { type: "at", hour: 9, minute: 0, days: ["mon", "tue", "wed", "thu", "fri"] }, "opencode", "never", 17 * H),
-  wf("weekly-deps", { type: "at", hour: 10, minute: 0, days: ["mon"] }, "opencode", "before_push", 3 * D),
-  wf("learn-prune", { type: "at", hour: 16, minute: 0, days: ["fri"] }, "claude_code", "always", 5 * D),
-  wf("brag-digest", { type: "at", hour: 17, minute: 0, days: ["fri"] }, "claude_code", "never", 5 * D + H),
-  wf("ci-watch", { type: "github", kind: "ci_failed", repos: ["acme/*"] }, "opencode", "on_decision", null, false),
+export const automations: Automation[] = [
+  auto("pr-feedback", "Fix what reviewers ask for on my pull requests.", gh(["pr_review_comment", "pr_review", "bot_review"], ["acme/console"]), {}, true),
+  auto("ci-fix", "Fix failing CI checks on my pull requests.", gh(["ci_failed"]), { max_runs_per_hour: 3 }, true),
+  auto("pre-pr-review", "Review my branch in two passes before others do.", gh(["pr_opened"]), { ...READS, workspace: "item_worktree", step: { type: "review", model: "sonnet", validator: "opus", comment: false }, max_cost: 1.5 }, true),
+  auto("issue-triage", "Look into issues assigned to me and note what they involve.", gh(["issue_assigned"]), { ...READS, max_cost: 0.3 }, false),
+  auto("issue-pickup", "Start on an issue when I label it \"agent\".", gh(["label_added"], [], "agent"), { checkin: "always", max_cost: 5 }, false),
+  auto("review-brief", "Walk me through pull requests I am asked to review.", gh(["review_requested"]), { ...READS, model: "sonnet", max_cost: 0.5 }, false),
+  auto("dependency-bumps", "Patch and minor dependency updates, tested, as a pull request.", at(10, ["sat"]), { workspace: "folder", folder: "~/code/console", max_cost: 1 }, true, 5 * D),
+  auto("morning-brief", "What needs me today, every weekday morning.", at(9, WEEKDAYS), { ...READS, missed: "skip", max_cost: 0.3 }, true, 17 * H),
+  auto("brag-digest", "The week's brag-sheet digest, every Friday.", at(16, ["fri"]), SHELL, true, 4 * D),
+  auto("learn-prune", "Tidy what /learn has written, every Monday.", at(10, ["mon"]), SHELL, true, 18 * H),
+  auto("deadlines", "Summarize my Canvas deadlines.", at(8, WEEKDAYS), { ...READS, missed: "skip", max_cost: 0.3 }, true, 16 * H, { library: false }),
 ];
+// ci-fix failed three times in a row and paused itself.
+const paused = automations.find((a) => a.name === "ci-fix");
+if (paused?.state) Object.assign(paused.state, { consecutive_failures: 3, paused_reason: "3 failures in a row" });
+
+export const workflows: WorkflowEntry[] = automations.filter((a) => a.installed).map((a) => ({ path: a.path, workflow: a.workflow, error: null, state: a.state, last_run: a.last_run }));
 
 export const artifacts: Artifact[] = [
   { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: "~/.cockpit/projects/artifacts/retry-queue.md", origin: "agent", created_at: ago(90), updated_at: ago(90) },

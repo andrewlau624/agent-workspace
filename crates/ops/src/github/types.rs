@@ -5,7 +5,7 @@ use strum::{Display, EnumString};
 
 cockpit_core::text_enum!(
     /// What happened upstream. The names are what a workflow's `trigger.github` accepts.
-    GithubEventKind { PrReviewComment, IssueComment, PrReview, BotReview, CiCompleted, CiFailed, ReviewRequested, Merged, Closed, Reopened }
+    GithubEventKind { PrReviewComment, IssueComment, PrReview, BotReview, CiCompleted, CiFailed, ReviewRequested, Merged, Closed, Reopened, PrOpened, IssueAssigned, LabelAdded }
 );
 
 /// Hidden text agents append to anything they post, so the poller never reacts to it

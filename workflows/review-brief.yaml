@@ -1,0 +1,25 @@
+# When someone asks for your review: a walkthrough of their pull request, so you start reading
+# with the map in hand. Reads only; posts nothing.
+name: review-brief
+description: Walk me through pull requests I am asked to review.
+trigger: { github: [review_requested] }
+missed: run_once
+model: sonnet
+workspace: none
+permission_mode: dont_ask
+checkin: never
+max_cost: 0.50
+timeout: 15m
+allow: ["Read", "Grep", "Glob", "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)"]
+prompt: |
+  {{event.author}} asked for my review on {{pr.url}} ("{{pr.title}}", {{repo}}). Look, change nothing, post nothing.
+
+  Read it: `gh pr view {{pr.number}} --repo {{repo}} --json title,body,files,additions,deletions` and
+  `gh pr diff {{pr.number}} --repo {{repo}}`.
+
+  Publish a walkthrough with `mcp__cockpit__publish_artifact`, titled "Walkthrough: {{pr.title}}":
+  what changes for users (before / after), how it works under the hood, then the diff by section
+  in reading order, each hunk in exactly one section (leftovers under "Unassigned changes"), and
+  the three places most worth a careful look.
+
+  Summary: one line on what the pull request does and how risky it looks.

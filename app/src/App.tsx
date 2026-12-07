@@ -247,7 +247,8 @@ export function App() {
   const gAt = useRef(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
+      // One of ⌘ / Ctrl, not both: ⌃⌘F is the system's full screen, not Find.
+      const mod = e.metaKey !== e.ctrlKey;
       const key = e.key.toLowerCase();
       if (mod && !e.altKey) {
         const chord: Record<string, string | undefined> = {

@@ -68,9 +68,20 @@ a { color: inherit; text-decoration: none; }
 .label { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-xs); }
 .side-label { margin: var(--space-5) 0 var(--space-2); }
 .side-recent { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; align-content: start; }
-.recent-row { display: flex; align-items: center; gap: var(--space-2); height: 34px; padding: 0 var(--space-1) 0 var(--space-2); border-radius: var(--radius-sm); color: var(--ink-2); }
+/* The list: Needs you, then each project over its sessions, then loose chats. A row is the state mark, a title and at most one quiet phrase. */
+.recent-row { display: flex; align-items: center; gap: var(--space-2); min-height: 34px; padding: 5px var(--space-1) 5px var(--space-2); border-radius: var(--radius-sm); color: var(--ink-2); }
+.recent-row > .mark:first-child { margin: 0 3px; }
+.recent-row > .mark-failed:first-child { margin: 0 0.5px; }
+.recent-project { color: var(--ink); }
+.recent-fold { display: grid; place-items: center; flex: none; width: 14px; height: 20px; border-radius: 4px; color: var(--ink-3); }
+.recent-fold:hover { background: var(--fill-2); color: var(--ink); }
+.recent-main { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+.recent-phrase { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink-3); font-size: var(--text-xs); }
+.side-fold { display: flex; align-items: center; gap: 4px; width: fit-content; }
+.side-fold:hover { color: var(--ink-2); }
+.side-recent > .side-group:first-child > .side-label { margin-top: var(--space-4); }
 .recent-row:hover, .recent-row[aria-current="page"] { background: var(--fill); color: var(--ink); }
-.recent-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.recent-title { min-width: 0; overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
 .recent-row { position: relative; }
 .recent-row .menu { position: absolute; top: 2px; right: 2px; border-radius: var(--radius-sm); background: var(--fill); box-shadow: -10px 0 8px var(--fill); opacity: 0; }
 .recent-row:hover .menu, .recent-row:focus-within .menu, .menu[data-open] { opacity: 1; }
@@ -386,10 +397,11 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 
 .recent-edit { padding-right: var(--space-2); }
 .recent-edit .inline-edit-input { flex: 1; min-width: 0; height: 26px; }
-.side-foot { margin-top: auto; padding: var(--space-2); }
+.side-foot { margin-top: auto; }
 .mode-menu { display: inline-flex; }
 .mode-menu[data-mode="bypass_permissions"] .menu-trigger { background: var(--danger-tint); color: var(--danger-ink); }
 .model-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-recent .menu-pop { max-width: 226px; }
-.side-foot { padding: 0; }
+.side-foot { padding: var(--space-2) 0 0; }
+.side-recent { padding-bottom: var(--space-3); }
 .menu-item { max-width: 100%; overflow: hidden; }

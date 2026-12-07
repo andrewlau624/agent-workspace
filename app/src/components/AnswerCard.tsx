@@ -6,7 +6,7 @@ import { api } from "../api";
 import { hold, release } from "../lib/held";
 import { baseName, sessionRoute, sessionTitle } from "../lib/model";
 import "../styles/answer.css";
-import type { InboxAnswer, InboxItem, Question, Reply } from "../types";
+import type { InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply } from "../types";
 import { Markdown } from "./Markdown";
 import { Button, Menu } from "./ui";
 
@@ -154,6 +154,13 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
   // A terminal session without a waiting hook cannot receive the answer: the item is a pointer to that terminal.
   const answerable = item.payload.answerable !== false && item.kind !== "notice";
   const said = note?.trim() ?? "";
+  // What Claude Code sends with a permission request: the plan to approve, the rules it offers to save, who asks.
+  const perm: InboxPayload & Partial<PermissionPayload> = item.kind === "permission" ? item.payload : {};
+  const plan = perm.request_kind === "plan";
+  const suggestions = perm.suggestions ?? [];
+  const [mode, setMode] = useState<PermissionMode>("accept_edits");
+  const addNote = () => (setNote(""), setTimeout(() => noteRef.current?.focus()));
+  const approvePlan = () => answer({ type: "allow", mode }, "Plan approved");
 
   const open = () => session && app.go(sessionRoute(session));
   const done = (label: string) => {
@@ -187,16 +194,16 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
       aria-label={item.title}
       onKeyDown={(e) => {
         // Keys act only while the card itself has focus, and only as a chord: nothing is allowed by a stray letter.
-        if (item.kind === "permission" && answerable && !busy && (e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), allow());
+        if (item.kind === "permission" && answerable && !busy && (e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), plan ? approvePlan() : allow());
       }}
     >
       <header className="ask-head">
         <h3 className="ask-title">{item.title}</h3>
         <Menu
           items={[
-            item.kind === "permission" && answerable && { label: "Allow this for the session", icon: "check", onSelect: () => allow({ session: true }) },
-            item.kind === "permission" && answerable && item.payload.can_always_allow && { label: "Always allow", icon: "check-circle", onSelect: () => allow({ always: true }) },
-            item.kind === "permission" && answerable && note === null && { label: "Add a note to the agent", icon: "edit", onSelect: () => (setNote(""), setTimeout(() => noteRef.current?.focus())) },
+            item.kind === "permission" && answerable && !plan && suggestions.length === 0 && { label: "Allow this for the session", icon: "check", onSelect: () => allow({ session: true }) },
+            item.kind === "permission" && answerable && !plan && suggestions.length === 0 && item.payload.can_always_allow && { label: "Always allow", icon: "check-circle", onSelect: () => allow({ always: true }) },
+            item.kind === "permission" && answerable && !plan && note === null && { label: "Add a note to the agent", icon: "edit", onSelect: addNote },
             session && source && { label: "Open the session", icon: "chat", onSelect: open },
             { label: answerable ? "Cancel the request" : "Clear", icon: "x", danger: answerable, onSelect: cancel },
           ]}
@@ -208,7 +215,8 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
         </button>
       )}
       {item.body && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
-      <Evidence item={item} closed={variant === "box"} />
+      {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
+      {plan ? perm.plan && variant !== "box" && <Markdown className="ask-plan" source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
 
       {questions.length > 0 && answerable && <Questions questions={questions} busy={busy} onAnswer={(answers) => answer({ type: "answers", answers }, "Answered")} />}
       {item.kind === "decision" && (
@@ -236,16 +244,48 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
           )}
         </form>
       )}
-      {item.kind === "permission" && answerable && (
+      {item.kind === "permission" && answerable && plan && (
         <>
+          {note !== null && <input ref={noteRef} className="input" placeholder="What should change" aria-label="Feedback on the plan" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && said && answer({ type: "deny", message: said }, "Sent back")} />}
+          <div className="ask-actions">
+            <Button variant="primary" busy={busy} onClick={approvePlan}>
+              Approve
+            </Button>
+            <select className="input ask-mode" aria-label="Continue in" value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
+              <option value="accept_edits">Accept edits</option>
+              <option value="default">Ask before edits</option>
+              <option value="auto">Auto</option>
+            </select>
+            <Button busy={busy} onClick={() => (note === null ? addNote() : answer(said ? { type: "deny", message: said } : { type: "deny" }, "Sent back"))}>
+              Keep planning
+            </Button>
+          </div>
+        </>
+      )}
+      {item.kind === "permission" && answerable && !plan && (
+        <>
+          {suggestions.length > 0 && (
+            <div className="ask-options" role="group" aria-label="Allow a rule">
+              {suggestions.map((sug, n) => (
+                <button key={n} type="button" className="ask-option" disabled={busy} onClick={() => answer({ type: "allow", suggestions: [n] }, "Allowed")}>
+                  {sug.label}
+                </button>
+              ))}
+            </div>
+          )}
           {note !== null && <input ref={noteRef} className="input" placeholder="Note to the agent" aria-label="Note to the agent" value={note} onChange={(e) => setNote(e.target.value)} />}
           <div className="ask-actions">
             <Button variant="primary" busy={busy} onClick={() => allow()}>
-              Allow
+              {suggestions.length > 0 ? "Allow once" : "Allow"}
             </Button>
             <Button busy={busy} onClick={deny}>
               Deny
             </Button>
+            {note === null && (
+              <Button variant="ghost" onClick={addNote}>
+                Add a note
+              </Button>
+            )}
           </div>
         </>
       )}

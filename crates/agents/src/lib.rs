@@ -2,6 +2,7 @@
 //!
 //! The Tauri app calls `service::AgentService`; everything else is behind it.
 pub mod adapter;
+pub mod changes;
 pub mod claude;
 pub mod cli;
 pub mod compose;

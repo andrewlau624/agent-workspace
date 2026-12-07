@@ -86,7 +86,7 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
 }
 
 /** The terminals of the session's folder (in a project: of every folder the project works in), one tab each. Opening the panel with none starts one. */
-export function Terminals({ session, places, onClose }: { session: Session; places?: Place[]; onClose: () => void }) {
+export function Terminals({ session, places, onClose }: { session: Session; places?: Place[]; onClose?: () => void }) {
   const app = useApp();
   const folders = [...new Set([session.cwd, ...(places ?? []).map((p) => p.path)])];
   const several = folders.length > 1;
@@ -134,9 +134,11 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
         ) : (
           <IconButton icon="plus" label="New terminal" disabled={busy} onClick={() => void open()} />
         )}
-        <span className="tabstrip-end">
-          <IconButton icon="x" label="Close" onClick={onClose} />
-        </span>
+        {onClose && (
+          <span className="tabstrip-end">
+            <IconButton icon="x" label="Close" onClick={onClose} />
+          </span>
+        )}
       </div>
       <QueryError error={list.error} retry={list.reload} />
       {active && (

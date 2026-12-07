@@ -1,8 +1,7 @@
-# Friday afternoon: collect the week's shipped work and print the week's digest into the run's output.
-# Entries show up in the Brag tab by themselves; nothing here waits for the user.
-# A `run` step is a plain shell command; no agent or model is involved.
+# Friday afternoon: collect the week's shipped work and build the week's digest.
+# Entries show up in the Brag tab by themselves; nothing here waits for you. No model is involved.
 name: brag-digest
-description: Weekly brag-sheet digest.
+description: The week's brag-sheet digest, every Friday.
 trigger: { at: "16:00", days: [fri] }
 missed: run_once        # laptop closed on Friday afternoon: build it at the next wake
 timeout: 10m

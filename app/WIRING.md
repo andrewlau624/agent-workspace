@@ -186,6 +186,10 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 | `#/session/<id>` | `views/SessionView.tsx` | A session with no project, full screen. A session that has a project is redirected to its tab. |
 | `#/inbox`, `#/skills`, `#/brag`, `#/workflows`, `#/learnings`, `#/archived` | `views/*View.tsx` | One heading, plain lists. The inbox holds only what blocks a running session (`blocksSession`); Archived restores what "Archive" put away. |
 
+## Sidebar list (`components/Sidebar.tsx`)
+
+"Needs you" first (each session blocked on the user; a project with only GitHub attention stands for itself), then "Projects" (each project over its sessions, foldable, state in `cockpit.side.folded`), then "Chats" (sessions of no project, foldable). A row is listed once: what is under "Needs you" is not repeated under its project, and the project then carries the mark of what is left. A row is the one state mark, the title and at most one quiet phrase: the open inbox item's title or "Waiting on you", "Failed", "Finished" (unseen), or for a running session a phrase from its live events (`sessionLiveFollow`, only for sessions in state `working`: Thinking / Writing / Running a command / Reading / Editing / Searching / Compacting / Retrying, a `tool_progress` description when there is one), else "Running". Rename, archive and move stay in the row's "…".
+
 ## Window and menu bar
 
 - `tauri.conf.json`: `titleBarStyle: "Overlay"`, `hiddenTitle`, `trafficLightPosition`. The window buttons sit in the sidebar's top row (`.side-head`); with the sidebar closed the tab strip and a loose session's top line leave room for them (`--lights`, set while `<html data-chrome="overlay">`: macOS, not full screen).

@@ -7,10 +7,16 @@
 //   contains "agent"        a subagent: task_started, task_progress, subagent_message, task_notification
 //   contains "retry"        two api_retry events before the answer
 //   contains "limit"        a rate_limit warning
+//   contains "plan"         a plan to approve (an inbox item with `request_kind: "plan"`), then the mode it was approved in
+//   contains "permission"   a Bash permission request with a rule to allow, then its output
+//   contains "denied"       a call the auto mode refused: `permission_denied`
+//   contains "fail"         a turn that ends in an API error
+//   contains "todo"         a checklist update (TodoWrite)
+//   contains "pull request" `gh pr create` and the pull request it opened
 //   anything else           thinking, an Edit call with a diff, then a streamed answer
 // A message sent while a turn runs is queued and delivered when the turn ends.
 import type { Backend } from "../api";
-import type { Checkpoint, CommandList, LiveEvent, Message, QueuedMessage, SendOutcome, TodoItem } from "../types";
+import type { Checkpoint, CommandList, FileChange, InboxAnswer, InboxPayload, LiveEvent, Message, PermissionPayload, QueuedMessage, SendOutcome, TodoItem } from "../types";
 
 interface Host {
   id(prefix: string): string;
@@ -20,13 +26,15 @@ interface Host {
   push(sessionId: string, message: Message): void;
   setState(sessionId: string, state: "working" | "idle"): void;
   cwdOf(sessionId: string): string | null;
+  /** Puts a permission request in the inbox; resolves with the answer. */
+  ask(sessionId: string, title: string, payload: InboxPayload & PermissionPayload): Promise<InboxAnswer>;
 }
 
 type LiveMethods = Pick<
   Backend,
   | "sessionSend" | "sessionLiveFollow" | "sessionLiveState" | "sessionQueue" | "sessionQueueRemove" | "sessionQueueSendNow" | "sessionCommands" | "sessionAccount"
   | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionCheckpoints"
-  | "sessionRewindPreview" | "sessionRewind" | "fileSuggest" | "promptHistory"
+  | "sessionRewindPreview" | "sessionRewind" | "fileSuggest" | "promptHistory" | "sessionChanges"
 >;
 
 const COMMANDS: CommandList = {
@@ -49,6 +57,8 @@ const COMMANDS: CommandList = {
 };
 
 const FILES = ["README.md", "app/", "app/src/", "app/src/App.tsx", "app/src/api.ts", "app/src/types.ts", "app/src/views/", "app/src/views/SessionView.tsx", "app/src/views/session/Composer.tsx", "app/src/views/session/Transcript.tsx", "crates/", "crates/agents/src/service.rs", "docs/ARCHITECTURE.md", "sidecar/claude/index.ts"];
+
+const PLAN = "## Show what a turn is doing\n\n1. Subscribe to the live events next to the transcript.\n2. Fold the tool calls of a turn into one line.\n3. Render edits as diffs.\n\n**Files:** `Transcript.tsx`, `Work.tsx`";
 
 const CONTEXT = "## Context Usage\n\n**Model:** claude-sonnet-4-5  \n**Tokens:** 34k / 200k (17%)\n\n| Category | Tokens | Percentage |\n|----------|--------|------------|\n| System prompt | 2.5k | 1.3% |\n| System tools | 13.3k | 6.7% |\n| Memory files | 0.8k | 0.4% |\n| Skills | 9.0k | 4.5% |\n| Messages | 8.4k | 4.2% |";
 
@@ -128,6 +138,61 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
         ],
         () => finish(sid, "compact"),
       );
+      return uuid;
+    }
+    const say = (body: string) => {
+      const mid = host.id("msg");
+      play(sid, [...streamed(sid, mid, 0, "text", body), [50, () => emit(sid, { kind: "stream_end", message_id: mid, stop_reason: "end_turn", output_tokens: 20, parent_tool_use_id: null })]], () => finish(sid));
+    };
+    /** One finished tool call with its result, as two stored messages. */
+    const called = (name: string, input: Record<string, unknown>, summary: string, result: Message["blocks"][number] & { type: "tool_result" }): [number, () => void][] => [
+      [200, () => host.push(sid, { id: host.id("m"), session_id: sid, role: "assistant", blocks: [{ type: "tool_call", id: result.tool_call_id, name, input_summary: summary, input }], timestamp: host.now() })],
+      [500, () => host.push(sid, { id: host.id("m"), session_id: sid, role: "user", blocks: [result], timestamp: host.now() })],
+    ];
+    const ask = { request_kind: "tool" as const, plan: null, plan_file_path: null, tool_use_id: null, display_name: null, decision_reason: null, blocked_path: null, suggestions: [], agent_id: null, mcp_server: null, default_to_no: false };
+    if (/\bplan\b/i.test(text)) {
+      emit(sid, { kind: "status", status: "requesting", permission_mode: "plan", compact_result: null, compact_error: null });
+      void host.ask(sid, "Ready to code?", { source: "adapter", answerable: true, tool_name: "ExitPlanMode", input: { plan: PLAN }, ...ask, request_kind: "plan", plan: PLAN }).then((answer) => {
+        const reply = answer as { type?: string; mode?: string; message?: string };
+        if (reply.type === "allow") emit(sid, { kind: "status", status: null, permission_mode: (reply.mode ?? "default") as "default", compact_result: null, compact_error: null });
+        say(reply.type === "allow" ? "Plan approved. Starting on it." : `Keeping the plan open. ${reply.message ?? ""}`);
+      });
+      return uuid;
+    }
+    if (/permission/i.test(text)) {
+      const tid = host.id("toolu");
+      const input = { command: "npm test -- --run invoices", description: "Run the invoice tests" };
+      void host.ask(sid, "Run the invoice tests", { source: "adapter", answerable: true, tool_name: "Bash", input, can_always_allow: true, ...ask, tool_use_id: tid, decision_reason: "This command is not in the allowed list", suggestions: [{ kind: "addRules", behavior: "allow", destination: "session", rules: ["Bash(npm test:*)"], mode: null, directories: [], label: "Allow Bash(npm test:*) for this session" }, { kind: "addRules", behavior: "allow", destination: "localSettings", rules: ["Bash(npm test:*)"], mode: null, directories: [], label: "Always allow Bash(npm test:*) in this project (just you)" }] }).then((answer) => {
+        const ok = (answer as { type?: string }).type === "allow";
+        play(sid, called("Bash", input, input.description, { type: "tool_result", tool_call_id: tid, text: ok ? "12 passed" : "The user denied this command.", is_error: !ok, ...(ok ? { detail: { kind: "command" as const, stdout: "12 passed", stderr: "", interrupted: false, background_task_id: null } } : {}) }), () => say(ok ? "The invoice tests pass." : "I did not run the tests."));
+      });
+      return uuid;
+    }
+    if (/denied/i.test(text)) {
+      play(sid, [[300, () => emit(sid, { kind: "permission_denied", tool_name: "Bash", tool_use_id: host.id("toolu"), agent_id: null, decision_reason_type: "classifier", decision_reason: "rm -rf outside the project folder", message: "Denied by auto mode" })]], () => say("I left the folder alone."));
+      return uuid;
+    }
+    if (/\bfail/i.test(text)) {
+      play(sid, [[400, () => emit(sid, { kind: "assistant_error", error: "overloaded", message_id: null, text: "API Error: 529 Overloaded", parent_tool_use_id: null })]], () => {
+        busy.delete(sid);
+        host.setState(sid, "idle");
+        emit(sid, { kind: "turn_result", ok: false, subtype: "error_during_execution", terminal_reason: "api_error", api_error_status: 529, stop_reason: null, errors: [], permission_denials: [], num_turns: 1, duration_ms: 400, duration_api_ms: 300, total_cost_usd: 0, model_usage: {}, fast_mode_state: "off", local_command: null });
+      });
+      return uuid;
+    }
+    if (/todo/i.test(text)) {
+      checklist = [
+        { id: null, content: "Read the session view", status: "completed", active_form: "Reading the session view" },
+        { id: null, content: "Fold the tool calls", status: "in_progress", active_form: "Folding the tool calls" },
+        { id: null, content: "Render diffs", status: "pending", active_form: "Rendering diffs" },
+      ];
+      const todos = structuredClone(checklist);
+      play(sid, [...called("TodoWrite", { todos }, "3 items", { type: "tool_result", tool_call_id: host.id("toolu"), text: "Todos have been modified successfully", is_error: false, detail: { kind: "todos", todos } }), [2500, () => {}]], () => say("The checklist is up to date."));
+      return uuid;
+    }
+    if (/pull request/i.test(text)) {
+      const input = { command: "gh pr create --fill", description: "Open the pull request" };
+      play(sid, called("Bash", input, input.description, { type: "tool_result", tool_call_id: host.id("toolu"), text: "https://github.com/acme/ledger-api/pull/431", is_error: false, detail: { kind: "command", stdout: "https://github.com/acme/ledger-api/pull/431", stderr: "", interrupted: false, background_task_id: null } }), () => say("I opened a pull request."));
       return uuid;
     }
     const first = host.id("msg");
@@ -262,6 +327,21 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       // As in the app: the transcript is shorter from here on, and the view follows it again to see that.
       if (options.conversation) all.splice(at);
       return { files: options.files ? { can_rewind: true, error: null, files_changed: ["app/src/views/session/Transcript.tsx"], insertions: 1, deletions: 1 } : null, conversation: options.conversation, prompt: first?.type === "text" ? first.text : "" };
+    },
+    sessionChanges: async (sid) => {
+      // The preview has no folder: the changes are what the transcript's edits say.
+      const files = new Map<string, FileChange>();
+      for (const m of host.transcript(sid))
+        for (const b of m.blocks)
+          if (b.type === "tool_result" && b.detail?.kind === "file_change" && !b.is_error) {
+            const f = files.get(b.detail.file_path) ?? { path: b.detail.file_path, status: b.detail.created ? ("added" as const) : ("modified" as const), insertions: 0, deletions: 0, binary: false, hunks: [] };
+            f.hunks.push(...b.detail.hunks);
+            f.insertions += b.detail.hunks.flatMap((h) => h.lines).filter((l) => l.startsWith("+")).length;
+            f.deletions += b.detail.hunks.flatMap((h) => h.lines).filter((l) => l.startsWith("-")).length;
+            files.set(f.path, f);
+          }
+      const list = [...files.values()];
+      return { is_repo: true, branch: "feat/keyset-invoices", base: "main", insertions: list.reduce((n, f) => n + f.insertions, 0), deletions: list.reduce((n, f) => n + f.deletions, 0), files: list };
     },
     fileSuggest: async (_cwd, query, limit = 30) => {
       const q = query.toLowerCase();

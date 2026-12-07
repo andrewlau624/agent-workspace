@@ -1,0 +1,26 @@
+# Weekday morning: what needs you today, in one short list. Reads only.
+name: morning-brief
+description: What needs me today, every weekday morning.
+trigger: { at: "09:00", days: [mon, tue, wed, thu, fri] }
+missed: skip            # a morning brief at 3pm is noise
+model: haiku
+workspace: none
+permission_mode: dont_ask
+checkin: never
+max_cost: 0.30
+timeout: 10m
+allow: ["Bash(gh search:*)", "Bash(gh pr checks:*)", "Bash(cockpit inbox list:*)", "Bash(cockpit workflow runs:*)"]
+prompt: |
+  It is {{date}}. Prepare my morning brief. Look, change nothing, post nothing.
+
+  1. My open pull requests: `gh search prs --author @me --state open --json repository,number,title,url,updatedAt`.
+  2. Reviews waiting on me: `gh search prs --review-requested @me --state open --json repository,number,title,url`.
+  3. Issues assigned to me: `gh search issues --assignee @me --state open --sort updated --json repository,number,title,url,updatedAt`.
+  4. What is waiting in the inbox: `cockpit inbox list`.
+  5. What automations did since yesterday and what they cost: `cockpit workflow runs --limit 20`.
+
+  Publish the brief with `mcp__cockpit__publish_artifact`, titled "Brief {{date}}": at most five
+  things to do today, the one that unblocks other people first, one line each with its link; then
+  one line on what automations did overnight and what they cost.
+
+  Summary: the first thing to do today.

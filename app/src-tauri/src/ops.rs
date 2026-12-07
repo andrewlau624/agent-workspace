@@ -9,7 +9,7 @@ use cockpit_agents::types::StartOpts;
 use cockpit_core::types::Harness;
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
-use cockpit_ops::workflows::{CliAgentRunner, Workflow, WorkflowRun, WorkflowService};
+use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -115,8 +115,10 @@ fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result
 // ───────── background loop (called by background.rs) ─────────
 
 /// One scheduler pass for the wall clock as it is now: fails runs a dead process left behind,
-/// then starts every due run on its own thread (one thread per workflow, its runs in order)
-/// and returns without waiting for them. Run failures stay on the run (Workflows tab) and in the `errors` table.
+/// then starts every due job on its own thread (one thread per automation and issue or pull
+/// request, its jobs in order, so one pull request never waits behind another) and returns
+/// without waiting for them. A job is a new run or a parked run whose question was answered.
+/// Run failures stay on the run (Automations) and in the `errors` table.
 pub fn tick(_app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
     start_due(db)
 }
@@ -130,16 +132,16 @@ fn start_due(db: &Db) -> anyhow::Result<()> {
         }
         Ok(due)
     })?;
-    let mut by_workflow: BTreeMap<String, Vec<(Workflow, DueReason)>> = BTreeMap::new();
-    for (workflow, reason) in due {
-        by_workflow.entry(workflow.name.clone()).or_default().push((workflow, reason));
+    let mut by_key: BTreeMap<(String, String), Vec<Job>> = BTreeMap::new();
+    for job in due {
+        by_key.entry(job.key()).or_default().push(job);
     }
-    for (name, batch) in by_workflow {
+    for ((name, _), batch) in by_key {
         let db = db.clone();
         std::thread::Builder::new().name(format!("workflow-{name}")).spawn(move || {
-            for (workflow, reason) in batch {
-                if let Err(e) = with_workflows(&db, |svc| svc.run(&workflow, reason, &[])) {
-                    db.log_error("workflow.run", &format!("{}: {e:#}", workflow.name));
+            for job in batch {
+                if let Err(e) = with_workflows(&db, |svc| svc.run_job(&job)) {
+                    db.log_error("workflow.run", &format!("{name}: {e:#}"));
                 }
             }
         })?;
@@ -268,10 +270,49 @@ pub async fn workflow_run(db: State<'_, Db>, name: String, work_item_id: Option<
     .await
 }
 
-/// Newest first.
+/// Newest first. With `work_item_id`: that project's runs (its Activity rows), skipped ones aside.
 #[tauri::command]
-pub async fn workflow_runs(db: State<'_, Db>, name: Option<String>, limit: Option<u32>) -> CmdResult<Vec<WorkflowRun>> {
-    shape(with_workflows(&db, |svc| svc.runs(name.as_deref(), limit.unwrap_or(DEFAULT_RUNS))))
+pub async fn workflow_runs(db: State<'_, Db>, name: Option<String>, work_item_id: Option<String>, limit: Option<u32>) -> CmdResult<Vec<WorkflowRun>> {
+    shape(with_workflows(&db, |svc| match &work_item_id {
+        Some(item) => svc.runs_of_item(item, limit.unwrap_or(DEFAULT_RUNS)),
+        None => svc.runs(name.as_deref(), limit.unwrap_or(DEFAULT_RUNS)),
+    }))
+}
+
+// ───────── automations (the library over the workflow files) ─────────
+
+/// The library that ships with the app (installed or not), then the user's own files.
+#[tauri::command]
+pub async fn automations_list(db: State<'_, Db>) -> CmdResult<Vec<Automation>> {
+    shape(with_workflows(&db, |svc| svc.automations()))
+}
+
+/// The switch and the scope chooser: writes the library file on first use, sets `enabled`, and
+/// applies `options` (repos, projects, time of day, folder) to the file. Returns the list again.
+#[tauri::command]
+pub async fn automation_enable(db: State<'_, Db>, name: String, on: bool, options: Option<EnableOptions>) -> CmdResult<Vec<Automation>> {
+    shape(with_workflows(&db, |svc| {
+        svc.enable(&name, on, &options.unwrap_or_default())?;
+        svc.automations()
+    }))
+}
+
+/// One-click resume of an automation that paused itself after failing.
+#[tauri::command]
+pub async fn automation_resume(db: State<'_, Db>, name: String) -> CmdResult<Vec<Automation>> {
+    shape(with_workflows(&db, |svc| {
+        svc.resume_automation(&name)?;
+        svc.automations()
+    }))
+}
+
+/// Plain-words setup: a cheap model call turns the sentence into a definition; the answer is a
+/// decision card in the inbox. The automation is created only when that card is answered "Add"
+/// (the next scheduler pass applies it).
+#[tauri::command]
+pub async fn automation_propose(db: State<'_, Db>, description: String) -> CmdResult<Proposal> {
+    let db = db.inner().clone();
+    blocking(move || with_workflows(&db, |svc| svc.propose(&description, None))).await
 }
 
 // ───────── GitHub ─────────

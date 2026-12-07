@@ -1,159 +1,198 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
-import { Icon, IconButton } from "../../components/ui";
+import { Button, Icon, IconButton, Menu } from "../../components/ui";
 import { humanError, sidecarNotReady } from "../../lib/errors";
 import { HARNESS_LABEL } from "../../lib/model";
-import type { Message, MessageRole, Session } from "../../types";
-import { Composer, useDraft } from "./Composer";
+import type { Checkpoint, RewindPreview, Session, SessionInspection, WorkItem } from "../../types";
+import { Composer, useDraft, type Attached } from "./Composer";
+import { ContextMenu } from "./Inspector";
+import type { Live } from "./live";
+import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
+import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
 
-/** What one line of the transcript shows. */
-type Row =
-  | { key: string; kind: "text"; role: MessageRole; text: string; pending?: boolean }
-  | { key: string; kind: "tool"; name: string; summary: string; output: string | null; failed: boolean }
-  | { key: string; kind: "working" }
-  | { key: string; kind: "failed" };
-
-/** A tool call the user thinks of by another name: a skill being used reads as "Skill", not as a tool. */
-const toolName = (name: string) => (name === "Skill" ? "Skill" : name === "Task" || name === "Agent" ? "Agent" : name);
-/** Context a hook or the harness put into the turn arrives as a tagged block; it is one quiet row, not a wall of text. */
-const SETTING = /^\/(model|effort|fast|permissions)$/;
-const INJECTED = /^<(system-reminder|[a-z-]*hook[a-z-]*|command-[a-z-]+|local-command-[a-z-]+)>/i;
-
-/** Messages carry blocks; a tool result arrives in a later message than its call and is shown inside the call's row. */
-function toRows(messages: Message[], working: boolean, failed: boolean, pending: string | null): Row[] {
-  const rows: Row[] = [];
-  const calls = new Map<string, Extract<Row, { kind: "tool" }>>();
-  messages.forEach((m, i) => {
-    m.blocks.forEach((b, j) => {
-      const key = `${m.id ?? `n${i}`}:${j}`;
-      if (b.type === "text") {
-        // A slash command the user (or "Start") sent reads as what was typed.
-        const command = m.role === "user" ? b.text.match(/<command-name>([^<]+)<\/command-name>\s*(?:<command-args>([\s\S]*?)<\/command-args>)?/) : null;
-        if (command) {
-          const [name, args] = [command[1]!.trim(), (command[2] ?? "").trim()];
-          // A setting changed from the picker is recorded as a command: one quiet row, never a message of yours.
-          if (SETTING.test(name)) rows.push({ key, kind: "tool", name: name.slice(1, 2).toUpperCase() + name.slice(2), summary: args, output: null, failed: false });
-          else rows.push({ key, kind: "text", role: "user", text: `${name} ${args}`.trim() });
-          return;
-        }
-        // What such a command printed back repeats the row above.
-        if (m.role === "user" && /^<local-command-stdout>/.test(b.text.trimStart())) return;
-        const tag = b.text.trimStart().match(INJECTED);
-        if (tag || m.role === "system") rows.push({ key, kind: "tool", name: tag && /hook/i.test(tag[1]!) ? "Hook" : "Context", summary: b.text.replace(/<[^>]+>/g, " ").trim().split("\n", 1)[0] ?? "", output: b.text, failed: false });
-        else rows.push({ key, kind: "text", role: m.role, text: b.text });
-      } else if (b.type === "thinking") rows.push({ key, kind: "tool", name: "Thinking", summary: b.text.split("\n", 1)[0] ?? "", output: b.text, failed: false });
-      else if (b.type === "tool_call") {
-        const row: Row = { key, kind: "tool", name: toolName(b.name), summary: b.input_summary, output: null, failed: false };
-        calls.set(b.id, row);
-        rows.push(row);
-      } else {
-        const call = calls.get(b.tool_call_id);
-        if (call) Object.assign(call, { output: b.text, failed: b.is_error });
-      }
-    });
-  });
-  if (pending) rows.push({ key: "pending", kind: "text", role: "user", text: pending, pending: true });
-  if (working) rows.push({ key: "working", kind: "working" });
-  else if (failed) rows.push({ key: "failed", kind: "failed" });
-  return rows;
-}
-
-/** A tool call is one quiet line until it is opened. */
-const ToolRow = memo(function ToolRow({ row, open, onToggle }: { row: Extract<Row, { kind: "tool" }>; open: boolean; onToggle: () => void }) {
+const TextRow = memo(function TextRow({ text, streaming, actions }: { text: string; streaming?: boolean; actions?: ReactNode }) {
   return (
-    <div className="tool" data-failed={row.failed || undefined}>
-      <button type="button" className="tool-head" aria-expanded={open} onClick={onToggle}>
-        <Icon name={row.failed ? "x-circle" : open ? "chevron-down" : "chevron-right"} size={13} />
-        <span className="tool-name">{row.name}</span>
-        <span className="tool-summary">{row.summary}</span>
-      </button>
-      {open && <pre className="code tool-out">{row.output || "…"}</pre>}
-    </div>
-  );
-});
-
-const TextRow = memo(function TextRow({ row, actions }: { row: Extract<Row, { kind: "text" }>; actions?: ReactNode }) {
-  return (
-    <div className={`msg msg-${row.role}`} data-pending={row.pending || undefined}>
-      <Markdown source={row.text} />
+    <div className="msg msg-assistant" data-streaming={streaming || undefined}>
+      <Markdown source={text} />
       {actions && <div className="msg-actions">{actions}</div>}
     </div>
   );
 });
 
-const TOP = 72; // empty space above the first message
-const BOTTOM = 190; // room for the floating composer
+const UserRow = memo(function UserRow({ row, menu }: { row: Extract<Row, { kind: "user" }>; menu?: ReactNode }) {
+  return (
+    <div className="msg-user-line">
+      {menu && <span className="msg-menu">{menu}</span>}
+      <div className="msg msg-user" data-pending={row.pending || undefined}>
+        <Markdown source={row.text} />
+        {row.attachments ? <span className="msg-attached">{row.attachments === 1 ? "1 attachment" : `${row.attachments} attachments`}</span> : null}
+      </div>
+    </div>
+  );
+});
+
+/** The one live line of a running turn: what it is doing now and for how long. Thinking opens to the text as it is written. */
+function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extract<Step, { kind: "call" }>>; onStopTask: (taskId: string) => void }) {
+  const now = useNow(true);
+  const [open, setOpen] = useState(false);
+  const a = live.activity;
+  const running = Object.values(live.tasks).filter((t) => t.status === "running");
+  const top = live.blocks.filter((b) => b.parent_tool_use_id === null);
+  const thinking = [...top].reverse().find((b) => b.block === "thinking");
+  const last = top[top.length - 1];
+  const call = a.tool ? calls.get(a.tool.id) : undefined;
+  const label = a.retry
+    ? `Retrying ${a.retry.attempt}/${a.retry.max}${a.retry.until > now ? ` in ${Math.ceil((a.retry.until - now) / 1000)}s` : ""}`
+    : a.status === "compacting"
+      ? "Compacting"
+      : a.tool && !(running.length > 0 && /^(Agent|Task)$/.test(a.tool.name))
+        ? [call?.name ?? a.tool.name, call?.summary].filter(Boolean).join(" ")
+        : running.length > 0
+          ? null
+          : last?.block === "thinking" && last.final_uuid === null
+            ? `Thinking${a.thinking > 0 ? ` · ${tokens(a.thinking)} tokens` : ""}`
+            : last?.block === "text" && last.final_uuid === null
+              ? "Writing"
+              : "Working";
+  const elapsed = live.since !== null && now - live.since >= 1000 ? took(now - live.since) : null;
+  const canOpen = Boolean(thinking?.text.trim());
+  return (
+    <div className="now" role="status" data-now>
+      {label && (
+        <div className="now-line">
+          <span className="now-dot" aria-hidden="true" />
+          {canOpen ? (
+            <button type="button" className="now-label now-open" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {label}
+              <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+            </button>
+          ) : (
+            <span className="now-label" title={call?.title}>
+              {label}
+            </span>
+          )}
+          {elapsed && <span className="now-time">{elapsed}</span>}
+        </div>
+      )}
+      {running.map((t) => (
+        <div key={t.task_id} className="now-line" data-task>
+          <span className="now-dot" aria-hidden="true" />
+          <span className="now-label">
+            {[t.subagent_type, t.description].filter(Boolean).join(" · ") || "Agent"}
+            {taskLine(t, now) && <span className="now-time">{taskLine(t, now)}</span>}
+          </span>
+          <button type="button" className="link" onClick={() => onStopTask(t.task_id)}>
+            Stop
+          </button>
+        </div>
+      ))}
+      {open && canOpen && <p className="thought">{thinking!.text}</p>}
+    </div>
+  );
+}
+
+/** A pull request the agent opened or updated. */
+function PrCard({ row, item, onOpen }: { row: Extract<Row, { kind: "pr" }>; item?: WorkItem; onOpen?: () => void }) {
+  return (
+    <div className="pr-card" data-pr-card>
+      <span className="pr-card-title">{item?.title ?? `Pull request #${row.number}`}</span>
+      <span className="pr-card-meta">
+        <Icon name="pr" size={13} />
+        {row.repo} #{row.number}
+        {item?.upstream_state && item.upstream_state !== "open" && <span> · {item.upstream_state}</span>}
+      </span>
+      {onOpen ? (
+        <Button onClick={onOpen}>View</Button>
+      ) : (
+        <a className="btn btn-default" href={row.url} target="_blank" rel="noreferrer">
+          <span className="btn-label">Open</span>
+        </a>
+      )}
+    </div>
+  );
+}
 
 interface TranscriptProps {
   session: Session;
+  live: Live;
+  inspection: SessionInspection | undefined;
   /** The backend says a terminal still holds this session: it continues there, and here once that ends. */
   inTerminal?: boolean;
-  /** Quiet controls inside the message box (model, context). */
-  tools?: ReactNode;
   /** "Keep this answer": saves an assistant message as a note. */
   onKeep?: (text: string) => void;
+  /** Opens the workspace on a tab (the inspector, a pull request, the changes). */
+  onOpen: (tab: "inspector" | "pr" | "changes") => void;
+  /** The pull request on the session's branch, if there is one: its card opens the PR tab. */
+  pr?: WorkItem;
 }
 
-export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptProps) {
+export function Transcript({ session, live, inspection, inTerminal, onKeep, onOpen, pr }: TranscriptProps) {
   const app = useApp();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [openTools, setOpenTools] = useState<ReadonlySet<string>>(new Set());
+  const { messages } = live;
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [atBottom, setAtBottom] = useState(true);
   const [draft, setDraft] = useDraft(session.id);
-  const [pending, setPending] = useState<{ text: string; users: number } | null>(null);
+  const [attached, setAttached] = useState<Attached[]>([]);
+  const [pending, setPending] = useState<{ text: string; users: number; attachments: number } | null>(null);
   const [sendError, setSendError] = useState<{ text: string; retry: string } | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [follow, setFollow] = useState(0);
+  const [rewind, setRewind] = useState<{ id: string; at: number; text: string; checkpoint?: Checkpoint | null; preview?: RewindPreview | null; busy?: boolean } | null>(null);
+  const [wrapH, setWrapH] = useState(150);
   const scroller = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const asks = app.openInbox.filter((i) => i.session_id === session.id && i.kind !== "notice");
 
-  useEffect(() => {
-    // One stream carries the history and then the live tail, so nothing can fall between the two.
-    const seen = new Set<string>();
-    let got = false;
-    setMessages([]);
-    setLoadError(null);
-    const off = api.transcriptFollow(session.id, (batch) => {
-      got = true;
-      const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
-      if (fresh.length > 0) setMessages((prev) => [...prev, ...fresh]);
-    });
-    // The stream reports nothing when it cannot start. If it stays silent, ask once and show why.
-    const probe = setTimeout(() => {
-      if (!got) api.transcriptMessages(session.id).catch((e) => setLoadError(humanError(e)));
-    }, 1500);
-    return () => (clearTimeout(probe), off());
-  }, [session.id, follow]);
-
-  const users = useMemo(() => messages.filter((m) => m.role === "user").length, [messages]);
+  const stored = useMemo(() => new Set(messages.flatMap((m) => (m.id ? [m.id] : []))), [messages]);
+  const users = useMemo(() => messages.filter((m) => m.role === "user" && m.blocks.some((b) => b.type === "text")).length, [messages]);
   // The typed message shows at once and gives way to the real one when the transcript delivers it.
   useEffect(() => {
     if (pending && users > pending.users) setPending(null);
   }, [users, pending]);
 
-  const working = session.state === "working";
-  const rowList = useMemo(() => toRows(messages, working || (pending !== null && !sendError), session.state === "failed", pending?.text ?? null), [messages, working, session.state, pending, sendError]);
+  const working = session.state === "working" || live.busy || (pending !== null && !sendError);
+  const failure = !working ? (live.failure ?? (session.state === "failed" ? ((session as { last_error?: string | null }).last_error ? humanError((session as { last_error?: string | null }).last_error) : "The last turn failed") : null)) : null;
+  const built = useMemo(() => buildRows(messages, live.aliases, working), [messages, live.aliases, working]);
+  const rowList = useMemo(() => {
+    const rows = [...withNotices(built.rows, live.notices, stored, built.outputs)];
+    const at = Date.now();
+    if (pending) rows.push({ key: "pending", kind: "user", at, id: null, text: pending.text, pending: true, attachments: pending.attachments });
+    // Text being written: a provisional row that the stored message takes over under the same key.
+    for (const b of live.blocks) if (b.block === "text" && b.parent_tool_use_id === null && b.text.trim() && !(b.final_uuid && stored.has(b.final_uuid))) rows.push({ key: `s:${b.message_id}:${b.index}`, kind: "text", at, text: b.text, streaming: b.final_uuid === null });
+    if (working || live.activity.status === "compacting") rows.push({ key: "now", kind: "now", at });
+    else if (failure) rows.push({ key: "failed", kind: "failed", at });
+    return rows;
+  }, [built, live.notices, live.blocks, live.activity.status, stored, pending, working, failure]);
   const count = rowList.length;
+
   // Only the rows near the viewport are in the DOM; a 10k-message transcript costs the same as a short one.
   const rows = useVirtualizer({
     count,
     getScrollElement: () => scroller.current,
-    estimateSize: (i) => (rowList[i]?.kind === "text" ? 96 : 40),
+    estimateSize: (i) => (rowList[i]?.kind === "text" ? 96 : rowList[i]?.kind === "user" ? 76 : 40),
     getItemKey: (i) => rowList[i]?.key ?? i,
     overscan: 6,
-    paddingStart: TOP,
-    paddingEnd: BOTTOM + asks.length * 180,
+    paddingStart: 72,
+    paddingEnd: wrapH + 56,
   });
+  const total = rows.getTotalSize();
 
-  useEffect(() => {
-    if (count > 0 && stick.current) rows.scrollToIndex(count - 1, { align: "end" });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count, asks.length]);
+  // The message box grows (attachments, the queue, a card to answer): the column keeps clear of it.
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWrapH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // While you are at the bottom you stay there, as rows arrive and as text grows.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current && count > 0) el.scrollTop = el.scrollHeight;
+  }, [total, count, wrapH]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -164,71 +203,152 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
   };
   const toggle = useCallback(
     (id: string) =>
-      setOpenTools((prev) => {
+      setOpened((prev) => {
         const next = new Set(prev);
         if (!next.delete(id)) next.add(id);
         return next;
       }),
     [],
   );
+  const stopTask = useCallback((taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail), [session.id, app.fail]);
 
-  const deliver = (text: string) => {
+  const deliver = (text: string, files: Attached[] = []) => {
     stick.current = true;
     setSendError(null);
-    setPending({ text, users });
+    live.sent();
+    // While a turn runs the message waits in the queue, shown above the box; otherwise it shows at once.
+    if (!working) setPending({ text, users, attachments: files.length });
     // A "waiting for your reply" notice is answered by replying.
     for (const i of app.openInbox) if (i.session_id === session.id && i.kind === "notice") void api.inboxDismiss(i.id).catch(() => {});
-    api.sessionSend(session.id, text).catch((e) => {
-      // The message did not go: it is back in the box, and the reason sits above it.
-      setPending(null);
-      setDraft((now) => now || text);
-      setSendError({ text: sidecarNotReady(e) ? "The agent is still getting ready" : humanError(e), retry: text });
-    });
+    api.sessionSend(session.id, text, files.length ? files.map(({ media_type, data, name }) => ({ media_type, data, name })) : undefined).then(
+      (outcome) => outcome.queued && setPending(null),
+      (e) => {
+        // The message did not go: it is back in the box, and the reason sits above it.
+        setPending(null);
+        setDraft((now) => now || text);
+        setAttached((now) => (now.length ? now : files));
+        setSendError({ text: sidecarNotReady(e) ? "The agent is still getting ready" : humanError(e), retry: text });
+      },
+    );
   };
   const send = () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text && attached.length === 0) return;
     setDraft("");
-    deliver(text);
+    setAttached([]);
+    deliver(text, attached);
   };
   const stop = () => void api.sessionInterrupt(session.id).catch(app.fail);
-  const lastAsked = () => [...messages].reverse().find((m) => m.role === "user" && m.blocks.some((b) => b.type === "text" && !INJECTED.test(b.text.trimStart())))?.blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => app.notify("Copied"), app.fail);
+  const loadCommands = useCallback(() => api.sessionCommands({ sessionId: session.id }).then((l) => l.commands), [session.id]);
+
+  // ── rewind: pick what to restore to a message of yours ──
+  const askRewind = (row: Extract<Row, { kind: "user" }>) => {
+    if (!row.id) return;
+    const id = row.id;
+    setRewind({ id, at: row.at, text: row.text });
+    void api.sessionCheckpoints(session.id).then((list) => setRewind((r) => (r?.id === id ? { ...r, checkpoint: list.find((c) => c.message_id === id) ?? null } : r)), app.fail);
+    void api.sessionRewindPreview(session.id, id).then((preview) => setRewind((r) => (r?.id === id ? { ...r, preview } : r)), () => setRewind((r) => (r?.id === id ? { ...r, preview: null } : r)));
+  };
+  const doRewind = (files: boolean, conversation: boolean) => {
+    if (!rewind) return;
+    const target = rewind;
+    setRewind({ ...target, busy: true });
+    api.sessionRewind(session.id, target.id, { files, conversation }).then(
+      (outcome) => {
+        setRewind(null);
+        if (outcome.conversation) {
+          // The stream cannot take messages back: read the transcript again, and hand the prompt back.
+          live.refollow(target.at);
+          setDraft(outcome.prompt);
+        }
+        app.notify(outcome.conversation && outcome.files ? "Conversation and files restored" : outcome.conversation ? "Conversation restored" : "Files restored");
+      },
+      (e) => (setRewind(null), app.fail(e)),
+    );
+  };
+  const canFiles = Boolean(rewind?.checkpoint?.files && rewind.preview?.can_rewind !== false);
+  const canTalk = Boolean(rewind?.checkpoint && rewind.checkpoint.resume_at !== null);
+
+  const cardItem = (row: Extract<Row, { kind: "pr" }>) => app.items.find((i) => i.kind === "pr" && i.repo === row.repo && i.number === row.number);
 
   return (
     <>
       <div className="session-scroll" ref={scroller} onScroll={onScroll}>
-        <div className="session-col" style={{ height: rows.getTotalSize() }}>
+        <div className="session-col" style={{ height: total }}>
           {rows.getVirtualItems().map((v) => {
             const row = rowList[v.index]!;
             return (
-              <div key={v.key} data-index={v.index} ref={rows.measureElement} className="transcript-row" style={{ transform: `translateY(${v.start}px)` }}>
-                {row.kind === "tool" ? (
-                  <ToolRow row={row} open={openTools.has(row.key)} onToggle={() => toggle(row.key)} />
+              <div key={v.key} data-index={v.index} data-row={row.kind} ref={rows.measureElement} className="transcript-row" style={{ transform: `translateY(${v.start}px)` }}>
+                {row.kind === "work" ? (
+                  <Work row={row} open={opened} onToggle={toggle} tasks={live.tasks} onStopTask={stopTask} />
                 ) : row.kind === "text" ? (
                   <TextRow
-                    row={row}
+                    text={row.text}
+                    streaming={row.streaming}
                     actions={
-                      row.role === "assistant" ? (
+                      row.streaming ? undefined : (
                         <>
                           <IconButton icon="copy" label="Copy" size={14} onClick={() => copy(row.text)} />
                           {onKeep && <IconButton icon="bookmark" label="Keep this answer" size={14} onClick={() => onKeep(row.text)} />}
                         </>
+                      )
+                    }
+                  />
+                ) : row.kind === "user" ? (
+                  <UserRow
+                    row={row}
+                    menu={
+                      row.id && !row.pending ? (
+                        <Menu
+                          label="Message"
+                          items={[
+                            session.harness === "claude_code" && { label: "Rewind to here", icon: "restore", disabled: working, onSelect: () => askRewind(row) },
+                            { label: "Branch from here", icon: "branch", onSelect: () => void api.sessionFork(session.id, row.id!).then((s) => app.go(s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id }), app.fail) },
+                            { label: "Copy", icon: "copy", onSelect: () => copy(row.text) },
+                          ]}
+                        />
                       ) : undefined
                     }
                   />
-                ) : row.kind === "working" ? (
-                  <div className="working" role="status" aria-label="Working">
-                    <i />
-                    <i />
-                    <i />
+                ) : row.kind === "quiet" ? (
+                  <div className="tool">
+                    <button type="button" className="tool-head" aria-expanded={opened.has(row.key)} disabled={!row.step.text} onClick={() => toggle(row.key)}>
+                      <Icon name={opened.has(row.key) ? "chevron-down" : "chevron-right"} size={13} />
+                      <span className="tool-name">{row.step.name}</span>
+                      <span className="tool-summary">{row.step.summary}</span>
+                    </button>
+                    {opened.has(row.key) && row.step.text && <pre className="code tool-out">{row.step.text}</pre>}
                   </div>
-                ) : (
+                ) : row.kind === "output" ? (
+                  <div className="output" data-output>
+                    <Markdown source={row.text} />
+                  </div>
+                ) : row.kind === "pr" ? (
+                  <PrCard row={row} item={cardItem(row)} onOpen={pr && pr.number === row.number && pr.repo === row.repo ? () => onOpen("pr") : undefined} />
+                ) : row.kind === "denied" ? (
+                  <p className="quiet-row" data-denied title={row.reason}>
+                    <Icon name="shield" size={13} />
+                    <span className="tool-name">Not allowed</span>
+                    <span className="tool-summary">{[row.tool, row.subagent && "subagent", row.reason].filter(Boolean).join(" · ")}</span>
+                  </p>
+                ) : row.kind === "info" ? (
+                  <p className="quiet-row" data-info>
+                    {row.text}
+                  </p>
+                ) : row.kind === "alert" ? (
                   <p className="turn-failed" role="alert">
+                    <Icon name="alert" size={14} />
+                    {row.text}
+                  </p>
+                ) : row.kind === "now" ? (
+                  <Now live={live} calls={built.calls} onStopTask={stopTask} />
+                ) : (
+                  <p className="turn-failed" role="alert" data-failed>
                     <Icon name="x-circle" size={14} />
-                    {(session as { last_error?: string | null }).last_error ? humanError((session as { last_error?: string | null }).last_error) : "The last turn failed"}
-                    {lastAsked() && (
-                      <button type="button" className="link" onClick={() => deliver(lastAsked()!)}>
+                    {failure}
+                    {built.lastPrompt && (
+                      <button type="button" className="link" onClick={() => deliver(built.lastPrompt!)}>
                         Retry
                       </button>
                     )}
@@ -238,19 +358,19 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
             );
           })}
         </div>
-        {loadError && (
+        {live.loadError && (
           <p className="load-error" role="alert">
-            {loadError}
-            <button type="button" className="link" onClick={() => setFollow((n) => n + 1)}>
+            {live.loadError}
+            <button type="button" className="link" onClick={() => live.refollow()}>
               Retry
             </button>
           </p>
         )}
       </div>
 
-      <div className="composer-wrap">
+      <div className="composer-wrap" ref={wrap}>
         {!atBottom && (
-          <button type="button" className="jump" aria-label="Latest" title="Latest" onClick={() => ((stick.current = true), rows.scrollToIndex(count - 1, { align: "end" }))}>
+          <button type="button" className="jump" aria-label="Latest" title="Latest" onClick={() => ((stick.current = true), scroller.current && (scroller.current.scrollTop = scroller.current.scrollHeight))}>
             <Icon name="chevron-down" size={16} />
           </button>
         )}
@@ -260,6 +380,49 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
               <AnswerCard key={i.id} item={i} source={false} />
             ))}
           </div>
+        )}
+        {rewind && (
+          <div className="rewind" role="group" aria-label="Rewind" data-rewind>
+            <span className="rewind-what">
+              <span className="rewind-title">Rewind to “{rewind.text.replace(/\s+/g, " ").slice(0, 60)}”</span>
+              {rewind.preview && rewind.preview.files_changed.length > 0 && (
+                <span className="rewind-files" title={rewind.preview.files_changed.join("\n")}>
+                  {rewind.preview.files_changed.length === 1 ? "1 file" : `${rewind.preview.files_changed.length} files`}
+                  <Counts add={rewind.preview.insertions} del={rewind.preview.deletions} />
+                </span>
+              )}
+              {rewind.checkpoint === null && <span className="rewind-files">Nothing to restore here</span>}
+            </span>
+            <Button busy={rewind.busy} disabled={!canTalk} onClick={() => doRewind(false, true)}>
+              Conversation
+            </Button>
+            <Button busy={rewind.busy} disabled={!canFiles} onClick={() => doRewind(true, false)}>
+              Files
+            </Button>
+            <Button variant="primary" busy={rewind.busy} disabled={!canTalk || !canFiles} onClick={() => doRewind(true, true)}>
+              Both
+            </Button>
+            <IconButton icon="x" label="Cancel" onClick={() => setRewind(null)} />
+          </div>
+        )}
+        {working && live.checklist.length > 0 && <PinnedChecklist todos={live.checklist} />}
+        {live.queue.length > 0 && (
+          <ul className="queue" aria-label="Queued messages" data-held={live.held || undefined}>
+            {live.queue.map((q) => (
+              <li key={q.id} className="queued" data-queued>
+                <button
+                  type="button"
+                  className="queued-text"
+                  title="Edit"
+                  onClick={() => void api.sessionQueueRemove(session.id, q.id).then((ok) => ok && setDraft((now) => now || q.text), app.fail)}
+                >
+                  {q.text || (q.attachments === 1 ? "1 attachment" : `${q.attachments} attachments`)}
+                </button>
+                <IconButton icon="arrow-up" label="Send now" size={13} onClick={() => void api.sessionQueueSendNow(session.id, q.id).catch(app.fail)} />
+                <IconButton icon="x" label="Remove from the queue" size={13} onClick={() => void api.sessionQueueRemove(session.id, q.id).catch(app.fail)} />
+              </li>
+            ))}
+          </ul>
         )}
         {sendError && (
           <p className="send-error" role="alert">
@@ -273,11 +436,23 @@ export function Transcript({ session, inTerminal, tools, onKeep }: TranscriptPro
           value={draft}
           onChange={setDraft}
           onSend={send}
-          placeholder={`Message ${HARNESS_LABEL[session.harness]}`}
+          placeholder={live.suggestion && !working ? live.suggestion : `Message ${HARNESS_LABEL[session.harness]}`}
           working={working}
-          onStop={session.origin === "terminal" && !pending ? undefined : stop}
+          onStop={session.origin === "terminal" && !pending && !live.busy ? undefined : stop}
           blocked={inTerminal ? "Open in a terminal. Exit it there to continue here." : undefined}
-          tools={tools}
+          commands={session.harness === "claude_code" ? (live.commands ?? loadCommands) : undefined}
+          cwd={session.cwd}
+          attachments={session.harness === "claude_code" ? attached : undefined}
+          onAttachments={session.harness === "claude_code" ? setAttached : undefined}
+          onError={app.fail}
+          tools={
+            <ContextMenu
+              inspection={inspection}
+              onInspect={() => onOpen("inspector")}
+              onCompact={session.harness === "claude_code" ? () => void api.sessionCompact(session.id).catch(app.fail) : undefined}
+              onCompactWith={() => setDraft((now) => (now.startsWith("/compact") ? now : "/compact "))}
+            />
+          }
           focusOnMount
         />
       </div>

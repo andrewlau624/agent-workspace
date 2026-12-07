@@ -421,18 +421,30 @@ export type TerminalEvent = { type: "output"; bytes: Uint8Array } | { type: "exi
 // cockpit_ops::scheduler + cockpit_ops::workflows
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 export type Missed = "skip" | "run_once" | "run_all";
-export type GithubEventKind = "pr_review_comment" | "issue_comment" | "pr_review" | "bot_review" | "ci_completed" | "ci_failed" | "review_requested" | "merged" | "closed" | "reopened";
+export type GithubEventKind = "pr_review_comment" | "issue_comment" | "pr_review" | "bot_review" | "ci_completed" | "ci_failed" | "review_requested" | "merged" | "closed" | "reopened" | "pr_opened" | "issue_assigned" | "label_added";
 export type WorkflowTrigger =
   | { type: "every"; seconds: number }
   | { type: "at"; hour: number; minute: number; days: Day[] } // local wall-clock time
-  | { type: "github"; kind: GithubEventKind; repos: string[] } // repos empty = any
+  | { type: "github"; kinds: GithubEventKind[]; repos: string[]; label: string | null } // repos empty = any; label narrows label_added
   | { type: "manual" };
 export type DueReason = { type: "scheduled"; at: string } | { type: "github"; event_id: number } | { type: "manual" };
 export type WorkspaceMode = "item_worktree" | "folder" | "none";
 export type WorkflowCheckin = "never" | "on_decision" | "before_push" | "always";
 export type WorkflowPermissionMode = "auto" | "accept_edits" | "dont_ask" | "plan" | "bypass_permissions";
-export type WorkflowStep = { type: "agent"; prompt: string } | { type: "shell"; run: string };
-export type RunStatus = "running" | "succeeded" | "failed";
+export type WorkflowStep = { type: "agent"; prompt: string } | { type: "shell"; run: string } | { type: "review"; model: string; validator: string; comment: boolean };
+/** `waiting`: parked on a decision (no process, no lock). `skipped`: a guard stopped it from starting; `error` says why. */
+export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "skipped";
+/** What the run says happened; an exit code of 0 is not one of these. */
+export type RunOutcome = "done" | "blocked" | "needs_decision" | "nothing_to_do";
+/** What an automation may do: run a shell command, read, edit files, or edit and have the app publish. */
+export type Autonomy = "shell" | "reads" | "edits" | "publishes";
+/** What the app's publish step pushed. */
+export interface Published {
+  branch: string;
+  commit: string;
+  pr_url: string | null;
+  draft: boolean;
+}
 export interface WorkflowRun {
   id: string;
   workflow: string;
@@ -445,7 +457,16 @@ export interface WorkflowRun {
   output_tail: string; // the end of the agent's reply or the command's output
   error: string | null;
   started_at: string;
-  finished_at: string | null;
+  finished_at: string | null; // null while running or waiting
+  scope_key: string; // the issue or pull request (work item id) the run is about; "" for none
+  work_item_id: string | null; // the project the run's session belongs to
+  outcome: RunOutcome | null;
+  summary: string | null; // one line: what it did
+  cost_usd: number;
+  turns: number;
+  inbox_item_id: string | null; // the decision a waiting run is parked on
+  stage: "agent" | "publish" | null;
+  published: Published | null;
 }
 export interface Workflow {
   name: string;
@@ -461,6 +482,14 @@ export interface Workflow {
   permission_mode: WorkflowPermissionMode;
   timeout_seconds: number;
   enabled: boolean;
+  edits: boolean; // may change files; false = read-only
+  publish: boolean; // the app commits, pushes and opens the pull request afterwards
+  verify: string | null; // shell command that must pass for "done" to count
+  max_cost: number; // USD per run
+  max_runs_per_hour: number;
+  pause_after: number; // failures in a row that pause it
+  allow: string[];
+  projects: string[]; // only these projects (work item ids); empty = any
 }
 export interface WorkflowState {
   name: string;
@@ -468,6 +497,38 @@ export interface WorkflowState {
   event_cursor: number;
   trigger_sig: string | null;
   running_run_id: string | null;
+  consecutive_failures: number;
+  paused_reason: string | null; // why it paused itself; null = not paused
+}
+/** One row of the Automations screen (cockpit_ops::workflows::Automation): a library entry, installed or not, or a file of the user's own. */
+export interface Automation {
+  name: string;
+  description: string;
+  library: boolean; // ships with the app
+  installed: boolean; // has a file in the workflows directory
+  enabled: boolean;
+  error: string | null; // why the file does not parse
+  workflow: Workflow | null;
+  autonomy: Autonomy | null;
+  state: WorkflowState | null;
+  last_run: WorkflowRun | null;
+  week: { runs: number; ok: number; cost_usd: number };
+  path: string;
+}
+/** What the switch and the scope chooser may change in the file. Absent or null leaves a key as it is. */
+export interface AutomationOptions {
+  repos?: string[] | null; // of a GitHub trigger; [] = every linked repository
+  projects?: string[] | null; // work item ids; [] = any
+  at?: string | null; // "HH:MM" of a clock trigger
+  folder?: string | null; // the repository of an automation that runs in one folder
+}
+/** A definition proposed from a sentence; it exists only after its decision card is answered "Add". */
+export interface AutomationProposal {
+  inbox_item_id: string;
+  name: string;
+  yaml: string;
+  summary: string;
+  cost_usd: number;
 }
 /** One file in the workflows directory: the parsed workflow, or why it is invalid (cockpit_app::ops::WorkflowEntry). */
 export interface WorkflowEntry {

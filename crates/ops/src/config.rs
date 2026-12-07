@@ -1,5 +1,5 @@
 //! `~/.cockpit/config.toml`. Other crates may keep their own sections there; this crate reads
-//! `[github]` and `[workspaces]` and ignores the rest.
+//! `[github]`, `[workspaces]` and `[automations]` and ignores the rest.
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +11,38 @@ pub struct Config {
     pub github: GithubConfig,
     #[serde(default)]
     pub workspaces: WorkspacesConfig,
+    #[serde(default)]
+    pub automations: AutomationsConfig,
+}
+
+/// Guards shared by every automation (`[automations]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationsConfig {
+    /// USD of agent runs per local day; at the cap, scheduled and triggered agent runs stop starting.
+    #[serde(default = "default_daily_budget")]
+    pub daily_budget: f64,
+    /// Agent runs going at once (RAM).
+    #[serde(default = "default_max_concurrent")]
+    pub max_concurrent: u32,
+    /// `owner/name` → the project's own test command, used by `verify` and before publishing
+    /// when the automation names none.
+    #[serde(default)]
+    pub verify: BTreeMap<String, String>,
+}
+
+fn default_daily_budget() -> f64 {
+    5.0
+}
+
+fn default_max_concurrent() -> u32 {
+    2
+}
+
+impl Default for AutomationsConfig {
+    fn default() -> Self {
+        Self { daily_budget: default_daily_budget(), max_concurrent: default_max_concurrent(), verify: BTreeMap::new() }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

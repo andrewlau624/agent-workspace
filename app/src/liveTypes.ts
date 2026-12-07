@@ -240,6 +240,24 @@ export interface RewindOutcome {
   prompt: string; // the prompt that was rewound to, to put back in the composer
 }
 
+// ── the Changes tab: cockpit_agents::changes (what the session's folder differs in from its base) ──
+export interface FileChange {
+  path: string; // relative to the repository root
+  status: "added" | "modified" | "deleted" | "renamed";
+  insertions: number;
+  deletions: number;
+  binary: boolean;
+  hunks: DiffHunk[]; // empty for a binary or very large file
+}
+export interface SessionChanges {
+  is_repo: boolean; // false: the folder is not a git repository; everything else is empty
+  branch: string | null;
+  base: string | null; // what it is compared with: "origin/main", "main", "HEAD"
+  insertions: number;
+  deletions: number;
+  files: FileChange[];
+}
+
 // ── a reducer for the streamed blocks, so every view reconciles them the same way ──
 export interface StreamedBlock {
   message_id: string;

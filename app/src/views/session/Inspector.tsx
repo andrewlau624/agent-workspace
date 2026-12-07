@@ -2,7 +2,7 @@
 // are welcome. Anything the backend could not determine is left out, never shown as "N/A".
 import { modeLabel } from "../../lib/modes";
 import { useState, type ReactNode } from "react";
-import { Icon, IconButton } from "../../components/ui";
+import { Icon, IconButton, Menu } from "../../components/ui";
 import { ago, baseName } from "../../lib/model";
 import type { SessionInspection, TokenCounts } from "../../types";
 
@@ -23,20 +23,43 @@ export function contextUse(i: SessionInspection | undefined): { used: number; wi
   return { used: c.used_tokens, window: c.window_tokens, ratio, warn: ratio >= Math.min(0.8, limit * 0.9) || compacted, compacted };
 }
 
-/** One small ring by the message box: context used against the window. The numbers are its tooltip; it opens the inspector. */
-export function ContextMeter({ inspection, onOpen }: { inspection: SessionInspection | undefined; onOpen: () => void }) {
-  const use = contextUse(inspection);
-  if (!use) return null;
+function Ring({ ratio }: { ratio: number }) {
   const r = 6.5;
   const around = 2 * Math.PI * r;
-  const label = `${n(use.used)} of ${n(use.window)} tokens · ${pct(use.ratio)}${use.compacted ? " · compacted" : ""}`;
   return (
-    <button type="button" className="meter" data-warn={use.warn || undefined} aria-label={`Context: ${label}`} title={label} onClick={onOpen}>
-      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-        <circle className="meter-track" cx="9" cy="9" r={r} />
-        <circle className="meter-used" cx="9" cy="9" r={r} strokeDasharray={`${Math.max(use.ratio * around, 1)} ${around}`} />
-      </svg>
-    </button>
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <circle className="meter-track" cx="9" cy="9" r={r} />
+      {ratio > 0 && <circle className="meter-used" cx="9" cy="9" r={r} strokeDasharray={`${Math.max(ratio * around, 1)} ${around}`} />}
+    </svg>
+  );
+}
+
+/**
+ * One small ring by the message box: context used against the window. The numbers are its tooltip. It opens a menu:
+ * compact now, compact keeping what you say, or the inspector.
+ */
+export function ContextMenu({ inspection, onInspect, onCompact, onCompactWith }: { inspection: SessionInspection | undefined; onInspect: () => void; onCompact?: () => void; onCompactWith?: () => void }) {
+  const use = contextUse(inspection);
+  // Before the window size is known the ring is empty; compacting is still offered.
+  if (!use && !onCompact) return null;
+  const label = use ? `${n(use.used)} of ${n(use.window)} tokens · ${pct(use.ratio)}${use.compacted ? " · compacted" : ""}` : "not measured yet";
+  return (
+    <span className="meter-menu" title={`Context: ${label}`}>
+      <Menu
+        align="start"
+        label={`Context: ${label}`}
+        items={[
+          onCompact && { label: "Compact the conversation", icon: "archive", onSelect: onCompact },
+          onCompact && onCompactWith && { label: "Compact with instructions", icon: "edit", onSelect: onCompactWith },
+          { label: "Inspector", icon: "gauge", onSelect: onInspect },
+        ]}
+        trigger={
+          <span className="meter" data-warn={use?.warn || undefined}>
+            <Ring ratio={use?.ratio ?? 0} />
+          </span>
+        }
+      />
+    </span>
   );
 }
 
@@ -74,18 +97,21 @@ const Group = ({ label, children }: { label: string; children: ReactNode }) => (
 );
 const tokens = (t: TokenCounts) => `${k(t.input_tokens + t.cache_read_tokens + t.cache_write_tokens)} in · ${k(t.output_tokens)} out`;
 
-export function Inspector({ inspection, onClose }: { inspection: SessionInspection | undefined; onClose: () => void }) {
+export function Inspector({ inspection, onClose, unshaped = 0 }: { inspection: SessionInspection | undefined; /** Absent inside the workspace, which has its own close. */ onClose?: () => void; /** SDK messages of this session that nothing in the app shaped. */ unshaped?: number }) {
   const i = inspection;
   const use = contextUse(i);
   return (
     <>
-      <div className="side-panel-head">
-        <span className="side-panel-title">Inspector</span>
-        <span className="tabstrip-end">
-          <IconButton icon="x" label="Close" onClick={onClose} />
-        </span>
-      </div>
+      {onClose && (
+        <div className="side-panel-head">
+          <span className="side-panel-title">Inspector</span>
+          <span className="tabstrip-end">
+            <IconButton icon="x" label="Close" onClick={onClose} />
+          </span>
+        </div>
+      )}
       <div className="side-panel-body insp">
+        {unshaped > 0 && <Line name="Unrecognized events" value={n(unshaped)} title="Messages from Claude Code this version of the app does not know" />}
         {i && (
           <>
             {(i.permission_mode ?? i.chosen_permission_mode) && (

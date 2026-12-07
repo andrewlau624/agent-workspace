@@ -8,6 +8,7 @@ use cockpit_agents::claude::transcript::Checkpoint;
 use cockpit_agents::compose::{FileSuggestion, PromptEntry};
 use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview};
 use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, StartOpts, TodoItem};
+use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
 use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
@@ -330,6 +331,16 @@ pub async fn prompt_history(agents: State<'_, Agents>, cwd: String, query: Optio
 #[tauri::command]
 pub async fn session_resume(agents: State<'_, Agents>, session_id: String) -> CmdResult<()> {
     shape(agents.resume(&session_id).await)
+}
+
+/// What the session's working folder has changed, from git. No folder or no repository is an empty answer.
+#[tauri::command]
+pub async fn session_changes(db: State<'_, Db>, session_id: String) -> CmdResult<SessionChanges> {
+    let Some(cwd) = shape(SessionService::new(&db).get(&session_id))?.and_then(|s| s.cwd) else { return Ok(SessionChanges::default()) };
+    match tauri::async_runtime::spawn_blocking(move || cockpit_agents::changes::session_changes(std::path::Path::new(&cwd))).await {
+        Ok(changes) => shape(changes),
+        Err(e) => Err(format!("reading changes failed: {e}")),
+    }
 }
 
 /// The fork gets its own row, in the same place and on the same work item as the session it came from, which it names as its parent.

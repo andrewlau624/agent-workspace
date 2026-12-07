@@ -62,8 +62,8 @@ export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.i
 export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";
 export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude", opencode: "OpenCode" };
 export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Waiting", digest: "Digest" };
-export const RUN_TONE: Record<RunStatus, Tone> = { running: "run", succeeded: "ok", failed: "danger" };
-export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed" };
+export const RUN_TONE: Record<RunStatus, Tone> = { running: "run", waiting: "accent", succeeded: "ok", failed: "danger", skipped: "neutral" };
+export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", waiting: "Waiting for you", succeeded: "Succeeded", failed: "Failed", skipped: "Did not start" };
 
 /** One piece of work: a project (a work item with its sessions) or a session that belongs to none. */
 export interface Entry {
@@ -176,7 +176,7 @@ const daysText = (days: string[]) => {
   const set = days.join(",");
   return set === "mon,tue,wed,thu,fri,sat,sun" ? "daily" : set === "mon,tue,wed,thu,fri" ? "weekdays" : set === "sat,sun" ? "weekends" : days.join(", ");
 };
-const ON_GITHUB: Record<GithubEventKind, string> = { pr_review_comment: "on a review comment", issue_comment: "on an issue comment", pr_review: "on a review", bot_review: "on a bot review", ci_completed: "when CI finishes", ci_failed: "when CI fails", review_requested: "when a review is requested", merged: "when a pull request merges", closed: "when an issue or pull request closes", reopened: "when an issue or pull request reopens" };
+const ON_GITHUB: Record<GithubEventKind, string> = { pr_review_comment: "on a review comment", issue_comment: "on an issue comment", pr_review: "on a review", bot_review: "on a bot review", ci_completed: "when CI finishes", ci_failed: "when CI fails", review_requested: "when a review is requested", merged: "when a pull request merges", closed: "when an issue or pull request closes", reopened: "when an issue or pull request reopens", pr_opened: "when I open a pull request", issue_assigned: "when an issue is assigned to me", label_added: "on a label" };
 export function triggerText(t: WorkflowTrigger): string {
   switch (t.type) {
     case "every":
@@ -184,7 +184,7 @@ export function triggerText(t: WorkflowTrigger): string {
     case "at":
       return `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")} · ${daysText(t.days)}`;
     case "github":
-      return `${ON_GITHUB[t.kind]}${t.repos.length ? ` in ${t.repos.join(", ")}` : ""}`;
+      return `${t.kinds.map((k) => (k === "label_added" && t.label ? `on the label "${t.label}"` : ON_GITHUB[k])).join(", ")}${t.repos.length ? ` in ${t.repos.join(", ")}` : ""}`;
     case "manual":
       return "manual";
   }

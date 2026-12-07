@@ -1,7 +1,8 @@
-# Weekly consolidation of what /learn has written: duplicates, conflicts, stale rules.
-# Merges and deletes are applied under the `[learn] auto_apply` policy and listed on the Learnings page, where each can be undone.
+# Weekly consolidation of what /learn has written: duplicates, conflicts, stale rules. Merges and
+# deletes follow the `[learn] auto_apply` policy and are listed on the Learnings page, where each
+# can be undone. No model call is made from here.
 name: learn-prune
-description: Weekly /learn consolidation.
+description: Tidy what /learn has written, every Monday.
 trigger: { at: "10:00", days: [mon] }
 missed: run_once
 timeout: 20m

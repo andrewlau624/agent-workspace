@@ -20,6 +20,7 @@ import type {
   RewindOptions,
   RewindOutcome,
   RewindPreview,
+  SessionChanges,
   SendOutcome,
   TodoItem,
   ActivityItem,
@@ -74,6 +75,9 @@ import type {
   WorkItem,
   WorkflowEntry,
   WorkflowRun,
+  Automation,
+  AutomationOptions,
+  AutomationProposal,
   Workspace,
 } from "./types";
 
@@ -172,6 +176,8 @@ export interface Backend {
   sessionChecklist(sessionId: string): Promise<TodoItem[]>;
   /** The prompts the session can be rewound to, oldest first. */
   sessionCheckpoints(sessionId: string): Promise<Checkpoint[]>;
+  /** What the session's folder has changed against its base branch (uncommitted work and new files included), as diffs. */
+  sessionChanges(sessionId: string): Promise<SessionChanges>;
   /** What restoring the files to a prompt would change. Changes nothing. */
   sessionRewindPreview(sessionId: string, messageId: string): Promise<RewindPreview>;
   /** Rewinds files, conversation or both to a prompt. Re-subscribe `transcriptFollow` afterwards. */
@@ -252,6 +258,18 @@ export interface Backend {
   workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>;
   /** Newest first. */
   workflowRuns(name: string): Promise<WorkflowRun[]>;
+  /** Runs of every automation, newest first (the Automations screen's "Recent"). */
+  runsRecent(limit?: number): Promise<WorkflowRun[]>;
+  /** A project's automation runs, newest first: rows for its Activity. */
+  projectRuns(workItemId: string, limit?: number): Promise<WorkflowRun[]>;
+  /** The library that ships with the app (installed or not), then the user's own automations. */
+  automationsList(): Promise<Automation[]>;
+  /** The switch and the scope chooser. Writes the library file on first use; returns the list again. */
+  automationEnable(name: string, on: boolean, options?: AutomationOptions): Promise<Automation[]>;
+  /** Un-pauses an automation that paused itself after failing. */
+  automationResume(name: string): Promise<Automation[]>;
+  /** Plain words in, a decision card in the inbox out. Created only when that card is answered "Add". */
+  automationPropose(description: string): Promise<AutomationProposal>;
 
   /** Pending proposals, oldest first. */
   /** The Learnings page: proposals that wait (oldest first) and applied changes (newest first). */
@@ -353,6 +371,7 @@ const real: Backend = {
   sessionCompact: (sessionId, instructions) => invoke("session_compact", { sessionId, instructions: instructions ?? null }),
   sessionChecklist: (sessionId) => invoke("session_checklist", { sessionId }),
   sessionCheckpoints: (sessionId) => invoke("session_checkpoints", { sessionId }),
+  sessionChanges: (sessionId) => invoke("session_changes", { sessionId }),
   sessionRewindPreview: (sessionId, messageId) => invoke("session_rewind_preview", { sessionId, messageId }),
   sessionRewind: (sessionId, messageId, options) => invoke("session_rewind", { sessionId, messageId, options }),
   fileSuggest: (cwd, query, limit) => invoke("file_suggest", { cwd, query, limit: limit ?? null }),
@@ -432,7 +451,13 @@ const real: Backend = {
   workflowsList: () => invoke("workflows_list"),
   workflowsValidate: () => invoke("workflows_validate"),
   workflowRun: (name, workItemId) => invoke("workflow_run", { name, workItemId: workItemId ?? null }),
-  workflowRuns: (name) => invoke("workflow_runs", { name, limit: null }),
+  workflowRuns: (name) => invoke("workflow_runs", { name, workItemId: null, limit: null }),
+  runsRecent: (limit) => invoke("workflow_runs", { name: null, workItemId: null, limit: limit ?? null }),
+  projectRuns: (workItemId, limit) => invoke("workflow_runs", { name: null, workItemId, limit: limit ?? null }),
+  automationsList: () => invoke("automations_list"),
+  automationEnable: (name, on, options) => invoke("automation_enable", { name, on, options: options ?? null }),
+  automationResume: (name) => invoke("automation_resume", { name }),
+  automationPropose: (description) => invoke("automation_propose", { description }),
 
   // ── learn (src-tauri/src/learn.rs) ──
   learnList: () => invoke("learn_list"),

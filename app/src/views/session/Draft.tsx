@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
+import { api } from "../../api";
 import { humanError, sidecarNotReady } from "../../lib/errors";
 import { baseName } from "../../lib/model";
 import { Composer, useDraft } from "./Composer";
@@ -25,6 +26,8 @@ export function DraftView({ folder, workItemId, workspaceId, tools }: DraftProps
   const [draft, setDraft] = useDraft(`new:${workItemId ?? ""}:${folder ?? ""}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // "/" and "@" work before the session exists: the folder's own commands, skills and files.
+  const commands = useCallback(() => api.sessionCommands({ cwd: folder ?? undefined }).then((l) => l.commands), [folder]);
 
   const send = () => {
     const prompt = draft.trim();
@@ -59,6 +62,9 @@ export function DraftView({ folder, workItemId, workspaceId, tools }: DraftProps
             onSend={send}
             busy={busy}
             placeholder="Ask anything"
+            commands={folder ? commands : undefined}
+            cwd={folder ?? undefined}
+            onError={app.fail}
             focusOnMount
             tools={
               <>

@@ -1,0 +1,26 @@
+# Saturday morning: patch and minor dependency updates for one repository. The agent edits the
+# manifests only (no shell); Agent Cockpit runs your test command and opens the pull request, a
+# draft when the tests fail. Choose the repository in the scope chooser before switching it on.
+name: dependency-bumps
+description: Patch and minor dependency updates, tested, as a pull request.
+trigger: { at: "10:00", days: [sat] }
+missed: run_once
+model: sonnet
+workspace: folder
+folder: ~/choose-a-repository
+edits: true
+publish: true
+checkin: before_push
+max_cost: 1.00
+timeout: 20m
+allow: ["Read", "Grep", "Glob"]
+prompt: |
+  It is {{date}}. Update this repository's dependencies, patch and minor versions only.
+
+  1. Find the manifests (package.json, Cargo.toml, pyproject.toml, go.mod, ...).
+  2. Raise version ranges only where you know a newer patch or minor release exists; never cross
+     a major version, never touch a pinned or vendored dependency, never edit lock files by hand.
+  3. If you are not sure a newer version exists, leave the dependency alone.
+
+  Nothing to raise is a fine result (outcome `nothing_to_do`).
+  Summary: which dependencies you raised, from what to what.
