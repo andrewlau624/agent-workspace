@@ -9,3 +9,7 @@ dist/
 *.key
 app/src-tauri/binaries/
 *.bun-build
+
+# kept locally, not published
+sessh.txt
+docs/design-refs/
