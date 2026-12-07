@@ -166,17 +166,19 @@ pub struct Sidecar {
     lazy: bool,
     running: Mutex<Option<Running>>,
     events: broadcast::Sender<Value>,
+    /// Extra environment for the next spawn (limits the app applies before the sidecar exists).
+    spawn_env: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl Sidecar {
     /// Nothing is spawned until the first request.
     pub fn new(config: SidecarConfig) -> Self {
-        Sidecar { config: Some(config), lazy: false, running: Mutex::new(None), events: broadcast::channel(1024).0 }
+        Sidecar { config: Some(config), lazy: false, running: Mutex::new(None), events: broadcast::channel(1024).0, spawn_env: Default::default() }
     }
 
     /// Like `new(SidecarConfig::discover()?)`, but discovery (and its errors) wait for the first request.
     pub fn lazy() -> Self {
-        Sidecar { config: None, lazy: true, running: Mutex::new(None), events: broadcast::channel(1024).0 }
+        Sidecar { config: None, lazy: true, running: Mutex::new(None), events: broadcast::channel(1024).0, spawn_env: Default::default() }
     }
 
     /// A sidecar whose "process" is the given byte streams. For tests.
@@ -187,7 +189,7 @@ impl Sidecar {
     {
         let events = broadcast::channel(1024).0;
         let connection = Connection::open(reader, writer, events.clone());
-        Sidecar { config: None, lazy: false, running: Mutex::new(Some(Running { child: None, connection })), events }
+        Sidecar { config: None, lazy: false, running: Mutex::new(Some(Running { child: None, connection })), events, spawn_env: Default::default() }
     }
 
     /// Raw event params (`{type, sessionId, ...}`) as the sidecar sends them, plus `sidecar_exited`.
@@ -198,6 +200,21 @@ impl Sidecar {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let connection = self.ensure_running().await?;
         connection.request(method, params).await
+    }
+
+    /// Like `request`, but never starts the sidecar: `None` when no process is up.
+    pub async fn request_if_running(&self, method: &str, params: Value) -> Result<Option<Value>> {
+        if !self.is_running().await {
+            return Ok(None);
+        }
+        self.request(method, params).await.map(Some)
+    }
+
+    /// Sets an environment variable for the next sidecar process (a running one is not affected).
+    pub fn set_spawn_env(&self, key: &str, value: &str) {
+        let mut env = self.spawn_env.lock().unwrap();
+        env.retain(|(k, _)| k != key);
+        env.push((key.to_owned(), value.to_owned()));
     }
 
     /// Whether a sidecar process is currently up (it is started on demand).
@@ -229,6 +246,7 @@ impl Sidecar {
         let mut child = Command::new(&config.program)
             .args(&config.args)
             .envs(config.env.iter().cloned())
+            .envs(self.spawn_env.lock().unwrap().iter().cloned())
             .env("COCKPIT_ORIGIN", "app")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

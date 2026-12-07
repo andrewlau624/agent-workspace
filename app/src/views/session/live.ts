@@ -191,8 +191,19 @@ export interface Live extends Data {
   checklist: TodoItem[];
   /** Reads the transcript again from the start (after a rewind, or a failed load). */
   refollow: (rewoundAt?: number) => void;
+  /** Bytes of earlier conversation that were not loaded (a long transcript opens at its end). */
+  earlier: number;
+  /** Reads the whole transcript instead of its end. */
+  loadAll: () => void;
   sent: () => void;
 }
+
+/**
+ * A transcript file larger than this opens at its end: the last 16 MB are read and shown, the rest
+ * on request. Measured on a 114 MB transcript: opening it whole peaked at 470 MB in the app and
+ * 300 MB in the web view (docs/audit/memory.md).
+ */
+const TAIL_BYTES = 16 * 1024 * 1024;
 
 export function useLive(sessionId: string): Live {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -200,6 +211,10 @@ export function useLive(sessionId: string): Live {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checklist, setChecklist] = useState<TodoItem[]>([]);
   const [follow, setFollow] = useState(0);
+  const [earlier, setEarlier] = useState(0);
+  /** The session whose whole transcript the user asked for. */
+  const [wholeOf, setWholeOf] = useState<string | null>(null);
+  const whole = wholeOf === sessionId;
   const ids = useRef(new Set<string>());
   const aliases = useRef(new Map<string, string>());
 
@@ -211,9 +226,10 @@ export function useLive(sessionId: string): Live {
     let live = true;
     setMessages([]);
     setLoadError(null);
+    setEarlier(0);
     const todos = () => void api.sessionChecklist(sessionId).then((t) => live && setChecklist(t), () => {});
     todos();
-    const off = api.transcriptFollow(sessionId, (batch) => {
+    const onBatch = (batch: Message[]) => {
       if (!got) setLoadError(null);
       got = true;
       const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
@@ -221,13 +237,15 @@ export function useLive(sessionId: string): Live {
       setMessages((prev) => [...prev, ...fresh]);
       dispatch({ type: "stored", stored: seen });
       if (fresh.some((m) => m.blocks.some((b) => (b.type === "tool_call" && CHECKLIST_TOOLS.test(b.name)) || (b.type === "tool_result" && (b.detail?.kind === "todos" || b.detail?.kind === "task_change"))))) todos();
-    });
-    // The stream reports nothing when it cannot start. If it stays silent, ask once and show why.
+    };
+    const off = api.transcriptFollow(sessionId, onBatch, whole ? undefined : { bytes: TAIL_BYTES, onSkipped: (bytes) => live && setEarlier(bytes) });
+    // The stream reports nothing when it cannot start. If it stays silent, ask once (the end of the
+    // transcript is enough to find out) and show why.
     const probe = setTimeout(() => {
-      if (!got) api.transcriptMessages(sessionId).catch((e) => live && setLoadError(humanError(e)));
+      if (!got) api.transcriptTail(sessionId).catch((e) => live && setLoadError(humanError(e)));
     }, 1500);
     return () => ((live = false), clearTimeout(probe), off());
-  }, [sessionId, follow]);
+  }, [sessionId, follow, whole]);
 
   useEffect(() => {
     let live = true;
@@ -248,5 +266,6 @@ export function useLive(sessionId: string): Live {
     setFollow((n) => n + 1);
   }, []);
   const sent = useCallback(() => dispatch({ type: "sent" }), []);
-  return useMemo(() => ({ ...data, messages, aliases: aliases.current, loadError, checklist, refollow, sent }), [data, messages, loadError, checklist, refollow, sent]);
+  const loadAll = useCallback(() => setWholeOf(sessionId), [sessionId]);
+  return useMemo(() => ({ ...data, messages, aliases: aliases.current, loadError, checklist, refollow, sent, earlier, loadAll }), [data, messages, loadError, checklist, refollow, sent, earlier, loadAll]);
 }

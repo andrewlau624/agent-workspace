@@ -8,6 +8,8 @@ mod commands;
 mod insight;
 mod inspect;
 mod learn;
+mod maintenance;
+mod memory;
 mod menu;
 mod ops;
 mod types;
@@ -25,6 +27,7 @@ pub fn run() {
             menu::init(app)?;
             agents::init(app, &db)?;
             inspect::init(app);
+            memory::init(app, &db)?;
             ops::init(app, &db)?;
             learn::init(app, &db)?;
             insight::init(app, &db)?;
@@ -62,9 +65,13 @@ pub fn run() {
             commands::canvas_connect,
             commands::canvas_disconnect,
             commands::dev_log,
+            commands::dev_control,
+            memory::memory_usage,
+            memory::agent_limit_set,
             // agents
             agents::transcript_messages,
             agents::transcript_follow,
+            agents::transcript_tail,
             agents::transcript_unfollow,
             agents::session_start,
             agents::session_send,
@@ -108,6 +115,7 @@ pub fn run() {
             ops::terminal_close,
             ops::terminal_attach,
             ops::terminal_detach,
+            ops::terminal_ack,
             ops::workflows_list,
             ops::workflows_validate,
             ops::workflow_run,

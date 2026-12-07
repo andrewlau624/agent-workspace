@@ -24,6 +24,9 @@ if (import.meta.env.DEV && import.meta.env.VITE_COCKPIT_SELFTEST) {
   void import("./dev/selftest").catch((e) => say(`selftest import failed ${String(e)}`));
 }
 
+// Memory-measurement driver (src/dev/memtest.ts): only in a build made with VITE_COCKPIT_MEMTEST=1.
+if (import.meta.env.VITE_COCKPIT_MEMTEST) void import("./dev/memtest");
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />

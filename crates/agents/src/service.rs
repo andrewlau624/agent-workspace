@@ -178,6 +178,23 @@ impl AgentService {
         self.claude_follow(id, from)
     }
 
+    /// Bytes in a Claude Code session's transcript file (0: none yet, or another harness).
+    pub fn transcript_len(&self, id: &str) -> u64 {
+        match (&self.claude, self.harness_of(id)) {
+            (Some(claude), Ok(Harness::ClaudeCode)) => claude.transcript_len(id),
+            _ => 0,
+        }
+    }
+
+    /// The latest messages of a session, read from the last `max_bytes` of a Claude Code transcript
+    /// (the whole history for other harnesses). For previews: never reads a long transcript whole.
+    pub async fn tail_messages(&self, id: &str, max_bytes: u64) -> Result<Vec<Message>> {
+        match (&self.claude, self.harness_of(id)?) {
+            (Some(claude), Harness::ClaudeCode) => claude.tail_messages(id, max_bytes),
+            _ => self.messages(id).await,
+        }
+    }
+
     /// What the user first asked a Claude Code session, for naming one that has no title. `None` for other harnesses.
     pub fn first_prompt(&self, id: &str) -> Result<Option<String>> {
         match (&self.claude, self.harness_of(id)?) {
@@ -303,6 +320,19 @@ impl AgentService {
     }
 
     /// Changes a session's model: from its next response on when it is open here (also in the middle
+    /// Caps how many Claude Code sessions keep a process at once (0 = no cap); see `ClaudeAdapter::set_max_live`.
+    pub async fn set_max_live(&self, max_live: u32) -> Result<()> {
+        match &self.claude {
+            Some(claude) => claude.set_max_live(max_live).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Sessions that have a Claude Code process right now. `None`: the sidecar is not running.
+    pub async fn live_count(&self) -> Option<u32> {
+        self.claude.as_ref()?.live_count().await
+    }
+
     /// of a turn), and in any case stored on its row, which is what a reopen starts it with.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<SettingChange> {
         let model = model.trim();

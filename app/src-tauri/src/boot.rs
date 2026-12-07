@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SIDECAR_ENV: &str = "COCKPIT_SIDECAR_DIR";
-const SIDECAR_FILES: &[&str] = &["index.ts", "package.json", "bun.lock"];
+/// Every file `index.ts` imports must be listed here and in `tauri.conf.json` (`bundle.resources`):
+/// a bundle without one starts a sidecar that fails on its first import.
+const SIDECAR_FILES: &[&str] = &["index.ts", "stream.ts", "limits.ts", "package.json", "bun.lock"];
 const SDK: &str = "node_modules/@anthropic-ai/claude-agent-sdk";
 
 /// Call first thing in `run()`, while the process is still single-threaded.

@@ -504,6 +504,7 @@ dependencies = [
  "cockpit-learn",
  "cockpit-ops",
  "futures",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -31,6 +31,8 @@ pub struct Follows(Mutex<HashMap<u32, JoinHandle<()>>>);
 
 /// Messages go to the UI in batches, so opening a long transcript is a few IPC messages, not thousands.
 const FOLLOW_BATCH: usize = 512;
+/// A canvas preview shows the last few lines said: the end of the transcript is enough.
+const PREVIEW_TAIL_BYTES: u64 = 512 * 1024;
 /// How often a session whose transcript file does not exist yet is looked for again.
 const TRANSCRIPT_WAIT: Duration = Duration::from_millis(300);
 /// Live events that are ready together go to the UI as one IPC message.
@@ -61,19 +63,35 @@ pub async fn transcript_messages(agents: State<'_, Agents>, session_id: String) 
     shape(agents.messages(&session_id).await)
 }
 
-/// The whole transcript, then every new message, in batches over `on_messages` until `transcript_unfollow`.
+/// The latest messages of a session, from the end of its transcript only (`PREVIEW_TAIL_BYTES`).
+#[tauri::command]
+pub async fn transcript_tail(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<Message>> {
+    shape(agents.tail_messages(&session_id, PREVIEW_TAIL_BYTES).await)
+}
+
+/// The transcript, then every new message, in batches over `on_messages` until `transcript_unfollow`.
 /// Claude Code sessions are read from their transcript file (so terminal sessions are live too);
 /// OpenCode sessions from the server's history plus its event stream.
+/// `tail_bytes`: start that far before the end of the transcript file instead of at its beginning;
+/// the answer is how many bytes of earlier conversation were left out (0 = everything is sent).
 #[tauri::command]
-pub async fn transcript_follow(agents: State<'_, Agents>, follows: State<'_, Follows>, session_id: String, on_messages: Channel<Vec<Message>>) -> CmdResult<()> {
+pub async fn transcript_follow(agents: State<'_, Agents>, follows: State<'_, Follows>, session_id: String, tail_bytes: Option<u64>, on_messages: Channel<Vec<Message>>) -> CmdResult<u64> {
     let service = agents.inner().clone();
     let harness = shape(service.harness_of(&session_id))?;
+    let from = match tail_bytes {
+        Some(bytes) if harness == Harness::ClaudeCode => FollowFrom::Tail(bytes),
+        _ => FollowFrom::Start,
+    };
+    let skipped = match from {
+        FollowFrom::Tail(bytes) => service.transcript_len(&session_id).saturating_sub(bytes),
+        _ => 0,
+    };
     let key = on_messages.id();
     let task = tauri::async_runtime::spawn(async move {
         let stream = match harness {
             Harness::ClaudeCode => loop {
                 // A session started a moment ago has no transcript file until its first message is written.
-                match service.follow(&session_id, FollowFrom::Start) {
+                match service.follow(&session_id, from) {
                     Ok(stream) => break stream,
                     Err(_) => tokio::time::sleep(TRANSCRIPT_WAIT).await,
                 }
@@ -99,10 +117,13 @@ pub async fn transcript_follow(agents: State<'_, Agents>, follows: State<'_, Fol
             }
         }
     });
-    if let Some(old) = follows.0.lock().unwrap().insert(key, task) {
+    let mut follows = follows.0.lock().unwrap();
+    // A follow that ended by itself (its page went away without unfollowing) leaves nothing behind.
+    follows.retain(|_, task| !task.inner().is_finished());
+    if let Some(old) = follows.insert(key, task) {
         old.abort();
     }
-    Ok(())
+    Ok(skipped)
 }
 
 #[tauri::command]

@@ -277,6 +277,14 @@ export function Transcript({ session, live, inspection, inTerminal, onKeep, onOp
     <>
       <div className="session-scroll" ref={scroller} onScroll={onScroll}>
         <div className="session-col" style={{ height: total }}>
+          {live.earlier > 0 && (
+            <p className="transcript-earlier">
+              The first {Math.max(1, Math.round(live.earlier / (1024 * 1024)))} MB of this conversation are not loaded.
+              <button type="button" className="link" onClick={live.loadAll}>
+                Load all
+              </button>
+            </p>
+          )}
           {rows.getVirtualItems().map((v) => {
             const row = rowList[v.index]!;
             return (

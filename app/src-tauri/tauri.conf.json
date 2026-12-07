@@ -30,6 +30,8 @@
     "targets": ["app"],
     "resources": {
       "../../sidecar/claude/index.ts": "claude-sidecar/index.ts",
+      "../../sidecar/claude/stream.ts": "claude-sidecar/stream.ts",
+      "../../sidecar/claude/limits.ts": "claude-sidecar/limits.ts",
       "../../sidecar/claude/package.json": "claude-sidecar/package.json",
       "../../sidecar/claude/bun.lock": "claude-sidecar/bun.lock"
     },

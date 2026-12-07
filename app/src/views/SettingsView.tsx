@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Button, Empty, Menu, Page, QueryError, Segmented, StateMark } from "../components/ui";
@@ -7,8 +7,56 @@ import { useAction, useQuery } from "../lib/hooks";
 import { ago } from "../lib/model";
 import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
-import type { LinkedRepo } from "../types";
+import type { LinkedRepo, MemoryUsage } from "../types";
 import "../styles/settings.css";
+
+/** How often the memory line is read while Settings is open. One syscall per process: cheap. */
+const MEMORY_EVERY_MS = 3000;
+const LIVE_CAPS = [1, 2, 3, 4, 6, 8, 12, 0];
+const capLabel = (cap: number) => (cap === 0 ? "No limit" : String(cap));
+const mb = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`);
+
+/** Live: the app, its web view, the sidecar, the agent processes and the terminals, and the cap on live agent sessions. */
+function MemorySection({ fail }: { fail: (e: unknown) => void }) {
+  const [usage, setUsage] = useState<MemoryUsage | null>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () => api.memoryUsage().then((u) => live && setUsage(u), () => {});
+    read();
+    const timer = setInterval(read, MEMORY_EVERY_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const setCap = (cap: number) => api.agentLimitSet(cap).then((max_live) => setUsage((u) => u && { ...u, max_live }), fail);
+  return (
+    <section className="set-section" aria-labelledby="set-memory">
+      <header className="set-head">
+        <h2 className="set-title" id="set-memory">
+          Memory
+        </h2>
+        <span className="set-memory-total mono">{usage ? mb(usage.total_mb) : "…"}</span>
+      </header>
+      <div className="set-row">
+        <span>In use now</span>
+        <span className="set-memory mono" data-testid="memory-line">
+          {usage
+            ? `App ${mb(usage.app_mb)} · Web view ${mb(usage.webview_mb)} · Sidecar ${mb(usage.sidecar_mb)} · Agents ${mb(usage.agents_mb)} (${usage.live_sessions ?? 0} live, ${usage.agent_processes} processes) · Terminals ${mb(usage.terminals_mb)}`
+            : "…"}
+        </span>
+      </div>
+      <div className="set-row">
+        <span title="Each live session keeps a Claude Code process and its MCP servers in memory. Over the limit, the session idle longest is closed; it resumes where it was on its next message.">Live agent sessions at once</span>
+        <Menu
+          label="Live agent sessions at once"
+          trigger={<span className="model-name">{usage ? capLabel(usage.max_live) : "…"}</span>}
+          items={LIVE_CAPS.map((cap) => ({ label: capLabel(cap), checked: usage?.max_live === cap, onSelect: () => void setCap(cap) }))}
+        />
+      </div>
+    </section>
+  );
+}
 
 /** Which sync is in flight: one row's, or the retry at the top. */
 const ALL = "*";
@@ -103,6 +151,7 @@ export function SettingsView() {
           />
         </header>
       </section>
+      <MemorySection fail={app.fail} />
       <section className="set-section" aria-labelledby="set-repos">
         <header className="set-head">
           <h2 className="set-title" id="set-repos">

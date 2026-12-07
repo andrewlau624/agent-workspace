@@ -20,6 +20,7 @@ cockpit-learn = { path = "../../crates/learn" }
 cockpit-insight = { path = "../../crates/insight" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 futures = "0.3"
+libc = "0.2"
 rusqlite = "0.43.0"
 strum = { version = "0.28.0", features = ["derive"] }
 tauri = { version = "2", features = [] }
