@@ -52,14 +52,33 @@ pub fn call_in(runner: &dyn AgentRunner, ask: &Ask, dirs: &[std::path::PathBuf])
     if !dirs.is_empty() {
         request.env.push((ADD_DIRS_ENV.to_owned(), dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
     }
-    let out = runner.run(&request)?;
+    run(runner, &request)
+}
+
+/// Runs a request built by `request` (and adjusted, e.g. by `no_tools`); a failed or over-budget
+/// run is an error that names the cause.
+pub fn run(runner: &dyn AgentRunner, request: &AgentRequest) -> Result<AgentOutcome> {
+    let out = runner.run(request)?;
     if out.budget_exceeded {
-        anyhow::bail!("the model call stopped at its ${:.2} budget (spent ${:.2})", ask.max_cost, out.cost_usd);
+        anyhow::bail!("the model call stopped at its ${:.2} budget (spent ${:.2})", request.max_cost.unwrap_or_default(), out.cost_usd);
     }
     if !out.success {
         anyhow::bail!("{}", out.error.clone().unwrap_or_else(|| "the model call failed".to_owned()));
     }
     Ok(out)
+}
+
+/// The request with no tool at all: the model answers from its prompt in one turn, which keeps a
+/// cheap call quick (a model given read tools may explore for minutes first).
+pub fn no_tools(mut request: AgentRequest) -> AgentRequest {
+    request.allowed_tools.clear();
+    request.disallowed_tools.extend(READ_TOOLS.iter().map(|t| (*t).to_owned()));
+    request
+}
+
+/// Runs a prepared request and reads its structured answer as `T`. Returns the cost with it.
+pub fn run_json<T: DeserializeOwned>(runner: &dyn AgentRunner, request: &AgentRequest) -> Result<(T, f64)> {
+    parse_json(run(runner, request)?)
 }
 
 /// Runs the call and reads its structured answer as `T`. Returns the cost with it.
@@ -69,7 +88,10 @@ pub fn call_json<T: DeserializeOwned>(runner: &dyn AgentRunner, ask: &Ask) -> Re
 
 /// Like `call_json`, with more folders the run may read besides `ask.cwd`.
 pub fn call_json_in<T: DeserializeOwned>(runner: &dyn AgentRunner, ask: &Ask, dirs: &[std::path::PathBuf]) -> Result<(T, f64)> {
-    let out = call_in(runner, ask, dirs)?;
+    parse_json(call_in(runner, ask, dirs)?)
+}
+
+fn parse_json<T: DeserializeOwned>(out: AgentOutcome) -> Result<(T, f64)> {
     let value = match out.structured {
         Some(v) => v,
         // A harness without structured output: the answer may still be JSON text.

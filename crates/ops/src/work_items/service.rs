@@ -1,4 +1,4 @@
-use super::store::{parse_github_url, WorkItemStore};
+use super::store::{parse_github_url, parse_linear_url, WorkItemStore};
 use super::types::{ActivityItem, Check, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, StartedWork, UpstreamState, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repos::RepoService;
@@ -193,9 +193,19 @@ impl<'a> WorkItemService<'a> {
                 ensure!(child != project_id, "{url} is this project");
                 self.store.attach(project_id, &child, &url)?
             }
+            ResourceKind::Linear => {
+                let (_, url) = parse_linear_url(value).with_context(|| format!("`{value}` is not a Linear issue URL"))?;
+                self.store.add_resource(project_id, kind, &url, label, false, None)?
+            }
             ResourceKind::Repo => bail!("add a repository with project_add_repo, which links its clone"),
         };
         self.resource(project_id, &id)
+    }
+
+    /// Records what a source's service says about it: its title (the label) and its state.
+    pub fn set_resource_detail(&self, project_id: &str, id: &str, label: Option<&str>, state: Option<&str>) -> Result<ProjectResource> {
+        self.store.set_resource_detail(id, label.map(str::trim).filter(|l| !l.is_empty()), state.map(str::trim).filter(|s| !s.is_empty()))?;
+        self.resource(project_id, id)
     }
 
     fn resource(&self, project_id: &str, id: &str) -> Result<ProjectResource> {

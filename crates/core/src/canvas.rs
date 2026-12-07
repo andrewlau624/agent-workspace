@@ -1,12 +1,13 @@
-//! A work item's canvas: boxes for the item, its sessions and their artifacts, linked from real
-//! data, plus notes, links and hand-drawn connections the user adds. Positions are saved.
+//! A work item's canvas: boxes for the item, its sessions, their artifacts and its connected
+//! sources (GitHub, Linear, links), linked from real data, plus notes, links and hand-drawn
+//! connections the user adds. Positions are saved.
 use crate::{text_enum, Db};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
-text_enum!(CanvasNodeKind { Item, Session, Artifact, Note, Link });
+text_enum!(CanvasNodeKind { Item, Session, Artifact, Note, Link, Source });
 text_enum!(CanvasEdgeOrigin { Auto, User });
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -36,10 +37,12 @@ pub struct Canvas {
     pub edges: Vec<CanvasEdge>,
 }
 
-/// First-placement grid: item on the left, sessions in the middle, artifacts on the right.
-const COLUMN_X: [f64; 3] = [0.0, 420.0, 880.0];
+/// First-placement grid: item on the left with its sources under it, sessions in the middle, artifacts on the right.
+const COLUMN_X: [f64; 4] = [0.0, 420.0, 880.0, 0.0];
+const COLUMN_TOP: [f64; 4] = [0.0, 0.0, 0.0, 180.0];
 const ROW_GAP: f64 = 40.0;
-const SIZE: [(f64, f64); 3] = [(300.0, 140.0), (340.0, 220.0), (340.0, 260.0)];
+const SIZE: [(f64, f64); 4] = [(300.0, 140.0), (340.0, 220.0), (340.0, 260.0), (300.0, 96.0)];
+const SOURCE_COLUMN: usize = 3;
 
 pub struct CanvasService<'a> {
     db: &'a Db,
@@ -91,6 +94,54 @@ impl<'a> CanvasService<'a> {
                 None => item.clone(),
             };
             ensure_edge(&tx, work_item_id, &from, &node)?;
+        }
+
+        // Connected sources: a box each, joined to the sessions it belongs to (a pull request to the
+        // sessions on its branch, a Linear issue to the sessions whose branch or title names it), else to the item.
+        tx.execute(
+            "DELETE FROM canvas_edges WHERE work_item_id = ?1 AND (from_node IN (SELECT id FROM canvas_nodes WHERE work_item_id = ?1 AND kind = 'source' AND ref_id NOT IN (SELECT id FROM project_resources WHERE work_item_id = ?1))
+                                                          OR to_node IN (SELECT id FROM canvas_nodes WHERE work_item_id = ?1 AND kind = 'source' AND ref_id NOT IN (SELECT id FROM project_resources WHERE work_item_id = ?1)))",
+            [work_item_id],
+        )?;
+        tx.execute("DELETE FROM canvas_nodes WHERE work_item_id = ?1 AND kind = 'source' AND ref_id NOT IN (SELECT id FROM project_resources WHERE work_item_id = ?1)", [work_item_id])?;
+        // `head_ref` comes with GitHub sync (the ops crate's tables); without it a pull request hangs off the item.
+        let head_ref: bool = tx.query_row("SELECT COUNT(*) FROM pragma_table_info('work_items') WHERE name = 'head_ref'", [], |r| r.get::<_, i64>(0))? > 0;
+        let sources: Vec<(String, String, String, Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT r.id, r.kind, r.value, {}, w.repo FROM project_resources r LEFT JOIN work_items w ON w.id = r.ref_id
+                 WHERE r.work_item_id = ?1 AND r.kind IN ('github', 'linear', 'url') ORDER BY r.created_at, r.rowid",
+                if head_ref { "w.head_ref" } else { "NULL" }
+            ))?;
+            let rows = stmt.query_map([work_item_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+            rows
+        };
+        let session_rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare("SELECT id, branch, repo, title FROM sessions WHERE work_item_id = ?1")?;
+            let rows = stmt.query_map([work_item_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+            rows
+        };
+        for (id, kind, value, head_ref, repo) in &sources {
+            let node = ensure_node(&tx, work_item_id, CanvasNodeKind::Source, id, SOURCE_COLUMN)?;
+            let related: Vec<&String> = session_rows
+                .iter()
+                .filter(|(_, branch, session_repo, title)| match kind.as_str() {
+                    "github" => head_ref.as_ref().is_some_and(|h| !h.is_empty() && branch.as_ref() == Some(h) && (session_repo.is_none() || repo.is_none() || session_repo == repo)),
+                    "linear" => linear_identifier(value).is_some_and(|ident| {
+                        let lower = ident.to_ascii_lowercase();
+                        branch.as_ref().is_some_and(|b| b.to_ascii_lowercase().contains(&lower)) || title.as_ref().is_some_and(|t| t.contains(&ident))
+                    }),
+                    _ => false,
+                })
+                .map(|(sid, ..)| sid)
+                .collect();
+            if related.is_empty() {
+                ensure_edge(&tx, work_item_id, &item, &node)?;
+            }
+            for sid in related {
+                if let Some(session) = node_id_opt(&tx, work_item_id, CanvasNodeKind::Session, sid)? {
+                    ensure_edge(&tx, work_item_id, &session, &node)?;
+                }
+            }
         }
 
         let nodes = {
@@ -212,7 +263,7 @@ fn ensure_node(conn: &Connection, item: &str, kind: CanvasNodeKind, ref_id: &str
     }
     let (w, h) = SIZE[column];
     let bottom: Option<f64> = conn.query_row("SELECT MAX(y + h) FROM canvas_nodes WHERE work_item_id = ?1 AND kind = ?2", params![item, kind], |r| r.get(0))?;
-    let y = bottom.map_or(0.0, |b| b + ROW_GAP);
+    let y = bottom.map_or(COLUMN_TOP[column], |b| b + ROW_GAP);
     let id = crate::new_id();
     let now = crate::now();
     conn.execute(
@@ -220,6 +271,11 @@ fn ensure_node(conn: &Connection, item: &str, kind: CanvasNodeKind, ref_id: &str
         params![id, item, kind, ref_id, COLUMN_X[column], y, w, h, now],
     )?;
     Ok(id)
+}
+
+/// `ENG-123` from `https://linear.app/<workspace>/issue/ENG-123`.
+fn linear_identifier(url: &str) -> Option<String> {
+    url.split("/issue/").nth(1)?.split(['/', '?', '#']).next().map(str::to_ascii_uppercase).filter(|s| s.contains('-'))
 }
 
 fn ensure_edge(conn: &Connection, item: &str, from: &str, to: &str) -> Result<()> {
@@ -272,6 +328,40 @@ mod tests {
         assert!(svc.remove(&other).is_err());
         svc.remove(&node).unwrap();
         assert_eq!(svc.load("w").unwrap().nodes.len(), 4);
+    }
+
+    #[test]
+    fn sources_get_a_box_joined_to_their_sessions_and_go_when_unlinked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        seed(&db);
+        let now = crate::now();
+        let c = db.conn().unwrap();
+        c.execute("ALTER TABLE work_items ADD COLUMN head_ref TEXT", []).unwrap(); // added by the ops crate in the app
+        c.execute("UPDATE sessions SET branch = 'andrew/eng-12-login', repo = 'acme/web' WHERE id = 's1'", []).unwrap();
+        c.execute("UPDATE sessions SET branch = 'feature', repo = 'acme/web' WHERE id = 's2'", []).unwrap();
+        c.execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, head_ref, created_at, updated_at) VALUES ('pr', 'github', 'pr', 'Add b', 'https://github.com/acme/web/pull/7', 'acme/web', 7, 'open', 'feature', ?1, ?1)", [&now]).unwrap();
+        for (id, kind, value, ref_id) in [("r-pr", "github", "https://github.com/acme/web/pull/7", Some("pr")), ("r-lin", "linear", "https://linear.app/acme/issue/ENG-12", None), ("r-doc", "url", "https://docs.example.com", None), ("r-dir", "folder", "/tmp", None)] {
+            c.execute("INSERT INTO project_resources (id, work_item_id, kind, value, ref_id, created_at) VALUES (?1, 'w', ?2, ?3, ?4, ?5)", params![id, kind, value, ref_id, now]).unwrap();
+        }
+        drop(c);
+        let svc = CanvasService::new(&db);
+        let canvas = svc.load("w").unwrap();
+        let id = |kind, r: &str| canvas.nodes.iter().find(|n| n.kind == kind && n.ref_id.as_deref() == Some(r)).map(|n| n.id.clone());
+        let has = |f: &str, t: &str| canvas.edges.iter().any(|e| e.from_node == f && e.to_node == t);
+        let (item, s1, s2) = (id(CanvasNodeKind::Item, "w").unwrap(), id(CanvasNodeKind::Session, "s1").unwrap(), id(CanvasNodeKind::Session, "s2").unwrap());
+        let (pr, lin, doc) = (id(CanvasNodeKind::Source, "r-pr").unwrap(), id(CanvasNodeKind::Source, "r-lin").unwrap(), id(CanvasNodeKind::Source, "r-doc").unwrap());
+        assert!(id(CanvasNodeKind::Source, "r-dir").is_none(), "a folder is not a source");
+        assert!(has(&s2, &pr) && !has(&item, &pr), "a pull request hangs off the session on its branch");
+        assert!(has(&s1, &lin) && !has(&item, &lin), "a Linear issue hangs off the session whose branch names it");
+        assert!(has(&item, &doc), "a link with no session hangs off the item");
+        let first = canvas.nodes.iter().find(|n| n.id == pr).unwrap();
+        assert!(first.x == 0.0 && first.y >= 180.0, "sources stack under the item");
+
+        db.conn().unwrap().execute("DELETE FROM project_resources WHERE id = 'r-doc'", []).unwrap();
+        let again = svc.load("w").unwrap();
+        assert!(again.nodes.iter().all(|n| n.id != doc) && again.edges.iter().all(|e| e.to_node != doc), "an unlinked source's box goes");
+        assert_eq!(again.nodes.iter().filter(|n| n.kind == CanvasNodeKind::Source).count(), 2);
     }
 
     #[test]
