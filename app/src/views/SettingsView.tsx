@@ -12,7 +12,7 @@ import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import type { LinkedRepo, MemoryUsage } from "../types";
 import "../styles/settings.css";
-import { ConnectorsSection } from "./settings/Connectors";
+import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
 
 /** How often the memory line is read while Settings is open. One syscall per process: cheap. */
 const MEMORY_EVERY_MS = 3000;
@@ -62,6 +62,7 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
             </div>
           ))}
       </div>
+      <ConnectorMemoryRows />
       <div className="set-group">
       <div className="set-row">
         <span title="Each live session keeps a Claude Code process and its MCP servers in memory. Over the limit, the session idle longest is closed; it resumes where it was on its next message.">Live agent sessions at once</span>

@@ -48,6 +48,13 @@ function evidence(tool: string | undefined, input: unknown): { head: string; tit
   return { head: tool ?? "", lines: plain(pairs.join("\n")) };
 }
 
+/** A permission whose body is only its command (or path, or URL) again: the evidence below already shows it. */
+function repeatsEvidence(item: InboxItem): boolean {
+  if (item.kind !== "permission") return false;
+  const ev = evidence(item.payload.tool_name, item.payload.input);
+  return !!ev && ev.lines.map((l) => l.text).join("\n").trim() === (item.body ?? "").trim();
+}
+
 const CLAMP = 8;
 function Evidence({ item, closed }: { item: InboxItem; closed: boolean }) {
   const [all, setAll] = useState(false);
@@ -212,7 +219,7 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
         />
       </header>
 
-      {item.body && !plan && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
+      {item.body && !plan && item.body.trim() !== item.title.trim() && !repeatsEvidence(item) && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
       {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
       {plan ? perm.plan && variant !== "box" && <PlanText source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
 

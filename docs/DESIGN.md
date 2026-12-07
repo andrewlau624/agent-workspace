@@ -13,6 +13,21 @@ Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised`
 `--branch` (purple: merged). Radii `--r-xs…--r-2xl`; weights `--w-regular/medium/semibold`; measures `--bar-h` 44,
 `--head-h` 48, `--column` 720.
 
+**Scale and density** (fixed; change only when the owner asks): text 12/13/14/15/22/28 on line heights
+16/18/20/22/28/34, body 14/20, prose 15/22; spacing `--space-0…`; rows `--row-h` 30 (sidebar), `--row-h-md` 36,
+`--row-h-lg` 40 (settings and list rows); message box min 104. Layout primitives live in `components/layout.tsx`
+(Page, PageHeader, Section, Row, Card). `scripts/check-tokens.mjs` runs first in `bun run build` and fails on a raw
+px/rem, hex or weight outside `tokens.css` and on unbalanced braces; its exception list stays at five or fewer.
+
+**Centring**: every page column (`.page-inner`) and the session column with its message box is centred in the space it
+owns, within 2 px, and never sits under the floating panel.
+
+**ui-check** (`bun run ui-check`, Playwright WebKit on the mock preview): 3 window sizes × light/dark × sidebar
+open/closed × every screen, hover on rows, and the menus, dialogs and panel behind clicks. It fails on wrapped
+single-line controls, off-centre icons and labels, clipped text, row heights off the token, gradient fills, off-centre
+columns, and menus outside the window or with cut labels. A defect found by eye is fixed as a class and gets a check
+here. It must pass before each commit.
+
 ## Frame
 
 - **Title bar** (44, overlay, traffic lights): sidebar toggle, back, forward. It drags the window.
@@ -36,8 +51,10 @@ Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised`
 - **Project**: a tab strip over the main column. Fixed: Overview, Canvas, Wiki. Then one closable tab per open session or
   note, then "+". Tabs are remembered per project; ⌘1–9 pick a tab, ⌘W closes one, ⌘⇧T reopens. Overview: sessions,
   resources, notes and artifacts, pull requests, checks, activity, and a message box that starts a session in the
-  project. Wiki is per project (pages left, page right, Generate/Refresh with synced or stale, ask box); its pages are
-  project artifacts and can sit on the canvas.
+  project. Wiki is per project and only the page tree and the page: refresh is in the header's Generate menu; ask,
+  place on canvas, rebuild and remove are behind the page's "…"; a stale page is a dot. Its pages are project artifacts.
+- **Agents** (More → Agents) are shown by name only: no avatar, emoji or colour anywhere. **Activity** (More) is the
+  log of what you shipped (backend `brag`). There is no Recording feature.
 - **Session** (a project tab, or a chat on its own): breadcrumb (project › title, quiet model and mode tags, connector
   and PR chips), one centred column, folded work lines, the PR card, answer cards above the floating message box.
   The floating panel (radius 20, inset 12) holds facets of that session: Changes, Pull request, Terminal;

@@ -74,6 +74,39 @@ function memoryLine(m: ConnectorMemory | undefined): string | undefined {
   return m.live_copies > 0 ? `About ${mb(m.live_mb)} now, in ${m.live_copies} ${m.live_copies === 1 ? "session" : "sessions"}` : `About ${mb(m.per_session_mb)} in each session`;
 }
 
+/** Settings → Memory: what each local connector costs per session, heaviest first, with its Pause beside it. */
+export function ConnectorMemoryRows() {
+  const app = useApp();
+  const [memory, setMemory] = useState<ConnectorMemory[] | null>(null);
+  const paused = useQuery(() => api.connectorPolicyGet({ kind: "global" }).then((p) => p.off), [], PAUSED);
+  useEffect(() => void api.connectorsMemory().then(setMemory, () => setMemory([])), []);
+  const rows = (memory ?? []).filter((m) => m.per_session_mb !== null && !isOwnServer(m.name)).sort((a, b) => (b.per_session_mb ?? 0) - (a.per_session_mb ?? 0));
+  if (!rows.length) return null;
+  const off = new Set(paused.data ?? []);
+  const pause = (raw: string, on: boolean) => {
+    const name = connectorName(raw);
+    void optimistic<string[], unknown>(PAUSED, (names) => (on ? [...names.filter((n) => n !== raw), raw] : names.filter((n) => n !== raw)), api.connectorPause(raw, on)).then(
+      () => app.notify(on ? `${name} paused in new sessions` : `${name} is back in new sessions`),
+      app.fail,
+    );
+  };
+  return (
+    <div className="set-group" aria-label="Connectors">
+      {rows.map((m) => {
+        const on = !off.has(m.name);
+        return (
+          <div key={m.name} className="set-row">
+            <span>
+              {connectorName(m.name)} <span className="set-value">{memoryLine(m)}</span>
+            </span>
+            <button type="button" role="switch" className="switch" aria-checked={on} aria-label={`${connectorName(m.name)} in new sessions`} title={on ? "On in new sessions" : "Paused"} onClick={() => pause(m.name, on)} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ConnectorsSection() {
   const app = useApp();
   const list = useQuery(loadConnectors, [], LIST);
@@ -98,7 +131,7 @@ export function ConnectorsSection() {
 
   const copy = (command: string) => {
     void navigator.clipboard?.writeText(command).catch(() => {});
-    app.notify(`Copied. Run  in a terminal.`);
+    app.notify("Copied. Paste it in a terminal.");
   };
   const pause = (c: Connector, on: boolean) => {
     const name = connectorName(c.name);
@@ -137,7 +170,7 @@ export function ConnectorsSection() {
       if (isOwnServer(c.name)) continue;
       const local = c.transport === "stdio";
       const claudeAi = fromClaudeAi(c.name);
-      const known = brandFor(c.name) !== null || connectorPurpose(c.name) !== "Custom";
+      const known = brandFor(c.name) !== null || connectorPurpose(c.name) !== "";
       const name = connectorName(c.name);
       const isPaused = off.has(c.name);
       const signIn = () => (claudeAi ? window.open("https://claude.ai/settings/connectors", "_blank", "noreferrer") : copy(`claude mcp login ${c.name}`));
@@ -235,7 +268,7 @@ function ConnectorRow({ row, onDetails }: { row: Row; onDetails: () => void }) {
       <span className="conn-body">
         <span className="conn-main">
           <span className="conn-name">{row.name}</span>
-          <span className="conn-purpose">{row.purpose}</span>
+          {row.purpose && <span className="conn-purpose">{row.purpose}</span>}
         </span>
         {"word" in row.state ? (
           <span className="conn-state" data-bad={row.state.bad || undefined}>

@@ -20,6 +20,7 @@ const SCREENS = [
   ["automations", "#/automations"],
   ["settings", "#/settings"],
   ["settings-appearance", "#/settings/appearance"],
+  ["settings-memory", "#/settings/memory"],
   ["connectors", "#/settings/connectors"],
   ["agents", "#/agents"],
   ["skills", "#/skills"],
@@ -180,6 +181,17 @@ function inspect(phase) {
       const left = r.left - m.left, right = m.right - r.right;
       if (Math.abs(left - right) > 2) bad("centre", el, `off-centre in the session: left ${Math.round(left)} right ${Math.round(right)}`);
       if (pr && r.right > pr.left + 1 && m.right <= pr.left + 1) bad("centre", el, "sits under the panel");
+    }
+  }
+  // Said twice: two text blocks in one card (an answer card, a row) carry the same words.
+  for (const card of document.querySelectorAll(".ask")) {
+    if (!visible(card)) continue;
+    const seen = new Map();
+    for (const el of card.querySelectorAll(".ask-title, .ask-body, .ask-code, .ask-evidence-head, .ask-why")) {
+      const t = (el.textContent || "").trim().replace(/\s+/g, " ");
+      if (t.length < 4 || !visible(el)) continue;
+      if (seen.has(t)) bad("repeat", el, `says "${t.slice(0, 24)}" twice`);
+      seen.set(t, el);
     }
   }
   return out;

@@ -511,8 +511,34 @@ impl AgentService {
         if waiting && session.state == SessionState::Waiting {
             sessions.seen(&SessionSeen { id: &session_id, harness: session.harness, origin: session.origin, state: SessionState::Working, cwd: None, transcript_path: None })?;
             session.state = SessionState::Working;
+        } else if !waiting && self.settle_wait(&session)? {
+            // Nobody was waiting for the answer (the process that asked is gone): the session is not waiting either.
+            session.state = SessionState::Idle;
         }
         Ok(Some(session))
+    }
+
+    /// A session marked waiting with no open question or permission left is waiting on nothing: it becomes idle, so
+    /// no "needs you" mark stays without something to answer. True when it changed.
+    fn settle_wait(&self, session: &Session) -> Result<bool> {
+        if session.state != SessionState::Waiting {
+            return Ok(false);
+        }
+        let open = InboxService::new(&self.db).list(Some(InboxState::Open), None)?;
+        if open.iter().any(|i| i.session_id.as_deref() == Some(session.id.as_str())) {
+            return Ok(false);
+        }
+        SessionService::new(&self.db).seen(&SessionSeen { id: &session.id, harness: session.harness, origin: session.origin, state: SessionState::Idle, cwd: None, transcript_path: None })?;
+        Ok(true)
+    }
+
+    /// Settles every session left waiting on nothing (an answer that arrived after its process ended). Returns how many.
+    pub fn settle_waits(&self) -> Result<usize> {
+        let mut settled = 0;
+        for session in SessionService::new(&self.db).list(Some(SessionState::Waiting), 10_000)? {
+            settled += usize::from(self.settle_wait(&session)?);
+        }
+        Ok(settled)
     }
 
     /// Applies one adapter event to the database. Public so the app can drive it from its own event loop.
@@ -723,6 +749,26 @@ mod tests {
         std::fs::write(project.join(format!("{id}.jsonl")), json!({"type": "user", "cwd": "/work/app", "message": {"content": "hi"}}).to_string() + "\n").unwrap();
         assert_eq!(service.tail_messages(&id, 1024).await.unwrap().len(), 1);
         assert_eq!(service.messages(&id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_asker_is_gone_stops_waiting_once_nothing_is_open() {
+        let (service, _peer, _dir, db) = service();
+        let (inbox, sessions) = (InboxService::new(&db), SessionService::new(&db));
+        let wait = |id: &str| sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Waiting, cwd: None, transcript_path: None }).unwrap();
+        let ask = |id: &str| inbox.create(NewInboxItem { kind: InboxKind::Permission, session_id: Some(id.into()), work_item_id: None, title: "Allow Bash?".into(), body: String::new(), payload: json!({}) }).unwrap();
+        // Answered after the app restarted: no live request takes it, and the session is no longer waiting.
+        wait("s-1");
+        let item = ask("s-1");
+        let session = service.answer_inbox_with_note(&item, &json!({"type": "allow"}), None).await.unwrap().unwrap();
+        assert_eq!(session.state, SessionState::Idle);
+        assert_eq!(sessions.get("s-1").unwrap().unwrap().state, SessionState::Idle);
+        // At start: a session still asking keeps waiting; one waiting on nothing is settled.
+        wait("s-2");
+        ask("s-2");
+        wait("s-3");
+        assert_eq!(service.settle_waits().unwrap(), 1);
+        assert_eq!((sessions.get("s-2").unwrap().unwrap().state, sessions.get("s-3").unwrap().unwrap().state), (SessionState::Waiting, SessionState::Idle));
     }
 
     #[tokio::test]

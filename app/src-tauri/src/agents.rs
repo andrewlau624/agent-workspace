@@ -44,6 +44,10 @@ const PROMPT_HISTORY_LIMIT: usize = 100;
 pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     cockpit_agents::init(db)?;
     let service: Agents = Arc::new(AgentService::discover(db.clone())?);
+    // A session left waiting on an answer that arrived after its process ended waits on nothing.
+    if let Err(e) = service.settle_waits() {
+        db.log_error("app.agents.settle-waits", &format!("{e:#}"));
+    }
     // The bridge spawns onto the current tokio runtime: adapter events → session rows and inbox items,
     // answered inbox items → replies to the waiting agent.
     tauri::async_runtime::block_on(async { service.spawn_bridge() });

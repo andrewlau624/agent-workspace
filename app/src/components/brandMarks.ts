@@ -141,6 +141,9 @@ const KNOWN: Record<string, Known> = {
   context7: { name: "Context7", purpose: "Current docs for any library", verbs: { "query-docs": "Looked up docs", "resolve-library-id": "Looked up docs", "get-library-docs": "Looked up docs" } },
   playwright: { name: "Playwright", purpose: "Drive a browser to test pages" },
   cockpit: { name: "Agent Cockpit", purpose: "This app" },
+  claudedocs: { name: "Claude Docs", purpose: "Create and edit docs" },
+  claudedata: { name: "Claude Data", purpose: "Run shared data queries" },
+  meetings: { name: "Meetings", purpose: "Read meeting transcripts" },
 };
 
 /** True for the app's own server: never listed on the Connectors page. */
@@ -161,9 +164,9 @@ export function connectorName(name: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** One line of what a connector lets the agent do; "Custom" for a server we know nothing about. */
+/** One line of what a connector lets the agent do; empty for a server we know nothing about (no filler caption). */
 export function connectorPurpose(name: string): string {
-  return KNOWN[brandKey(name)]?.purpose ?? (fromClaudeAi(name) ? "Added in your Claude account" : "Custom");
+  return KNOWN[brandKey(name)]?.purpose ?? "";
 }
 
 /** A tool call on a connector: from `mcp__claude_ai_Linear__list_issues` or the transcript's "claude_ai_Linear · list_issues". */

@@ -26,7 +26,10 @@ export function Generate({ item, hasWiki, onWiki }: { item: WorkItem; hasWiki: b
       const before = { title: item.title, description: item.description ?? "" };
       const next = await api.projectGenerateIdentity(item.id);
       await app.updateProject(item, { title: next.title, description: next.description });
-      app.notify(`Renamed to ${next.title}`, { label: "Undo", run: () => void app.updateProject({ ...item, title: next.title }, before) });
+      const renamed = next.title !== before.title;
+      const described = next.description !== before.description;
+      if (!renamed && !described) return app.notify("Name and description already fit");
+      app.notify(renamed ? `Renamed to ${next.title}` : "Description updated", { label: "Undo", run: () => void app.updateProject({ ...item, title: next.title }, before) });
     });
   const links = () =>
     run("links", async () => {

@@ -143,3 +143,36 @@ now stored on the resource and the tracked item (test: `a_pasted_link_becomes_th
 Automations with nothing selected now shows the sentence box directly (J8: one step fewer).
 
 ui-check gained the Wiki screen and its "…" menu state (15 screens, 10 click states).
+
+## Round 5
+
+Walked in the real window (own instance, seeded temp home), steps counted from wherever the owner is:
+
+| Job | Path | Steps | Result |
+| --- | --- | --- | --- |
+| J2 catch up | Home | 1 | Needs you, Finished unseen (Mark all seen), Pull requests, Todos; nothing empty shown |
+| J3 answer a blocked agent | Home → Allow | 2 | Card answered in place, toast "Allowed · Open"; session leaves Needs you |
+| J4 learning question, keep it | New → send → bookmark "Keep this answer" | 3 | Kept as a note, found again from the palette (structure checked; no real turn spent) |
+| J5 school project | sidebar project | 1 | Sessions, Connected sources (course site), files, notes |
+| J6 resume personal project | sidebar project → session row | 2 | "Where I left off" note and the last sessions on Overview |
+| J7 review a PR, send findings | project → PR source → findings "…" → Have the agent address these | 3 after a review exists | Run review is one more step the first time |
+| J9 find something old | ⌘K → type → pick | 3 | Sessions, notes and wiki pages matched "keyset" |
+| J10 generate | Generate → Name and description / Links / Wiki | 2 each | 1 haiku turn: 12 s; Links found nothing to add (no model call) |
+| J11 memory, pause a connector | Settings → Memory → switch | 3 | Per-connector memory with its pause switch beside it |
+
+Fixed this round (each as a class):
+- **Blocker (J3): a session stayed "Needs you" forever after its question was answered** once the process that
+  asked had ended (app restart): the sidebar mark stayed while Home had nothing to answer. Answering now settles such a
+  session to idle, and the app settles any session waiting on nothing at start (`settle_waits`; test
+  `a_session_whose_asker_is_gone_stops_waiting_once_nothing_is_open`).
+- **Answer card said the command twice** (body and code block). The body is hidden when it only repeats the evidence;
+  ui-check gained a "repeat" class (two text blocks in one card with the same words).
+- **J11 took 4 steps and memory was hidden in a menu section label**: Settings → Memory now lists each local
+  connector's memory, heaviest first, with its Pause switch (same policy and optimistic store as Connectors).
+- **Generate said "Renamed to X" when the name had not changed**: it says "Description updated", or "Name and
+  description already fit".
+- **Connector captions**: no "Custom" / "Added in your Claude account" filler; Claude Docs, Claude Data and Meetings
+  got real one-liners. "Copied. Run  in a terminal." (an empty command slot) reads "Copied. Paste it in a terminal."
+- DESIGN.md: scale and density, centring, ui-check, the stripped Wiki, agents by name only, Activity, no Recording.
+
+Spend round 5: 1 real haiku turn (J10 identity). ui-check gained Settings → Memory (16 screens).
