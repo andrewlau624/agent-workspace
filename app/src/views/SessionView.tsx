@@ -7,7 +7,7 @@ import { sessionTitle } from "../lib/model";
 import type { Place } from "./project/ProjectView";
 import { Artifacts } from "./session/Artifacts";
 import { ContextMeter, Inspector } from "./session/Inspector";
-import { ModelMenu, useInspection } from "./session/ModelMenu";
+import { ModeMenu, ModelMenu, useInspection } from "./session/ModelMenu";
 import { Transcript } from "./session/Transcript";
 
 // xterm is fetched the first time a terminal panel opens.
@@ -63,6 +63,7 @@ export function SessionView({ sessionId, places }: { sessionId: string; /** In a
       <div className="session-main">
         <div className="session-lead">
           <ModelMenu sessionId={session.id} inspection={inspection} />
+          <ModeMenu sessionId={session.id} inspection={inspection} />
           {loose && <span className="session-title">{sessionTitle(session, app.prompts)}</span>}
         </div>
         <div className="session-top">

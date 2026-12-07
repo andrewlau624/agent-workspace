@@ -904,6 +904,8 @@ export interface SessionInspection {
   chosen_model: string | null;
   permission_mode: PermissionMode | null;
   chosen_permission_mode: PermissionMode | null;
+  /** The mode the session started in, then every change of it, oldest first. */
+  mode_changes: { at: string | null; mode: PermissionMode }[];
   effort: string | null;
   chosen_effort: Effort | null;
   claude_code_version: string | null;

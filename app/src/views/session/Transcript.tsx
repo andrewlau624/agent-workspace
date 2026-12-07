@@ -20,6 +20,7 @@ type Row =
 /** A tool call the user thinks of by another name: a skill being used reads as "Skill", not as a tool. */
 const toolName = (name: string) => (name === "Skill" ? "Skill" : name === "Task" || name === "Agent" ? "Agent" : name);
 /** Context a hook or the harness put into the turn arrives as a tagged block; it is one quiet row, not a wall of text. */
+const SETTING = /^\/(model|effort|fast|permissions)$/;
 const INJECTED = /^<(system-reminder|[a-z-]*hook[a-z-]*|command-[a-z-]+|local-command-[a-z-]+)>/i;
 
 /** Messages carry blocks; a tool result arrives in a later message than its call and is shown inside the call's row. */
@@ -33,9 +34,14 @@ function toRows(messages: Message[], working: boolean, failed: boolean, pending:
         // A slash command the user (or "Start") sent reads as what was typed.
         const command = m.role === "user" ? b.text.match(/<command-name>([^<]+)<\/command-name>\s*(?:<command-args>([\s\S]*?)<\/command-args>)?/) : null;
         if (command) {
-          rows.push({ key, kind: "text", role: "user", text: `${command[1]!.trim()} ${(command[2] ?? "").trim()}`.trim() });
+          const [name, args] = [command[1]!.trim(), (command[2] ?? "").trim()];
+          // A setting changed from the picker is recorded as a command: one quiet row, never a message of yours.
+          if (SETTING.test(name)) rows.push({ key, kind: "tool", name: name.slice(1, 2).toUpperCase() + name.slice(2), summary: args, output: null, failed: false });
+          else rows.push({ key, kind: "text", role: "user", text: `${name} ${args}`.trim() });
           return;
         }
+        // What such a command printed back repeats the row above.
+        if (m.role === "user" && /^<local-command-stdout>/.test(b.text.trimStart())) return;
         const tag = b.text.trimStart().match(INJECTED);
         if (tag || m.role === "system") rows.push({ key, kind: "tool", name: tag && /hook/i.test(tag[1]!) ? "Hook" : "Context", summary: b.text.replace(/<[^>]+>/g, " ").trim().split("\n", 1)[0] ?? "", output: b.text, failed: false });
         else rows.push({ key, kind: "text", role: m.role, text: b.text });

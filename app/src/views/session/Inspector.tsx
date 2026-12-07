@@ -1,5 +1,6 @@
 // What the session is made of: context, usage, what was loaded, tools. The one place where numbers and file paths
 // are welcome. Anything the backend could not determine is left out, never shown as "N/A".
+import { modeLabel } from "../../lib/modes";
 import { useState, type ReactNode } from "react";
 import { Icon, IconButton } from "../../components/ui";
 import { ago, baseName } from "../../lib/model";
@@ -87,6 +88,14 @@ export function Inspector({ inspection, onClose }: { inspection: SessionInspecti
       <div className="side-panel-body insp">
         {i && (
           <>
+            {(i.permission_mode ?? i.chosen_permission_mode) && (
+              <Section title="Permission mode" summary={modeLabel((i.permission_mode ?? i.chosen_permission_mode)!)}>
+                {i.mode_changes.map((c, at) => (
+                  <Line key={at} name={modeLabel(c.mode)} value={c.at ? ago(c.at) : undefined} title={c.at ?? undefined} />
+                ))}
+                {i.chosen_permission_mode && i.chosen_permission_mode !== i.mode_changes[i.mode_changes.length - 1]?.mode && <Line name={modeLabel(i.chosen_permission_mode)} value="now" />}
+              </Section>
+            )}
             <Section title="Context" summary={use ? `${k(use.used)} of ${k(use.window)}` : i.context.used_tokens != null ? `${k(i.context.used_tokens)} tokens` : undefined} open>
               {use && (
                 <div className="insp-bar" data-warn={use.warn || undefined} title={`${n(use.used)} of ${n(use.window)} tokens`}>

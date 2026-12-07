@@ -43,7 +43,7 @@ a { color: inherit; text-decoration: none; }
 .side-open { position: absolute; top: var(--space-3); left: var(--space-3); z-index: 5; }
 
 .sidebar { display: flex; flex-direction: column; min-height: 0; padding: var(--space-3) var(--space-2) var(--space-3); border-right: 1px solid var(--rule); }
-.side-head { display: flex; align-items: center; justify-content: flex-end; padding: var(--space-1) var(--space-1) var(--space-3) var(--space-2); }
+.side-head { display: flex; align-items: center; justify-content: flex-end; height: 34px; margin-bottom: 1px; padding: 0 var(--space-1); }
 .side-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .nav-row { display: flex; align-items: center; gap: var(--space-3); width: 100%; height: 34px; padding: 0 var(--space-2); border-radius: var(--radius-sm); color: var(--ink); }
 .nav-row .icon { color: var(--ink-2); }
@@ -385,6 +385,8 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .recent-edit { padding-right: var(--space-2); }
 .recent-edit .inline-edit-input { flex: 1; min-width: 0; height: 26px; }
 .side-foot { margin-top: auto; padding: var(--space-2); }
+.mode-menu { display: inline-flex; }
+.mode-menu[data-mode="bypass_permissions"] .menu-trigger { background: var(--danger-tint); color: var(--danger-ink); }
 .model-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-recent .menu-pop { max-width: 226px; }
 .side-foot { padding: 0; }

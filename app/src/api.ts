@@ -92,6 +92,8 @@ export interface Backend {
   onChange(callback: () => void): Unsubscribe;
   /** The native folder picker. `null` when the user cancels. */
   pickFolder(): Promise<string | null>;
+  /** The native file picker. `null` when the user cancels. */
+  pickFile(): Promise<string | null>;
   /** Dev self-test only: prints a line into the `tauri dev` output. */
   devLog(line: string): Promise<void>;
 
@@ -267,6 +269,7 @@ const real: Backend = {
     return () => void pending.then((off) => off());
   },
   pickFolder: () => openDialog({ directory: true, multiple: false, title: "Open a folder for the new session" }),
+  pickFile: () => openDialog({ directory: false, multiple: false, title: "Add a file" }),
   devLog: (line) => invoke("dev_log", { line }),
 
   // ── agents (src-tauri/src/agents.rs) ──

@@ -33,6 +33,8 @@ pub struct TranscriptFacts {
     pub claude_code_version: Option<String>,
     /// The Agent SDK's spelling, e.g. `acceptEdits`.
     pub permission_mode: Option<String>,
+    /// Each time a prompt was sent under another mode than the one before: (when, the SDK's spelling), oldest first.
+    pub mode_changes: Vec<(Option<String>, String)>,
     pub effort: Option<String>,
     /// Usage of the latest main-thread response: what is in the context window now.
     pub latest: Option<TokenCounts>,
@@ -123,6 +125,19 @@ fn joined_text(v: &Value) -> Option<String> {
 
 fn one_line(s: &str, max: usize) -> String {
     truncate(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// A slash command is stored as tagged markup; a turn is named by what was typed: `/explain <args>`.
+fn as_typed(prompt: &str) -> String {
+    let tag = |name: &str| {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        let start = prompt.find(&open)? + open.len();
+        Some(prompt[start..start + prompt[start..].find(&close)?].trim())
+    };
+    match tag("command-name") {
+        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default()).trim().to_owned(),
+        None => prompt.to_owned(),
+    }
 }
 
 /// `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}` → counts.
@@ -252,6 +267,9 @@ impl Scan {
     fn user(&mut self, record: &Value, at: Option<String>) {
         let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
         if let Some(mode) = text(record, "permissionMode") {
+            if self.facts.mode_changes.last().map(|(_, last)| last) != Some(&mode) {
+                self.facts.mode_changes.push((at.clone(), mode.clone()));
+            }
             self.facts.permission_mode = Some(mode);
         }
         if let Some(decision) = record.get("permissionDecision").filter(|d| d.is_object()) {
@@ -290,7 +308,7 @@ impl Scan {
         self.facts.turns.push(TurnUsage {
             index: self.facts.turns.len(),
             started_at: at,
-            prompt: one_line(&prompt, PROMPT_CHARS),
+            prompt: one_line(&as_typed(&prompt), PROMPT_CHARS),
             model: None,
             tokens: TokenCounts::default(),
             cache_hit_ratio: None,
@@ -542,4 +560,17 @@ fn subagent_usage(lines: impl BufRead) -> (TokenCounts, usize, Option<String>) {
     let mut totals = TokenCounts::default();
     seen.values().for_each(|t| totals.add(t));
     (totals, seen.len(), model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_typed;
+
+    #[test]
+    fn a_slash_command_turn_is_named_as_typed() {
+        let stored = "<command-message>explain</command-message>\n<command-name>/explain</command-name>\n<command-args>https://example.com/pull/3 picking this up</command-args>";
+        assert_eq!(as_typed(stored), "/explain https://example.com/pull/3 picking this up");
+        assert_eq!(as_typed("<command-name>/clear</command-name>"), "/clear");
+        assert_eq!(as_typed("plain words"), "plain words");
+    }
 }

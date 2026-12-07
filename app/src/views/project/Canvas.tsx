@@ -8,11 +8,12 @@ import "../../styles/canvas.css";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
+import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
-import { Button, Chip, Icon, IconButton, Live, StateIcon } from "../../components/ui";
+import { Chip, Icon, IconButton, Live, StateIcon } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
-import { baseName, KIND_LABEL, sessionTitle } from "../../lib/model";
-import type { CanvasEdge, CanvasNode, InboxAnswer, InboxItem, Session, WorkItem } from "../../types";
+import { baseName, sessionTitle } from "../../lib/model";
+import type { CanvasEdge, CanvasNode, InboxItem, Session, WorkItem } from "../../types";
 
 export const CANVAS_SHORTCUTS = [
   { keys: "drag", label: "Move a box, or pan from the background" },
@@ -258,78 +259,18 @@ function placeAsks(asks: InboxItem[], sessionNode: (id: string) => CanvasNode | 
   });
 }
 
-/** Something a session is waiting on, answerable where it stands. It goes away once answered. Several questions are asked one after another. */
-function Ask({ ask, at, onFail, onSize }: { ask: InboxItem; at: Point; onFail: (e: unknown) => void; onSize: (id: string, height: number) => void }) {
+/** Something a session is waiting on, answerable where it stands with the same card as everywhere else. It goes away once answered. */
+function Ask({ ask, at, onSize }: { ask: InboxItem; at: Point; onSize: (id: string, height: number) => void }) {
   const el = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [given, setGiven] = useState<Record<string, string | string[]>>({});
-  const [picked, setPicked] = useState<string[]>([]);
   useLayoutEffect(() => {
     const box = el.current!;
     const seen = new ResizeObserver(() => onSize(ask.id, box.offsetHeight));
     seen.observe(box);
     return () => seen.disconnect();
   }, [ask.id, onSize]);
-  const answer = (a: InboxAnswer) => (setBusy(true), void api.inboxAnswer(ask.id, a).catch((e) => (setBusy(false), onFail(e))));
-  const questions = ask.payload.questions ?? [];
-  const q = questions.find((x) => !(x.key in given));
-  const say = (value: string | string[]) => {
-    if (!q) return;
-    const next = { ...given, [q.key]: value };
-    setText("");
-    setPicked([]);
-    if (questions.every((x) => x.key in next)) answer({ type: "answers", answers: next });
-    else setGiven(next);
-  };
-  const typed = Boolean(q && (q.options.length === 0 || q.multi_select || q.allow_custom));
   return (
-    <div ref={el} className="node node-ask" data-ask={ask.id} style={{ left: at.x, top: at.y, width: ASK_W }} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-      <span className="node-ask-kind">{KIND_LABEL[ask.kind]}</span>
-      <span>{ask.title}</span>
-      {q && questions.length > 1 && <span className="node-ask-question">{q.question}</span>}
-      <span className="node-ask-actions">
-        {ask.kind === "permission" && (
-          <>
-            <Button variant="primary" busy={busy} onClick={() => answer({ type: "allow" })}>
-              Allow
-            </Button>
-            <Button busy={busy} onClick={() => answer({ type: "deny" })}>
-              Deny
-            </Button>
-          </>
-        )}
-        {ask.kind === "decision" &&
-          (ask.payload.options ?? []).map((o) => (
-            <Button key={o} busy={busy} onClick={() => answer({ choice: o })}>
-              {o}
-            </Button>
-          ))}
-        {q?.options.map((o) =>
-          q.multi_select ? (
-            <Button key={o.label} busy={busy} aria-pressed={picked.includes(o.label)} onClick={() => setPicked(picked.includes(o.label) ? picked.filter((l) => l !== o.label) : [...picked, o.label])}>
-              {o.label}
-            </Button>
-          ) : (
-            <Button key={o.label} busy={busy} onClick={() => say(o.label)}>
-              {o.label}
-            </Button>
-          ),
-        )}
-        {q && typed && (
-          <form
-            style={{ display: "contents" }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const all = q.multi_select ? [...picked, ...(text.trim() ? [text.trim()] : [])] : text.trim();
-              if (all.length) say(all);
-            }}
-          >
-            <input className="input" aria-label="Answer" placeholder={q.options.length ? "Something else" : "Answer"} value={text} onChange={(e) => setText(e.target.value)} />
-            <Button variant="primary" icon="arrow-up" type="submit" busy={busy} aria-label="Send" />
-          </form>
-        )}
-      </span>
+    <div ref={el} className="node node-ask" data-ask={ask.id} style={{ left: at.x, top: at.y, width: ASK_W }} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <AnswerCard item={ask} variant="box" source={false} />
     </div>
   );
 }
@@ -937,7 +878,7 @@ function Board({ item, onOpen }: CanvasProps) {
           <Box key={n.id} node={n} item={item} session={n.kind === "session" ? app.sessions.find((s) => s.id === n.ref_id) : undefined} title={titleOf(n)} selected={sel.includes(n.id)} target={line?.target === n.id} editing={editing === n.id} onEdited={onEdited} />
         ))}
         {asks.map(({ ask, at }) => (
-          <Ask key={ask.id} ask={ask} at={at} onFail={fail} onSize={onAskSize} />
+          <Ask key={ask.id} ask={ask} at={at} onSize={onAskSize} />
         ))}
       </div>
       {marquee && <div className="canvas-marquee" style={{ left: marquee.x * v.k + v.x, top: marquee.y * v.k + v.y, width: marquee.w * v.k, height: marquee.h * v.k }} />}

@@ -3,7 +3,8 @@ import { useApp } from "../../App";
 import { humanError, sidecarNotReady } from "../../lib/errors";
 import { baseName } from "../../lib/model";
 import { Composer, useDraft } from "./Composer";
-import { ModelMenu, type Choice } from "./ModelMenu";
+import { defaults } from "../../lib/modes";
+import { ModeMenu, ModelMenu, type Choice } from "./ModelMenu";
 
 interface DraftProps {
   /** The folder the chat will run in; null is a quick chat with no folder. */
@@ -19,7 +20,7 @@ interface DraftProps {
  * so changing your mind leaves nothing behind. A message that cannot be sent stays in the box with the reason above it.
  */
 export function DraftView({ folder, workItemId, workspaceId, tools }: DraftProps) {
-  const [choice, setChoice] = useState<Choice>({ model: null, mode: null });
+  const [choice, setChoice] = useState<Choice>(() => ({ model: defaults.model(), mode: defaults.mode() }));
   const app = useApp();
   const [draft, setDraft] = useDraft(`new:${workItemId ?? ""}:${folder ?? ""}`);
   const [busy, setBusy] = useState(false);
@@ -41,6 +42,7 @@ export function DraftView({ folder, workItemId, workspaceId, tools }: DraftProps
       <div className="session-main">
         <div className="session-lead">
           <ModelMenu choice={choice} onChoice={setChoice} />
+          <ModeMenu choice={choice} onChoice={setChoice} />
         </div>
         <div className="composer-wrap composer-centre">
           {error && (

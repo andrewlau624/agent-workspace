@@ -13,7 +13,14 @@ import "./styles/app.css";
 initTheme();
 
 // Dev-only UI self-test (src/dev/selftest.ts); the branch is removed from production bundles.
-if (import.meta.env.DEV && import.meta.env.VITE_COCKPIT_SELFTEST) void import("./dev/selftest");
+if (import.meta.env.DEV && import.meta.env.VITE_COCKPIT_SELFTEST) {
+  // A page that fails to load says so in the `tauri dev` output instead of leaving the test silent.
+  const say = (line: string) => void import("@tauri-apps/api/core").then((t) => t.invoke("dev_log", { line: `SELFTEST page ${line}` }));
+  window.addEventListener("error", (e) => say(`error ${e.message} ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => say(`rejection ${String(e.reason)}`));
+  say("boot");
+  void import("./dev/selftest").catch((e) => say(`selftest import failed ${String(e)}`));
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

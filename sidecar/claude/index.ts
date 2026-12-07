@@ -2,11 +2,17 @@
 //
 // Protocol: newline-delimited JSON-RPC 2.0 over stdio.
 //   requests  (stdin):  start, send, resume, fork, interrupt, close, list, messages, reply, ping, shutdown,
-//                       models, set_model, set_permission_mode, set_effort, inspect
+//                       models, set_model, set_permission_mode, set_effort, inspect,
+//                       commands, account, mcp_status, plan_usage, live_state, stop_task, background_tasks,
+//                       queue_list, queue_remove, queue_send_now, rewind_preview, rewind_files, rewind_conversation
 //   responses (stdout): { jsonrpc, id, result } | { jsonrpc, id, error: { code, message } }
 //   events    (stdout): { jsonrpc, method: "event", params: { type, sessionId, ... } }
 //     type = message | state | permission_requested | question_asked | request_cancelled | finished
 //            | init (what the session loaded) | usage (per assistant response and per turn) | compacted
+//            | live (`event`: something the sidecar shaped itself: streamed text, a turn's result, the queue;
+//              see stream.ts) | sdk (`sdkType`, `payload`: every other SDK message, as the SDK sent it)
+// Nothing the SDK sends is dropped here: which `sdk` types the app shows is decided in
+// crates/agents/src/live.rs, next to a test that fails when the SDK adds a type nobody decided on.
 // stdout carries protocol lines only; diagnostics go to stderr.
 //
 // Runs under bun (`bun index.ts`) or node >= 22.6 (`node --experimental-strip-types index.ts`):
@@ -27,13 +33,23 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import { StreamState } from "./stream.ts";
 
 type Json = Record<string, unknown>;
 type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
 
 /** What the Rust side sends in `reply`. */
 type Reply =
-  | { type: "allow"; always?: boolean; session?: boolean; updated_input?: Json | null }
+  | {
+      type: "allow";
+      always?: boolean;
+      session?: boolean;
+      updated_input?: Json | null;
+      /** The permission mode to continue in (a plan approval: `accept_edits`, `auto`, `default`). */
+      mode?: string | null;
+      /** Which of the request's `suggestions` to apply, by index. Without it `always` applies them all. */
+      suggestions?: number[] | null;
+    }
   | { type: "deny"; message?: string | null; interrupt?: boolean }
   | { type: "answers"; answers: Record<string, string | string[]> }
   | { type: "cancel" };
@@ -57,6 +73,30 @@ interface Live {
   init?: Json;
   /** The model of the latest main-thread response. */
   lastModel?: string;
+  stream: StreamState;
+  /** A message was pushed and its turn's `result` has not arrived. */
+  busy: boolean;
+  /** Messages sent with `queue: true` while a turn ran: delivered one per turn end, oldest first. */
+  queue: Queued[];
+  /** The turn was interrupted: its end does not deliver the next queued message. */
+  holdQueue: boolean;
+  /** Subagents and background tasks that started and have not ended, by task id (as `task_started` sent them). */
+  tasks: Map<string, Json>;
+}
+
+/** An image or PDF sent along with a message. */
+interface Attachment {
+  mediaType: string;
+  /** Base64, without a `data:` prefix. */
+  data: string;
+  name?: string;
+}
+
+interface Queued {
+  id: string;
+  text: string;
+  attachments: Attachment[];
+  queuedAt: string;
 }
 
 interface StartParams {
@@ -73,6 +113,9 @@ interface StartParams {
   additionalDirectories?: string[];
   /** The SDK's `effort` option: low | medium | high | xhigh | max. */
   effort?: Options["effort"];
+  /** With resume: continue from this transcript entry; later entries are left behind (conversation rewind). */
+  resumeSessionAt?: string;
+  attachments?: unknown;
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
@@ -82,6 +125,8 @@ const IDLE_CLOSE_MS = Number(process.env.COCKPIT_SIDECAR_IDLE_MS ?? 10 * 60 * 10
 const CONTROL_TIMEOUT_MS = Number(process.env.COCKPIT_SIDECAR_CONTROL_MS ?? 8000);
 
 const PROBE_TIMEOUT_MS = 45_000;
+/** Streamed text is sent on at most this often per block, so a fast response is not one event per token. */
+const STREAM_FLUSH_MS = Number(process.env.COCKPIT_SIDECAR_STREAM_MS ?? 40);
 /** How long the end of a turn waits for the context size before it is reported without it. */
 const TURN_CONTEXT_TIMEOUT_MS = 2000;
 
@@ -130,8 +175,71 @@ function inputQueue(): { iterable: AsyncIterable<SDKUserMessage>; push: (m: SDKU
   };
 }
 
-function userMessage(text: string): SDKUserMessage {
-  return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+function emitLive(sessionId: string, event: Json): void {
+  emit("live", sessionId, { event });
+}
+
+/** The rest of the SDK's messages, untouched: `sdkType` is `type` or `type/subtype`. */
+function emitSdk(sessionId: string, message: Json): void {
+  const { session_id: _sessionId, ...payload } = message;
+  const sdkType = typeof message.subtype === "string" ? `${message.type}/${message.subtype}` : String(message.type);
+  emit("sdk", sessionId, { sdkType, payload });
+}
+
+function parseAttachments(value: unknown): Attachment[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("attachments must be an array");
+  return value.map((item) => {
+    const a = item as Partial<Attachment>;
+    if (typeof a.mediaType !== "string" || typeof a.data !== "string" || a.data.length === 0) throw new Error("an attachment needs mediaType and base64 data");
+    if (!a.mediaType.startsWith("image/") && a.mediaType !== "application/pdf") throw new Error(`cannot attach ${a.mediaType}: only images and PDFs`);
+    return { mediaType: a.mediaType, data: a.data, ...(typeof a.name === "string" ? { name: a.name } : {}) };
+  });
+}
+
+/**
+ * The uuid is set here so it is known before the transcript echoes it: it is the id `rewindFiles`
+ * takes, and the uuid of the prompt's record in the transcript file.
+ */
+function userMessage(text: string, attachments: Attachment[] = []): SDKUserMessage & { uuid: string } {
+  const blocks = attachments.map((a) =>
+    a.mediaType === "application/pdf"
+      ? { type: "document", source: { type: "base64", media_type: a.mediaType, data: a.data }, ...(a.name ? { title: a.name } : {}) }
+      : { type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } },
+  );
+  const content = blocks.length > 0 ? [...blocks, ...(text.length > 0 ? [{ type: "text", text }] : [])] : text;
+  return { type: "user", uuid: randomUUID(), message: { role: "user", content }, parent_tool_use_id: null } as SDKUserMessage & { uuid: string };
+}
+
+/** Starts a turn with this message. Returns the message's uuid. */
+function pushUser(session: Live, text: string, attachments: Attachment[]): string {
+  const message = userMessage(text, attachments);
+  session.busy = true;
+  setState(session, "working");
+  session.push(message);
+  return message.uuid;
+}
+
+function emitQueue(session: Live): void {
+  emitLive(session.sessionId, { kind: "queue_changed", items: queueItems(session), held: session.holdQueue });
+}
+
+function queueItems(session: Live): Json[] {
+  return session.queue.map((q) => ({ id: q.id, text: q.text, attachments: q.attachments.length, queued_at: q.queuedAt }));
+}
+
+/** A turn ended: the oldest queued message becomes the next turn. */
+function deliverQueued(session: Live): void {
+  if (session.holdQueue) {
+    session.holdQueue = false;
+    if (session.queue.length > 0) emitQueue(session);
+    return;
+  }
+  const next = session.queue.shift();
+  if (!next) return;
+  const uuid = pushUser(session, next.text, next.attachments);
+  emitQueue(session);
+  emitLive(session.sessionId, { kind: "queue_delivered", id: next.id, uuid, text: next.text });
 }
 
 function setState(session: Live, state: SessionState): void {
@@ -150,6 +258,11 @@ function closeSession(sessionId: string): boolean {
   if (!session) return false;
   if (session.idleTimer) clearTimeout(session.idleTimer);
   live.delete(sessionId);
+  session.stream.reset();
+  if (session.queue.length > 0) {
+    session.queue = [];
+    emitQueue(session);
+  }
   cancelPending(sessionId, "session closed");
   session.end();
   session.query.close();
@@ -181,10 +294,15 @@ function canUseToolFor(sessionId: string): CanUseTool {
       });
       if (session) setState(session, "waiting");
       if (toolName === "AskUserQuestion") {
-        emit("question_asked", sessionId, { requestId, toolUseId: options.toolUseID, questions: input.questions ?? [] });
+        emit("question_asked", sessionId, { requestId, toolUseId: options.toolUseID, agentId: options.agentID ?? null, questions: input.questions ?? [] });
       } else {
+        // `ExitPlanMode` is the plan asking for approval: its input is `{ plan, planFilePath }`.
+        const plan = toolName === "ExitPlanMode";
         emit("permission_requested", sessionId, {
           requestId,
+          requestKind: plan ? "plan" : "tool",
+          plan: plan && typeof input.plan === "string" ? input.plan : null,
+          planFilePath: plan && typeof input.planFilePath === "string" ? input.planFilePath : null,
           toolUseId: options.toolUseID,
           toolName,
           input,
@@ -194,6 +312,13 @@ function canUseToolFor(sessionId: string): CanUseTool {
           decisionReason: options.decisionReason ?? null,
           blockedPath: options.blockedPath ?? null,
           canAlwaysAllow: (options.suggestions?.length ?? 0) > 0 && !options.suppressAlwaysAllowRule,
+          // The rules "always allow" would save, each with the settings file it would be written to.
+          suggestions: options.suggestions ?? [],
+          // Set when a subagent asks, not the main thread.
+          agentId: options.agentID ?? null,
+          mcpServer: options.mcpServer ?? null,
+          matchedAskRule: options.matchedAskRule ?? null,
+          defaultToNo: options.defaultToNo ?? false,
         });
       }
     });
@@ -201,16 +326,14 @@ function canUseToolFor(sessionId: string): CanUseTool {
 
 function toPermissionResult(p: Pending, reply: Reply): PermissionResult {
   switch (reply.type) {
-    case "allow":
-      return {
-        behavior: "allow",
-        updatedInput: reply.updated_input ?? p.input,
-        ...(reply.session
-          ? { updatedPermissions: sessionRules(p) }
-          : reply.always && p.suggestions?.length
-            ? { updatedPermissions: p.suggestions }
-            : {}),
-      };
+    case "allow": {
+      const picked = reply.suggestions ? reply.suggestions.map((i) => p.suggestions?.[i]).filter((s): s is PermissionUpdate => s !== undefined) : undefined;
+      const rules = reply.session ? sessionRules(p) : picked ? picked : reply.always && p.suggestions?.length ? p.suggestions : [];
+      const mode = reply.mode ? SDK_MODE[reply.mode] : undefined;
+      if (reply.mode && !mode) throw new Error(`unknown permission mode: ${reply.mode}`);
+      const updates: PermissionUpdate[] = [...rules, ...(mode ? [{ type: "setMode", mode, destination: "session" } as PermissionUpdate] : [])];
+      return { behavior: "allow", updatedInput: reply.updated_input ?? p.input, ...(updates.length > 0 ? { updatedPermissions: updates } : {}) };
+    }
     case "answers": {
       // AskUserQuestion: answers keyed by question text; multi-select labels are joined with ", ".
       const answers: Record<string, string> = {};
@@ -227,6 +350,16 @@ function toPermissionResult(p: Pending, reply: Reply): PermissionResult {
       throw new Error(`unknown reply type: ${JSON.stringify(reply)}`);
   }
 }
+
+/** The Rust side's spelling of a permission mode (`cockpit_agents::types::PermissionMode`) → the SDK's. */
+const SDK_MODE: Record<string, NonNullable<Options["permissionMode"]>> = {
+  default: "default",
+  accept_edits: "acceptEdits",
+  plan: "plan",
+  bypass_permissions: "bypassPermissions",
+  dont_ask: "dontAsk",
+  auto: "auto",
+};
 
 /**
  * "Allow all similar for this session": the rules Claude Code suggested for this request, kept in
@@ -256,6 +389,22 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     },
     stderr: (data) => log(`claude[${sessionId.slice(0, 8)}] ${data.trimEnd()}`),
     ...(resume ? { resume: sessionId } : { sessionId }),
+    ...(resume && params.resumeSessionAt ? { resumeSessionAt: params.resumeSessionAt } : {}),
+    // Claude Code's own system prompt. Left out, the SDK sends none at all (measured with
+    // `getContextUsage`: no "System prompt" category, against 3.1k tokens with the preset).
+    systemPrompt: { type: "preset", preset: "claude_code" },
+    // The SDK's default when omitted, named so that it stays: user, project and local settings, CLAUDE.md, skills.
+    settingSources: ["user", "project", "local"],
+    // Text and thinking as they are written (`stream_event`, see stream.ts).
+    includePartialMessages: true,
+    thinking: { type: "adaptive", display: "summarized" },
+    // The whole subagent conversation, not only its tool calls.
+    forwardSubagentText: true,
+    agentProgressSummaries: true,
+    // Background tasks survive an interrupt and are stopped one by one (`stop_task`).
+    perTaskStopAffordance: true,
+    // Files are backed up before each edit, so `rewind_files` can restore them to any earlier prompt.
+    enableFileCheckpointing: true,
     ...(params.model ? { model: params.model } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -266,7 +415,18 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
   };
   const q = query({ prompt: input.iterable, options });
-  const session: Live = { sessionId, query: q, push: input.push, end: input.end, state: "idle" };
+  const session: Live = {
+    sessionId,
+    query: q,
+    push: input.push,
+    end: input.end,
+    state: "idle",
+    stream: new StreamState((event) => emitLive(sessionId, event), STREAM_FLUSH_MS),
+    busy: false,
+    queue: [],
+    holdQueue: false,
+    tasks: new Map(),
+  };
   live.set(sessionId, session);
   void pump(session);
   return session;
@@ -295,18 +455,61 @@ async function pump(session: Live): Promise<void> {
 async function forward(session: Live, message: SDKMessage): Promise<void> {
   const { sessionId } = session;
   switch (message.type) {
-    case "assistant":
-    case "user":
-      if (message.type === "assistant") {
-        emitUsage(sessionId, message.message as unknown as Json, Boolean(message.parent_tool_use_id));
-        if (!message.parent_tool_use_id && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
-      }
-      if (message.parent_tool_use_id) return; // subagent chatter stays out of the main transcript view
-      emit("message", sessionId, { role: message.type, uuid: (message as { uuid?: string }).uuid ?? null, message: message.message as unknown as Json });
-      if (session.state !== "waiting") setState(session, "working");
+    case "stream_event":
+      session.stream.onEvent(message.event as unknown as Json, message.parent_tool_use_id);
       return;
+    case "assistant":
+    case "user": {
+      const raw = message as unknown as Json;
+      const uuid = typeof raw.uuid === "string" ? raw.uuid : null;
+      const parent = message.parent_tool_use_id ?? null;
+      if (message.type === "assistant") {
+        emitUsage(sessionId, message.message as unknown as Json, Boolean(parent));
+        if (!parent && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
+        session.stream.onFinalBlock(message.message.id, uuid, parent);
+        // Why a response failed (authentication_failed, billing_error, rate_limit, overloaded, ...).
+        if (message.error) emitLive(sessionId, { kind: "assistant_error", error: message.error, message_id: message.message.id, text: contentText(message.message.content), parent_tool_use_id: parent });
+        // What a slash command printed (`/context`, `/cost`): a synthetic message marked with its source.
+        if (typeof raw.local_command_source === "string") emitLive(sessionId, { kind: "local_command_output", content: contentText(message.message.content), uuid });
+      }
+      // With `parentToolUseId` set the message belongs to a subagent: the Rust side keeps it out of
+      // the main conversation and sends it on with its parent tool call.
+      emit("message", sessionId, {
+        role: message.type,
+        uuid,
+        parentToolUseId: parent,
+        agentId: raw.agent_id ?? null,
+        subagentType: raw.subagent_type ?? null,
+        // The tool's structured output (an edit's patch, the todo list), which the content text flattens.
+        toolUseResult: raw.tool_use_result ?? null,
+        message: message.message as unknown as Json,
+      });
+      if (!parent && session.state !== "waiting") setState(session, "working");
+      return;
+    }
     case "result": {
       const ok = message.subtype === "success" && !message.is_error;
+      const result = message as unknown as Json;
+      session.stream.reset();
+      session.busy = false;
+      // How the turn ended and why, before the events that close it.
+      emitLive(sessionId, {
+        kind: "turn_result",
+        ok,
+        subtype: message.subtype,
+        terminal_reason: result.terminal_reason ?? null,
+        api_error_status: result.api_error_status ?? null,
+        stop_reason: message.stop_reason ?? null,
+        errors: result.errors ?? [],
+        permission_denials: message.permission_denials ?? [],
+        num_turns: message.num_turns ?? null,
+        duration_ms: message.duration_ms ?? null,
+        duration_api_ms: message.duration_api_ms ?? null,
+        total_cost_usd: message.total_cost_usd ?? null,
+        model_usage: message.modelUsage ?? null,
+        fast_mode_state: result.fast_mode_state ?? null,
+        local_command: result.local_command ?? null,
+      });
       // State first, so `finished` is the last event of a turn.
       setState(session, "idle");
       // What fills the context window now and how big the window is, as `/context` counts them
@@ -332,6 +535,7 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         costUsd: message.total_cost_usd ?? null,
         numTurns: message.num_turns ?? null,
       });
+      if (live.get(sessionId) === session) deliverQueued(session);
       return;
     }
     case "system":
@@ -349,6 +553,10 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
           agents: message.agents ?? [],
           plugins: (message.plugins ?? []).map((p) => p.name),
           outputStyle: message.output_style ?? null,
+          apiKeySource: message.apiKeySource ?? null,
+          // Commands that only make sense in a terminal: left out of the app's slash menu.
+          terminalSlashCommands: message.terminal_slash_commands ?? [],
+          pluginErrors: message.plugin_errors ?? [],
         };
         emit("init", sessionId, session.init);
       } else if (message.subtype === "compact_boundary") {
@@ -357,11 +565,28 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
       } else if (message.subtype === "session_state_changed") {
         const map = { idle: "idle", running: "working", requires_action: "waiting" } as const;
         setState(session, map[message.state]);
+      } else {
+        const raw = message as unknown as Json;
+        const taskId = typeof raw.task_id === "string" ? raw.task_id : undefined;
+        if (message.subtype === "status" && message.permissionMode && session.init) session.init.permissionMode = message.permissionMode;
+        if (message.subtype === "task_started" && taskId) session.tasks.set(taskId, raw);
+        if (message.subtype === "task_notification" && taskId) session.tasks.delete(taskId);
+        if (message.subtype === "task_updated" && taskId && ["completed", "failed", "killed"].includes(String((raw.patch as Json | undefined)?.status))) session.tasks.delete(taskId);
+        emitSdk(sessionId, raw);
       }
       return;
     default:
-      return; // stream events, status, hook progress...: not needed by the app
+      // Everything else goes on as it is, including message types this SDK version does not declare.
+      emitSdk(sessionId, message as unknown as Json);
+      return;
   }
+}
+
+/** The text of a message's content (a string, or the text blocks of an array). */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => (block && typeof block === "object" && (block as Json).type === "text" ? String((block as Json).text ?? "") : "")).join("");
 }
 
 /** One assistant API response's token usage; `subagent` when it belongs to a Task/Agent tool call. */
@@ -407,6 +632,8 @@ async function listModels(params: Json): Promise<Json> {
     options: {
       cwd: typeof params.cwd === "string" ? params.cwd : process.cwd(),
       persistSession: false,
+      // Not the user's work: cockpit's hooks record nothing for it (`COCKPIT_INTERNAL`, crates/cli).
+      env: { ...process.env, COCKPIT_INTERNAL: "1" },
       stderr: (data) => log(`claude[models] ${data.trimEnd()}`),
       ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
     },
@@ -443,6 +670,60 @@ async function inspectLive(sessionId: string): Promise<Json> {
   };
 }
 
+/** A short-lived Claude Code process in `cwd` (no prompt, no model call, nothing saved) to ask one thing. */
+async function withProbe<T>(cwd: string, what: string, ask: (q: Query) => Promise<T>): Promise<T> {
+  const input = inputQueue();
+  const probe = query({
+    prompt: input.iterable,
+    options: {
+      cwd,
+      persistSession: false,
+      systemPrompt: { type: "preset", preset: "claude_code" },
+      env: { ...process.env, COCKPIT_INTERNAL: "1" },
+      stderr: (data) => log(`claude[${what}] ${data.trimEnd()}`),
+      ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
+    },
+  });
+  try {
+    const answer = await settle(ask(probe), PROBE_TIMEOUT_MS);
+    if (answer.value === undefined) throw new Error(`could not read ${what}: ${answer.error}`);
+    return answer.value;
+  } finally {
+    input.end();
+    probe.close();
+  }
+}
+
+/** The last `commands` answer per folder: commands, skills and agents depend on the project. */
+const commandsCache = new Map<string, Json>();
+
+/**
+ * What the slash menu lists: every command and skill Claude Code accepts here (name, description,
+ * argument hint), and the agents it can delegate to. From the live session when there is one, else
+ * the cached answer for the folder, else a short-lived process.
+ */
+async function listCommands(params: Json): Promise<Json> {
+  const session = typeof params.sessionId === "string" ? live.get(params.sessionId) : undefined;
+  const cwd = typeof params.cwd === "string" ? params.cwd : session ? String(session.init?.cwd ?? process.cwd()) : process.cwd();
+  const read = async (q: Query, terminalOnly: string[]) => {
+    const [commands, agents] = await Promise.all([q.supportedCommands(), q.supportedAgents()]);
+    return { commands: commands.filter((c) => !terminalOnly.includes(c.name)), agents };
+  };
+  if (session) {
+    const answer = await settle(read(session.query, (session.init?.terminalSlashCommands as string[] | undefined) ?? []));
+    if (answer.value) {
+      const result = { ...answer.value, skills: (session.init?.skills as string[] | undefined) ?? [], source: "live" };
+      commandsCache.set(cwd, result);
+      return result;
+    }
+  }
+  const cached = commandsCache.get(cwd);
+  if (cached && params.refresh !== true) return { ...cached, source: "cached" };
+  const result = { ...(await withProbe(cwd, "commands", (q) => read(q, []))), skills: [] as string[], source: "probe" };
+  commandsCache.set(cwd, result);
+  return result;
+}
+
 /** The context answer without its rendering grid. */
 function slimContext(context: Json): Json {
   const { gridRows: _gridRows, ...rest } = context;
@@ -465,12 +746,10 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const start = params as unknown as StartParams;
       requireString(params, "cwd");
       const sessionId = randomUUID();
+      const attachments = parseAttachments(start.attachments);
       const session = open(sessionId, start, false);
-      if (start.prompt) {
-        setState(session, "working");
-        session.push(userMessage(start.prompt));
-      }
-      return { sessionId };
+      const uuid = start.prompt || attachments.length > 0 ? pushUser(session, start.prompt ?? "", attachments) : null;
+      return { sessionId, uuid };
     }
     case "resume": {
       const sessionId = requireString(params, "sessionId");
@@ -486,9 +765,97 @@ async function handle(method: string, params: Json): Promise<unknown> {
         // Not live (never opened by this process, or closed when idle): resume it first.
         session = open(sessionId, { ...(params as unknown as StartParams), cwd: requireString(params, "cwd") }, true);
       }
-      setState(session, "working");
-      session.push(userMessage(text));
-      return { ok: true };
+      const attachments = parseAttachments(params.attachments);
+      // `queue: true` (the composer): a message sent while a turn runs waits for the turn to end.
+      // Without it the message goes to Claude Code at once, which reads it at its next step.
+      if (params.queue === true && session.busy) {
+        const queued: Queued = { id: randomUUID(), text, attachments, queuedAt: new Date().toISOString() };
+        session.queue.push(queued);
+        emitQueue(session);
+        return { ok: true, queued: true, queueId: queued.id, uuid: null };
+      }
+      return { ok: true, queued: false, queueId: null, uuid: pushUser(session, text, attachments) };
+    }
+    case "queue_list": {
+      const session = live.get(requireString(params, "sessionId"));
+      return { items: session ? queueItems(session) : [], held: session?.holdQueue ?? false };
+    }
+    case "queue_remove": {
+      const session = live.get(requireString(params, "sessionId"));
+      const index = session ? session.queue.findIndex((q) => q.id === requireString(params, "queueId")) : -1;
+      if (!session || index < 0) return { removed: false };
+      session.queue.splice(index, 1);
+      emitQueue(session);
+      return { removed: true };
+    }
+    case "queue_send_now": {
+      // Hands a queued message to Claude Code now instead of at the end of the turn.
+      const session = live.get(requireString(params, "sessionId"));
+      const index = session ? session.queue.findIndex((q) => q.id === requireString(params, "queueId")) : -1;
+      if (!session || index < 0) return { sent: false, uuid: null };
+      const [next] = session.queue.splice(index, 1);
+      const uuid = pushUser(session, next.text, next.attachments);
+      emitQueue(session);
+      emitLive(session.sessionId, { kind: "queue_delivered", id: next.id, uuid, text: next.text });
+      return { sent: true, uuid };
+    }
+    case "commands":
+      return listCommands(params);
+    case "account": {
+      const session = typeof params.sessionId === "string" ? live.get(params.sessionId) : undefined;
+      const account = session ? (await settle(session.query.accountInfo())).value : undefined;
+      return { account: account ?? (await withProbe(typeof params.cwd === "string" ? params.cwd : process.cwd(), "account", (q) => q.accountInfo())) };
+    }
+    case "mcp_status": {
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      return { live: true, servers: await session.query.mcpServerStatus() };
+    }
+    case "plan_usage": {
+      // The plan's 5-hour and weekly windows. The SDK marks this call experimental: any failure reads as unavailable.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      const answer = await settle(session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+      return answer.value ? { live: true, usage: answer.value } : { live: true, error: answer.error ?? "unavailable" };
+    }
+    case "live_state": {
+      // What a view that opens in the middle of a turn has missed.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      return { live: true, busy: session.busy, streaming: session.stream.snapshot(), queue: queueItems(session), queueHeld: session.holdQueue, tasks: [...session.tasks.values()], permissionMode: session.init?.permissionMode ?? null };
+    }
+    case "stop_task": {
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { stopped: false };
+      await session.query.stopTask(requireString(params, "taskId"));
+      return { stopped: true };
+    }
+    case "background_tasks": {
+      // Moves a running foreground tool call (or all of them) to the background.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { backgrounded: false };
+      return { backgrounded: await session.query.backgroundTasks(typeof params.toolUseId === "string" ? params.toolUseId : undefined) };
+    }
+    case "rewind_preview":
+    case "rewind_files": {
+      // Restores every file the session changed since the prompt `messageId` (a user message's uuid)
+      // to what it was when that prompt was sent. `rewind_preview` only reports what would change.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      const result = await session.query.rewindFiles(requireString(params, "messageId"), { dryRun: method === "rewind_preview" });
+      return { live: true, ...result };
+    }
+    case "rewind_conversation": {
+      // The SDK has no call for this: the process is closed and the session resumed from an earlier
+      // entry. What came after stays in the transcript file as a branch nothing continues.
+      const sessionId = requireString(params, "sessionId");
+      requireString(params, "cwd");
+      requireString(params, "resumeSessionAt");
+      const current = live.get(sessionId);
+      if (current && (current.busy || current.state === "waiting")) throw new Error("the conversation can be rewound once this turn has ended");
+      closeSession(sessionId);
+      open(sessionId, params as unknown as StartParams, true);
+      return { sessionId };
     }
     case "models":
       return listModels(params);
@@ -503,9 +870,18 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const session = live.get(requireString(params, "sessionId"));
       if (!session) return { applied: false };
       const mode = requireString(params, "mode") as NonNullable<Options["permissionMode"]>;
-      const answer = await session.query.setPermissionMode(mode);
-      // The mode now in effect, which is not always the one asked for.
-      return { applied: true, mode: answer?.mode ?? mode };
+      try {
+        const answer = await session.query.setPermissionMode(mode);
+        // The mode now in effect, which is not always the one asked for.
+        return { applied: true, mode: answer?.mode ?? mode };
+      } catch (error) {
+        // Claude Code takes `bypassPermissions` only from a process launched with it allowed. At rest the
+        // process is closed here: the next message reopens the session (same id) in the stored mode.
+        if (mode !== "bypassPermissions") throw error;
+        if (session.state === "working" || session.state === "waiting") throw new Error("Bypass can be turned on once this turn has ended");
+        closeSession(session.sessionId);
+        return { applied: false };
+      }
     }
     case "set_effort": {
       const session = live.get(requireString(params, "sessionId"));
@@ -527,8 +903,11 @@ async function handle(method: string, params: Json): Promise<unknown> {
     case "interrupt": {
       const session = live.get(requireString(params, "sessionId"));
       if (!session) return { interrupted: false };
-      await session.query.interrupt();
-      return { interrupted: true };
+      // What was queued stays queued: the interrupted turn's end does not start the next message.
+      if (session.busy && session.queue.length > 0) session.holdQueue = true;
+      const answer = await session.query.interrupt();
+      session.stream.reset();
+      return { interrupted: true, stillQueued: answer?.still_queued ?? [] };
     }
     case "close":
       return { closed: closeSession(requireString(params, "sessionId")) };

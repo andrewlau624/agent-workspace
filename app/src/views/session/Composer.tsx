@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { CYCLE_EVENT } from "../../lib/modes";
 import { Icon } from "../../components/ui";
 import { isTyping } from "../../lib/hooks";
 
@@ -104,6 +105,10 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               onSend();
+            } else if (e.key === "Tab" && e.shiftKey) {
+              // As in Claude Code: the next permission mode (ModeMenu listens).
+              e.preventDefault();
+              window.dispatchEvent(new Event(CYCLE_EVENT));
             } else if (e.key === "Escape" && !working) e.currentTarget.blur();
           }}
         />

@@ -592,6 +592,66 @@ Object.assign(steps, {
     type(box(), "");
     await report("f keys and errors", { afterBlur, afterFocus, failed });
   },
+  /** Permission modes: offered before the first message, ⇧Tab steps, every mode set on a live session, and what Auto, Plan and Bypass do with a write. */
+  async modes() {
+    await go("#/new");
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    const trigger = () => texts(".mode-menu .menu-trigger");
+    const pickMode = async (label: string) => {
+      document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+      await sleep(200);
+      const ok = all(".mode-menu .menu-item").find((e) => e.textContent?.trim() === label);
+      ok?.click();
+      await sleep(300);
+      // Bypass asks once.
+      click(".toast button", "Turn on");
+      await sleep(1500);
+      return Boolean(ok);
+    };
+    document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+    await sleep(200);
+    const offered = texts(".mode-menu .menu-item");
+    document.querySelector<HTMLElement>(".mode-menu .menu-trigger")?.click();
+    const draft = { trigger: trigger(), offered };
+    send("reply with the single word ok");
+    await until(() => /#\/session\//.test(location.hash), 60_000);
+    await replied(1);
+    const sid = sessionIdOfHash();
+    const box = document.querySelector<HTMLTextAreaElement>(".composer-input");
+    box?.focus();
+    box?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    await sleep(1500);
+    const afterShiftTab = trigger();
+    const raw: Record<string, unknown> = {};
+    for (const m of ["default", "accept_edits", "plan", "dont_ask", "auto", "bypass_permissions", "default"] as const) raw[`${m}${m in raw ? " (back)" : ""}`] = await api.sessionSetPermissionMode(sid, m).then((c) => c, (e) => `FAILED ${String(e)}`);
+    await report("modes set", { draft, started: (await api.sessionInspect(sid)).mode_changes, afterShiftTab, raw });
+    const turn = async (label: string, file: string) => {
+      const picked = await pickMode(label);
+      const shown = trigger();
+      const tint = document.querySelector<HTMLElement>(".mode-menu")?.dataset.mode;
+      send(WRITE.replace("hello.txt", file));
+      await until(() => state() === "working", 10_000);
+      await until(() => state() !== "working" || all(".session .ask").length > 0, 240_000);
+      await sleep(1500);
+      const asks = texts(".session .ask-title");
+      const inspection = await api.sessionInspect(sid);
+      const out = { picked, shown, tint, asks, state: state(), mode: inspection.permission_mode, chosen: inspection.chosen_permission_mode, tools: texts(".tool-head").slice(-3).map((t) => t.slice(0, 70)), last: texts(".msg-assistant").slice(-1).map((t) => t.slice(0, 160)), toasts: texts(".toast") };
+      // Anything left waiting is refused so the next mode starts from rest.
+      if (asks.length) (click(".session .ask .btn", "Deny"), await until(() => state() !== "working" && all(".session .ask").length === 0, 120_000));
+      return out;
+    };
+    const auto = await turn("Auto", "auto.txt");
+    await report("modes auto", auto);
+    const plan = await turn("Plan", "plan.txt");
+    await report("modes plan", plan);
+    const bypass = await turn("Bypass permissions", "bypass.txt");
+    const end = await api.sessionInspect(sid);
+    document.querySelector<HTMLElement>('[aria-label="Inspector"]')?.click();
+    await sleep(600);
+    click(".insp-head", "Permission mode");
+    await sleep(300);
+    await report("modes bypass", { ...bypass, cwd: (await api.sessionsGet(sid))?.cwd, changes: end.mode_changes.map((c) => c.mode), inspector: texts(".insp-head").slice(0, 2), lines: texts(".insp-line").slice(0, 6) });
+  },
   /** (13) The model is changed on a real session, the next turn runs on it, and the inspector's numbers are the transcript's. */
   async model() {
     await openSession();
@@ -616,7 +676,7 @@ Object.assign(steps, {
     await sleep(400);
     const messages = await api.transcriptMessages(sid);
     const calls = messages.flatMap((m) => m.blocks).filter((b) => b.type === "tool_call").length;
-    await report("model", { was, offered, picked, ok, now: texts(".session-lead .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
+    await report("model", { was, offered, picked, ok, now: texts(".session-lead .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, userTexts: texts(".msg-user").map((t) => t.slice(0, 40)), turnModels: after.usage.turns.map((t) => t.model), panel: texts(".side-panel-title"), inspectorButtons: all('[aria-label="Inspector"]').map((e) => e.tagName + "." + e.className), toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
   },
 });
 

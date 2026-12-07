@@ -56,6 +56,13 @@ impl Unavailable {
     }
 }
 
+/// The permission mode from `at` on (RFC3339 UTC; unknown for a record without a time).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModeChange {
+    pub at: Option<String>,
+    pub mode: PermissionMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInspection {
     pub session_id: SessionId,
@@ -73,6 +80,8 @@ pub struct SessionInspection {
     pub permission_mode: Option<PermissionMode>,
     /// The mode stored for the session's next reopen, when one was chosen.
     pub chosen_permission_mode: Option<PermissionMode>,
+    /// The mode the session started in, then every change of it, oldest first (from the transcript).
+    pub mode_changes: Vec<ModeChange>,
     /// The effort of the latest response, as Claude Code names it.
     pub effort: Option<String>,
     /// The effort stored for the session's next reopen, when one was chosen.

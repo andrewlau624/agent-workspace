@@ -104,6 +104,10 @@ function mockInspection(sid: string): SessionInspection {
     chosen_model: "sonnet",
     permission_mode: "accept_edits",
     chosen_permission_mode: null,
+    mode_changes: [
+      { at: new Date(Date.now() - 50 * 60_000).toISOString(), mode: "default" },
+      { at: new Date(Date.now() - 20 * 60_000).toISOString(), mode: "accept_edits" },
+    ],
     effort: "medium",
     chosen_effort: null,
     claude_code_version: "2.1.337",
@@ -346,6 +350,7 @@ export const mock: Backend = {
     listeners.add(cb);
     return () => listeners.delete(cb);
   },
+  pickFile: async () => window.prompt("File to add (the browser preview has no file picker)", "~/code/my-repo/README.md")?.trim() || null,
   pickFolder: async () => window.prompt("Folder for the new session (the browser preview has no folder picker)", "~/code/my-repo")?.trim() || null,
   devLog: async (line) => console.info(line),
 

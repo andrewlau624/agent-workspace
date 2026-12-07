@@ -5,7 +5,7 @@ import { useFocusTrap } from "../lib/hooks";
 import { openTarget } from "../lib/nav";
 import type { SearchHit } from "../types";
 import { baseName, entryOf, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
-import { toggleTheme } from "../lib/theme";
+import { currentTheme, toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
 import { INBOX_SHORTCUTS } from "../views/InboxView";
 import { LEARNINGS_SHORTCUTS } from "../views/LearningsView";
@@ -121,7 +121,7 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       ...here,
       { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
       ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),
-      { id: "theme", label: "Switch theme", icon: "theme", run: toggleTheme },
+      { id: "theme", label: currentTheme() === "dark" ? "Switch to light" : "Switch to dark", icon: "theme", run: toggleTheme },
       { id: "sidebar", label: "Show or hide the sidebar", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
     ];
     if (!typed) return general;

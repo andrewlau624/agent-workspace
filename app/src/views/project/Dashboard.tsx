@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
@@ -147,7 +147,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, MOVE_TARGETS);
   const listed = (resources.data ?? []).filter((r) => !removed.includes(r.id));
-  const primary = listed.find((r) => r.kind === "folder" && r.is_primary);
   const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
   const rollup = prs.length > 1 ? prRollup(prs) : null;
   const feed = [...(activity.data ?? [])].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
@@ -155,10 +154,18 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
 
   const update = (patch: ProjectPatch) => act(() => api.projectUpdate(item.id, patch));
   const addResource = (kind: ResourceKind, value: string) => act(async () => (await api.projectResourceAdd(item.id, kind, value), resources.reload()));
-  const addFolder = (kind: "folder" | "repo") => act(async () => {
-    const path = await api.pickFolder();
-    if (path) (await api.projectResourceAdd(item.id, kind, path), resources.reload());
+  const addFolder = (kind: "folder" | "repo" | "file") => act(async () => {
+    const path = kind === "file" ? await api.pickFile() : await api.pickFolder();
+    if (!path) return;
+    // A repository gets a worktree on the project's branch and is passed to its sessions; a folder or file is only listed.
+    await (kind === "repo" ? api.projectAddRepo(item.id, path) : api.projectResourceAdd(item.id, kind, path));
+    resources.reload();
   });
+  // Opening the project is looking at it: what was "said since you last looked" stops asking for attention.
+  useEffect(() => {
+    if (item.needs_attention) void api.projectMarkSeen(item.id).catch(app.fail);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.id, item.needs_attention]);
   const addLink = (text: string) => {
     const gh = GITHUB_ITEM.exec(text);
     if (gh) addResource("github", `https://github.com/${gh[1]}/${gh[2]}/${gh[3]}/${gh[4]}`);
@@ -175,7 +182,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
     const prompt = addressPrompt(a);
     act(async () => {
       if (recent) (await api.sessionSend(recent.id, prompt), onOpen(`s:${recent.id}`));
-      else await app.start({ prompt, workItemId: item.id, cwd: primary?.value ?? null });
+      else await app.start({ prompt, workItemId: item.id });
     });
   };
 
@@ -252,6 +259,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
                 items={[
                   { label: "Folder", icon: "folder", onSelect: () => addFolder("folder") },
                   { label: "Repository", icon: "branch", onSelect: () => addFolder("repo") },
+                  { label: "File", icon: "file", onSelect: () => addFolder("file") },
                   { label: "Link or GitHub URL", icon: "link", onSelect: () => setLinking(true) },
                 ]}
               />
@@ -268,10 +276,10 @@ export function Dashboard({ item, sessions, artifacts, onOpen, children }: { ite
                       <span className="row-main">
                         <span className="row-title">{resourceLabel(r)}</span>
                       </span>
-                      {r.kind === "folder" && r.is_primary && <span className="row-end">Primary</span>}
+                      {(r.kind === "folder" || r.kind === "repo") && r.is_primary && <span className="row-end">Primary</span>}
                       <Menu
                         items={[
-                          r.kind === "folder" && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
+                          (r.kind === "folder" || r.kind === "repo") && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
                           url && { label: "Open", icon: "external", onSelect: () => open(url) },
                           { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
                         ]}

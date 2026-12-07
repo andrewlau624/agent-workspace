@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { defaults } from "./lib/modes";
 import { api } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
@@ -100,7 +101,7 @@ export function App() {
 
   const start = useCallback(
     async (o: StartOptions) => {
-      const session = await api.sessionStart({ harness: o.harness ?? "claude_code", cwd: o.cwd ?? null, prompt: o.prompt, model: o.model ?? null, permission_mode: o.permissionMode ?? null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null });
+      const session = await api.sessionStart({ harness: o.harness ?? "claude_code", cwd: o.cwd ?? null, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null });
       go(sessionRoute(session));
       return session;
     },
@@ -132,6 +133,9 @@ export function App() {
   const startWork = useCallback(
     async (item: WorkItem) => {
       const started = await api.workItemStart(item.id);
+      // "Start" picks the place and the prompt; the mode is still yours (Settings).
+      const mode = defaults.mode();
+      if (mode) void api.sessionSetPermissionMode(started.session_id, mode).catch(fail);
       go({ view: "item", id: started.work_item.id, tab: `s:${started.session_id}` });
     },
     [go],

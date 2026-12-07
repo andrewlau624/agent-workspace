@@ -90,6 +90,7 @@ impl<'a> InspectService<'a> {
             chosen_model,
             permission_mode: init.as_ref().and_then(|i| i.permission_mode).or_else(|| facts.permission_mode.as_deref().and_then(PermissionMode::from_sdk_name)).or(settings.permission_mode),
             chosen_permission_mode: settings.permission_mode,
+            mode_changes: facts.mode_changes.iter().filter_map(|(at, mode)| Some(ModeChange { at: at.clone(), mode: PermissionMode::from_sdk_name(mode)? })).collect(),
             effort: facts.effort.clone().or_else(|| init.as_ref().and_then(|i| i.effort.clone())),
             chosen_effort: settings.effort,
             claude_code_version: init.as_ref().and_then(|i| i.claude_code_version.clone()).or_else(|| facts.claude_code_version.clone()),
@@ -345,6 +346,7 @@ mod tests {
         assert!(!i.live);
         assert_eq!((i.model.as_deref(), i.permission_mode, i.effort.as_deref(), i.claude_code_version.as_deref()), (Some("claude-sonnet-5"), Some(PermissionMode::AcceptEdits), Some("medium"), Some("2.1.0")));
         assert_eq!(i.unavailable, [Unavailable::new("sdk", "not open here")]);
+        assert_eq!(i.mode_changes, [ModeChange { at: Some("2026-12-01T10:00:01Z".into()), mode: PermissionMode::AcceptEdits }]);
 
         // Context: the latest response's prompt tokens; no window without the SDK; estimated categories.
         assert_eq!((i.context.source, i.context.used_tokens, i.context.window_tokens, i.context.percent), (Some(InspectSource::Transcript), Some(20502), None, None));

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Menu, Page, QueryError, StateMark } from "../components/ui";
+import { Button, Empty, Menu, Page, QueryError, Segmented, StateMark } from "../components/ui";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
 import { ago } from "../lib/model";
+import { defaults, MODES, modeLabel } from "../lib/modes";
+import { appearance, setAppearance } from "../lib/theme";
 import type { LinkedRepo } from "../types";
 import "../styles/settings.css";
 
@@ -12,6 +14,9 @@ import "../styles/settings.css";
 const ALL = "*";
 
 export function SettingsView() {
+  const [look, setLook] = useState(appearance);
+  const models = useQuery(() => api.modelsList(), []);
+  const [start, setStart] = useState(() => ({ model: defaults.model(), mode: defaults.mode() }));
   const app = useApp();
   const status = useQuery(() => api.githubStatus(), []);
   const [syncing, setSyncing] = useState<string | null>(null);
@@ -58,6 +63,46 @@ export function SettingsView() {
 
   return (
     <Page title="Settings">
+      <section className="set-section" aria-labelledby="set-new">
+        <header className="set-head">
+          <h2 className="set-title" id="set-new">
+            New sessions
+          </h2>
+        </header>
+          <div className="set-row">
+            <span>Model</span>
+                          <Menu
+                label="Default model"
+                trigger={<span className="model-name">{models.data?.find((m) => m.value === (start.model ?? "default"))?.display_name ?? start.model ?? "Default"}</span>}
+                items={(models.data ?? []).map((m) => ({ label: m.display_name, checked: m.value === (start.model ?? "default"), onSelect: () => (defaults.setModel(m.value), setStart({ ...start, model: defaults.model() })) }))}
+              />
+          </div>
+          <div className="set-row">
+            <span>Permission mode</span>
+                          <Menu
+                label="Default permission mode"
+                trigger={<span className="model-name">{modeLabel(start.mode ?? "default")}</span>}
+                items={MODES.map(([value, label, title]) => ({ label, title, checked: value === (start.mode ?? "default"), danger: value === "bypass_permissions", onSelect: () => (defaults.setMode(value), setStart({ ...start, mode: defaults.mode() })) }))}
+              />
+          </div>
+      </section>
+      <section className="set-section" aria-labelledby="set-look">
+        <header className="set-head">
+          <h2 className="set-title" id="set-look">
+            Appearance
+          </h2>
+          <Segmented
+            label="Appearance"
+            value={look}
+            onChange={(choice) => (setAppearance(choice), setLook(choice))}
+            options={[
+              { value: "system", label: "System" },
+              { value: "light", label: "Light" },
+              { value: "dark", label: "Dark" },
+            ]}
+          />
+        </header>
+      </section>
       <section className="set-section" aria-labelledby="set-repos">
         <header className="set-head">
           <h2 className="set-title" id="set-repos">
@@ -95,7 +140,7 @@ export function SettingsView() {
                       {humanError(r.last_error)}
                     </span>
                   ) : (
-                    <span className="row-meta">{r.last_synced_at ? `Synced ${ago(r.last_synced_at)} ago` : "Not synced yet"}</span>
+                    <span className="row-meta">{r.last_synced_at ? (ago(r.last_synced_at) === "now" ? "Synced just now" : `Synced ${ago(r.last_synced_at)} ago`) : "Not synced yet"}</span>
                   )}
                 </span>
                 <span className="row-end">
