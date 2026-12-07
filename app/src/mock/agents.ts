@@ -27,7 +27,7 @@ interface Host {
 
 const starter = (key: string, name: string, emoji: string, color: string, description: string, prompt_append: string, more: Partial<ProfileInput> = {}): Omit<Profile, "id" | "position" | "created_at" | "updated_at"> => ({
   builtin_key: key, name, avatar: { emoji, color }, description, prompt_append, harness: "claude_code", model: null, effort: null, thinking: null, permission_mode: null,
-  allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", ...more,
+  allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", read_only: false, ...more,
 });
 
 const EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"];

@@ -500,7 +500,9 @@ impl AgentService {
             AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window),
             // The mode changed inside Claude Code (a plan was approved, a rule switched it): a reopen starts in it.
             AgentEvent::Live { session_id, event: crate::live::LiveEvent::Status { permission_mode: Some(mode), .. } } => settings::set_permission_mode(&self.db, session_id, *mode),
-            AgentEvent::Message { .. } | AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
+            // Connector calls are counted as their messages arrive (`connectors::usage`).
+            AgentEvent::Message { message, .. } => crate::connectors::usage::record_message(&self.db, message),
+            AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
     }
 

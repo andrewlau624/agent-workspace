@@ -99,6 +99,11 @@ interface Queued {
   queuedAt: string;
 }
 
+/** A read-only session: every Bash command runs in the OS sandbox, which cannot be switched off from inside, and cannot write to the session's folders. */
+function readOnlySandbox(folders: string[]): NonNullable<Options["sandbox"]> {
+  return { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, filesystem: { denyWrite: folders } };
+}
+
 interface StartParams {
   cwd: string;
   prompt?: string;
@@ -124,6 +129,10 @@ interface StartParams {
   disallowedTools?: string[];
   /** Agent profile: "off" = no extended thinking; omitted = adaptive. */
   thinking?: "off";
+  /** MCP servers this session is started without: never spawned (inline `settings.deniedMcpServers`; nothing is written to disk). */
+  deniedMcpServers?: string[];
+  /** Nothing under the session's folders can be written: Bash runs in the OS sandbox with writes there denied. */
+  readOnly?: boolean;
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
@@ -422,6 +431,8 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     ...(params.effort ? { effort: params.effort } : {}),
     ...(params.allowedTools?.length ? { allowedTools: params.allowedTools } : {}),
     ...(params.disallowedTools?.length ? { disallowedTools: params.disallowedTools } : {}),
+    ...(params.deniedMcpServers?.length ? { settings: { deniedMcpServers: params.deniedMcpServers.map((serverName) => ({ serverName })) } } : {}),
+    ...(params.readOnly ? { sandbox: readOnlySandbox([params.cwd, ...(params.additionalDirectories ?? [])]) } : {}),
     ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
   };
   const q = query({ prompt: input.iterable, options });
@@ -820,6 +831,19 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const session = live.get(requireString(params, "sessionId"));
       if (!session) return { live: false };
       return { live: true, servers: await session.query.mcpServerStatus() };
+    }
+    case "mcp_toggle": {
+      // Stops or starts one server of an open session. The CLI remembers it for the session's folder.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      const answer = await settle(session.query.toggleMcpServer(requireString(params, "name"), params.enabled === true));
+      return answer.error ? { live: true, error: answer.error } : { live: true };
+    }
+    case "mcp_reconnect": {
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      const answer = await settle(session.query.reconnectMcpServer(requireString(params, "name")));
+      return answer.error ? { live: true, error: answer.error } : { live: true };
     }
     case "plan_usage": {
       // The plan's 5-hour and weekly windows. The SDK marks this call experimental: any failure reads as unavailable.

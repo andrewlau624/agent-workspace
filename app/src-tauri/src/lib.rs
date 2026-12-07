@@ -14,6 +14,7 @@ mod types;
 mod watch;
 // Profiles, connectors, children (app/WIRING.md).
 mod children;
+mod connector_controls;
 mod connectors;
 mod profiles;
 
@@ -180,6 +181,21 @@ pub fn run() {
             connectors::connector_add_known,
             connectors::connector_remove,
             connectors::connector_github,
+            connector_controls::connector_tools,
+            connector_controls::connector_policy_get,
+            connector_controls::connector_policy_set,
+            connector_controls::connectors_resolve,
+            connector_controls::session_connectors,
+            connector_controls::session_connector_set,
+            connector_controls::session_connector_reconnect,
+            connector_controls::connector_usage,
+            connector_controls::connector_users,
+            connector_controls::session_source,
+            connector_controls::session_sources,
+            connector_controls::connectors_memory,
+            connector_controls::connectors_preflight,
+            connector_controls::trigger_sources,
+            connector_controls::trigger_check,
             children::child_spawn,
             children::children_list,
             children::session_links,

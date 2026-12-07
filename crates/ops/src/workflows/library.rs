@@ -88,6 +88,10 @@ pub struct Proposal {
 pub fn trigger_words(trigger: &Trigger) -> String {
     match trigger {
         Trigger::Manual => "By hand".to_owned(),
+        Trigger::Connector { connector, what, scheduled, every_seconds, .. } => match scheduled {
+            true => format!("New {what} in {connector}, checked every {} min", every_seconds / 60),
+            false => format!("New {what} in {connector}, checked by hand"),
+        },
         Trigger::Every { seconds } => match seconds {
             s if s % 3600 == 0 => format!("Every {}h", s / 3600),
             s if s % 60 == 0 => format!("Every {}m", s / 60),

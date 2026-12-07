@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension, Row};
 
-const COLS: &str = "id, builtin_key, name, avatar_emoji, avatar_color, description, prompt_append, harness, model, effort, thinking, permission_mode, allowed_tools, disallowed_tools, mcp_servers, skills, folder, position, created_at, updated_at";
+const COLS: &str = "id, builtin_key, name, avatar_emoji, avatar_color, description, prompt_append, harness, model, effort, thinking, permission_mode, allowed_tools, disallowed_tools, mcp_servers, skills, folder, position, created_at, updated_at, read_only";
 
 fn list_of(text: String) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(&text).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
@@ -30,6 +30,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Profile> {
             mcp_servers: servers.map(list_of).transpose()?,
             skills: list_of(r.get(15)?)?,
             folder: r.get(16)?,
+            read_only: r.get(20)?,
         },
         position: r.get(17)?,
         created_at: r.get(18)?,
@@ -59,11 +60,11 @@ pub fn find(db: &Db, id_or_name: &str) -> Result<Option<Profile>> {
 pub fn insert(db: &Db, id: &str, builtin_key: Option<&str>, p: &ProfileInput, position: i64) -> Result<()> {
     let now = cockpit_core::now();
     db.conn()?.execute(
-        &format!("INSERT INTO agent_profiles ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)"),
+        &format!("INSERT INTO agent_profiles ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20)"),
         params![
             id, builtin_key, p.name, p.avatar.emoji, p.avatar.color, p.description, p.prompt_append, p.harness, p.model, p.effort, p.thinking, p.permission_mode,
             serde_json::to_string(&p.allowed_tools)?, serde_json::to_string(&p.disallowed_tools)?, p.mcp_servers.as_ref().map(serde_json::to_string).transpose()?,
-            serde_json::to_string(&p.skills)?, p.folder, position, now
+            serde_json::to_string(&p.skills)?, p.folder, position, now, p.read_only
         ],
     )?;
     Ok(())
@@ -72,11 +73,11 @@ pub fn insert(db: &Db, id: &str, builtin_key: Option<&str>, p: &ProfileInput, po
 pub fn update(db: &Db, id: &str, p: &ProfileInput) -> Result<()> {
     let n = db.conn()?.execute(
         "UPDATE agent_profiles SET name = ?2, avatar_emoji = ?3, avatar_color = ?4, description = ?5, prompt_append = ?6, harness = ?7, model = ?8, effort = ?9,
-           thinking = ?10, permission_mode = ?11, allowed_tools = ?12, disallowed_tools = ?13, mcp_servers = ?14, skills = ?15, folder = ?16, updated_at = ?17 WHERE id = ?1",
+           thinking = ?10, permission_mode = ?11, allowed_tools = ?12, disallowed_tools = ?13, mcp_servers = ?14, skills = ?15, folder = ?16, updated_at = ?17, read_only = ?18 WHERE id = ?1",
         params![
             id, p.name, p.avatar.emoji, p.avatar.color, p.description, p.prompt_append, p.harness, p.model, p.effort, p.thinking, p.permission_mode,
             serde_json::to_string(&p.allowed_tools)?, serde_json::to_string(&p.disallowed_tools)?, p.mcp_servers.as_ref().map(serde_json::to_string).transpose()?,
-            serde_json::to_string(&p.skills)?, p.folder, cockpit_core::now()
+            serde_json::to_string(&p.skills)?, p.folder, cockpit_core::now(), p.read_only
         ],
     )?;
     anyhow::ensure!(n == 1, "no profile {id}");

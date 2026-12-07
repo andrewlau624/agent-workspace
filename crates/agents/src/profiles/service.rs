@@ -33,6 +33,7 @@ fn starter(name: &str, emoji: &str, color: &str, description: &str, prompt_appen
         mcp_servers: None,
         skills: vec![],
         folder: FolderBehaviour::Project,
+        read_only: false,
     }
 }
 
@@ -46,6 +47,7 @@ pub fn builtins() -> Vec<(&'static str, ProfileInput)> {
             ProfileInput {
                 effort: Some(Effort::High),
                 disallowed_tools: read_only(),
+                read_only: true,
                 ..starter(
                     "Reviewer",
                     "🔎",
@@ -59,6 +61,7 @@ pub fn builtins() -> Vec<(&'static str, ProfileInput)> {
             "explainer",
             ProfileInput {
                 disallowed_tools: read_only(),
+                read_only: true,
                 skills: vec!["explain".into()],
                 ..starter(
                     "Explainer",
@@ -217,6 +220,9 @@ impl<'a> ProfileService<'a> {
             append.push_str(&format!("Skills to prefer for this work when they fit: {}.", p.skills.join(", ")));
         }
         let mut disallowed = p.disallowed_tools.clone();
+        if p.read_only {
+            disallowed.extend(EDIT_TOOLS.iter().map(|t| (*t).to_owned()));
+        }
         if let Some(enabled) = &p.mcp_servers {
             // "Only these servers" is expressed as every other known server's tools removed.
             for server in store::connector_names(self.db)? {
@@ -233,7 +239,9 @@ impl<'a> ProfileService<'a> {
             append_system_prompt: (!append.is_empty()).then_some(append),
             allowed_tools: p.allowed_tools.clone(),
             disallowed_tools: clean(&disallowed),
+            read_only: p.read_only,
         };
+        opts.read_only = applied.read_only;
         opts.effort = applied.effort;
         opts.thinking_off = applied.thinking == Some(ThinkingMode::Off);
         opts.append_system_prompt = applied.append_system_prompt.clone();
@@ -247,8 +255,16 @@ impl<'a> ProfileService<'a> {
 /// (the model, permission mode and effort are already restored from the session's own rows).
 pub fn reopen_params(db: &Db, session_id: &str) -> Result<serde_json::Map<String, Value>> {
     let mut params = serde_json::Map::new();
-    let Some(stored) = store::session_profile(db, session_id)? else { return Ok(params) };
-    let applied = stored.applied;
+    // What the session was started without (`connectors::policy`), with or without a profile.
+    let (connectors_off, tools_off) = crate::connectors::policy::of_session(db, session_id)?;
+    if !connectors_off.is_empty() {
+        params.insert("deniedMcpServers".into(), json!(connectors_off));
+    }
+    let applied = store::session_profile(db, session_id)?.map(|stored| stored.applied).unwrap_or_default();
+    let applied = AppliedProfile { disallowed_tools: clean(&[applied.disallowed_tools.clone(), tools_off].concat()), ..applied };
+    if applied.read_only {
+        params.insert("readOnly".into(), json!(true));
+    }
     if let Some(append) = applied.append_system_prompt {
         params.insert("appendSystemPrompt".into(), json!(append));
     }
@@ -267,10 +283,22 @@ pub fn reopen_params(db: &Db, session_id: &str) -> Result<serde_json::Map<String
 /// Starts a session, from a profile when one is named (by id), and records the profile on it.
 /// Without a profile this is `AgentService::start`.
 pub async fn start(service: &AgentService, db: &Db, profile_id: Option<&str>, harness: Harness, dir: &Path, prompt: &str, mut opts: StartOpts) -> Result<SessionId> {
-    let Some(profile_id) = profile_id else { return service.start(harness, dir, prompt, opts).await };
     let profiles = ProfileService::new(db);
-    let profile = profiles.get(profile_id)?;
+    let profile = profile_id.map(|id| profiles.get(id)).transpose()?;
+    // Connectors switched off for this session, its profile, its project or everywhere are not started.
+    let chosen = crate::connectors::policy::selection(db, opts.policy_project.as_deref(), profile.as_ref(), &opts.connectors_off)?;
+    let Some(profile) = profile else {
+        opts.connectors_off = chosen.off.clone();
+        opts.disallowed_tools = clean(&[opts.disallowed_tools.clone(), chosen.tools_off.clone()].concat());
+        let id = service.start(harness, dir, prompt, opts).await?;
+        if !chosen.off.is_empty() || !chosen.tools_off.is_empty() {
+            crate::connectors::policy::record_session(db, &id, &chosen.off, &chosen.tools_off)?;
+        }
+        return Ok(id);
+    };
     let applied = profiles.apply(&profile, &mut opts)?;
+    opts.connectors_off = chosen.off.clone();
+    opts.disallowed_tools = clean(&[opts.disallowed_tools.clone(), chosen.tools_off.clone()].concat());
     // OpenCode takes no system-prompt option here: the instructions lead the first prompt instead.
     let prompt = match (&applied.append_system_prompt, harness) {
         (Some(append), Harness::Opencode) if !prompt.trim().is_empty() => format!("{append}\n\n{prompt}"),
@@ -278,6 +306,9 @@ pub async fn start(service: &AgentService, db: &Db, profile_id: Option<&str>, ha
     };
     let id = service.start(harness, dir, &prompt, opts).await?;
     store::record_session(db, &id, &profile, &applied)?;
+    if !chosen.off.is_empty() || !chosen.tools_off.is_empty() {
+        crate::connectors::policy::record_session(db, &id, &chosen.off, &chosen.tools_off)?;
+    }
     if let (Harness::ClaudeCode, Some(effort)) = (harness, applied.effort) {
         crate::inspect::store::set_effort(db, &id, effort)?;
     }

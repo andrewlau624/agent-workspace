@@ -262,6 +262,17 @@ pub struct StartOpts {
     /// Claude Code: tools removed from the session (the SDK's `disallowedTools`; `mcp__<server>` removes a whole server).
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
+    /// Claude Code: connectors (MCP server names) this session is started without. Their processes
+    /// are never spawned (`settings.deniedMcpServers`). `profiles::start` adds what the levels of
+    /// `connectors::policy` switch off; the caller gives only the "not this time" names.
+    #[serde(default)]
+    pub connectors_off: Vec<String>,
+    /// The work item whose connector policy applies to this session.
+    #[serde(default)]
+    pub policy_project: Option<String>,
+    /// Claude Code: nothing in the session's folders can be written, Bash included (OS sandbox).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 text_enum!(

@@ -477,6 +477,8 @@ const real: Backend = {
   bragExport: (period) => invoke("brag_export", { period }),
   // ── profiles, connectors, children (./agentsApi.ts) ──
   ...agentsReal,
+  // ── connector controls (./connectorControlsApi.ts) ──
+  ...connectorControlsReal,
 };
 
 /** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
@@ -486,3 +488,8 @@ export const api: Backend = MOCK_MODE === "all" ? mock : real;
 import { agentsReal, type AgentsBackend } from "./agentsApi";
 export interface Backend extends AgentsBackend {}
 export type * from "./agentsApi";
+
+// Connector controls: the contract and types live in ./connectorControlsApi.ts and are part of `Backend`.
+import { connectorControlsReal, type ConnectorControlsBackend } from "./connectorControlsApi";
+export interface Backend extends ConnectorControlsBackend {}
+export type * from "./connectorControlsApi";

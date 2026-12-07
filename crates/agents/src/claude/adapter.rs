@@ -472,6 +472,12 @@ impl AgentAdapter for ClaudeAdapter {
         if !opts.disallowed_tools.is_empty() {
             fields.insert("disallowedTools".into(), json!(opts.disallowed_tools));
         }
+        if !opts.connectors_off.is_empty() {
+            fields.insert("deniedMcpServers".into(), json!(opts.connectors_off));
+        }
+        if opts.read_only {
+            fields.insert("readOnly".into(), json!(true));
+        }
         let result = self.sidecar.request("start", params).await?;
         let id = result.get("sessionId").and_then(Value::as_str).context("sidecar start returned no sessionId")?.to_owned();
         self.live.lock().unwrap().insert(id.clone());

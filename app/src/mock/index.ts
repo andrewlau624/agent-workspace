@@ -1,5 +1,6 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
+import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend } from "../api";
 import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
@@ -400,6 +401,8 @@ export const mock: Backend = {
   ...liveMock,
   // Profiles, connectors, children: ./agents.ts.
   ...agentsMock,
+  // Connector controls: ./connectorControls.ts.
+  ...createConnectorControlsMock({ now: nowIso, changed, agents: agentsMock, sessions: () => state.sessions, workItems: () => state.workItems }),
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,

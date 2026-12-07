@@ -62,6 +62,10 @@ pub struct ProfileInput {
     pub skills: Vec<String>,
     #[serde(default = "default_folder")]
     pub folder: FolderBehaviour,
+    /// Nothing in the session's folders can be written: the edit tools are removed and Bash runs
+    /// in the OS sandbox with writes to those folders denied.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 fn default_folder() -> FolderBehaviour {
@@ -111,6 +115,8 @@ pub struct AppliedProfile {
     pub append_system_prompt: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

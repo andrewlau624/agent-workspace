@@ -39,6 +39,8 @@ export interface ProfileInput {
   /** Skills the agent is told to prefer (a line in the appended prompt). */
   skills: string[];
   folder: FolderBehaviour;
+  /** Nothing in the session's folders can be written: edit tools removed, Bash in the OS sandbox with writes there denied. */
+  read_only: boolean;
 }
 
 export interface Profile extends ProfileInput {
@@ -74,6 +76,7 @@ export interface AppliedProfile {
   append_system_prompt: string | null;
   allowed_tools: string[];
   disallowed_tools: string[];
+  read_only: boolean;
 }
 
 export interface SessionProfile {

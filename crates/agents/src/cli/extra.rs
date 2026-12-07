@@ -97,6 +97,52 @@ pub enum ConnectorsCmd {
     },
     /// `gh auth status` as the GitHub connector.
     Github,
+    /// A connector's tools as a hosted session last reported them.
+    Tools { name: String },
+    /// Show, or with --set replace, what is switched off at a level.
+    Policy {
+        /// global | project | profile
+        level: String,
+        /// The work item id or profile id (not for global).
+        id: Option<String>,
+        /// JSON: {"off":["name"],"tools_off":{"name":["tool"]}}
+        #[arg(long)]
+        set: Option<String>,
+    },
+    /// What a session started this way would get, and which level switched off what.
+    Resolve {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long = "without")]
+        without: Vec<String>,
+    },
+    /// Calls counted from hosted sessions.
+    Usage {
+        name: String,
+        #[arg(long)]
+        days: Option<u32>,
+    },
+    /// The projects and profiles, each with whether the connector is on there.
+    Users { name: String },
+    /// What each local connector costs, measured from the process table now.
+    Memory,
+    /// The state of each needed connector (catalogue id or name) and the step that fixes it.
+    Preflight {
+        needs: Vec<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// What an automation can be triggered by.
+    TriggerSources {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// A session's connectors as stored (a session open in the app is asked live there).
+    Session { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -173,6 +219,9 @@ pub fn profiles(db: &Db, cmd: ProfilesCmd) -> Result<()> {
 }
 
 pub fn connectors(db: &Db, cmd: ConnectorsCmd) -> Result<()> {
+    use crate::connectors::policy::PolicyTarget;
+    use crate::connectors::{memory, policy, preflight, usage};
+    use anyhow::Context as _;
     let cli = SystemCli::default();
     let svc = ConnectorService::new(db, &cli);
     match cmd {
@@ -193,6 +242,29 @@ pub fn connectors(db: &Db, cmd: ConnectorsCmd) -> Result<()> {
         ConnectorsCmd::AddKnown { id, scope, dir } => json(&svc.add_from_catalog(&id, scope, dir.as_deref())?),
         ConnectorsCmd::Remove { name, scope, dir } => json(&svc.remove(&name, scope, dir.as_deref())?),
         ConnectorsCmd::Github => json(&svc.github()),
+        ConnectorsCmd::Tools { name } => json(&usage::get_tools(db, &name)?),
+        ConnectorsCmd::Policy { level, id, set } => {
+            let target = match (level.as_str(), id) {
+                ("global", _) => PolicyTarget::Global,
+                ("project", Some(work_item_id)) => PolicyTarget::Project { work_item_id },
+                ("profile", Some(profile)) => PolicyTarget::Profile { profile_id: ProfileService::new(db).find(&profile)?.id },
+                _ => anyhow::bail!("the level is global, project <work item id> or profile <id or name>"),
+            };
+            match set {
+                Some(text) => json(&policy::set(db, &target, &serde_json::from_str(&text).context("--set is not a connector policy")?)?),
+                None => json(&policy::get(db, &target)?),
+            }
+        }
+        ConnectorsCmd::Resolve { dir, project, profile, without } => {
+            let profile = profile.map(|p| ProfileService::new(db).find(&p)).transpose()?;
+            json(&policy::resolve(db, &cli, dir.as_deref(), project.as_deref(), profile.as_ref(), &without)?)
+        }
+        ConnectorsCmd::Usage { name, days } => json(&usage::usage(db, &name, days)?),
+        ConnectorsCmd::Users { name } => json(&policy::users(db, &name)?),
+        ConnectorsCmd::Memory => json(&memory::memory(db, &memory::SystemProcs)?),
+        ConnectorsCmd::Preflight { needs, dir } => json(&preflight::preflight(db, &cli, &needs, dir.as_deref())?),
+        ConnectorsCmd::TriggerSources { dir } => json(&preflight::trigger_sources(db, &cli, dir.as_deref())?),
+        ConnectorsCmd::Session { id } => json(&crate::connectors::live::shape(db, &id, None, &memory::SystemProcs)?),
     }
 }
 

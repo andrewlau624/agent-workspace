@@ -30,7 +30,18 @@ pub enum Trigger {
     /// `repos` entries are `owner/name` or `owner/*`; empty means any. `label` narrows `label_added`.
     Github { kinds: Vec<GithubEventKind>, repos: Vec<String>, label: Option<String> },
     Manual,
+    /// A scheduled check of a connector ("issues in linear matching ..."): a small agent run lists
+    /// the items and each one not seen before starts the automation. `scheduled: false` (the
+    /// default, a check costs a model run) means it is only checked by hand.
+    Connector { connector: String, what: String, matching: String, every_seconds: u32, max_new: u32, include_existing: bool, scheduled: bool },
 }
+
+/// Connector checks are never closer together than this.
+pub const MIN_CONNECTOR_EVERY_SECONDS: u32 = 300;
+/// How often a connector trigger is checked when it is switched on and names no interval.
+pub const DEFAULT_CONNECTOR_EVERY_SECONDS: u32 = 900;
+/// New items one check may start runs for when the trigger names no `max_new`.
+pub const DEFAULT_CONNECTOR_MAX_NEW: u32 = 3;
 
 /// The YAML mapping form of a trigger.
 #[derive(Debug, Deserialize)]
@@ -42,6 +53,37 @@ struct RawTrigger {
     github: Option<serde_yaml_ng::Value>,
     repos: Option<Vec<String>>,
     label: Option<String>,
+    connector: Option<String>,
+    what: Option<String>,
+    matching: Option<String>,
+    max_new: Option<u32>,
+    include_existing: Option<bool>,
+    scheduled: Option<bool>,
+}
+
+impl RawTrigger {
+    /// `{ connector: linear, what: issues, matching: "assigned to me", scheduled: true, every: 15m, max_new: 3 }`.
+    fn connector_trigger(self) -> Result<Trigger> {
+        let connector = self.connector.unwrap_or_default().trim().to_owned();
+        ensure!(!connector.is_empty(), "`connector` names the connector to check");
+        ensure!(self.at.is_none() && self.github.is_none() && self.days.is_none() && self.repos.is_none() && self.label.is_none(), "a `connector` trigger takes only: what, matching, scheduled, every, max_new, include_existing");
+        let every_seconds = match self.every {
+            Some(v) => parse_duration(&v.as_str().map(str::to_owned).unwrap_or_else(|| serde_yaml_ng::to_string(&v).unwrap_or_default().trim().to_owned()))?,
+            None => DEFAULT_CONNECTOR_EVERY_SECONDS,
+        };
+        ensure!(every_seconds >= MIN_CONNECTOR_EVERY_SECONDS, "a connector is checked at most every {MIN_CONNECTOR_EVERY_SECONDS}s (each check is a model run)");
+        let max_new = self.max_new.unwrap_or(DEFAULT_CONNECTOR_MAX_NEW);
+        ensure!((1..=20).contains(&max_new), "`max_new` must be between 1 and 20");
+        Ok(Trigger::Connector {
+            connector,
+            what: self.what.map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).unwrap_or_else(|| "items".to_owned()),
+            matching: self.matching.unwrap_or_default().trim().to_owned(),
+            every_seconds,
+            max_new,
+            include_existing: self.include_existing.unwrap_or(false),
+            scheduled: self.scheduled.unwrap_or(false),
+        })
+    }
 }
 
 /// `90s`, `5m`, `2h`, `1d` → seconds.
@@ -88,6 +130,9 @@ impl Trigger {
         }
         ensure!(value.is_mapping(), "trigger must be `manual` or a mapping with one of: every, at, github");
         let raw: RawTrigger = serde_yaml_ng::from_value(value.clone()).context("trigger")?;
+        if raw.connector.is_some() {
+            return raw.connector_trigger();
+        }
         let chosen = [raw.every.is_some(), raw.at.is_some(), raw.github.is_some()].iter().filter(|set| **set).count();
         ensure!(chosen == 1, "trigger needs exactly one of: every, at, github (found {chosen})");
         ensure!(raw.days.is_none() || raw.at.is_some(), "`days` only applies to an `at` trigger");
@@ -132,6 +177,10 @@ impl Trigger {
     pub fn to_yaml(&self) -> String {
         match self {
             Trigger::Manual => "manual".to_owned(),
+            Trigger::Connector { connector, what, matching, every_seconds, max_new, include_existing, scheduled } => format!(
+                "{{ connector: \"{connector}\", what: \"{what}\", matching: \"{}\", scheduled: {scheduled}, every: {every_seconds}s, max_new: {max_new}, include_existing: {include_existing} }}",
+                matching.replace('\\', "").replace('"', "'")
+            ),
             Trigger::Every { seconds } => format!("{{ every: {seconds}s }}"),
             Trigger::At { hour, minute, days } => format!("{{ at: \"{hour:02}:{minute:02}\", days: [{}] }}", days.iter().map(Day::to_string).collect::<Vec<_>>().join(", ")),
             Trigger::Github { kinds, repos, label } => {
@@ -169,6 +218,8 @@ pub enum DueReason {
     Scheduled { at: String },
     Github { event_id: i64 },
     Manual,
+    /// A connector check found this item for the first time.
+    Connector { connector: String, item_id: String, title: String, url: Option<String> },
 }
 
 /// One run the caller should start now.

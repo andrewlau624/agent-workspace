@@ -149,6 +149,15 @@ pub enum SessionsCmd {
         /// Start from an agent profile (id or name); its harness is used.
         #[arg(long)]
         profile: Option<String>,
+        /// Start without this connector (its process is not started). Repeatable.
+        #[arg(long = "without", value_name = "CONNECTOR")]
+        without: Vec<String>,
+        /// The project (work item id) whose connector switches apply.
+        #[arg(long)]
+        project: Option<String>,
+        /// After the turn, print the session's connectors with each one's measured memory.
+        #[arg(long)]
+        show_connectors: bool,
     },
     /// Agent profiles: named presets a session is started from.
     Profiles {
@@ -452,14 +461,14 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
         SessionsCmd::Profiles { cmd } => extra::profiles(db, cmd),
         SessionsCmd::Connectors { cmd } => extra::connectors(db, cmd),
         SessionsCmd::Children { cmd } => extra::children(db, &service, cmd).await,
-        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile } => {
+        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile, without, project, show_connectors } => {
             let env = env.iter().map(|v| v.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("--env {v} must be NAME=VALUE"))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
             let dir = match dir {
                 Some(d) => d,
                 None => std::env::current_dir()?,
             };
             let mcp_servers = mcp_config.map(|c| serde_json::from_str(&c).context("--mcp-config is not JSON")).transpose()?;
-            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env, ..Default::default() };
+            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env, connectors_off: without, policy_project: project, ..Default::default() };
             let profile = profile.map(|p| crate::profiles::ProfileService::new(db).find(&p)).transpose()?;
             let harness = profile.as_ref().map(|p| p.input.harness).unwrap_or(harness);
             // Subscribe before starting so no event of the first turn is missed.
@@ -467,6 +476,20 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
             let _bridge = service.spawn_bridge();
             let id = crate::profiles::start(&service, db, profile.as_ref().map(|p| p.id.as_str()), harness, &dir.canonicalize()?, &prompt, opts).await?;
             println!("session {id}");
+            if show_connectors {
+                // The session must still be open when it is asked, so the turn is waited out here (`stream_turn` closes it).
+                let mut events = events;
+                while let Some(event) = events.next().await {
+                    if let AgentEvent::Finished { ok, error, .. } = &event {
+                        println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
+                        break;
+                    }
+                }
+                let connectors = crate::connectors::live::session_connectors(&service, db, &crate::connectors::memory::SystemProcs, &id).await;
+                service.shutdown().await;
+                println!("{}", serde_json::to_string_pretty(&connectors?)?);
+                return Ok(());
+            }
             stream_turn(&service, &id, events).await
         }
         SessionsCmd::Send { id, text } => {

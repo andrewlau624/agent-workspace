@@ -99,6 +99,8 @@ export interface StartSessionRequest {
   attachments?: import("./liveTypes").Attachment[];
   /** The agent profile to start from (`Profile.id`). A `model` or `permission_mode` named here wins over the profile's. */
   profile_id?: string | null;
+  /** Connectors left out of this session only. Their processes are not started. */
+  connectors_off?: string[];
 }
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
@@ -428,8 +430,15 @@ export type WorkflowTrigger =
   | { type: "every"; seconds: number }
   | { type: "at"; hour: number; minute: number; days: Day[] } // local wall-clock time
   | { type: "github"; kinds: GithubEventKind[]; repos: string[]; label: string | null } // repos empty = any; label narrows label_added
-  | { type: "manual" };
-export type DueReason = { type: "scheduled"; at: string } | { type: "github"; event_id: number } | { type: "manual" };
+  | { type: "manual" }
+  // A scheduled check of a connector for new items, one model run each. `scheduled: false` (the default): only
+  // checked when asked (`triggerCheck`). When on: every `every_seconds` (default 900, minimum 300).
+  | { type: "connector"; connector: string; what: string; matching: string; every_seconds: number; max_new: number; include_existing: boolean; scheduled: boolean };
+export type DueReason =
+  | { type: "scheduled"; at: string }
+  | { type: "github"; event_id: number }
+  | { type: "manual" }
+  | { type: "connector"; connector: string; item_id: string; title: string; url: string | null };
 export type WorkspaceMode = "item_worktree" | "folder" | "none";
 export type WorkflowCheckin = "never" | "on_decision" | "before_push" | "always";
 export type WorkflowPermissionMode = "auto" | "accept_edits" | "dont_ask" | "plan" | "bypass_permissions";

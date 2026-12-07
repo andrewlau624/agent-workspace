@@ -356,7 +356,10 @@ impl<'a> ConnectorService<'a> {
     fn remember(&self, connectors: &[Connector]) -> Result<()> {
         let conn = self.db.conn()?;
         for c in connectors {
-            conn.execute("INSERT INTO connector_names (name, seen_at) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET seen_at = excluded.seen_at", rusqlite::params![c.name, cockpit_core::now()])?;
+            conn.execute(
+                "INSERT INTO connector_names (name, seen_at, target, transport) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO UPDATE SET seen_at = excluded.seen_at, target = excluded.target, transport = excluded.transport",
+                rusqlite::params![c.name, cockpit_core::now(), c.target, c.transport],
+            )?;
         }
         Ok(())
     }
