@@ -1,35 +1,65 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, WorkItem, WorkflowTrigger } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, WorkItem, WorkflowTrigger } from "../types";
 
 export type Route =
-  | { view: "work" | "inbox" | "skills" | "brag" | "workflows" | "learnings" | "archived" }
+  | { view: "work" | "skills" | "brag" | "workflows" | "learnings" | "archived" | "settings" }
+  /** The inbox, on one item when a link names it. */
+  | { view: "inbox"; item?: string }
+  /** A chat that does not exist yet: the message box alone. `folder`: the folder it will run in; none is a quick chat. */
+  | { view: "new"; folder?: string }
   | { view: "session"; id: string }
-  /** A project page. `tab`: "dashboard" (default), "canvas", "s:<session id>" or "a:<artifact id>". */
+  /** A project page. `tab`: "dashboard" (default), "canvas", "new", "s:<session id>" or "a:<artifact id>". */
   | { view: "item"; id: string; tab?: string };
 
+const PLAIN = new Set(["skills", "brag", "workflows", "learnings", "archived", "settings"]);
 export function parseRoute(hash: string): Route {
-  const [, view, id, tab] = hash.replace(/^#/, "").split("/");
-  if (view === "session" && id) return { view, id: decodeURIComponent(id) };
-  if (view === "item" && id) return { view, id: decodeURIComponent(id), tab: tab ? decodeURIComponent(tab) : undefined };
-  if (view === "inbox" || view === "skills" || view === "brag" || view === "workflows" || view === "learnings" || view === "archived") return { view };
+  const [, view, raw, tab] = hash.replace(/^#/, "").split("/");
+  const id = raw ? decodeURIComponent(raw) : undefined;
+  if (view === "session" && id) return { view, id };
+  if (view === "item" && id) return { view, id, tab: tab ? decodeURIComponent(tab) : undefined };
+  if (view === "inbox") return { view, item: id };
+  if (view === "new") return { view, folder: id };
+  if (view && PLAIN.has(view)) return { view } as Route;
   return { view: "work" };
 }
-export const routeHash = (r: Route) =>
-  r.view === "item" ? `#/item/${encodeURIComponent(r.id)}${r.tab && r.tab !== "dashboard" ? `/${encodeURIComponent(r.tab)}` : ""}` : "id" in r ? `#/${r.view}/${encodeURIComponent(r.id)}` : `#/${r.view}`;
+const enc = encodeURIComponent;
+export function routeHash(r: Route): string {
+  if (r.view === "item") return `#/item/${enc(r.id)}${r.tab && r.tab !== "dashboard" ? `/${enc(r.tab)}` : ""}`;
+  if (r.view === "session") return `#/session/${enc(r.id)}`;
+  if (r.view === "inbox") return r.item ? `#/inbox/${enc(r.item)}` : "#/inbox";
+  if (r.view === "new") return r.folder ? `#/new/${enc(r.folder)}` : "#/new";
+  return `#/${r.view}`;
+}
 
-export type Group = "needs" | "running" | "idle" | "done";
+/** Board lanes answer "what do I do next". Finished work is not a lane: it is the "Done this week" line. */
+export type Group = "pickup" | "needs" | "running" | "ready";
 export const GROUPS: { key: Group; label: string }[] = [
+  { key: "pickup", label: "To pick up" },
   { key: "needs", label: "Needs you" },
   { key: "running", label: "Running" },
-  { key: "idle", label: "Idle" },
-  { key: "done", label: "Done" },
+  { key: "ready", label: "Ready" },
 ];
 
+/**
+ * The one state mark, the same on the board, the sidebar, tabs and the dashboard.
+ * needs: blocked on the user. failed: the last turn failed (also the user's move). running: an agent is working.
+ * unseen: it finished since the user last looked. ready: nothing to say.
+ */
+export type Mark = "needs" | "failed" | "running" | "unseen" | "ready";
+export const MARK_LABEL: Record<Mark, string> = { needs: "Needs you", failed: "Failed", running: "Running", unseen: "Finished", ready: "Ready" };
+const MARK_ORDER: Mark[] = ["needs", "failed", "running", "unseen", "ready"];
+/** "The process exited" (`done`) is not shown: a session that is not running, blocked or failed is ready for the next message. */
+export function sessionMark(s: Session, blocked: boolean, unseen = false): Mark {
+  if (blocked || s.state === "waiting") return "needs";
+  if (s.state === "failed") return "failed";
+  if (s.state === "working") return "running";
+  return unseen ? "unseen" : "ready";
+}
+export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
+
 export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";
-export const STATE_LABEL: Record<SessionState, string> = { waiting: "Needs you", working: "Running", idle: "Idle", done: "Done", failed: "Failed" };
-export const STATE_TONE: Record<SessionState, Tone> = { waiting: "accent", working: "run", idle: "neutral", done: "ok", failed: "danger" };
 export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude", opencode: "OpenCode" };
-export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Notice", digest: "Digest" };
+export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Waiting", digest: "Digest" };
 export const RUN_TONE: Record<RunStatus, Tone> = { running: "run", succeeded: "ok", failed: "danger" };
 export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed" };
 
@@ -41,8 +71,11 @@ export interface Entry {
   /** Folder or repo name only; the full path is `placeFull`, for a tooltip. */
   place: string;
   placeFull: string;
-  state: SessionState;
-  group: Group;
+  mark: Mark;
+  /** The lane it sits in; null when it is finished (see `done`). */
+  group: Group | null;
+  /** Finished: a merged or closed ticket, or a project the user marked done. Listed under "Done this week" for 7 days. */
+  done: boolean;
   updated_at: string;
   item: WorkItem | null;
   sessions: Session[];
@@ -50,25 +83,26 @@ export interface Entry {
   waiting: InboxItem[];
 }
 
-const URGENCY: SessionState[] = ["waiting", "working", "failed", "idle", "done"];
-const groupOf = (state: SessionState, hasInbox: boolean): Group => (hasInbox || state === "waiting" ? "needs" : state === "working" ? "running" : state === "idle" ? "idle" : "done");
-
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 /** First prompts of sessions that have no title, by session id (`api.sessionPrompts`). */
 export type Prompts = Record<string, string>;
 /** A session is called by its title, else by the first thing it was asked. Never by a path, an id or "workflow: x". */
 export function sessionTitle(s: Session, prompts: Prompts): string {
   const title = s.title && !/^workflow:/i.test(s.title) ? s.title : null;
-  return title ?? prompts[s.id] ?? "New session";
+  return title ?? prompts[s.id] ?? "New chat";
 }
-/** The folder or repo a session runs in, by name only. */
-export const sessionPlace = (s: Session) => (s.repo ? baseName(s.repo) : s.cwd ? baseName(s.cwd) : "");
+/** The folder or repo a session runs in, by name only. A quick chat (a scratch folder) has none. */
+export const isScratch = (cwd: string | null) => !cwd || /\/scratch\/[^/]+\/?$/.test(cwd);
+export const sessionPlace = (s: Session) => (s.repo ? baseName(s.repo) : s.cwd && !isScratch(s.cwd) ? baseName(s.cwd) : "");
 
 /** Where a session opens: as a tab of its project, or on its own. */
 export const sessionRoute = (s: Session): Route => (s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id });
 
-/** Sessions and work items together, session-first: a work item is optional context. */
-export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts): Entry[] {
+const groupOfMark = (m: Mark): Group => (m === "needs" || m === "failed" ? "needs" : m === "running" ? "running" : "ready");
+export const WEEK = 7 * 86_400_000;
+
+/** Sessions and work items together, session-first: a work item is optional context. `unseen`: ids of sessions that finished since the user last looked. */
+export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts, unseen: ReadonlySet<string> = new Set()): Entry[] {
   const bySession = new Map<string, InboxItem[]>();
   const byItem = new Map<string, InboxItem[]>();
   for (const i of openInbox) {
@@ -78,20 +112,25 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
   const known = new Set(items.map((i) => i.id));
   const entries: Entry[] = [];
   for (const item of items) {
+    // An issue or pull request attached to a project shows inside that project, not as a card of its own.
+    if (item.parent_id) continue;
     const own = sessions.filter((s) => s.work_item_id === item.id);
-    const closed = item.status !== "open";
-    const state: SessionState = own.length ? URGENCY.find((u) => own.some((s) => s.state === u))! : closed ? "done" : "idle";
     const waiting = [...(byItem.get(item.id) ?? []), ...own.flatMap((s) => bySession.get(s.id) ?? [])];
-    const live = state === "waiting" || state === "working";
-    const first = own.find((s) => s.cwd);
+    const marks = own.map((s) => sessionMark(s, bySession.has(s.id), unseen.has(s.id)));
+    const mark = waiting.length || item.needs_attention ? "needs" : worstMark(marks);
+    const live = mark === "needs" || mark === "running";
+    const done = item.status !== "open" && !live;
+    const first = own.find((s) => s.cwd && !isScratch(s.cwd));
     entries.push({
       key: `item:${item.id}`,
       route: { view: "item", id: item.id },
       title: item.title,
       place: item.repo ? baseName(item.repo) : first ? sessionPlace(first) : "",
       placeFull: item.repo ?? first?.cwd ?? "",
-      state: closed && !live ? "done" : state,
-      group: closed && !live && !waiting.length ? "done" : groupOf(state, waiting.length > 0),
+      mark: done ? "ready" : mark,
+      // A synced ticket nobody has started waits in "To pick up".
+      group: done ? null : item.source === "github" && own.length === 0 && !waiting.length ? "pickup" : groupOfMark(mark),
+      done,
       updated_at: own.reduce((t, s) => (s.updated_at > t ? s.updated_at : t), item.updated_at),
       item,
       sessions: own,
@@ -100,17 +139,24 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
   }
   for (const s of sessions) {
     if (s.work_item_id && known.has(s.work_item_id)) continue;
+    // A finished session nobody ever wrote to (a probe the backend ran) is not the user's work.
+    if (s.state === "done" && !s.title && !prompts[s.id]) continue;
     const waiting = bySession.get(s.id) ?? [];
-    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: s.cwd ?? s.repo ?? "", state: s.state, group: groupOf(s.state, waiting.length > 0), updated_at: s.updated_at, item: null, sessions: [s], waiting });
+    const mark = sessionMark(s, waiting.length > 0, unseen.has(s.id));
+    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: isScratch(s.cwd) ? "" : (s.cwd ?? s.repo ?? ""), mark, group: groupOfMark(mark), done: false, updated_at: s.updated_at, item: null, sessions: [s], waiting });
   }
   return entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
 
 /** The entry a route shows, if any: a project page, or a session on its own. */
 export const entryOf = (entries: Entry[], route: Route) => entries.find((e) => (route.view === "item" ? e.key === `item:${route.id}` : route.view === "session" && e.key === `session:${route.id}`));
-/** "Recent" leaves out a row the user removed, until it changes again. `hidden`: entry key → when it was removed. */
-export const recentEntries = (entries: Entry[], hidden: Record<string, string>) => entries.filter((e) => !(hidden[e.key] && Date.parse(e.updated_at) <= Date.parse(hidden[e.key]!)));
 
+/** "12m", "3h", "2d": how long ago, as short as it can be said. */
+export function ago(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const a = Math.abs(Math.round((now - Date.parse(iso)) / 1000));
+  return a < 60 ? "now" : a < 3600 ? `${Math.round(a / 60)}m` : a < 86_400 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86_400)}d`;
+}
 export function relTime(iso: string | null, now = Date.now()): string {
   if (!iso) return "never";
   const s = Math.round((now - Date.parse(iso)) / 1000);
@@ -120,7 +166,6 @@ export function relTime(iso: string | null, now = Date.now()): string {
   if (text === "now") return future ? "in a moment" : "just now";
   return future ? `in ${text}` : `${text} ago`;
 }
-export const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const pct = (rate: number) => `${Math.round(rate * 100)}%`;
 
 const seconds = (s: number) => (s % 86_400 === 0 ? `${s / 86_400}d` : s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${s}s`);
@@ -128,7 +173,7 @@ const daysText = (days: string[]) => {
   const set = days.join(",");
   return set === "mon,tue,wed,thu,fri,sat,sun" ? "daily" : set === "mon,tue,wed,thu,fri" ? "weekdays" : set === "sat,sun" ? "weekends" : days.join(", ");
 };
-const ON_GITHUB: Record<GithubEventKind, string> = { pr_review_comment: "on a review comment", issue_comment: "on an issue comment", pr_review: "on a review", bot_review: "on a bot review", ci_completed: "when CI finishes", ci_failed: "when CI fails", review_requested: "when a review is requested" };
+const ON_GITHUB: Record<GithubEventKind, string> = { pr_review_comment: "on a review comment", issue_comment: "on an issue comment", pr_review: "on a review", bot_review: "on a bot review", ci_completed: "when CI finishes", ci_failed: "when CI fails", review_requested: "when a review is requested", merged: "when a pull request merges", closed: "when an issue or pull request closes", reopened: "when an issue or pull request reopens" };
 export function triggerText(t: WorkflowTrigger): string {
   switch (t.type) {
     case "every":

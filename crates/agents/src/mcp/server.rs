@@ -8,6 +8,7 @@
 //! sessions), then `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` in case a harness provides one,
 //! and otherwise the most recently active session the hooks recorded for this project directory.
 use anyhow::{Context, Result};
+use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::types::{InboxKind, InboxState, SessionState};
 use cockpit_core::{text_enum, Db};
@@ -16,7 +17,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use strum::{Display, EnumString};
 
@@ -31,8 +32,10 @@ text_enum!(NotifyLevel { Info, Success, Warning, Error });
 #[derive(Debug, Clone)]
 pub struct Tools {
     db: Db,
-    /// The project the calling agent works in: artifacts are written under it.
+    /// The folder the calling agent works in: how its session is found when no id is given.
     cwd: PathBuf,
+    /// The cockpit home artifacts are written under.
+    home: PathBuf,
     session_id: Option<String>,
     /// The `cockpit` binary `learn` shells out to.
     cockpit_exe: PathBuf,
@@ -40,7 +43,13 @@ pub struct Tools {
 
 impl Tools {
     pub fn new(db: Db, cwd: PathBuf, session_id: Option<String>, cockpit_exe: PathBuf) -> Self {
-        Tools { db, cwd, session_id, cockpit_exe }
+        Tools { db, cwd, home: cockpit_core::paths::home(), session_id, cockpit_exe }
+    }
+
+    /// Writes artifacts under this cockpit home instead of the default one (tests).
+    pub fn with_home(mut self, home: PathBuf) -> Self {
+        self.home = home;
+        self
     }
 
     pub fn from_env(db: Db) -> Result<Self> {
@@ -104,42 +113,20 @@ impl Tools {
         }
     }
 
-    /// Writes `<cwd>/.cockpit/artifacts/<slug>.md` and records it. Publishing the same title again replaces it.
+    /// Saves the document under the cockpit home (never in the project folder: an untracked file
+    /// there ends up in commits and blocks removing a worktree) and records it for the calling
+    /// session and its project. Publishing the same title again replaces it.
     pub fn publish_artifact(&self, title: &str, markdown: &str) -> Result<PathBuf> {
-        let slug = slugify(title);
-        anyhow::ensure!(!slug.is_empty(), "title has no letters or digits to name the file with");
-        anyhow::ensure!(!markdown.trim().is_empty(), "markdown is empty");
-        let dir = self.cwd.join(".cockpit").join("artifacts");
-        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let path = dir.join(format!("{slug}.md"));
-        std::fs::write(&path, markdown).with_context(|| format!("write {}", path.display()))?;
-        let path_text = path.to_string_lossy();
         let session_id = self.session_id();
-        let conn = self.db.conn()?;
-        let work_item_id: Option<String> = match &session_id {
-            Some(id) => conn.query_row("SELECT work_item_id FROM sessions WHERE id = ?1", [id], |r| r.get(0)).unwrap_or(None),
-            None => None,
-        };
-        let updated = conn.execute(
-            "UPDATE artifacts SET title = ?2, session_id = COALESCE(?3, session_id), work_item_id = COALESCE(?4, work_item_id), created_at = ?5 WHERE path = ?1",
-            rusqlite::params![path_text, title, session_id, work_item_id, cockpit_core::now()],
-        )?;
-        if updated == 0 {
-            conn.execute(
-                "INSERT INTO artifacts (id, work_item_id, session_id, title, kind, path, created_at) VALUES (?1, ?2, ?3, ?4, 'markdown', ?5, ?6)",
-                rusqlite::params![cockpit_core::new_id(), work_item_id, session_id, title, path_text, cockpit_core::now()],
-            )?;
-        }
-        Ok(path)
+        let artifact = ArtifactService::new(&self.db, self.home.clone()).publish(&NewArtifact { title, markdown, work_item_id: None, session_id: session_id.as_deref(), origin: ArtifactOrigin::Agent })?;
+        Ok(PathBuf::from(artifact.path))
     }
 
-    /// Publishes into a work item directly, for an artifact no session of the item wrote (`cockpit agents artifact publish --item`).
+    /// Publishes into a work item directly, for an artifact no session of the item wrote (`cockpit artifact publish --item`).
     pub fn publish_artifact_to(&self, work_item_id: &str, title: &str, markdown: &str) -> Result<PathBuf> {
-        let known: i64 = self.db.conn()?.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [work_item_id], |r| r.get(0))?;
-        anyhow::ensure!(known == 1, "no work item {work_item_id}");
-        let path = self.publish_artifact(title, markdown)?;
-        self.db.conn()?.execute("UPDATE artifacts SET work_item_id = ?2 WHERE path = ?1", rusqlite::params![path.to_string_lossy(), work_item_id])?;
-        Ok(path)
+        let session_id = self.session_id();
+        let artifact = ArtifactService::new(&self.db, self.home.clone()).publish(&NewArtifact { title, markdown, work_item_id: Some(work_item_id), session_id: session_id.as_deref(), origin: ArtifactOrigin::Agent })?;
+        Ok(PathBuf::from(artifact.path))
     }
 
     /// Queues a learning candidate through `cockpit learn add` (the learn crate owns that table).
@@ -159,19 +146,7 @@ impl Tools {
     }
 }
 
-/// File-name-safe form of a title: lowercase ASCII letters and digits, dash-separated, at most 80 chars.
-pub fn slugify(title: &str) -> String {
-    let mut slug = String::new();
-    for c in title.chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.truncate(80);
-    slug.trim_end_matches('-').to_owned()
-}
+pub use cockpit_core::artifacts::slugify;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RequestDecisionParams {
@@ -266,7 +241,7 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "Publish a Markdown document (an explanation, plan or flow, with ```mermaid diagrams where they help) to the Artifacts tab of the current work item. It is saved under .cockpit/artifacts/ in the project. Publishing the same title again replaces the earlier version.")]
+    #[tool(description = "Publish a Markdown document (an explanation, plan or flow, with ```mermaid diagrams where they help) to the Artifacts tab of the current work item. It is saved in Agent Cockpit's own folder, not in the repository, so there is nothing to commit or clean up. Publishing the same title again replaces the earlier version.")]
     async fn publish_artifact(&self, Parameters(p): Parameters<PublishArtifactParams>) -> Result<CallToolResult, McpError> {
         match self.tools.publish_artifact(&p.title, &p.markdown) {
             Ok(path) => ok(format!("Published to {}", path.display())),
@@ -296,11 +271,6 @@ pub async fn serve(db: Db) -> Result<()> {
     Ok(())
 }
 
-/// The artifacts directory of a project, for callers that list what was published.
-pub fn artifacts_dir(project: &Path) -> PathBuf {
-    project.join(".cockpit").join("artifacts")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,7 +282,7 @@ mod tests {
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let tools = Tools::new(db.clone(), project, session.map(str::to_owned), PathBuf::from("/nonexistent/cockpit"));
+        let tools = Tools::new(db.clone(), project, session.map(str::to_owned), PathBuf::from("/nonexistent/cockpit")).with_home(dir.path().join("home"));
         (dir, db, tools)
     }
 
@@ -368,13 +338,15 @@ mod tests {
         tools.publish_artifact_to("w1", "Flow", "# Flow 2\n").unwrap();
         let rows: Vec<Option<String>> = { let conn = db.conn().unwrap(); let mut s = conn.prepare("SELECT work_item_id FROM artifacts").unwrap(); let v = s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect(); v };
         assert_eq!(rows, [Some("w1".to_owned())]);
+        assert!(tools.home.join("projects/w1/artifacts/flow.md").is_file());
     }
 
     #[test]
     fn publish_artifact_writes_the_file_and_one_row_per_title() {
         let (_dir, db, tools) = tools(Some("s1"));
         let path = tools.publish_artifact("Fix: login bug (#42)", "# Problem\n").unwrap();
-        assert!(path.ends_with(".cockpit/artifacts/fix-login-bug-42.md"), "{}", path.display());
+        assert!(path.ends_with("home/sessions/s1/artifacts/fix-login-bug-42.md"), "{}", path.display());
+        assert!(!tools.cwd.join(".cockpit").exists(), "nothing is written into the project folder");
         tools.publish_artifact("Fix: login bug (#42)", "# Problem v2\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Problem v2\n");
         let rows: Vec<(String, String, Option<String>)> = {

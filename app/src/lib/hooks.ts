@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { humanError as message } from "./errors";
 
 export interface Query<T> {
   data: T | undefined;
@@ -7,7 +8,6 @@ export interface Query<T> {
   reload: () => void;
 }
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * Loads `fn` and reloads it whenever the backend reports a change. Keeps the previous
@@ -61,7 +61,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[]): Que
   return { data, error, reload };
 }
 
-const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+export const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
 /**
  * Single-key shortcuts for the view that is on screen. Ignored while typing, while a
@@ -147,4 +147,40 @@ export function useStored<T>(key: string, initial: T) {
     [key],
   );
   return [value, set] as const;
+}
+
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+/** Keeps Tab inside `ref` while it is mounted (dialogs, the palette), and gives focus back to where it was on close. */
+export function useFocusTrap(ref: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !ref.current) return;
+      const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      if (items.length === 0) return e.preventDefault();
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const inside = ref.current.contains(document.activeElement);
+      if (e.shiftKey ? !inside || document.activeElement === first : !inside || document.activeElement === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      previous?.focus?.();
+    };
+  }, [ref]);
+}
+
+/** Commands the palette asks the view on screen to carry out (`viewCommand` in components/CommandPalette.tsx). */
+export function useViewCommands(map: Record<string, (() => void) | undefined>) {
+  const ref = useRef(map);
+  ref.current = map;
+  useEffect(() => {
+    const on = (e: Event) => ref.current[(e as CustomEvent<string>).detail]?.();
+    window.addEventListener("cockpit:command", on);
+    return () => window.removeEventListener("cockpit:command", on);
+  }, []);
 }

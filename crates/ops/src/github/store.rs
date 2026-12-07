@@ -1,4 +1,5 @@
 use super::types::{GithubEvent, GithubEventKind, NewGithubEvent};
+use crate::work_items::types::{UpstreamState, WorkItemKind, WorkItemRole};
 use anyhow::Result;
 use cockpit_core::types::WorkItemSource;
 use cockpit_core::Db;
@@ -12,17 +13,52 @@ pub struct CacheRow {
     pub fetched_at: String,
 }
 
-/// An issue or PR as stored in `work_items`.
+/// An issue or PR as GitHub reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemUpsert<'a> {
-    pub kind: &'a str,
+    pub kind: WorkItemKind,
     pub title: &'a str,
     pub url: &'a str,
     pub repo: &'a str,
     pub number: i64,
-    pub status: &'a str,
+    pub state: UpstreamState,
     pub created_at: &'a str,
     pub updated_at: &'a str,
+    pub closed_at: Option<&'a str>,
+    pub body: &'a str,
+    pub author: &'a str,
+    /// Why it is tracked; `None` keeps what is stored. A stronger reason replaces a weaker one.
+    pub role: Option<WorkItemRole>,
+}
+
+/// What an upsert found: the row's id and the state it had before (`None`: it is new).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upserted {
+    pub id: String,
+    pub previous: Option<UpstreamState>,
+    pub role: Option<WorkItemRole>,
+}
+
+/// One check run, as stored in `pr_checks`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckRow {
+    pub name: String,
+    pub status: String,
+    pub conclusion: String,
+    pub failed: bool,
+    pub url: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+fn rank(role: Option<WorkItemRole>) -> u8 {
+    match role {
+        Some(WorkItemRole::Author) => 0,
+        Some(WorkItemRole::Assignee) => 1,
+        Some(WorkItemRole::Review) => 2,
+        Some(WorkItemRole::Linked) => 3,
+        None => 4,
+    }
 }
 
 const EVENT_COLS: &str = "id, key, kind, repo, number, work_item_id, url, author, title, body, payload, occurred_at, created_at";
@@ -63,18 +99,77 @@ impl GithubStore<'_> {
     pub fn first_synced_at(&self, repo: &str, now: &str) -> Result<String> {
         let conn = self.db.conn()?;
         conn.execute("INSERT OR IGNORE INTO github_repos (repo, first_synced_at) VALUES (?1, ?2)", params![repo, now])?;
+        // A repo linked but never synced has no first sync yet.
+        conn.execute("UPDATE github_repos SET first_synced_at = ?2 WHERE repo = ?1 AND first_synced_at = ''", params![repo, now])?;
         Ok(conn.query_row("SELECT first_synced_at FROM github_repos WHERE repo = ?1", [repo], |r| r.get(0))?)
     }
 
-    /// Inserts or refreshes the work item for a GitHub URL and returns its id.
-    pub fn upsert_work_item(&self, item: &ItemUpsert) -> Result<String> {
+    /// Inserts or refreshes the work item for a GitHub URL. A title the user set is kept. The
+    /// project's own `status` is set only for a new row; the caller recomputes it on a state change.
+    pub fn upsert_work_item(&self, item: &ItemUpsert) -> Result<Upserted> {
         let conn = self.db.conn()?;
-        conn.execute(
-            "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(url) DO UPDATE SET title = excluded.title, status = excluded.status, updated_at = excluded.updated_at",
-            params![cockpit_core::new_id(), WorkItemSource::Github, item.kind, item.title, item.url, item.repo, item.number, item.status, item.created_at, item.updated_at],
-        )?;
-        Ok(conn.query_row("SELECT id FROM work_items WHERE url = ?1", [item.url], |r| r.get(0))?)
+        let existing: Option<(String, Option<UpstreamState>, Option<WorkItemRole>)> = conn.query_row("SELECT id, upstream_state, role FROM work_items WHERE url = ?1", [item.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        match existing {
+            Some((id, previous, stored)) => {
+                let role = if rank(item.role) < rank(stored) { item.role } else { stored };
+                conn.execute(
+                    "UPDATE work_items SET title = CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END, upstream_state = ?3, updated_at = MAX(updated_at, ?4), closed_at = ?5, body = ?6, author = ?7, role = ?8, kind = ?9 WHERE id = ?1",
+                    params![id, item.title, item.state, item.updated_at, item.closed_at, item.body, item.author, role, item.kind],
+                )?;
+                Ok(Upserted { id, previous: Some(previous.unwrap_or(UpstreamState::Open)), role })
+            }
+            None => {
+                let id = cockpit_core::new_id();
+                conn.execute(
+                    "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, closed_at, body, author, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![id, WorkItemSource::Github, item.kind, item.title, item.url, item.repo, item.number, item.state, item.created_at, item.updated_at, item.closed_at, item.body, item.author, item.role],
+                )?;
+                Ok(Upserted { id, previous: None, role: item.role })
+            }
+        }
+    }
+
+    /// Open issues and pull requests tracked in the repo: `(id, number, is a pull request)`.
+    pub fn tracked_open(&self, repo: &str) -> Result<Vec<(String, i64, bool)>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT id, number, kind = 'pr' FROM work_items WHERE source = 'github' AND repo = ?1 AND upstream_state = 'open' AND number IS NOT NULL ORDER BY number")?;
+        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_heads(&self, id: &str, head_ref: &str, head_sha: &str, base_ref: &str, head_repo: &str) -> Result<()> {
+        self.db.conn()?.execute("UPDATE work_items SET head_ref = ?2, head_sha = ?3, base_ref = ?4, head_repo = ?5 WHERE id = ?1", params![id, head_ref, head_sha, base_ref, head_repo])?;
+        Ok(())
+    }
+
+    pub fn set_review(&self, id: &str, decision: Option<&str>, unresolved_threads: Option<i64>) -> Result<()> {
+        self.db.conn()?.execute("UPDATE work_items SET review_decision = ?2, unresolved_threads = ?3 WHERE id = ?1", params![id, decision, unresolved_threads])?;
+        Ok(())
+    }
+
+    /// Replaces the pull request's check runs with the ones of its current head commit.
+    pub fn replace_checks(&self, id: &str, checks: &[CheckRow]) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;
+        for c in checks {
+            tx.execute(
+                "INSERT OR REPLACE INTO pr_checks (work_item_id, name, status, conclusion, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, c.name, c.status, c.conclusion, c.failed, c.url, c.started_at, c.completed_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The project (not `pr_id` itself) that has a worktree of `repo` on `branch`.
+    pub fn project_on_branch(&self, repo: &str, branch: &str, pr_id: &str) -> Result<Option<String>> {
+        Ok(self.db.conn()?.query_row("SELECT work_item_id FROM workspaces WHERE repo = ?1 AND branch = ?2 AND work_item_id IS NOT NULL AND work_item_id <> ?3 ORDER BY created_at LIMIT 1", params![repo, branch, pr_id], |r| r.get(0)).optional()?)
+    }
+
+    /// The user took this issue or pull request out of a project, so sync must not put it back.
+    pub fn was_detached(&self, id: &str) -> Result<bool> {
+        Ok(self.db.conn()?.query_row("SELECT EXISTS (SELECT 1 FROM kv WHERE k = ?1)", [format!("github.detached:{id}")], |r| r.get(0))?)
     }
 
     /// Records the event unless its key was seen before. Returns whether it is new.

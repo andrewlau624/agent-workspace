@@ -1,5 +1,8 @@
 //! This crate's top-level `cockpit` subcommands. Thin: parse, call a service, print.
+use crate::catchup::CatchUpService;
 use crate::config::Config;
+use crate::repos::RepoService;
+use crate::work_items::{NewProject, ProjectPatch, SessionStarter, StartRequest, WorkItemService};
 use crate::github::{GhCli, GithubEventKind, GithubService};
 use crate::notify::{NotifyService, OsascriptNotifier};
 use crate::scheduler::types::DueReason;
@@ -35,12 +38,107 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ItemCmd,
     },
+    /// Linked repositories: the GitHub repos that are polled, each with its local clone.
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
+    /// What happened since you last looked (or since --since), grouped by project.
+    CatchUp {
+        /// RFC3339 moment to start from (default: the last `mark-seen`, else a day ago).
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record that you have seen everything up to now.
+    MarkSeen,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepoCmd {
+    /// Link the repo cloned at this folder (its owner/name comes from the origin remote).
+    Add { folder: PathBuf },
+    /// Linked repos with their clone, last sync and last sync error.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop polling a repo (`owner/name`). Projects and worktrees made from it stay.
+    Remove { repo: String },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum ItemCmd {
-    /// Create a manual item; prints its id.
-    Create { title: String },
+    /// Create a project; prints its id. With --github it is that issue or pull request.
+    Create {
+        #[arg(default_value = "")]
+        title: String,
+        /// The folder its sessions start in.
+        #[arg(long)]
+        folder: Option<String>,
+        /// An issue or pull request URL.
+        #[arg(long)]
+        github: Option<String>,
+    },
+    /// One item as JSON.
+    Show { id: String },
+    /// Rename, describe, pin, mark done or reopen.
+    Update {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        pinned: Option<bool>,
+        #[arg(long)]
+        done: Option<bool>,
+    },
+    /// What the project points at: folders, files, links, issues and pull requests, repositories.
+    Resources { id: String },
+    /// Add a folder, file, url, or github (issue / pull request URL) resource.
+    AddResource {
+        id: String,
+        kind: crate::work_items::ResourceKind,
+        value: String,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        primary: bool,
+    },
+    RemoveResource { resource_id: String },
+    /// Add a repository (its clone folder) the project also works in.
+    AddRepo { id: String, folder: PathBuf },
+    /// Pick the item up: worktrees, then a session that explains the ticket. Prints project and session ids.
+    Start { id: String },
+    /// Where a new session of the project would run.
+    Place {
+        id: String,
+        /// Create missing worktrees.
+        #[arg(long)]
+        create: bool,
+    },
+    /// Comments, reviews, checks and state changes, newest first.
+    Activity {
+        id: String,
+        #[arg(long, default_value_t = 30)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The current check runs of the project's pull requests.
+    Checks { id: String },
+    /// Mark the project's activity as seen.
+    Seen { id: String },
+    /// Remove every worktree of the project. Ones with uncommitted work are kept unless --force.
+    Cleanup {
+        id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Put a session into this project.
+    Adopt { id: String, session: String },
     /// Live items, or with --archived the archived ones.
     List {
         #[arg(long)]
@@ -65,6 +163,9 @@ pub enum WorkflowCmd {
         /// GitHub event id (from `cockpit github events`) to run against.
         #[arg(long)]
         event: Option<i64>,
+        /// Run against this project / issue / pull request (work item id) instead of an event.
+        #[arg(long, conflicts_with = "event")]
+        item: Option<String>,
         /// Prompt variable, e.g. --var pr.url=https://github.com/o/n/pull/1
         #[arg(long = "var", value_name = "NAME=VALUE")]
         vars: Vec<String>,
@@ -98,8 +199,10 @@ pub enum WorkflowCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum GithubCmd {
-    /// Poll the configured repos once: work items and events.
+    /// Poll the linked repos once: work items and events.
     Sync,
+    /// Linked repos, the last sync and its errors, as JSON.
+    Status,
     /// Recent events, newest first.
     Events {
         #[arg(long)]
@@ -135,6 +238,53 @@ pub enum WorkspaceCmd {
         #[arg(long)]
         force: bool,
     },
+}
+
+/// Starts the session in another `cockpit` process (`cockpit sessions start`), which hosts the
+/// agent until its first turn ends, and returns as soon as that process names the session.
+struct CliSessionStarter;
+
+impl SessionStarter for CliSessionStarter {
+    fn start(&self, request: &StartRequest) -> Result<String> {
+        let cockpit = crate::workflows::runner::cockpit_bin().context("no `cockpit` binary found to start the session with; set COCKPIT_BIN")?;
+        let home = cockpit_core::paths::home();
+        let cwd = match &request.cwd {
+            Some(cwd) => cwd.clone(),
+            None => {
+                let dir = home.join("scratch").join(cockpit_core::new_id());
+                std::fs::create_dir_all(&dir)?;
+                dir
+            }
+        };
+        let logs = home.join("logs");
+        std::fs::create_dir_all(&logs)?;
+        let log_path = logs.join(format!("start-{}.log", request.work_item_id));
+        let log = std::fs::File::create(&log_path)?;
+        let mut cmd = std::process::Command::new(cockpit);
+        cmd.args(["sessions", "start", &request.prompt, "--dir"]).arg(&cwd);
+        for dir in &request.additional_dirs {
+            cmd.args(["--add-dir", dir]);
+        }
+        for (name, value) in &request.env {
+            cmd.args(["--env", &format!("{name}={value}")]);
+        }
+        let mut child = cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn().context("start `cockpit sessions start`")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if let Some(id) = text.lines().find_map(|l| l.strip_prefix("session ")) {
+                return Ok(id.trim().to_owned());
+            }
+            if let Some(status) = child.try_wait()? {
+                bail!("the session did not start ({status}): {}", crate::exec::tail(text.trim(), 600));
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                bail!("the session did not start within 90 s; see {}", log_path.display());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
 }
 
 fn print_run(run: &WorkflowRun) {
@@ -180,11 +330,14 @@ fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
                 bail!("{bad} of {} workflow files are invalid", results.len());
             }
         }
-        WorkflowCmd::Run { name, event, vars } => {
+        WorkflowCmd::Run { name, event, item, vars } => {
             let vars = vars.iter().map(|v| v.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("--var {v} must be NAME=VALUE"))).collect::<Result<Vec<_>>>()?;
             let reason = event.map_or(DueReason::Manual, |event_id| DueReason::Github { event_id });
             svc.recover_stale()?;
-            let run = svc.run(&svc.load(&name)?, reason, &vars)?;
+            let run = match &item {
+                Some(item) => svc.run_on_item(&svc.load(&name)?, item, &vars)?,
+                None => svc.run(&svc.load(&name)?, reason, &vars)?,
+            };
             print_run(&run);
             if run.status == RunStatus::Failed {
                 bail!("workflow {name} failed: {}", run.error.unwrap_or_default());
@@ -239,8 +392,9 @@ fn daemon(db: &Db, svc: &WorkflowService, config: &Config, interval: u64) -> Res
             eprintln!("cockpit daemon: {part}: {e:#}");
             db.log_error(&format!("daemon.{part}"), &format!("{e:#}"));
         };
-        if let Err(e) = GithubService::new(db, &gh, config.github.clone()).sync(Utc::now()) {
-            log("github", e);
+        match GithubService::new(db, &gh, config).sync(Utc::now()) {
+            Ok(report) => report.errors.into_iter().for_each(|e| log("github", anyhow::anyhow!(e))),
+            Err(e) => log("github", e),
         }
         match svc.due(&Local::now()) {
             Ok((due, errors)) => {
@@ -282,14 +436,17 @@ fn daemon(db: &Db, svc: &WorkflowService, config: &Config, interval: u64) -> Res
 fn github_cmd(db: &Db, cmd: GithubCmd) -> Result<()> {
     let config = Config::load()?;
     let gh = GhCli;
-    let svc = GithubService::new(db, &gh, config.github.clone());
+    let svc = GithubService::new(db, &gh, &config);
+    let repos = RepoService::new(db);
     match cmd {
         GithubCmd::Sync => {
-            if config.github.repos.is_empty() {
-                bail!("no repos configured; add `[github]\\nrepos = [\"owner/name\"]` to {}", Config::path().display());
+            repos.import_config(&config)?;
+            if repos.list()?.is_empty() {
+                bail!("no repository is linked; link one with `cockpit repo add <folder of its clone>`");
             }
             println!("{}", serde_json::to_string_pretty(&svc.sync(Utc::now())?)?);
         }
+        GithubCmd::Status => println!("{}", serde_json::to_string_pretty(&repos.status()?)?),
         GithubCmd::Events { kind, limit } => {
             for e in svc.events(kind, limit)? {
                 println!("{}\t{}\t{}#{}\t{}\t{}\t{}", e.id, e.kind, e.repo, e.number.unwrap_or_default(), e.author.unwrap_or_default(), e.occurred_at, e.body.lines().next().unwrap_or_default().chars().take(80).collect::<String>());
@@ -300,10 +457,15 @@ fn github_cmd(db: &Db, cmd: GithubCmd) -> Result<()> {
 }
 
 fn workspace_cmd(db: &Db, cmd: WorkspaceCmd) -> Result<()> {
-    let svc = WorkspaceService::new(db, Config::load()?.worktree_root());
+    let config = Config::load()?;
+    let svc = WorkspaceService::new(db, config.worktree_root());
     match cmd {
         WorkspaceCmd::Create { repo, item, branch, base, fetch } => {
-            let ws = svc.create(&CreateWorktree { repo_path: repo, work_item_id: item, branch, base, fetch })?;
+            // An item's worktree is made one way everywhere: a pull request's on its head branch.
+            let ws = match (&item, &branch, &base) {
+                (Some(item), None, None) => WorkItemService::new(db).create_worktree(&config, item, repo.join(".git").exists().then(|| repo.clone()), None)?,
+                _ => svc.create(&CreateWorktree { repo_path: repo, work_item_id: item, branch, base, fetch, fetch_pull: None })?,
+            };
             println!("{}", serde_json::to_string_pretty(&ws)?);
         }
         WorkspaceCmd::List => {
@@ -323,10 +485,39 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
     use cockpit_core::archive::{Archivable, ArchiveService};
     let svc = crate::work_items::WorkItemService::new(db);
     match cmd {
-        ItemCmd::Create { title } => println!("{}", svc.create(&title)?.id),
+        ItemCmd::Create { title, folder, github } => println!("{}", svc.create_project(&NewProject { title, folder, github_url: github, description: None })?.id),
+        ItemCmd::Show { id } => println!("{}", serde_json::to_string_pretty(&svc.get(&id)?.with_context(|| format!("no work item {id}"))?)?),
+        ItemCmd::Update { id, title, description, pinned, done } => println!("{}", serde_json::to_string_pretty(&svc.update(&id, &ProjectPatch { title, description, pinned, done })?)?),
+        ItemCmd::Resources { id } => println!("{}", serde_json::to_string_pretty(&svc.resources(&id)?)?),
+        ItemCmd::AddResource { id, kind, value, label, primary } => println!("{}", serde_json::to_string_pretty(&svc.add_resource(&id, kind, &value, label.as_deref(), primary)?)?),
+        ItemCmd::RemoveResource { resource_id } => svc.remove_resource(&resource_id)?,
+        ItemCmd::AddRepo { id, folder } => println!("{}", serde_json::to_string_pretty(&svc.add_repo(&Config::load()?, &id, &folder)?)?),
+        ItemCmd::Start { id } => {
+            let started = svc.start(&Config::load()?, &id, &CliSessionStarter)?;
+            println!("{}", serde_json::to_string_pretty(&started)?);
+        }
+        ItemCmd::Place { id, create } => println!("{}", serde_json::to_string_pretty(&svc.place(&Config::load()?, &id, create)?)?),
+        ItemCmd::Activity { id, limit, json } => {
+            let activity = svc.activity(&id, limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&activity)?);
+            } else {
+                for a in activity {
+                    println!("{}\t{}\t#{}\t{}\t{}\t{}{}", a.occurred_at, a.kind, a.number.unwrap_or_default(), a.author.or(a.name).unwrap_or_default(), a.state.unwrap_or_default(), a.body.lines().next().unwrap_or_default().chars().take(80).collect::<String>(), if a.needs_attention { "\t(needs attention)" } else { "" });
+                }
+            }
+        }
+        ItemCmd::Checks { id } => println!("{}", serde_json::to_string_pretty(&svc.checks(&id)?)?),
+        ItemCmd::Seen { id } => svc.mark_seen(&id)?,
+        ItemCmd::Cleanup { id, force } => println!("{}", serde_json::to_string_pretty(&svc.cleanup(&Config::load()?, &id, force)?)?),
+        ItemCmd::Adopt { id, session } => println!("{}", svc.promote(&session, "", Some(&id))?.id),
         ItemCmd::List { archived } => {
             for item in if archived { svc.list_archived()? } else { svc.list()? } {
-                println!("{}\t{}", item.id, item.title);
+                let place = match (&item.repo, item.number) {
+                    (Some(repo), Some(n)) => format!("{repo}#{n}"),
+                    _ => "-".to_owned(),
+                };
+                println!("{}\t{}\t{}\t{}\t{}\t{}{}{}", item.id, item.status, item.kind.map(|k| k.to_string()).unwrap_or_else(|| "project".into()), place, item.head_ref.as_deref().unwrap_or("-"), item.title, if item.needs_attention { "\t(needs you)" } else { "" }, item.parent_id.as_ref().map(|p| format!("\t(in {p})")).unwrap_or_default());
             }
         }
         ItemCmd::Archive { id } => ArchiveService::new(db).archive(Archivable::WorkItem, &id)?,
@@ -339,6 +530,50 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
 pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Item { cmd } => item_cmd(db, cmd),
+        Cmd::Repo { cmd } => {
+            let repos = RepoService::new(db);
+            match cmd {
+                RepoCmd::Add { folder } => println!("{}", serde_json::to_string_pretty(&repos.add(&std::path::absolute(&folder)?)?)?),
+                RepoCmd::List { json } => {
+                    repos.import_config(&Config::load()?)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&repos.list()?)?);
+                    } else {
+                        for r in repos.list()? {
+                            println!("{}\t{}\topen={}\tsynced={}\t{}", r.repo, r.path.as_deref().unwrap_or("(no folder)"), r.open_items, r.last_ok_at.as_deref().unwrap_or("never"), r.last_error.as_deref().unwrap_or("ok"));
+                        }
+                    }
+                }
+                RepoCmd::Remove { repo } => repos.remove(&repo)?,
+            }
+            Ok(())
+        }
+        Cmd::CatchUp { since, json } => {
+            let report = CatchUpService::new(db).catch_up(since.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!("since {}: {} thing(s), {} waiting for you", report.since, report.total, report.needs_you);
+            let print = |entries: &[crate::catchup::CatchUpEntry]| {
+                for e in entries {
+                    println!("  {}{}\t{}\t{}", if e.needs_you { "! " } else { "  " }, e.kind, e.title, e.summary.as_deref().unwrap_or_default());
+                }
+            };
+            for group in report.projects.iter().chain(std::iter::once(&report.loose)).filter(|g| !g.entries.is_empty()) {
+                println!("{}", group.title);
+                print(&group.entries);
+            }
+            if !report.other.is_empty() {
+                println!("Other");
+                print(&report.other);
+            }
+            Ok(())
+        }
+        Cmd::MarkSeen => {
+            println!("{}", CatchUpService::new(db).mark_seen()?);
+            Ok(())
+        }
         Cmd::Workflow { cmd } => workflow_cmd(db, cmd),
         Cmd::Github { cmd } => github_cmd(db, cmd),
         Cmd::Workspace { cmd } => workspace_cmd(db, cmd),

@@ -3,9 +3,27 @@ use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
 cockpit_core::text_enum!(WorkItemKind { Issue, Pr });
-cockpit_core::text_enum!(WorkItemStatus { Open, Closed, Merged, Done });
+cockpit_core::text_enum!(
+    /// The project's own state. `Open`, or done in one of three ways: `Done` (the user said so),
+    /// `Merged` / `Closed` (every issue and pull request it holds is merged or closed).
+    WorkItemStatus { Open, Closed, Merged, Done }
+);
+cockpit_core::text_enum!(
+    /// What GitHub says about one issue or pull request.
+    UpstreamState { Open, Closed, Merged }
+);
+cockpit_core::text_enum!(
+    /// Why an issue or pull request is tracked. `Review`: someone asked for the user's review.
+    /// `Linked`: the user attached it to a project by URL.
+    WorkItemRole { Author, Assignee, Review, Linked }
+);
+cockpit_core::text_enum!(
+    /// `Repo`: a clone the project works in through a worktree of its own. `Folder`: a folder used as it is.
+    ResourceKind { Folder, File, Url, Github, Repo }
+);
 
-/// One `work_items` row.
+/// One `work_items` row: a project. A GitHub issue or pull request is a project too, unless it is
+/// attached to another one (`parent_id`), in which case it is shown inside that project.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkItem {
     pub id: String,
@@ -20,14 +38,153 @@ pub struct WorkItem {
     pub status: WorkItemStatus,
     pub created_at: String,
     pub updated_at: String,
+    /// The user's own note on what this is and what they are doing.
+    pub description: String,
+    pub pinned_at: Option<String>,
+    pub upstream_state: Option<UpstreamState>,
+    pub role: Option<WorkItemRole>,
+    pub author: Option<String>,
+    /// The ticket text from GitHub.
+    pub body: Option<String>,
+    pub head_ref: Option<String>,
+    pub head_sha: Option<String>,
+    pub base_ref: Option<String>,
+    /// `approved`, `changes_requested` or `review_required`; `None` when not known.
+    pub review_decision: Option<String>,
+    /// Review threads nobody resolved yet; `None` when not known.
+    pub unresolved_threads: Option<i64>,
+    pub seen_at: Option<String>,
+    /// The project this issue or pull request is attached to. Such an item is not a card of its own.
+    pub parent_id: Option<String>,
+    /// Something on one of the project's pull requests or issues waits for the user: a failed
+    /// check, an unresolved review thread, requested changes, or a comment or review not seen yet.
+    pub needs_attention: bool,
 }
 
-/// The latest result of one CI check on a pull request, as GitHub events reported it.
+/// One check run on a pull request's head commit, as of the last sync (running ones included).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Check {
+    /// The pull request the check ran on (a project can hold several).
+    pub work_item_id: String,
+    pub number: Option<i64>,
     pub name: String,
-    /// GitHub's conclusion: `success`, `failure`, `cancelled`, `skipped`, ...
+    /// `queued`, `in_progress` or `completed`.
+    pub status: String,
+    /// GitHub's conclusion once completed: `success`, `failure`, `cancelled`, `skipped`, ... Empty while running.
     pub conclusion: String,
+    /// The conclusion counts as a failure (decided here, once, for every screen).
+    pub failed: bool,
     pub url: Option<String>,
-    pub completed_at: String,
+    pub completed_at: Option<String>,
+}
+
+/// The state of a linked issue or pull request, as shown next to its resource row.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LinkedItem {
+    pub id: String,
+    pub kind: Option<WorkItemKind>,
+    pub repo: Option<String>,
+    pub number: Option<i64>,
+    pub title: String,
+    pub upstream_state: Option<UpstreamState>,
+    pub head_ref: Option<String>,
+    pub review_decision: Option<String>,
+    pub unresolved_threads: Option<i64>,
+    pub checks_total: i64,
+    pub checks_failed: i64,
+    pub checks_running: i64,
+}
+
+/// Something a project points at.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectResource {
+    /// `self:<work item id>` for the project's own issue or pull request, which cannot be removed.
+    pub id: String,
+    pub work_item_id: String,
+    pub kind: ResourceKind,
+    /// Absolute path, URL, or issue / pull request URL.
+    pub value: String,
+    pub label: Option<String>,
+    /// Folder or repo: where new sessions of the project start.
+    pub is_primary: bool,
+    pub created_at: String,
+    /// GitHub resources: the linked issue or pull request and its state.
+    pub item: Option<LinkedItem>,
+}
+
+/// What `project_update` may change. Absent fields stay as they are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProjectPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub pinned: Option<bool>,
+    /// `true` marks the project done, `false` reopens it.
+    pub done: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NewProject {
+    pub title: String,
+    /// Becomes the primary folder: where the project's sessions start.
+    pub folder: Option<String>,
+    /// An issue or pull request URL: the project tracks it.
+    pub github_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+cockpit_core::text_enum!(ActivityKind { ReviewComment, Review, BotReview, Comment, Check, ReviewRequested, Merged, Closed, Reopened });
+
+/// One thing that happened on a project's pull requests and issues.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActivityItem {
+    /// `event:<n>` or `check:<work item id>:<name>`.
+    pub id: String,
+    pub kind: ActivityKind,
+    /// The pull request or issue it happened on, and how to name it.
+    pub work_item_id: String,
+    pub repo: Option<String>,
+    pub number: Option<i64>,
+    pub item_title: String,
+    pub item_kind: Option<WorkItemKind>,
+    pub author: Option<String>,
+    pub body: String,
+    /// A review's state (`approved`, `changes_requested`, `commented`), or a check's conclusion or status.
+    pub state: Option<String>,
+    /// A check's name.
+    pub name: Option<String>,
+    /// An inline comment's file and line.
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub url: Option<String>,
+    pub occurred_at: String,
+    pub needs_attention: bool,
+    /// The `github_events` row behind it; a workflow can be run on it. `None` for checks.
+    pub event_id: Option<i64>,
+}
+
+/// Where a session of a project runs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionPlace {
+    /// The primary repo's worktree, else the primary folder. `None`: a scratch folder.
+    pub cwd: Option<String>,
+    pub workspace_id: Option<String>,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    /// The project's other worktrees and folders, given to the agent as additional directories.
+    pub additional_dirs: Vec<String>,
+    /// A repo of the project that could not be used (no clone linked, branch unknown), and why.
+    pub warning: Option<String>,
+}
+
+/// What `work_item_start` did, or found already done.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StartedWork {
+    pub work_item: WorkItem,
+    pub session_id: String,
+    /// One worktree per repo of the project.
+    pub workspaces: Vec<crate::workspaces::Workspace>,
+    pub place: SessionPlace,
+    /// `false`: the project already had a session, which is the one returned.
+    pub created_session: bool,
 }

@@ -1,0 +1,389 @@
+import { useRef, useState, type ReactNode } from "react";
+import { useApp } from "../../App";
+import { api } from "../../api";
+import { AnswerCard } from "../../components/AnswerCard";
+import { NoteEditor } from "../../components/NoteEditor";
+import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
+import { useAction, useQuery } from "../../lib/hooks";
+import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
+import type { ActivityItem, LinkedItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
+import type { Artifact, Session, WorkItem } from "../../types";
+import "../../styles/project.css";
+
+const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
+const PASSED = new Set(["success", "passed"]);
+const GITHUB_ITEM = /github\.com\/([^/\s]+)\/([^/\s]+)\/(issues|pull)\/(\d+)/;
+const ACTIVITY_SHOWN = 8;
+const MOVE_TARGETS = 8;
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const open = (url: string) => window.open(url, "_blank", "noreferrer");
+
+/** A field that appears where the thing it edits stands. Enter submits, Esc leaves. `keep`: it stays for the next entry. */
+function Field({ initial = "", label, placeholder, className, keep, onSubmit, onClose }: { initial?: string; label: string; placeholder?: string; className: string; keep?: boolean; onSubmit: (text: string) => void; onClose: () => void }) {
+  const [text, setText] = useState(initial);
+  const left = useRef(false);
+  const submit = () => {
+    const value = text.trim();
+    if (value && value !== initial.trim()) onSubmit(value);
+  };
+  const leave = (save: boolean) => {
+    if (left.current) return;
+    left.current = true;
+    if (save) submit();
+    onClose();
+  };
+  return (
+    <input
+      className={className}
+      aria-label={label}
+      placeholder={placeholder}
+      autoFocus
+      value={text}
+      onClick={(e) => e.stopPropagation()}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => (keep ? !text.trim() && leave(false) : leave(true))}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (keep) (submit(), setText(""));
+          else leave(true);
+        } else if (e.key === "Escape") (e.stopPropagation(), leave(false));
+      }}
+    />
+  );
+}
+
+/** What a pull request's one quiet phrase is built from: a linked item, or a plain work item with no check counts. */
+type PrState = Pick<LinkedItem, "upstream_state" | "review_decision" | "unresolved_threads" | "checks_total" | "checks_failed" | "checks_running">;
+interface PrRow {
+  key: string;
+  title: string;
+  tip: string;
+  url: string | null;
+  state: PrState;
+}
+const decided = (p: PrState, decision: string) => p.review_decision?.toLowerCase() === decision;
+function prText(p: PrState): string {
+  if (p.checks_failed > 0) return `${plural(p.checks_failed, "check")} failed`;
+  if (p.checks_running > 0) return "Checks running";
+  if (decided(p, "changes_requested")) return "Changes requested";
+  if ((p.unresolved_threads ?? 0) > 0) return plural(p.unresolved_threads!, "unresolved thread");
+  if (decided(p, "approved")) return "Approved";
+  if (p.checks_total > 0) return "Checks passed";
+  return p.upstream_state === "merged" ? "Merged" : p.upstream_state === "closed" ? "Closed" : "Open";
+}
+/** One line over several pull requests, saying only what the counts say. */
+function prRollup(rows: PrRow[]): string | null {
+  const checked = rows.filter((r) => r.state.checks_total > 0);
+  const passing = checked.filter((r) => r.state.checks_failed === 0 && r.state.checks_running === 0).length;
+  const changes = rows.filter((r) => decided(r.state, "changes_requested")).length;
+  const parts = [checked.length > 0 && `${passing} of ${rows.length} passing`, changes > 0 && `${changes} ${changes === 1 ? "needs" : "need"} changes`].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+const prTitle = (repo: string | null, number: number | null, title: string) => (repo ? `${baseName(repo)}${number ? ` #${number}` : ""}` : title);
+const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, state: r.item! });
+function prOfItem(pr: WorkItem): PrRow {
+  const p = pr;
+  const state: PrState = { upstream_state: pr.status === "merged" ? "merged" : pr.status === "closed" ? "closed" : "open", review_decision: p.review_decision ?? null, unresolved_threads: p.unresolved_threads ?? null, checks_total: 0, checks_failed: 0, checks_running: 0 };
+  return { key: pr.id, title: prTitle(pr.repo, pr.number, pr.title), tip: pr.title, url: pr.url, state };
+}
+
+const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: "file", url: "link", github: "issue", repo: "branch" };
+function resourceLabel(r: ProjectResource): string {
+  if (r.label) return r.label;
+  if (r.item) return `${prTitle(r.item.repo, r.item.number, "")} ${r.item.title}`.trim();
+  const gh = r.kind === "github" ? GITHUB_ITEM.exec(r.value) : null;
+  if (gh) return `${gh[2]} #${gh[4]}`;
+  return r.kind === "url" ? r.value.replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "") : baseName(r.value);
+}
+
+/** Who did what, as a title: "alice requested changes", "CI failed: build", "bob commented". */
+function activityTitle(a: ActivityItem): string {
+  const who = a.author ?? "Someone";
+  const state = a.state?.toLowerCase() ?? "";
+  switch (a.kind) {
+    case "check":
+      return `${FAILED.has(state) ? "CI failed" : PASSED.has(state) ? "CI passed" : "CI"}${a.name ? `: ${a.name}` : ""}`;
+    case "review":
+    case "bot_review":
+      return `${who} ${state === "changes_requested" ? "requested changes" : state === "approved" ? "approved" : "reviewed"}`;
+    case "review_requested":
+      return `${who} asked for a review`;
+    case "merged":
+    case "closed":
+    case "reopened":
+      return `${who} ${a.kind}`;
+    default:
+      return `${who} commented`;
+  }
+}
+const firstLine = (text: string) => text.split("\n").find((l) => l.trim())?.trim() ?? "";
+function addressPrompt(a: ActivityItem): string {
+  const where = [a.path && `${a.path}${a.line ? `:${a.line}` : ""}`, a.url].filter(Boolean).join(" · ");
+  const quote = a.body.trim() ? `\n\n${a.body.trim().replace(/^/gm, "> ")}` : "";
+  return `Address this on ${prTitle(a.repo, a.number, a.item_title)}: ${activityTitle(a)}${where ? `\n${where}` : ""}${quote}`;
+}
+
+/** The project at a glance: what waits for you first, then plain lists where a click goes there. */
+export function Dashboard({ item, sessions, artifacts, onOpen, children }: { item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; children?: ReactNode }) {
+  const app = useApp();
+  const project = item;
+  const [act, busy] = useAction(app.fail);
+  const resources = useQuery(() => api.projectResources(item.id), [item.id]);
+  const activity = useQuery(() => api.projectActivity(item.id), [item.id]);
+  // Only when the resources cannot be read: the pull requests the item itself knows of.
+  const fallback = useQuery(() => (resources.error ? api.workItemPullRequests(item.id) : Promise.resolve<WorkItem[]>([])), [item.id, !!resources.error]);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [linking, setLinking] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [shown, setShown] = useState(ACTIVITY_SHOWN);
+
+  const waiting = app.openInbox.filter((i) => i.work_item_id === item.id || sessions.some((s) => s.id === i.session_id));
+  const blocked = new Set(waiting.map((i) => i.session_id));
+  const others = app.items
+    .filter((i) => i.id !== item.id && i.status === "open")
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, MOVE_TARGETS);
+  const listed = (resources.data ?? []).filter((r) => !removed.includes(r.id));
+  const primary = listed.find((r) => r.kind === "folder" && r.is_primary);
+  const prs = resources.error ? (fallback.data ?? []).map(prOfItem) : listed.filter((r) => r.kind === "github" && r.item?.kind === "pr").map(prOfResource);
+  const rollup = prs.length > 1 ? prRollup(prs) : null;
+  const feed = [...(activity.data ?? [])].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+  const loadError = resources.error ?? activity.error;
+
+  const update = (patch: ProjectPatch) => act(() => api.projectUpdate(item.id, patch));
+  const addResource = (kind: ResourceKind, value: string) => act(async () => (await api.projectResourceAdd(item.id, kind, value), resources.reload()));
+  const addFolder = (kind: "folder" | "repo") => act(async () => {
+    const path = await api.pickFolder();
+    if (path) (await api.projectResourceAdd(item.id, kind, path), resources.reload());
+  });
+  const addLink = (text: string) => {
+    const gh = GITHUB_ITEM.exec(text);
+    if (gh) addResource("github", `https://github.com/${gh[1]}/${gh[2]}/${gh[3]}/${gh[4]}`);
+    else if (/^https?:\/\/\S+$/i.test(text)) addResource("url", text);
+    else app.fail("That is not a link");
+  };
+  const removeResource = (r: ProjectResource) => {
+    const back = () => setRemoved((now) => now.filter((id) => id !== r.id));
+    setRemoved((now) => [...now, r.id]);
+    app.later("Removed", () => api.projectResourceRemove(r.id).then(resources.reload), back);
+  };
+  const address = (a: ActivityItem) => {
+    const recent = [...sessions].sort((x, y) => y.updated_at.localeCompare(x.updated_at))[0];
+    const prompt = addressPrompt(a);
+    act(async () => {
+      if (recent) (await api.sessionSend(recent.id, prompt), onOpen(`s:${recent.id}`));
+      else await app.start({ prompt, workItemId: item.id, cwd: primary?.value ?? null });
+    });
+  };
+
+  return (
+    <div className="page">
+      <div className="page-inner">
+        <header className="page-head">
+          <InlineEdit as="h1" className="page-title" label="Rename" value={item.title} onSave={(title) => update({ title })} />
+          <div className="page-actions">
+            <Menu
+              items={[
+                { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
+                { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
+                { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
+              ]}
+            />
+          </div>
+        </header>
+        <InlineEdit as="p" className="dash-desc" label="Description" placeholder="Add a description" value={project.description ?? ""} onSave={(description) => update({ description })} />
+        <div className="dash">
+          {children}
+          {waiting.length > 0 && (
+            <section className="dash-section" aria-label="Needs you">
+              {waiting.map((i) => (
+                <AnswerCard key={i.id} item={i} />
+              ))}
+            </section>
+          )}
+
+          <section className="dash-section">
+            <div className="dash-head">
+              <h2 className="label">Sessions</h2>
+              <button type="button" className="quiet-add" onClick={() => app.newChat(item.id)}>
+                <Icon name="plus" size={14} />
+                New session
+              </button>
+            </div>
+            <ul className="list">
+              {sessions.map((s) => (
+                <li key={s.id} className="row dash-session" onClick={() => onOpen(`s:${s.id}`)}>
+                  <span className="row-icon">
+                    <StateMark mark={sessionMark(s, blocked.has(s.id))} space />
+                  </span>
+                  <span className="row-main">
+                    {renaming === s.id ? (
+                      <Field className="inline-edit-input" label="Rename" initial={s.title ?? ""} placeholder={sessionTitle(s, app.prompts)} onSubmit={(title) => act(() => api.sessionRename(s.id, title))} onClose={() => setRenaming(null)} />
+                    ) : (
+                      <span className="row-title">{sessionTitle(s, app.prompts)}</span>
+                    )}
+                    {s.summary && <span className="row-meta">{s.summary}</span>}
+                  </span>
+                  <span className="row-end">{ago(s.updated_at)}</span>
+                  <Menu
+                    items={[
+                      { label: "Rename", icon: "edit", onSelect: () => setRenaming(s.id) },
+                      { label: "Branch from here", icon: "branch", onSelect: () => app.branch(s) },
+                      { label: "Move out of project", icon: "move", onSelect: () => act(() => api.sessionSetProject(s.id, null)) },
+                      { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${s.id}`, route: { view: "session", id: s.id }, item: null, sessions: [s] }) },
+                      ...others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => act(() => api.sessionSetProject(s.id, p.id)) })),
+                    ]}
+                  />
+                </li>
+              ))}
+            </ul>
+            {sessions.length === 0 && <Empty>No sessions yet</Empty>}
+          </section>
+
+          <section className="dash-section">
+            <div className="dash-head">
+              <h2 className="label">Resources</h2>
+              <Menu
+                icon="plus"
+                label="Add a resource"
+                items={[
+                  { label: "Folder", icon: "folder", onSelect: () => addFolder("folder") },
+                  { label: "Repository", icon: "branch", onSelect: () => addFolder("repo") },
+                  { label: "Link or GitHub URL", icon: "link", onSelect: () => setLinking(true) },
+                ]}
+              />
+            </div>
+            {listed.length > 0 && (
+              <ul className="list">
+                {listed.map((r) => {
+                  const url = r.kind === "url" || r.kind === "github" ? r.value : null;
+                  return (
+                    <li key={r.id} className={`row ${url ? "" : "row-static"}`} title={r.value} onClick={() => url && open(url)}>
+                      <span className="row-icon">
+                        <Icon name={r.item?.kind === "pr" ? "pr" : RESOURCE_ICON[r.kind]} size={14} />
+                      </span>
+                      <span className="row-main">
+                        <span className="row-title">{resourceLabel(r)}</span>
+                      </span>
+                      {r.kind === "folder" && r.is_primary && <span className="row-end">Primary</span>}
+                      <Menu
+                        items={[
+                          r.kind === "folder" && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
+                          url && { label: "Open", icon: "external", onSelect: () => open(url) },
+                          { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
+                        ]}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {linking && (
+              <div className="dash-add">
+                <Field keep className="input" label="Link or GitHub URL" placeholder="Paste a link" onSubmit={addLink} onClose={() => setLinking(false)} />
+              </div>
+            )}
+          </section>
+
+          <section className="dash-section">
+            <div className="dash-head">
+              <h2 className="label">Notes</h2>
+              {!composing && (
+                <button type="button" className="quiet-add" onClick={() => setComposing(true)}>
+                  <Icon name="plus" size={14} />
+                  New note
+                </button>
+              )}
+            </div>
+            {composing && (
+              <NoteEditor
+                title=""
+                markdown=""
+                busy={busy}
+                onCancel={() => setComposing(false)}
+                onSave={(title, markdown) =>
+                  act(async () => {
+                    const note = await api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown });
+                    setComposing(false);
+                    onOpen(`a:${note.id}`);
+                  })
+                }
+              />
+            )}
+            {artifacts.length > 0 ? (
+              <ul className="list">
+                {artifacts.map((a) => (
+                  <li key={a.id} className="row dash-artifact" onClick={() => onOpen(`a:${a.id}`)}>
+                    <span className="row-icon">
+                      <Icon name="file" size={14} />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title">{a.title}</span>
+                    </span>
+                    <span className="row-end">{ago(a.created_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              !composing && <Empty>No notes yet</Empty>
+            )}
+          </section>
+
+          <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), fallback.reload())} />
+
+          {prs.length > 0 && (
+            <section className="dash-section">
+              <h2 className="label">Pull requests</h2>
+              {rollup && <p className="dash-quiet">{rollup}</p>}
+              <ul className="list">
+                {prs.map((pr) => (
+                  <li key={pr.key} className={`row dash-pr ${pr.url ? "" : "row-static"}`} onClick={() => pr.url && open(pr.url)}>
+                    <span className="row-icon">
+                      <StateMark mark={pr.state.checks_failed > 0 ? "failed" : "ready"} space />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title" title={pr.tip}>
+                        {pr.title}
+                      </span>
+                    </span>
+                    <span className="row-end">{prText(pr.state)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {feed.length > 0 && (
+            <section className="dash-section">
+              <h2 className="label">Activity</h2>
+              <ul className="list">
+                {feed.slice(0, shown).map((a) => (
+                  <li key={a.id} className={`row ${a.url ? "" : "row-static"}`} title={prTitle(a.repo, a.number, a.item_title)} onClick={() => a.url && open(a.url)}>
+                    <span className="row-main">
+                      <span className="row-title">{activityTitle(a)}</span>
+                      {firstLine(a.body) && <span className="row-meta">{firstLine(a.body)}</span>}
+                    </span>
+                    {a.needs_attention && (
+                      <button type="button" className="quiet-add" disabled={busy} onClick={(e) => (e.stopPropagation(), address(a))}>
+                        Have the agent address this
+                      </button>
+                    )}
+                    <span className="row-end">{ago(a.occurred_at)}</span>
+                  </li>
+                ))}
+              </ul>
+              {feed.length > shown && (
+                <button type="button" className="link dash-more" onClick={() => setShown(feed.length)}>
+                  Show more
+                </button>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

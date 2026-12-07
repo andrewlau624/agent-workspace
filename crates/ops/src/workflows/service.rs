@@ -7,7 +7,7 @@ use crate::github::store::GithubStore;
 use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::types::DueReason;
 use crate::scheduler::SchedulerService;
-use crate::workspaces::{CreateWorktree, WorkspaceService};
+use crate::work_items::WorkItemService;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
 use cockpit_core::sessions::{SessionSeen, SessionService};
@@ -205,11 +205,49 @@ impl<'a> WorkflowService<'a> {
     /// Runs the workflow now and waits for it. A failed step is an `Ok` run with status `failed`
     /// (and an inbox notice); `Err` means the run could not start, e.g. one is already going.
     pub fn run(&self, workflow: &Workflow, reason: DueReason, vars: &[(String, String)]) -> Result<WorkflowRun> {
+        self.run_with(workflow, reason, vars, None)
+    }
+
+    /// "Run on this project": runs the workflow against one of the user's pull requests or issues
+    /// without waiting for GitHub to send an event. The run sees the newest event of the kind the
+    /// workflow listens for on that item (else the item's failed check, else just the item).
+    pub fn run_on_item(&self, workflow: &Workflow, work_item_id: &str, vars: &[(String, String)]) -> Result<WorkflowRun> {
+        let items = WorkItemService::new(self.db);
+        let given = items.get(work_item_id)?.with_context(|| format!("no work item {work_item_id}"))?;
+        // A project that is not itself an issue or pull request stands for its first open pull request.
+        let item = match given.url {
+            Some(_) => given,
+            None => items.pull_requests(work_item_id)?.into_iter().find(|p| p.upstream_state.is_none_or(|s| s == crate::work_items::types::UpstreamState::Open)).with_context(|| format!("\"{}\" has no open pull request to run {} on", given.title, workflow.name))?,
+        };
+        let kind = match &workflow.trigger {
+            crate::scheduler::types::Trigger::Github { kind, .. } => Some(*kind),
+            _ => None,
+        };
+        let latest: Option<i64> = {
+            use rusqlite::OptionalExtension;
+            self.db.conn()?.query_row("SELECT id FROM github_events WHERE work_item_id = ?1 AND (?2 IS NULL OR kind = ?2) ORDER BY id DESC LIMIT 1", rusqlite::params![item.id, kind], |r| r.get(0)).optional()?
+        };
+        let event = match latest {
+            Some(id) => GithubStore { db: self.db }.event(id)?.context("the event disappeared")?,
+            None => {
+                let failed = items.checks(&item.id)?.into_iter().find(|c| c.failed && c.work_item_id == item.id);
+                GithubEvent {
+                    id: 0, key: format!("manual:{}", item.id), kind: kind.unwrap_or(crate::github::types::GithubEventKind::IssueComment), repo: item.repo.clone().unwrap_or_default(), number: item.number,
+                    work_item_id: Some(item.id.clone()), url: item.url.clone(), author: None, title: item.title.clone(), body: failed.as_ref().map(|c| format!("{}: {}", c.name, c.conclusion)).unwrap_or_default(),
+                    payload: json!({ "item_url": item.url, "head_ref": item.head_ref, "head_sha": item.head_sha, "check_name": failed.as_ref().map(|c| c.name.clone()), "conclusion": failed.as_ref().map(|c| c.conclusion.clone()) }),
+                    occurred_at: cockpit_core::now(), created_at: cockpit_core::now(),
+                }
+            }
+        };
+        self.run_with(workflow, DueReason::Manual, vars, Some(event))
+    }
+
+    fn run_with(&self, workflow: &Workflow, reason: DueReason, vars: &[(String, String)], on: Option<GithubEvent>) -> Result<WorkflowRun> {
         let scheduler = SchedulerService::new(self.db);
         let store = RunStore { db: self.db };
         let event_id = match &reason {
             DueReason::Github { event_id } => Some(*event_id),
-            _ => None,
+            _ => on.as_ref().map(|e| e.id).filter(|id| *id > 0),
         };
         let mut run = WorkflowRun {
             id: cockpit_core::new_id(),
@@ -226,7 +264,7 @@ impl<'a> WorkflowService<'a> {
             finished_at: None,
         };
         ensure!(scheduler.try_lock(&workflow.name, &run.id)?, "workflow {} is already running", workflow.name);
-        let outcome = store.insert(&run).and_then(|_| self.execute(workflow, &mut run, vars));
+        let outcome = store.insert(&run).and_then(|_| self.execute(workflow, &mut run, vars, on));
         // A failed run stays on the run row (Workflows tab, `workflow runs`): it is not an inbox item.
         match outcome {
             Ok(result) => {
@@ -263,22 +301,23 @@ impl<'a> WorkflowService<'a> {
             WorkspaceMode::ItemWorktree => {
                 let event = event.context("workspace: item_worktree needs a GitHub event; run with --event <id>")?;
                 let item = event.work_item_id.clone().with_context(|| format!("event {} is not on one of your issues or PRs, so it has no worktree", event.id))?;
-                let repo_path = self.config.repo_path(&event.repo).with_context(|| format!("no local clone configured for {0}; add `\"{0}\" = \"/path/to/clone\"` under [workspaces.repos] in {1}", event.repo, Config::path().display()))?;
-                let workspace = WorkspaceService::new(self.db, self.config.worktree_root()).create(&CreateWorktree {
-                    repo_path,
-                    work_item_id: Some(item.clone()),
-                    // A PR's worktree is its head branch; an issue gets a fresh `cockpit/<n>-<title>` branch.
-                    branch: event.payload["head_ref"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
-                    base: None,
-                    fetch: true,
-                })?;
-                Ok(Place { cwd: PathBuf::from(workspace.path.context("worktree has no path")?), workspace_id: Some(workspace.id), work_item_id: Some(item) })
+                // The same worktrees `work_item_start` makes: a PR's is its head branch, an issue's a fresh
+                // `cockpit/<n>-<title>` branch, recorded on the project the item belongs to.
+                if let Some(head) = event.payload["head_ref"].as_str().filter(|b| !b.is_empty()) {
+                    self.db.conn()?.execute("UPDATE work_items SET head_ref = ?2 WHERE id = ?1 AND kind = 'pr' AND COALESCE(head_ref, '') = ''", rusqlite::params![item, head])?;
+                }
+                let items = WorkItemService::new(self.db);
+                let workspaces = items.ensure_worktrees(&self.config, &item)?;
+                let workspace = workspaces.iter().find(|w| w.repo.as_deref() == Some(event.repo.as_str())).or(workspaces.first()).cloned().with_context(|| format!("{} has no repository to work in", event.title))?;
+                let project = workspace.work_item_id.clone().unwrap_or(item);
+                Ok(Place { cwd: PathBuf::from(workspace.path.context("worktree has no path")?), workspace_id: Some(workspace.id), work_item_id: Some(project) })
             }
         }
     }
 
-    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)]) -> Result<StepResult> {
+    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)], on: Option<GithubEvent>) -> Result<StepResult> {
         let event = match run.event_id {
+            _ if on.is_some() => on,
             Some(id) => Some(GithubStore { db: self.db }.event(id)?.with_context(|| format!("GitHub event {id} does not exist"))?),
             None => None,
         };
@@ -513,7 +552,7 @@ mod tests {
         let wf = svc.load("fix").unwrap();
 
         let unconfigured = svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
-        assert!(unconfigured.error.unwrap().contains("[workspaces.repos]"));
+        assert!(unconfigured.error.unwrap().contains("has no local folder yet"), "an unlinked repo says how to link it");
 
         config.workspaces.root = Some(dir.path().join("wt").to_string_lossy().into_owned());
         config.workspaces.repos.insert("o/n".into(), clone.to_string_lossy().into_owned());
@@ -526,6 +565,12 @@ mod tests {
         assert_eq!(session.work_item_id.as_deref(), Some("wi1"));
         assert!(session.workspace_id.is_some());
         // The same PR reuses its worktree.
-        assert_eq!(svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap().cwd.map(PathBuf::from), Some(cwd));
+        assert_eq!(svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap().cwd.map(PathBuf::from), Some(cwd.clone()));
+
+        // "Run on this project": no new event is needed; the run sees the pull request and its latest matching event.
+        let on_item = svc.run_on_item(&wf, "wi1", &[]).unwrap();
+        assert_eq!((on_item.status, on_item.reason.clone(), on_item.event_id, on_item.cwd.map(PathBuf::from)), (RunStatus::Succeeded, DueReason::Manual, Some(event_id), Some(cwd)));
+        assert!(runner.requests.lock().unwrap().last().unwrap().prompt.ends_with("Fix https://github.com/o/n/pull/5"));
+        assert!(svc.run_on_item(&wf, "nope", &[]).is_err());
     }
 }

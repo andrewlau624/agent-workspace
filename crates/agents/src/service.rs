@@ -2,13 +2,16 @@
 //! adapter, and its bridge turns adapter events into session state and inbox items, and answered
 //! inbox items back into replies.
 use crate::adapter::AgentAdapter;
+use crate::claude::owner::{self, OwnerKind, Processes, SessionOwner, SystemProcesses};
 use crate::claude::transcript::FollowFrom;
 use crate::claude::ClaudeAdapter;
+use crate::inspect::types::{Applied, Effort, InspectUpdate, ModelInfo, ModelsSource, SessionInspection, SettingChange};
+use crate::inspect::{store as settings, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
-use crate::types::{AgentEvent, Message, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts};
+use crate::types::{AgentEvent, Message, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
-use cockpit_core::sessions::{SessionSeen, SessionService};
+use cockpit_core::sessions::{Derived, Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
 use cockpit_core::Db;
 use futures::stream::BoxStream;
@@ -37,7 +40,54 @@ pub struct AgentService {
     claude: Option<Arc<ClaudeAdapter>>,
     /// inbox item id → the adapter request it answers.
     pending: Mutex<HashMap<String, PendingRequest>>,
+    /// Sessions whose names were read from their transcript, with the `updated_at` they had then.
+    named: Mutex<HashMap<String, String>>,
+    processes: Box<dyn Processes + Send + Sync>,
 }
+
+/// The `mcpServers` entry that gives a session the cockpit tools (`publish_artifact`, `notify`,
+/// `request_decision`, `learn`), bound to this cockpit home: `$COCKPIT_BIN`, else this process when
+/// it is the `cockpit` CLI, else a `cockpit` next to this executable (the app's bundled CLI).
+/// `None` when no binary is found; sessions then only have the server if it is registered user-wide.
+pub fn cockpit_mcp_servers() -> Option<Value> {
+    let exe = std::env::current_exe().ok();
+    let bin = std::env::var_os("COCKPIT_BIN").map(std::path::PathBuf::from).or_else(|| exe.clone().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit"))).or_else(|| exe.and_then(|p| Some(p.parent()?.join("cockpit"))).filter(|p| p.is_file()))?;
+    Some(json!({ "cockpit": { "command": bin.to_string_lossy(), "args": ["mcp"], "env": { "COCKPIT_HOME": cockpit_core::paths::home().to_string_lossy() } } }))
+}
+
+/// The folders of a session's project other than its own: the project's other folders and the
+/// worktrees of its other repos. Claude Code gets them as additional directories.
+pub fn project_dirs(db: &Db, session_id: &str) -> Result<Vec<String>> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT value FROM project_resources r JOIN sessions s ON s.work_item_id = r.work_item_id WHERE s.id = ?1 AND r.kind = 'folder'
+         UNION SELECT w.path FROM workspaces w JOIN sessions s ON s.work_item_id = w.work_item_id WHERE s.id = ?1 AND w.path IS NOT NULL",
+    )?;
+    let cwd: Option<String> = conn.query_row("SELECT cwd FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).unwrap_or(None);
+    let dirs = stmt.query_map([session_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(dirs.into_iter().filter(|d| Some(d) != cwd.as_ref() && std::path::Path::new(d).is_dir()).collect())
+}
+
+/// What a reopened session gets back that its transcript does not carry over: the model chosen for
+/// it (`sessions.model`) and the permission mode and effort stored in `session_settings`, as
+/// sidecar `StartParams` fields.
+pub fn reopen_settings(db: &Db, session_id: &str) -> Result<serde_json::Map<String, Value>> {
+    let mut params = serde_json::Map::new();
+    if let Some(model) = SessionService::new(db).get(session_id)?.and_then(|s| s.model) {
+        params.insert("model".into(), json!(model));
+    }
+    let stored = settings::get(db, session_id)?;
+    if let Some(mode) = stored.permission_mode {
+        params.insert("permissionMode".into(), json!(mode.sdk_name()));
+    }
+    if let Some(effort) = stored.effort {
+        params.insert("effort".into(), json!(effort));
+    }
+    Ok(params)
+}
+
+/// How often `inspect_follow` looks at the transcript file for changes.
+const INSPECT_POLL: Duration = Duration::from_millis(1500);
 
 impl AgentService {
     pub fn new(db: Db, claude: Option<Arc<ClaudeAdapter>>, others: Vec<Arc<dyn AgentAdapter>>) -> Self {
@@ -45,13 +95,38 @@ impl AgentService {
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, pending: Mutex::default() }
+        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), processes: Box::new(SystemProcesses) }
     }
 
     /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call) and the shared OpenCode server.
     pub fn discover(db: Db) -> Result<Self> {
         let opencode: Arc<dyn AgentAdapter> = Arc::new(OpenCodeAdapter::discover()?);
-        Ok(Self::new(db, Some(Arc::new(ClaudeAdapter::discover())), vec![opencode]))
+        // A session the sidecar reopens gets what it was started with and its transcript does not
+        // record: the cockpit MCP server and its project's other folders.
+        let reopen_db = db.clone();
+        let claude = ClaudeAdapter::discover().with_reopen_params(Arc::new(move |id| {
+            let mut params = serde_json::Map::new();
+            if let Some(servers) = cockpit_mcp_servers() {
+                params.insert("mcpServers".into(), servers);
+            }
+            match reopen_settings(&reopen_db, id) {
+                Ok(stored) => params.extend(stored),
+                Err(e) => reopen_db.log_error("agents.reopen", &format!("{e:#}")),
+            }
+            match project_dirs(&reopen_db, id) {
+                Ok(dirs) if !dirs.is_empty() => drop(params.insert("additionalDirectories".into(), json!(dirs))),
+                Ok(_) => {}
+                Err(e) => reopen_db.log_error("agents.reopen", &format!("{e:#}")),
+            }
+            params
+        }));
+        Ok(Self::new(db, Some(Arc::new(claude)), vec![opencode]))
+    }
+
+    /// Replaces the process table `owner` reads (tests).
+    pub fn with_processes(mut self, processes: Box<dyn Processes + Send + Sync>) -> Self {
+        self.processes = processes;
+        self
     }
 
     fn adapter(&self, harness: Harness) -> Result<&Arc<dyn AgentAdapter>> {
@@ -107,9 +182,73 @@ impl AgentService {
         futures::stream::select_all(self.adapters.values().map(|a| a.subscribe())).boxed()
     }
 
-    pub async fn start(&self, harness: Harness, dir: &Path, prompt: &str, opts: StartOpts) -> Result<SessionId> {
+    /// Reads the harness's own names for sessions (Claude Code's generated or `/rename`d title, the
+    /// first prompt, the last reply) into the session rows, for sessions that changed since they were
+    /// last read, and returns the name of every session that has one. The user's own title
+    /// (`sessions.title`) is not touched and wins wherever names are shown.
+    pub fn refresh_names(&self) -> Result<HashMap<String, String>> {
+        let sessions = SessionService::new(&self.db);
+        if let Some(claude) = &self.claude {
+            let rows: Vec<(String, String)> = {
+                let conn = self.db.conn()?;
+                let mut stmt = conn.prepare("SELECT id, updated_at FROM sessions WHERE harness = ?1")?;
+                let rows = stmt.query_map([Harness::ClaudeCode], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                rows
+            };
+            for (id, updated_at) in rows {
+                if self.named.lock().unwrap().get(&id) == Some(&updated_at) {
+                    continue;
+                }
+                // A transcript that cannot be read leaves the names as they are; it is tried again when the session changes.
+                if let Ok(names) = claude.names(&id) {
+                    sessions.set_derived(&id, &Derived { first_prompt: names.first_prompt, harness_title: names.title, summary: names.last_reply })?;
+                }
+                self.named.lock().unwrap().insert(id, updated_at);
+            }
+        }
+        sessions.derived_names()
+    }
+
+    /// Who has the session open right now. Sending to a session nobody has open resumes it in place.
+    pub fn owner(&self, id: &str) -> Result<SessionOwner> {
+        if self.claude.as_ref().is_some_and(|c| c.is_live(id)) {
+            return Ok(SessionOwner::of(OwnerKind::App));
+        }
+        let Some(session) = SessionService::new(&self.db).get(id)? else { return Ok(SessionOwner::of(OwnerKind::None)) };
+        // A session that ended (its `SessionEnd` hook ran) belongs to nobody, whatever else runs in its folder.
+        if session.harness != Harness::ClaudeCode || matches!(session.state, SessionState::Done | SessionState::Failed) {
+            return Ok(SessionOwner::of(OwnerKind::None));
+        }
+        let terminal = session.origin == SessionOrigin::Terminal;
+        let newer: usize = match (&session.cwd, terminal) {
+            (Some(cwd), true) => self.db.conn()?.query_row(
+                "SELECT COUNT(*) FROM sessions WHERE cwd = ?1 AND origin = ?2 AND state NOT IN (?3, ?4) AND id <> ?5 AND (updated_at > ?6 OR (updated_at = ?6 AND id > ?5))",
+                rusqlite::params![cwd, SessionOrigin::Terminal, SessionState::Done, SessionState::Failed, id, session.updated_at],
+                |r| r.get::<_, i64>(0),
+            )? as usize,
+            _ => 0,
+        };
+        Ok(match owner::terminal_owner(self.processes.as_ref(), id, session.cwd.as_deref(), terminal, newer) {
+            Some(pid) => SessionOwner { owner: OwnerKind::Terminal, pid: Some(pid) },
+            None => SessionOwner::of(OwnerKind::None),
+        })
+    }
+
+    /// Fails with a message the UI can show when a terminal has the session open.
+    fn ensure_not_in_terminal(&self, id: &str) -> Result<()> {
+        if let SessionOwner { owner: OwnerKind::Terminal, pid } = self.owner(id)? {
+            anyhow::bail!("session {id} is running in your terminal (process {}); continue it there, or end it there first to continue it here", pid.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    pub async fn start(&self, harness: Harness, dir: &Path, prompt: &str, mut opts: StartOpts) -> Result<SessionId> {
         let origin = opts.origin.unwrap_or(SessionOrigin::App);
         let model = opts.model.clone();
+        let permission_mode = opts.permission_mode;
+        if harness == Harness::ClaudeCode && opts.mcp_servers.is_none() {
+            opts.mcp_servers = cockpit_mcp_servers();
+        }
         let id = self.adapter(harness)?.start(dir, prompt, opts).await?;
         let cwd = dir.to_string_lossy();
         let sessions = SessionService::new(&self.db);
@@ -117,14 +256,146 @@ impl AgentService {
         if let Some(model) = model {
             sessions.set_field(&id, "model", Some(&model))?;
         }
+        // Kept so the session is reopened in the mode it was started in.
+        if let (Harness::ClaudeCode, Some(mode)) = (harness, permission_mode) {
+            settings::set_permission_mode(&self.db, &id, mode)?;
+        }
         Ok(id)
     }
 
+    fn claude_for(&self, id: &str, what: &str) -> Result<&Arc<ClaudeAdapter>> {
+        anyhow::ensure!(self.harness_of(id)? == Harness::ClaudeCode, "{what} is not supported for OpenCode sessions");
+        self.claude.as_ref().context("no Claude Code adapter")
+    }
+
+    /// The models Claude Code offers this account. The list only exists inside a Claude Code
+    /// process: it comes from a live session, else from the sidecar's cache of the last answer, else
+    /// from a short-lived process opened to ask (no model call). `ModelInfo::source` says which.
+    pub async fn models(&self) -> Result<Vec<ModelInfo>> {
+        let answer = self.claude.as_ref().context("no Claude Code adapter")?.models().await?;
+        let source = answer.get("source").and_then(Value::as_str).and_then(|s| s.parse::<ModelsSource>().ok()).context("sidecar models answer names no source")?;
+        let models = answer.get("models").and_then(Value::as_array).context("sidecar models answer has no models")?;
+        Ok(models
+            .iter()
+            .filter_map(|m| {
+                let text = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
+                Some(ModelInfo {
+                    value: text("value")?,
+                    display_name: text("displayName").unwrap_or_default(),
+                    description: text("description").unwrap_or_default(),
+                    resolved_model: text("resolvedModel"),
+                    supports_effort: m.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false),
+                    effort_levels: m.get("supportedEffortLevels").and_then(Value::as_array).map(|l| l.iter().filter_map(|e| e.as_str()?.parse().ok()).collect()).unwrap_or_default(),
+                    source,
+                })
+            })
+            .collect())
+    }
+
+    /// Changes a session's model: from its next response on when it is open here (also in the middle
+    /// of a turn), and in any case stored on its row, which is what a reopen starts it with.
+    pub async fn set_model(&self, id: &str, model: &str) -> Result<SettingChange> {
+        let model = model.trim();
+        anyhow::ensure!(!model.is_empty(), "the model must not be empty");
+        let live = self.claude_for(id, "changing the model")?.set_model_live(id, model).await?;
+        SessionService::new(&self.db).set_field(id, "model", Some(model))?;
+        settings::clear_context_window(&self.db, id)?;
+        Ok(SettingChange { applied: if live { Applied::Live } else { Applied::NextResume }, value: model.to_owned() })
+    }
+
+    /// Changes a session's permission mode: now when it is open here, and stored for its next reopen.
+    /// `value` is the mode in effect, which Claude Code may set differently from the one asked for.
+    pub async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<SettingChange> {
+        let live = self.claude_for(id, "changing the permission mode")?.set_permission_mode_live(id, mode).await?;
+        anyhow::ensure!(SessionService::new(&self.db).get(id)?.is_some(), "no session {id}");
+        let effective = live.unwrap_or(mode);
+        settings::set_permission_mode(&self.db, id, effective)?;
+        Ok(SettingChange { applied: if live.is_some() { Applied::Live } else { Applied::NextResume }, value: effective.to_string() })
+    }
+
+    /// Changes a session's effort level: now when it is open here, and stored for its next reopen.
+    pub async fn set_effort(&self, id: &str, effort: Effort) -> Result<SettingChange> {
+        let live = self.claude_for(id, "changing the effort")?.set_effort_live(id, &effort.to_string()).await?;
+        anyhow::ensure!(SessionService::new(&self.db).get(id)?.is_some(), "no session {id}");
+        settings::set_effort(&self.db, id, effort)?;
+        Ok(SettingChange { applied: if live { Applied::Live } else { Applied::NextResume }, value: effort.to_string() })
+    }
+
+    /// What the session loaded, what fills its context window, what it spent and which tools it
+    /// ran. Reads the transcript and the database, and asks the running Claude Code process when
+    /// the session is open here; fields only that process knows are listed as unavailable otherwise.
+    pub async fn inspect(&self, id: &str) -> Result<SessionInspection> {
+        let claude = self.claude_for(id, "the session inspector")?.clone();
+        let live = match claude.inspect_live(id).await {
+            Ok(Some(answer)) => LiveData::Live(answer),
+            Ok(None) => LiveData::NotLive { reason: "the session is not open in Agent Cockpit right now (it runs in a terminal, or has not been resumed here), so the running Claude Code process cannot be asked".into() },
+            Err(e) => LiveData::NotLive { reason: format!("the Claude sidecar did not answer: {e:#}") },
+        };
+        let (db, id) = (self.db.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || InspectService::new(&db, claude.projects_root()).inspect(&id, live)).await?
+    }
+
+    /// The inspection now, again whenever the transcript file changed or a turn ended, and in
+    /// between the usage / init / compaction events of a session the app is driving. Ends when the
+    /// stream is dropped. Terminal sessions move too: their transcript is what is watched.
+    pub fn inspect_follow(self: &Arc<Self>, id: &str) -> Result<BoxStream<'static, InspectUpdate>> {
+        let claude = self.claude_for(id, "the session inspector")?.clone();
+        let (service, id) = (Arc::downgrade(self), id.to_owned());
+        let mut events = AgentAdapter::subscribe(claude.as_ref());
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            let signature = |claude: &ClaudeAdapter, id: &str| claude.transcript_path(id).ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok()));
+            let mut tick = tokio::time::interval(INSPECT_POLL);
+            let (mut seen, mut dirty) = (None, true);
+            loop {
+                tokio::select! {
+                    event = events.next() => {
+                        let Some(event) = event else { return };
+                        if event.session_id() != id {
+                            continue;
+                        }
+                        match event {
+                            AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } => {
+                                if tx.send(InspectUpdate::Event { event }).await.is_err() {
+                                    return;
+                                }
+                            }
+                            // A turn ended or the session opened/closed: the SDK sections changed.
+                            AgentEvent::Finished { .. } | AgentEvent::StateChanged { .. } => dirty = true,
+                            _ => {}
+                        }
+                    }
+                    _ = tick.tick() => {
+                        let now = signature(&claude, &id);
+                        if !dirty && now == seen {
+                            continue;
+                        }
+                        (seen, dirty) = (now, false);
+                        let Some(service) = service.upgrade() else { return };
+                        // A session that cannot be inspected yet (no row, no transcript) is tried again on the next change.
+                        if let Ok(inspection) = service.inspect(&id).await {
+                            if tx.send(InspectUpdate::Snapshot { inspection: Box::new(inspection) }).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    _ = tx.closed() => return,
+                }
+            }
+        });
+        Ok(tokio_stream::wrappers::ReceiverStream::new(rx).boxed())
+    }
+
+    /// Sends a message to the session, whoever started it and however long ago: a session this
+    /// process is not hosting is resumed under its own id first. There is one session and one row;
+    /// nothing here forks. Refused only while a terminal has the session open.
     pub async fn send(&self, id: &str, text: &str) -> Result<()> {
+        self.ensure_not_in_terminal(id)?;
         self.adapter(self.harness_of(id)?)?.send(&id.to_owned(), text).await
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
+        self.ensure_not_in_terminal(id)?;
         self.adapter(self.harness_of(id)?)?.resume(&id.to_owned()).await
     }
 
@@ -143,11 +414,52 @@ impl AgentService {
 
     /// Answers an inbox item and, when it stands for a pending adapter request, forwards the reply now.
     pub async fn answer_inbox(&self, item_id: &str, answer: &Value) -> Result<()> {
-        if self.pending.lock().unwrap().contains_key(item_id) {
-            Reply::from_answer(answer)?; // reject a malformed answer before it closes the item
+        self.answer_inbox_with_note(item_id, answer, None).await.map(|_| ())
+    }
+
+    /// `answer_inbox`, plus an optional note to the agent, and the session as it is afterwards (so
+    /// the caller can show it continuing). The note rides on the reply where the reply has room for
+    /// text (a denial's message); otherwise it is sent to the session as the next message, which
+    /// the agent reads as soon as the allowed tool call has run.
+    pub async fn answer_inbox_with_note(&self, item_id: &str, answer: &Value, note: Option<&str>) -> Result<Option<Session>> {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        let inbox = InboxService::new(&self.db);
+        let item = inbox.get(item_id)?.with_context(|| format!("no inbox item {item_id}"))?;
+        let waiting = self.pending.lock().unwrap().contains_key(item_id);
+        let mut answer = answer.clone();
+        let mut follow_up = None;
+        if waiting {
+            // Reject a malformed answer before it closes the item.
+            match (Reply::from_answer(&answer)?, note) {
+                (Reply::Deny { message, .. }, Some(note)) => {
+                    answer["message"] = json!(match message.filter(|m| !m.trim().is_empty()) {
+                        Some(message) => format!("{message}\n\n{note}"),
+                        None => note.to_owned(),
+                    });
+                }
+                (Reply::Allow { .. } | Reply::Answers { .. }, Some(note)) => follow_up = Some(note.to_owned()),
+                _ => {}
+            }
+        } else if let Some(note) = note {
+            // A decision an MCP tool is waiting on: the note travels inside the answer the agent reads.
+            if let Some(fields) = answer.as_object_mut() {
+                fields.insert("note".into(), json!(note));
+            }
         }
-        InboxService::new(&self.db).answer(item_id, answer)?;
-        self.deliver(item_id).await
+        inbox.answer(item_id, &answer)?;
+        self.deliver(item_id).await?;
+        let sessions = SessionService::new(&self.db);
+        let Some(session_id) = item.session_id else { return Ok(None) };
+        if let (true, Some(note)) = (waiting, &follow_up) {
+            self.adapter(self.harness_of(&session_id)?)?.send(&session_id, note).await?;
+        }
+        let Some(mut session) = sessions.get(&session_id)? else { return Ok(None) };
+        // The agent got its answer and is running again; its own state event says so a moment later.
+        if waiting && session.state == SessionState::Waiting {
+            sessions.seen(&SessionSeen { id: &session_id, harness: session.harness, origin: session.origin, state: SessionState::Working, cwd: None, transcript_path: None })?;
+            session.state = SessionState::Working;
+        }
+        Ok(Some(session))
     }
 
     /// Applies one adapter event to the database. Public so the app can drive it from its own event loop.
@@ -167,7 +479,14 @@ impl AgentService {
                 }
                 Ok(())
             }
-            AgentEvent::Message { .. } | AgentEvent::Finished { .. } => Ok(()),
+            // What the agent ended the turn with, for "what happened while I was away".
+            AgentEvent::Finished { session_id, result: Some(result), .. } if !result.trim().is_empty() => {
+                let line = crate::claude::transcript::truncate(&result.split_whitespace().collect::<Vec<_>>().join(" "), 280);
+                SessionService::new(&self.db).set_derived(session_id, &Derived { summary: Some(line), ..Default::default() })
+            }
+            // The session's cost and context window as of this turn, for when it is no longer live.
+            AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window),
+            AgentEvent::Message { .. } | AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } => Ok(()),
         }
     }
 
@@ -272,6 +591,165 @@ mod tests {
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
         (Arc::new(AgentService::new(db.clone(), Some(claude), vec![])), peer, dir, db)
+    }
+
+    /// A service whose process table is `processes`, with one Claude transcript `term-1` recorded in `/work/app`.
+    fn service_with(processes: Vec<(u32, &'static str, &'static str)>) -> (Arc<AgentService>, FakePeer, tempfile::TempDir, Db) {
+        let (sidecar, peer) = fake_sidecar(|_, _| Ok(json!({ "ok": true })));
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let project = dir.path().join("projects").join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = [
+            json!({"type": "user", "cwd": "/work/app", "message": {"content": "why is the login slow"}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The session lookup\nruns twice per request."}]}}),
+            json!({"type": "ai-title", "aiTitle": "Slow login"}),
+        ];
+        std::fs::write(project.join("term-1.jsonl"), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
+        let service = AgentService::new(db.clone(), Some(claude), vec![]).with_processes(Box::new(crate::claude::owner::tests::FakeProcesses(processes)));
+        (Arc::new(service), peer, dir, db)
+    }
+
+    #[tokio::test]
+    async fn a_terminal_session_is_continued_in_place_once_the_terminal_lets_go() {
+        let (service, mut peer, _dir, db) = service_with(vec![(20, "claude", "/work/app"), (21, "claude --output-format stream-json", "/work/app")]);
+        let sessions = SessionService::new(&db);
+        let seen = |state| sessions.seen(&SessionSeen { id: "term-1", harness: Harness::ClaudeCode, origin: SessionOrigin::Terminal, state, cwd: Some("/work/app"), transcript_path: None }).unwrap();
+
+        // Open in a terminal: said precisely, and not resumed underneath it.
+        seen(SessionState::Idle);
+        assert_eq!(service.owner("term-1").unwrap(), SessionOwner { owner: OwnerKind::Terminal, pid: Some(20) });
+        let refused = service.send("term-1", "continue").await.unwrap_err().to_string();
+        assert!(refused.contains("running in your terminal (process 20)"), "{refused}");
+        assert!(service.resume("term-1").await.is_err());
+        assert_eq!(service.owner("unknown").unwrap().owner, OwnerKind::None);
+
+        // Ended there (SessionEnd hook): a message resumes the same session id, and there is still one row.
+        seen(SessionState::Done);
+        assert_eq!(service.owner("term-1").unwrap(), SessionOwner::of(OwnerKind::None));
+        service.send("term-1", "continue").await.unwrap();
+        let sent = peer.requests.recv().await.unwrap();
+        assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &json!({"sessionId": "term-1", "cwd": "/work/app", "text": "continue"})));
+        assert_eq!(service.owner("term-1").unwrap().owner, OwnerKind::App);
+        assert_eq!(sessions.list(None, 10).unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["term-1"]);
+
+        // Names: Claude Code's own title wins over the first prompt; the last reply is kept as the summary.
+        assert_eq!(service.refresh_names().unwrap()["term-1"], "Slow login");
+        let row = sessions.get("term-1").unwrap().unwrap();
+        assert_eq!((row.title, row.summary.as_deref()), (None, Some("The session lookup runs twice per request.")));
+        assert_eq!(db.conn().unwrap().query_row("SELECT first_prompt FROM sessions WHERE id = 'term-1'", [], |r| r.get::<_, String>(0)).unwrap(), "why is the login slow");
+    }
+
+    #[tokio::test]
+    async fn an_answer_can_carry_a_note_and_returns_the_session_continuing() {
+        let (service, mut peer, dir, db) = service();
+        let _bridge = service.spawn_bridge();
+        let inbox = InboxService::new(&db);
+        let id = service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts::default()).await.unwrap();
+        let ask = |peer: &FakePeer, request: &str| peer.emit(json!({"type": "permission_requested", "sessionId": id, "requestId": request, "toolName": "Bash", "input": {"command": "grep -r x ."}}));
+        let open = || inbox.list(Some(InboxState::Open), Some(InboxKind::Permission)).unwrap().pop();
+
+        // Allowed for the rest of the session, with a note: the reply goes first, the note follows as a message.
+        ask(&peer, "r1");
+        let item = wait_for(open).await;
+        SessionService::new(&db).seen(&SessionSeen { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Waiting, cwd: None, transcript_path: None }).unwrap();
+        let session = service.answer_inbox_with_note(&item.id, &json!({"type": "allow", "session": true}), Some(" prefer rg next time ")).await.unwrap().unwrap();
+        assert_eq!((session.id.as_str(), session.state), (id.as_str(), SessionState::Working));
+        assert_eq!(next_reply(&mut peer).await, json!({"requestId": "r1", "reply": {"type": "allow", "always": false, "updated_input": null, "session": true}}));
+        let followed = loop {
+            let request = peer.requests.recv().await.unwrap();
+            if request["method"] == "send" {
+                break request["params"].clone();
+            }
+        };
+        assert_eq!((followed["sessionId"].as_str(), followed["text"].as_str()), (Some(id.as_str()), Some("prefer rg next time")));
+
+        // Denied with a note: the note is the reason the agent reads.
+        ask(&peer, "r2");
+        let item = wait_for(open).await;
+        service.answer_inbox_with_note(&item.id, &json!({"type": "deny"}), Some("use rg instead")).await.unwrap();
+        assert_eq!(next_reply(&mut peer).await["reply"], json!({"type": "deny", "message": "use rg instead", "interrupt": false}));
+        assert!(service.answer_inbox_with_note("nope", &json!({"type": "allow"}), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn model_and_mode_apply_live_or_on_the_next_reopen_and_the_inspector_follows() {
+        let (sidecar, mut peer) = fake_sidecar(|method, params| match method {
+            "start" => Ok(json!({ "sessionId": "s1" })),
+            "set_model" | "set_effort" => Ok(json!({ "applied": true })),
+            // Claude Code answers with the mode now in effect.
+            "set_permission_mode" => Ok(json!({ "applied": true, "mode": if params["mode"] == "bypassPermissions" { "default" } else { params["mode"].as_str().unwrap() } })),
+            "models" => Ok(json!({ "source": "live", "models": [{"value": "sonnet", "displayName": "Sonnet", "description": "Everyday", "resolvedModel": "claude-sonnet-5", "supportsEffort": true, "supportedEffortLevels": ["low", "high", "future"]}, {"displayName": "no value"}] })),
+            "inspect" => Ok(json!({ "live": true, "init": null, "context": {"value": {"totalTokens": 1200, "maxTokens": 200000, "categories": []}}, "mcpServers": {"value": []} })),
+            _ => Ok(json!({ "ok": true })),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let project = dir.path().join("projects").join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("cold-1.jsonl"), "{\"type\":\"user\",\"cwd\":\"/work/app\",\"message\":{\"content\":\"hi\"}}\n").unwrap();
+        let reopen_db = db.clone();
+        let claude = ClaudeAdapter::new(dir.path().join("projects"), sidecar).with_reopen_params(Arc::new(move |id| reopen_settings(&reopen_db, id).unwrap()));
+        let service = Arc::new(AgentService::new(db.clone(), Some(Arc::new(claude)), vec![]));
+        let sessions = SessionService::new(&db);
+        let _bridge = service.spawn_bridge();
+
+        // Not live: stored, nothing is sent to the sidecar, and the next reopen carries the choices.
+        sessions.seen(&SessionSeen { id: "cold-1", harness: Harness::ClaudeCode, origin: SessionOrigin::Terminal, state: SessionState::Done, cwd: Some("/work/app"), transcript_path: None }).unwrap();
+        assert_eq!(service.set_model("cold-1", " opus ").await.unwrap(), SettingChange { applied: Applied::NextResume, value: "opus".into() });
+        assert_eq!(service.set_permission_mode("cold-1", PermissionMode::AcceptEdits).await.unwrap(), SettingChange { applied: Applied::NextResume, value: "accept_edits".into() });
+        assert_eq!(service.set_effort("cold-1", Effort::High).await.unwrap().applied, Applied::NextResume);
+        let cold = service.inspect("cold-1").await.unwrap();
+        assert_eq!((cold.live, cold.chosen_model.as_deref(), cold.chosen_permission_mode, cold.chosen_effort, cold.unavailable[0].field.as_str()), (false, Some("opus"), Some(PermissionMode::AcceptEdits), Some(Effort::High), "sdk"));
+        service.send("cold-1", "continue").await.unwrap();
+        let sent = peer.requests.recv().await.unwrap();
+        assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &json!({"sessionId": "cold-1", "cwd": "/work/app", "text": "continue", "model": "opus", "permissionMode": "acceptEdits", "effort": "high"})));
+        assert!(service.set_model("unknown", "opus").await.is_err(), "a session without a row cannot store a choice");
+        assert!(service.set_model("ses_abc", "opus").await.unwrap_err().to_string().contains("not supported for OpenCode"));
+        assert!(service.inspect("ses_abc").await.is_err());
+
+        // Live: sent to the running session and stored; the answer's mode is the one recorded.
+        let id = service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts { permission_mode: Some(PermissionMode::Plan), ..Default::default() }).await.unwrap();
+        assert_eq!(settings::get(&db, &id).unwrap().permission_mode, Some(PermissionMode::Plan));
+        assert_eq!(service.set_model(&id, "sonnet").await.unwrap().applied, Applied::Live);
+        assert_eq!(service.set_permission_mode(&id, PermissionMode::BypassPermissions).await.unwrap(), SettingChange { applied: Applied::Live, value: "default".into() });
+        assert_eq!(service.set_effort(&id, Effort::Max).await.unwrap(), SettingChange { applied: Applied::Live, value: "max".into() });
+        let mut methods = Vec::new();
+        while let Ok(request) = peer.requests.try_recv() {
+            methods.push((request["method"].as_str().unwrap().to_owned(), request["params"].clone()));
+        }
+        assert!(methods.contains(&("set_model".into(), json!({"sessionId": id, "model": "sonnet"}))), "{methods:?}");
+        assert!(methods.contains(&("set_permission_mode".into(), json!({"sessionId": id, "mode": "bypassPermissions"}))));
+        assert!(methods.contains(&("set_effort".into(), json!({"sessionId": id, "effort": "max"}))));
+        assert_eq!((sessions.get(&id).unwrap().unwrap().model.as_deref(), settings::get(&db, &id).unwrap().permission_mode), (Some("sonnet"), Some(PermissionMode::Default)));
+
+        let models = service.models().await.unwrap();
+        assert_eq!(models, [ModelInfo { value: "sonnet".into(), display_name: "Sonnet".into(), description: "Everyday".into(), resolved_model: Some("claude-sonnet-5".into()), supports_effort: true, effort_levels: vec![Effort::Low, Effort::High], source: ModelsSource::Live }]);
+
+        // Following: a snapshot first (SDK context, no transcript yet), then usage events as they come,
+        // and the turn's cost and context window are kept for when the session is cold.
+        let mut updates = service.inspect_follow(&id).unwrap();
+        let InspectUpdate::Snapshot { inspection } = next_update(&mut updates).await else { panic!("the first update is a snapshot") };
+        assert_eq!((inspection.live, inspection.context.used_tokens, inspection.context.window_tokens, inspection.model.as_deref()), (true, Some(1200), Some(200000), Some("sonnet")));
+        peer.emit(json!({"type": "usage", "sessionId": "another", "kind": "message", "usage": {"input_tokens": 1}}));
+        peer.emit(json!({"type": "usage", "sessionId": id, "kind": "message", "model": "claude-sonnet-5", "messageId": "m1", "usage": {"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 100}, "subagent": false}));
+        let InspectUpdate::Event { event: AgentEvent::Usage(usage) } = next_update(&mut updates).await else { panic!("a usage event") };
+        assert_eq!((usage.kind, usage.model.as_deref(), usage.cache_read_tokens, usage.cost_usd), (Some(UsageKind::Message), Some("claude-sonnet-5"), 900, None));
+        peer.emit(json!({"type": "usage", "sessionId": id, "kind": "turn", "usage": {"input_tokens": 3, "output_tokens": 40}, "contextTokens": 1300, "contextWindow": 200000, "costUsd": 0.02, "durationMs": 1500}));
+        assert!(matches!(next_update(&mut updates).await, InspectUpdate::Event { event: AgentEvent::Usage(u) } if u.kind == Some(UsageKind::Turn) && u.context_window == Some(200000)));
+        peer.emit(json!({"type": "finished", "sessionId": id, "ok": true, "result": "done"}));
+        assert!(matches!(next_update(&mut updates).await, InspectUpdate::Snapshot { .. }), "a finished turn is followed by a fresh snapshot");
+        let stored = wait_for(|| Some(settings::get(&db, &id).unwrap()).filter(|s| s.cost_usd.is_some())).await;
+        assert_eq!((stored.cost_usd, stored.context_window), (Some(0.02), Some(200000)));
+        // Another model has another window: the stored one goes until the next turn reports it.
+        service.set_model(&id, "opus").await.unwrap();
+        assert_eq!(settings::get(&db, &id).unwrap().context_window, None);
+    }
+
+    async fn next_update(updates: &mut BoxStream<'static, InspectUpdate>) -> InspectUpdate {
+        tokio::time::timeout(Duration::from_secs(5), updates.next()).await.expect("update in time").expect("stream open")
     }
 
     async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {

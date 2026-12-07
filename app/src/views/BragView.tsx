@@ -3,16 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Markdown } from "../components/Markdown";
-import { Button, Dialog, Empty, Icon, Menu, Page, Segmented } from "../components/ui";
-import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
+import { Button, Dialog, Empty, Icon, IconButton, Menu, Page, Segmented } from "../components/ui";
+import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { baseName } from "../lib/model";
 import type { BragEdit, BragEntry, BragPeriod, BragTag } from "../types";
 
 export const BRAG_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "j / k", label: "Select an entry" },
   { keys: "↵", label: "Open or close the selected entry" },
-  { keys: "h", label: "Hide the selected entry" },
-  { keys: "e", label: "Edit the selected entry" },
 ];
 
 const TAGS: BragTag[] = ["feature", "reliability", "perf", "mentoring", "review", "infra", "docs", "learning"];
@@ -216,16 +214,10 @@ export function BragView() {
   const loaded = show === "week" ? week : entries;
   const toggle = (id: string) => (setEditing(null), setOpen((o) => (o === id ? null : id)));
   const [selected, setSelected] = useListNav(rows.length, (i) => toggle(rows[i]!.id), !editing, -1);
-  const current = rows[selected];
   useEffect(() => document.querySelector(".brag-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
 
   const hide = (e: BragEntry) => run(() => api.bragSetStatus(e.id, "hidden"));
   const edit = (e: BragEntry) => (setOpen(e.id), setEditing(e.id));
-  const live = current && !editing && !busy;
-  useKeys({
-    h: live && current.status !== "hidden" ? () => hide(current) : undefined,
-    e: live ? () => edit(current) : undefined,
-  });
 
   return (
     <Page
@@ -235,7 +227,7 @@ export function BragView() {
           <Button icon="plus" onClick={() => setDialog("add")}>
             Add entry
           </Button>
-          <Menu items={[{ label: "Export", icon: "download", onSelect: () => setDialog("export") }]} />
+          <IconButton icon="download" label="Export" onClick={() => setDialog("export")} />
         </>
       }
     >

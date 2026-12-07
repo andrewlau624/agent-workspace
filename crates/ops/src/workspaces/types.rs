@@ -26,6 +26,9 @@ pub struct CreateWorktree {
     pub base: Option<String>,
     /// `git fetch origin` first, so a PR's head branch is known.
     pub fetch: bool,
+    /// A pull request number whose head is fetched into `branch` first (`pull/<n>/head`): the way
+    /// to get the branch of a pull request that comes from a fork, which `origin` does not have.
+    pub fetch_pull: Option<i64>,
 }
 
 /// The work item fields a branch name is derived from.

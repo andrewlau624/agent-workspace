@@ -5,7 +5,11 @@ use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
-use cockpit_ops::work_items::{Check, WorkItem, WorkItemService};
+use cockpit_agents::types::StartOpts;
+use cockpit_core::types::Harness;
+use cockpit_ops::catchup::{CatchUp, CatchUpService};
+use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
+use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{CliAgentRunner, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -144,9 +148,10 @@ fn start_due(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One GitHub sync of the repos in config.toml (none configured: does nothing). Waits on `gh`.
+/// One GitHub sync of the linked repos (none linked: does nothing). Waits on `gh`.
 pub fn github_poll(db: &Db) -> anyhow::Result<()> {
-    GithubService::new(db, &GhCli, Config::load()?.github).sync(Utc::now()).map(|_| ())
+    // A repo that failed is on the Repositories screen (github_status); the loop goes on.
+    GithubService::new(db, &GhCli, &Config::load()?).sync(Utc::now()).map(|_| ())
 }
 
 // ───────── terminals ─────────
@@ -246,13 +251,19 @@ pub async fn workflows_validate(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntr
 }
 
 /// "Run now": resolves when the run has finished. The run row exists (status `running`) from the start.
+/// With `work_item_id` the workflow runs on that project, issue or pull request: what a
+/// GitHub-triggered workflow needs when no new event is there to start it.
 #[tauri::command]
-pub async fn workflow_run(db: State<'_, Db>, name: String) -> CmdResult<WorkflowRun> {
+pub async fn workflow_run(db: State<'_, Db>, name: String, work_item_id: Option<String>) -> CmdResult<WorkflowRun> {
     let db = db.inner().clone();
     blocking(move || {
         with_workflows(&db, |svc| {
             svc.recover_stale()?;
-            svc.run(&svc.load(&name)?, DueReason::Manual, &[])
+            let workflow = svc.load(&name)?;
+            match &work_item_id {
+                Some(item) => svc.run_on_item(&workflow, item, &[]),
+                None => svc.run(&workflow, DueReason::Manual, &[]),
+            }
         })
     })
     .await
@@ -269,7 +280,48 @@ pub async fn workflow_runs(db: State<'_, Db>, name: Option<String>, limit: Optio
 #[tauri::command]
 pub async fn github_sync(db: State<'_, Db>) -> CmdResult<SyncReport> {
     let db = db.inner().clone();
-    blocking(move || GithubService::new(&db, &GhCli, Config::load()?.github).sync(Utc::now())).await
+    blocking(move || {
+        let config = Config::load().inspect_err(|e| {
+            // A config.toml that cannot be read stops every sync: say so where the Repositories screen looks.
+            let _ = RepoService::new(&db).record_run(&cockpit_core::now(), None, Some(&format!("{e:#}")));
+        })?;
+        GithubService::new(&db, &GhCli, &config).sync(Utc::now())
+    })
+    .await
+}
+
+/// Links the repository cloned at `folder`: it is polled from now on, and worktrees are cut from that clone.
+#[tauri::command]
+pub async fn repo_add(db: State<'_, Db>, folder: String) -> CmdResult<LinkedRepo> {
+    let db = db.inner().clone();
+    blocking(move || RepoService::new(&db).add(&expand_tilde(&folder))).await
+}
+
+#[tauri::command]
+pub async fn repo_list(db: State<'_, Db>) -> CmdResult<Vec<LinkedRepo>> {
+    shape(repos(&db).and_then(|r| r.list()))
+}
+
+/// Stops polling `owner/name`. Projects, sessions and worktrees made from it stay.
+#[tauri::command]
+pub async fn repo_remove(db: State<'_, Db>, repo: String) -> CmdResult<()> {
+    shape(RepoService::new(&db).remove(&repo))
+}
+
+/// Linked repos with their last sync and its error, and the state of the last sync as a whole.
+#[tauri::command]
+pub async fn github_status(db: State<'_, Db>) -> CmdResult<GithubStatus> {
+    shape(repos(&db).and_then(|r| r.status()))
+}
+
+/// The repo list, with the repos config.toml names (the older way of linking) read in.
+fn repos(db: &Db) -> anyhow::Result<RepoService<'_>> {
+    let repos = RepoService::new(db);
+    // A config.toml that cannot be read is reported by sync; the list still shows what is linked.
+    if let Ok(config) = Config::load() {
+        repos.import_config(&config)?;
+    }
+    Ok(repos)
 }
 
 // ───────── workspaces ─────────
@@ -295,7 +347,7 @@ pub async fn workspace_create(db: State<'_, Db>, request: CreateWorktreeRequest)
     let db = db.inner().clone();
     blocking(move || {
         let CreateWorktreeRequest { repo_path, work_item_id, branch, base, fetch } = request;
-        WorkspaceService::new(&db, Config::load()?.worktree_root()).create(&CreateWorktree { repo_path: expand_tilde(&repo_path), work_item_id, branch, base, fetch })
+        WorkspaceService::new(&db, Config::load()?.worktree_root()).create(&CreateWorktree { repo_path: expand_tilde(&repo_path), work_item_id, branch, base, fetch, fetch_pull: None })
     })
     .await
 }
@@ -312,7 +364,12 @@ pub async fn workspace_remove(db: State<'_, Db>, id_or_path: String, force: bool
 #[derive(Debug, Clone, Deserialize)]
 pub struct PromoteRequest {
     pub session_id: String,
+    /// The name of the new project. Ignored with `work_item_id`.
+    #[serde(default)]
     pub title: String,
+    /// An existing project to put the session in.
+    #[serde(default)]
+    pub work_item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -331,7 +388,7 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
-    shape(WorkItemService::new(&db).promote(&request.session_id, &request.title))
+    shape(WorkItemService::new(&db).promote(&request.session_id, &request.title, request.work_item_id.as_deref()))
 }
 
 #[tauri::command]
@@ -356,6 +413,129 @@ pub async fn work_item_checks(db: State<'_, Db>, work_item_id: String) -> CmdRes
 pub async fn work_item_create_worktree(db: State<'_, Db>, request: ItemWorktreeRequest) -> CmdResult<Workspace> {
     let db = db.inner().clone();
     blocking(move || WorkItemService::new(&db).create_worktree(&Config::load()?, &request.work_item_id, request.repo_path.as_deref().map(expand_tilde), request.branch)).await
+}
+
+// ───────── projects ─────────
+
+/// A new project: a title, optionally the folder its sessions start in, optionally an issue or
+/// pull request URL (the project is then that issue or pull request).
+#[tauri::command]
+pub async fn project_create(db: State<'_, Db>, project: NewProject) -> CmdResult<WorkItem> {
+    shape(WorkItemService::new(&db).create_project(&project))
+}
+
+/// Renames, describes, pins, or marks done / reopens a project. Absent fields stay as they are.
+#[tauri::command]
+pub async fn project_update(db: State<'_, Db>, work_item_id: String, patch: ProjectPatch) -> CmdResult<WorkItem> {
+    shape(WorkItemService::new(&db).update(&work_item_id, &patch))
+}
+
+/// Deletes the project with its canvas, resources and artifacts. Its sessions stay, as chats.
+#[tauri::command]
+pub async fn project_delete(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
+    shape(WorkItemService::new(&db).remove(&work_item_id))
+}
+
+#[tauri::command]
+pub async fn project_resources(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<ProjectResource>> {
+    shape(WorkItemService::new(&db).resources(&work_item_id))
+}
+
+/// Adds a folder, file, url, or github (issue / pull request URL) resource; `repo` takes the clone's folder.
+#[tauri::command]
+pub async fn project_resource_add(db: State<'_, Db>, work_item_id: String, kind: ResourceKind, value: String, label: Option<String>, primary: Option<bool>) -> CmdResult<ProjectResource> {
+    let db = db.inner().clone();
+    blocking(move || {
+        let projects = WorkItemService::new(&db);
+        match kind {
+            ResourceKind::Repo => projects.add_repo(&Config::load()?, &work_item_id, &expand_tilde(&value)),
+            _ => projects.add_resource(&work_item_id, kind, &value, label.as_deref(), primary.unwrap_or(false)),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn project_resource_remove(db: State<'_, Db>, resource_id: String) -> CmdResult<()> {
+    shape(WorkItemService::new(&db).remove_resource(&resource_id))
+}
+
+/// Makes a folder or repository the place the project's sessions start.
+#[tauri::command]
+pub async fn project_resource_set_primary(db: State<'_, Db>, resource_id: String) -> CmdResult<()> {
+    shape(WorkItemService::new(&db).set_primary_resource(&resource_id))
+}
+
+/// Adds a repository (its clone) the project also works in: it gets a worktree on the project's branch.
+#[tauri::command]
+pub async fn project_add_repo(db: State<'_, Db>, work_item_id: String, folder: String) -> CmdResult<ProjectResource> {
+    let db = db.inner().clone();
+    blocking(move || WorkItemService::new(&db).add_repo(&Config::load()?, &work_item_id, &expand_tilde(&folder))).await
+}
+
+/// Where a new session of the project would run, without creating anything.
+#[tauri::command]
+pub async fn project_place(db: State<'_, Db>, work_item_id: String) -> CmdResult<SessionPlace> {
+    let db = db.inner().clone();
+    blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, false)).await
+}
+
+/// For `session_start`: the project's place, with missing worktrees created.
+pub(crate) async fn project_place_for_session(db: Db, work_item_id: String) -> CmdResult<SessionPlace> {
+    blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, true)).await
+}
+
+/// Starts the session `work_item_start` asks for in this app's agent host.
+struct AppStarter(crate::agents::Agents);
+
+impl SessionStarter for AppStarter {
+    fn start(&self, request: &StartRequest) -> anyhow::Result<String> {
+        let dir = crate::agents::session_dir(request.cwd.as_deref().and_then(|c| c.to_str()))?;
+        let opts = StartOpts { additional_dirs: request.additional_dirs.clone(), env: request.env.clone(), ..Default::default() };
+        tauri::async_runtime::block_on(self.0.start(Harness::ClaudeCode, &dir, &request.prompt, opts))
+    }
+}
+
+/// Picks a project up: worktrees for its repos (a pull request's on its head branch), then a
+/// session there whose first prompt is `/explain <url>` with the ticket. Calling it again returns
+/// the session that exists.
+#[tauri::command]
+pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, work_item_id: String) -> CmdResult<StartedWork> {
+    let (db, starter) = (db.inner().clone(), AppStarter(agents.inner().clone()));
+    blocking(move || WorkItemService::new(&db).start(&Config::load()?, &work_item_id, &starter)).await
+}
+
+/// Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first.
+#[tauri::command]
+pub async fn work_item_activity(db: State<'_, Db>, work_item_id: String, limit: Option<u32>) -> CmdResult<Vec<ActivityItem>> {
+    shape(WorkItemService::new(&db).activity(&work_item_id, limit.unwrap_or(DEFAULT_RUNS)))
+}
+
+/// The user looked at the project: what was said on it so far stops asking for attention.
+#[tauri::command]
+pub async fn work_item_mark_seen(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
+    shape(WorkItemService::new(&db).mark_seen(&work_item_id))
+}
+
+/// Removes every worktree of the project. One with uncommitted work is kept and reported, unless `force`.
+#[tauri::command]
+pub async fn work_item_cleanup(db: State<'_, Db>, work_item_id: String, force: bool) -> CmdResult<Cleanup> {
+    let db = db.inner().clone();
+    blocking(move || WorkItemService::new(&db).cleanup(&Config::load()?, &work_item_id, force)).await
+}
+
+// ───────── catch-up ─────────
+
+/// What happened since `since` (default: the last `mark_seen`), grouped by project.
+#[tauri::command]
+pub async fn catch_up(db: State<'_, Db>, since: Option<String>) -> CmdResult<CatchUp> {
+    shape(CatchUpService::new(&db).catch_up(since.as_deref()))
+}
+
+/// Records that the user has seen everything up to now. Returns that moment.
+#[tauri::command]
+pub async fn mark_seen(db: State<'_, Db>) -> CmdResult<String> {
+    shape(CatchUpService::new(&db).mark_seen())
 }
 
 #[cfg(test)]

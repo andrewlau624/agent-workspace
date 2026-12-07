@@ -4,6 +4,7 @@
 pub mod adapter;
 pub mod claude;
 pub mod cli;
+pub mod inspect;
 pub mod mcp;
 pub mod opencode;
 pub mod service;
@@ -18,12 +19,18 @@ use cockpit_core::hook::HookEvent;
 use cockpit_core::Db;
 
 /// This crate's own tables. Add `migrations/NNN_name.sql` files and list them here.
-/// (None so far: sessions, inbox items and artifacts live in core's tables.)
-pub const MIGRATIONS: &[Migration] = &[];
+/// (Sessions, inbox items and artifacts live in core's tables.)
+pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_session_settings.sql") }];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
 pub fn init(db: &Db) -> Result<()> {
-    db.migrate(NAMESPACE, MIGRATIONS)
+    db.migrate(NAMESPACE, MIGRATIONS)?;
+    // Artifacts older versions wrote into `<cwd>/.cockpit/artifacts/` move under the cockpit home.
+    // One indexed-free SELECT when there is nothing to move; a failure must not stop the entrypoint.
+    if let Err(e) = cockpit_core::artifacts::ArtifactService::open(db).relocate_legacy() {
+        db.log_error("agents.artifacts.relocate", &format!("{e:#}"));
+    }
+    Ok(())
 }
 
 /// Called by `cockpit hook` for every harness hook event, after the event is stored and the

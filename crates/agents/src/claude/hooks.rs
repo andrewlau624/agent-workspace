@@ -148,13 +148,20 @@ fn permission_request(db: &Db, event: &HookEvent, wait: Duration) -> Result<Opti
 /// The stdout JSON for a `PermissionRequest` hook, or `None` for "no decision".
 pub(crate) fn decision_json(reply: &Reply, suggestions: &Value) -> Option<Value> {
     let decision = match reply {
-        Reply::Allow { always, updated_input } => {
+        Reply::Allow { always, updated_input, session } => {
             let mut decision = json!({ "behavior": "allow" });
             if let Some(input) = updated_input {
                 decision["updatedInput"] = input.clone();
             }
-            if *always && suggestions.as_array().is_some_and(|s| !s.is_empty()) {
-                decision["updatedPermissions"] = suggestions.clone();
+            if (*always || *session) && suggestions.as_array().is_some_and(|s| !s.is_empty()) {
+                let mut rules = suggestions.clone();
+                if *session {
+                    // The same rules Claude Code suggested, kept for this session only.
+                    for rule in rules.as_array_mut().into_iter().flatten() {
+                        rule["destination"] = json!("session");
+                    }
+                }
+                decision["updatedPermissions"] = rules;
             }
             decision
         }

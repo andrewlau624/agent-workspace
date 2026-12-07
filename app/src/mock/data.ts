@@ -25,13 +25,19 @@ const day = (daysAgo: number): string => ago(daysAgo * 1440).slice(0, 10);
 const H = 60;
 const D = 1440;
 
+/** The audit round's fields, at what an untouched item has. */
+const wi = (p: Pick<WorkItem, "id" | "source" | "kind" | "title" | "url" | "repo" | "number" | "status" | "created_at" | "updated_at"> & Partial<WorkItem>): WorkItem => ({
+  description: "", pinned_at: null, upstream_state: p.source === "github" ? (p.status === "done" ? "open" : p.status) : null, role: p.source === "github" ? "author" : null, author: null, body: null,
+  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false, ...p,
+});
+
 export const workItems: WorkItem[] = [
-  { id: "wi-412", source: "github", kind: "issue", title: "Retry queue drops jobs when Redis reconnects", url: "https://github.com/acme/ledger-api/issues/412", repo: "acme/ledger-api", number: 412, status: "open", created_at: ago(3 * D), updated_at: ago(4) },
-  { id: "wi-431", source: "github", kind: "pr", title: "Paginate /v2/invoices with keyset cursors", url: "https://github.com/acme/ledger-api/pull/431", repo: "acme/ledger-api", number: 431, status: "open", created_at: ago(2 * D), updated_at: ago(11) },
-  { id: "wi-88", source: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", repo: "acme/console", number: 88, status: "open", created_at: ago(5 * D), updated_at: ago(2 * H) },
-  { id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) },
-  { id: "wi-m1", source: "manual", kind: null, title: "Draft the Q1 on-call handbook", url: null, repo: null, number: null, status: "open", created_at: ago(4 * D), updated_at: ago(26 * H) },
-  { id: "wi-405", source: "github", kind: "pr", title: "Drop the legacy webhooks table", url: "https://github.com/acme/ledger-api/pull/405", repo: "acme/ledger-api", number: 405, status: "merged", created_at: ago(9 * D), updated_at: ago(2 * D) },
+  wi({ id: "wi-412", source: "github", kind: "issue", title: "Retry queue drops jobs when Redis reconnects", url: "https://github.com/acme/ledger-api/issues/412", repo: "acme/ledger-api", number: 412, status: "open", created_at: ago(3 * D), updated_at: ago(4) }),
+  wi({ id: "wi-431", source: "github", kind: "pr", title: "Paginate /v2/invoices with keyset cursors", url: "https://github.com/acme/ledger-api/pull/431", repo: "acme/ledger-api", number: 431, status: "open", head_ref: "feat/keyset-invoices", base_ref: "main", needs_attention: true, review_decision: "changes_requested", unresolved_threads: 2, body: "Offset pagination scans the whole table past page 200. Switch `/v2/invoices` to keyset cursors.", created_at: ago(2 * D), updated_at: ago(11) }),
+  wi({ id: "wi-88", source: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", repo: "acme/console", number: 88, status: "open", created_at: ago(5 * D), updated_at: ago(2 * H) }),
+  wi({ id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) }),
+  wi({ id: "wi-m1", source: "manual", kind: null, title: "Draft the Q1 on-call handbook", url: null, repo: null, number: null, status: "open", created_at: ago(4 * D), updated_at: ago(26 * H) }),
+  wi({ id: "wi-405", source: "github", kind: "pr", title: "Drop the legacy webhooks table", url: "https://github.com/acme/ledger-api/pull/405", repo: "acme/ledger-api", number: 405, status: "merged", created_at: ago(9 * D), updated_at: ago(2 * D) }),
 ];
 
 export const workspaces: Workspace[] = [
@@ -75,11 +81,11 @@ export const prompts: Record<string, string> = {
 };
 export const checks: Record<string, Check[]> = {
   "wi-431": [
-    { name: "lint", conclusion: "success", url: "https://github.com/acme/ledger-api/actions/runs/1", completed_at: ago(40) },
-    { name: "test", conclusion: "failure", url: "https://github.com/acme/ledger-api/actions/runs/2", completed_at: ago(38) },
+    { work_item_id: "wi-431", number: 431, name: "lint", status: "completed", conclusion: "success", failed: false, url: "https://github.com/acme/ledger-api/actions/runs/1", completed_at: ago(40) },
+    { work_item_id: "wi-431", number: 431, name: "test", status: "completed", conclusion: "failure", failed: true, url: "https://github.com/acme/ledger-api/actions/runs/2", completed_at: ago(38) },
   ],
-  "wi-88": [{ name: "build", conclusion: "success", url: null, completed_at: ago(3 * H) }],
-  "wi-405": [{ name: "test", conclusion: "success", url: null, completed_at: ago(2 * D) }],
+  "wi-88": [{ work_item_id: "wi-88", number: 88, name: "build", status: "completed", conclusion: "success", failed: false, url: null, completed_at: ago(3 * H) }],
+  "wi-405": [{ work_item_id: "wi-405", number: 405, name: "test", status: "completed", conclusion: "success", failed: false, url: null, completed_at: ago(2 * D) }],
 };
 
 const inbox = (p: Partial<InboxItem> & Pick<InboxItem, "id" | "kind" | "title">): InboxItem => ({
@@ -226,10 +232,10 @@ export const workflows: WorkflowEntry[] = [
 ];
 
 export const artifacts: Artifact[] = [
-  { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: ".cockpit/artifacts/retry-queue.md", created_at: ago(90) },
-  { id: "ar-2", work_item_id: "wi-412", session_id: "ses-retry", title: "Files touched", kind: "markdown", path: ".cockpit/artifacts/files.md", created_at: ago(30) },
-  { id: "ar-3", work_item_id: "wi-431", session_id: "ses-keyset", title: "Keyset cursor flow", kind: "mermaid", path: ".cockpit/artifacts/keyset.mmd", created_at: ago(4 * H) },
-  { id: "ar-4", work_item_id: null, session_id: "ses-keyset-fork", title: "Offset fallback: what breaks", kind: "markdown", path: ".cockpit/artifacts/offset-fallback.md", created_at: ago(80) },
+  { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: "~/.cockpit/projects/artifacts/retry-queue.md", origin: "agent", created_at: ago(90), updated_at: ago(90) },
+  { id: "ar-2", work_item_id: "wi-412", session_id: "ses-retry", title: "Files touched", kind: "markdown", path: "~/.cockpit/projects/artifacts/files.md", origin: "agent", created_at: ago(30), updated_at: ago(30) },
+  { id: "ar-3", work_item_id: "wi-431", session_id: "ses-keyset", title: "Keyset cursor flow", kind: "mermaid", path: "~/.cockpit/projects/artifacts/keyset.mmd", origin: "agent", created_at: ago(4 * H), updated_at: ago(4 * H) },
+  { id: "ar-4", work_item_id: null, session_id: "ses-keyset-fork", title: "Offset fallback: what breaks", kind: "markdown", path: "~/.cockpit/projects/artifacts/offset-fallback.md", origin: "agent", created_at: ago(80), updated_at: ago(80) },
 ];
 
 export const artifactBodies: Record<string, string> = {

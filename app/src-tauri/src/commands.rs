@@ -1,6 +1,8 @@
 //! Tauri commands backed by `cockpit_core`: parse → service → shape. No logic here.
 use crate::agents::Agents;
-use crate::types::AppInfo;
+use crate::types::{AppInfo, NewNote};
+use cockpit_core::artifacts::{Artifact, ArtifactContent, ArtifactOrigin, ArtifactService, NewArtifact};
+use cockpit_core::search::{SearchHit, SearchService};
 use cockpit_core::canvas::{Canvas, CanvasNodeKind, CanvasService};
 use cockpit_core::inbox::{InboxItem, InboxService};
 use cockpit_core::sessions::{Session, SessionService};
@@ -42,11 +44,78 @@ pub async fn inbox_list(db: State<'_, Db>, state: Option<InboxState>, kind: Opti
     shape(InboxService::new(&db).list(state, kind))
 }
 
-/// Answers an inbox item. A pending agent permission/question is forwarded to the waiting agent
-/// by `AgentService::answer_inbox`.
+/// Answers an inbox item from anywhere, and returns the session it unblocked as it is now.
+/// A pending agent permission or question is forwarded to the waiting agent. `note` is text for
+/// the agent: with a denial it is the reason; with an approval or an answer it is sent as the
+/// next message. `{"type":"allow","session":true}` allows every similar call for the rest of the session.
 #[tauri::command]
-pub async fn inbox_answer(agents: State<'_, Agents>, id: String, answer: Value) -> CmdResult<()> {
-    shape(agents.answer_inbox(&id, &answer).await)
+pub async fn inbox_answer(agents: State<'_, Agents>, id: String, answer: Value, note: Option<String>) -> CmdResult<Option<Session>> {
+    shape(agents.answer_inbox_with_note(&id, &answer, note.as_deref()).await)
+}
+
+/// Names a session. `None` (or blank) goes back to the derived name: Claude Code's own title, else the first prompt.
+#[tauri::command]
+pub async fn session_rename(db: State<'_, Db>, session_id: String, title: Option<String>) -> CmdResult<Session> {
+    let sessions = SessionService::new(&db);
+    shape(sessions.rename(&session_id, title.as_deref()))?;
+    shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))
+}
+
+/// Puts a session in a project, moves it to another, or (`None`) makes it a chat of its own.
+/// Artifacts the session published move with it.
+#[tauri::command]
+pub async fn session_set_project(db: State<'_, Db>, session_id: String, work_item_id: Option<String>) -> CmdResult<Session> {
+    let sessions = SessionService::new(&db);
+    shape(sessions.set_work_item(&session_id, work_item_id.as_deref()))?;
+    shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))
+}
+
+/// Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links, archived ones included.
+#[tauri::command]
+pub async fn search(db: State<'_, Db>, query: String, limit: Option<usize>) -> CmdResult<Vec<SearchHit>> {
+    let db = db.inner().clone();
+    match tauri::async_runtime::spawn_blocking(move || SearchService::new(&db).search(&query, limit.unwrap_or(cockpit_core::search::DEFAULT_LIMIT))).await {
+        Ok(hits) => shape(hits),
+        Err(e) => Err(format!("search failed: {e}")),
+    }
+}
+
+// ───────── notes and artifacts (cockpit_core::artifacts) ─────────
+
+/// Artifacts of a session, of a project (its sessions' included), or with neither: all of them.
+#[tauri::command]
+pub async fn artifacts_list(db: State<'_, Db>, session_id: Option<String>, work_item_id: Option<String>) -> CmdResult<Vec<Artifact>> {
+    shape(ArtifactService::open(&db).list(session_id.as_deref(), work_item_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn artifact_read(db: State<'_, Db>, id: String) -> CmdResult<ArtifactContent> {
+    shape(ArtifactService::open(&db).read(&id))
+}
+
+/// A note of the user's own (origin `user`), stored under the cockpit home like every artifact.
+#[tauri::command]
+pub async fn artifact_create(db: State<'_, Db>, note: NewNote) -> CmdResult<Artifact> {
+    let new = NewArtifact { title: &note.title, markdown: &note.markdown, work_item_id: note.work_item_id.as_deref(), session_id: note.session_id.as_deref(), origin: ArtifactOrigin::User };
+    shape(ArtifactService::open(&db).publish(&new))
+}
+
+/// Changes the title and/or replaces the body of any artifact, the agent's included.
+#[tauri::command]
+pub async fn artifact_update(db: State<'_, Db>, id: String, title: Option<String>, markdown: Option<String>) -> CmdResult<Artifact> {
+    shape(ArtifactService::open(&db).update(&id, title.as_deref(), markdown.as_deref()))
+}
+
+/// Moves an artifact into a project, or (`None`) out of any.
+#[tauri::command]
+pub async fn artifact_set_project(db: State<'_, Db>, id: String, work_item_id: Option<String>) -> CmdResult<Artifact> {
+    shape(ArtifactService::open(&db).set_project(&id, work_item_id.as_deref()))
+}
+
+/// Deletes the artifact, its file, and its box on the canvas.
+#[tauri::command]
+pub async fn artifact_delete(db: State<'_, Db>, id: String) -> CmdResult<()> {
+    shape(ArtifactService::open(&db).delete(&id))
 }
 
 /// A dismissed item that an agent is waiting on is cancelled for it by the agents bridge.

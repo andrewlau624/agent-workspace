@@ -150,14 +150,22 @@ impl<'a> WorkspaceService<'a> {
         self.store.find(id_or_path)
     }
 
-    /// Creates a worktree (or returns the work item's existing one) and records it.
+    /// What `Workspace::repo` holds for a clone: `owner/name` of its GitHub origin, else its directory name.
+    pub fn repo_label(repo_root: &Path) -> String {
+        git(repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| repo_slug(&u)).unwrap_or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// Creates a worktree and records it, or returns the one the work item already has in this
+    /// repo (a project that spans several repos has one worktree in each).
     pub fn create(&self, req: &CreateWorktree) -> Result<Workspace> {
         let item = match &req.work_item_id {
             Some(id) => Some(self.store.work_item(id)?.with_context(|| format!("no work item {id}"))?),
             None => None,
         };
+        let repo_root = PathBuf::from(git(&req.repo_path, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not a git checkout", req.repo_path.display()))?);
+        let repo = Self::repo_label(&repo_root);
         if let Some(item) = &item {
-            if let Some(existing) = self.store.worktree_for_item(&item.id)? {
+            if let Some(existing) = self.store.worktree_for_item_repo(&item.id, &repo)? {
                 if existing.path.as_deref().is_some_and(|p| Path::new(p).is_dir()) {
                     return Ok(existing);
                 }
@@ -169,9 +177,14 @@ impl<'a> WorkspaceService<'a> {
             (None, Some(item)) => branch_for(item),
             (None, None) => bail!("a worktree needs a branch name or a work item to derive one from"),
         };
-        let repo_root = PathBuf::from(git(&req.repo_path, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not a git checkout", req.repo_path.display()))?);
         if req.fetch {
             git(&repo_root, &["fetch", "origin", "--quiet"])?;
+        }
+        if let Some(number) = req.fetch_pull {
+            // A fork's branch is not on origin; GitHub serves every pull request's head under pull/<n>/head.
+            if !git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]) && !git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/remotes/origin/{branch}")]) {
+                git(&repo_root, &["fetch", "origin", "--quiet", &format!("pull/{number}/head:{branch}")]).with_context(|| format!("fetch pull request #{number}"))?;
+            }
         }
         // Reject a bad include file before anything is created.
         include_patterns(&repo_root)?;
@@ -193,7 +206,6 @@ impl<'a> WorkspaceService<'a> {
             git(&repo_root, &["worktree", "add", "--no-track", "-b", &branch, &path_str, &base]).with_context(|| format!("create branch {branch} from {base}"))?;
         }
         provision(&repo_root, &path)?;
-        let repo = git(&repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| repo_slug(&u)).unwrap_or_else(|| dir_name.to_string_lossy().into_owned());
         let workspace = Workspace {
             id: cockpit_core::new_id(),
             kind: WorkspaceKind::Worktree,

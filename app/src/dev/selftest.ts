@@ -6,6 +6,8 @@
 //
 //   VITE_COCKPIT_SELFTEST       comma-separated steps to run, in order: session,permission,terminal,learning,skills,brag,workflows,fork,canvas,project,question
 //   VITE_COCKPIT_SELFTEST_ITEM  id of the seeded work item the `project` step opens
+//   Audit-round walks: chat, again (after a restart), walkb, walkc, walkd, walke, walkf, model
+//   VITE_COCKPIT_SELFTEST_REPO  a throwaway clone for walkc; VITE_COCKPIT_SELFTEST_TICKET text of the ticket to start
 //   VITE_COCKPIT_SELFTEST_DIR   folder the test session starts in (an empty temp folder)
 //   VITE_COCKPIT_SELFTEST_FLOW  name of the workflow "Run now" is clicked on
 import { api } from "../api";
@@ -59,13 +61,14 @@ async function openSession() {
 const steps: Record<string, () => Promise<void>> = {
   /** 1. Start a real session through the open-folder handler (the native picker itself cannot be driven); it lands focused, streams its transcript and ends idle. */
   async session() {
-    const startIn = (window as unknown as { cockpitStartSessionIn?: (cwd: string) => Promise<void> }).cockpitStartSessionIn;
-    await startIn?.(env.VITE_COCKPIT_SELFTEST_DIR ?? "");
+    // What the folder picker leads to: the message box of a chat in that folder; its first message creates the session.
+    await go(`#/new/${encodeURIComponent(env.VITE_COCKPIT_SELFTEST_DIR ?? "")}`);
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    send("reply with the single word ok");
     const opened = await until(() => location.hash.startsWith("#/session/") && Boolean(document.querySelector(".composer-input")), 60_000);
     await sleep(300);
-    await report("session started", { opened, hash: location.hash, state: state(), composerFocused: document.activeElement?.classList.contains("composer-input") ?? false, banner: texts(".banner-text") });
-    send("reply with the single word ok");
-    const running = await until(() => state() === "working", 30_000);
+    await report("session started", { opened, hash: location.hash, state: state(), composerFocused: document.activeElement?.classList.contains("composer-input") ?? false, errors: texts(".send-error, .toast") });
+    const running = await until(() => state() === "working" || texts(".msg-assistant").length > 0, 30_000);
     const replied = await until(() => texts(".msg-assistant").length > 0, 120_000);
     const idle = await until(() => state() === "idle", 120_000);
     await report("session done", { running, replied, idle, state: state(), user: texts(".msg-user"), assistant: texts(".msg-assistant"), recent: texts(".recent-row").slice(0, 3) });
@@ -84,15 +87,14 @@ const steps: Record<string, () => Promise<void>> = {
     send("Use the Write tool to create a file named hello.txt in the current folder containing exactly: hi");
     const asked = await until(() => state() === "waiting" || texts(".nav-count").some((b) => b !== "" && b !== "0"), 120_000);
     await go("#/inbox");
-    const listed = await until(() => texts(".inbox-list .row-meta").some((t) => t.startsWith("Permission")), 30_000);
-    click(".inbox-list .row", "Permission");
+    const listed = await until(() => all(".inbox-list .row").length > 0, 30_000);
     await sleep(300);
-    await report("permission asked", { asked, listed, rows: texts(".inbox-list .row"), title: texts(".inbox-detail .detail-title"), tool: texts(".inbox-detail .code-head"), input: texts(".inbox-detail pre.code"), buttons: texts(".answer-row .btn") });
-    click(".answer-row .btn", "Allow");
-    const cleared = await until(() => !texts(".inbox-list .row-meta").some((t) => t.startsWith("Permission")), 10_000);
+    await report("permission asked", { asked, listed, rows: texts(".inbox-list .row"), title: texts(".inbox-detail .ask-title"), input: texts(".inbox-detail pre.code"), buttons: texts(".inbox-detail .ask .btn") });
+    click(".inbox-detail .ask .btn", "Allow");
+    const cleared = await until(() => all(".inbox-list .row").length === 0, 10_000);
     await go(session);
     const idle = await until(() => state() === "idle" && texts(".tool-name").includes("Write"), 120_000);
-    await report("permission allowed", { cleared, idle, state: state(), tools: texts(".tool-head"), lastAssistant: texts(".msg-assistant").slice(-1), banner: texts(".banner-text") });
+    await report("permission allowed", { cleared, idle, state: state(), tools: texts(".tool-head"), lastAssistant: texts(".msg-assistant").slice(-1), toasts: texts(".toast") });
   },
 
   /** 3. A terminal tab runs `echo`, the output streams back, and the PTY follows a resize of the panel. */
@@ -143,14 +145,14 @@ const steps: Record<string, () => Promise<void>> = {
     await report("learning applied", { listed, heading: texts(".page-title"), applied: texts(".learn-applied .learn-row"), waiting: texts(".learn-waiting .learn-row"), target: target?.textContent, targetTooltip: target?.title, diff: texts(".learn-applied .diff-line").slice(0, 12) });
     const menuOpened = await menu(".learn-applied li", "Undo");
     const undone = await until(() => applied().length === before.length - 1, 30_000);
-    await report("learning undone", { menuOpened, undone, applied: applied(), inbox: (await api.inboxList("open")).filter((i) => i.kind === "learning").length, banner: texts(".banner-text") });
+    await report("learning undone", { menuOpened, undone, applied: applied(), inbox: (await api.inboxList("open")).filter((i) => i.kind === "learning").length, toasts: texts(".toast") });
     const proposed = waiting();
     click(".learn-waiting .learn-row");
     await sleep(300);
     const waitingDiff = texts(".learn-waiting .diff-line").slice(0, 12);
     const clicked = click(".learn-waiting .btn", "Apply");
     const moved = await until(() => waiting().length === proposed.length - 1 && applied().includes(proposed[0] ?? ""), 30_000);
-    await report("learning structural applied", { proposed, buttons: [...new Set(texts(".learn-waiting .btn"))], waitingDiff, clicked, moved, waiting: waiting(), applied: applied(), banner: texts(".banner-text") });
+    await report("learning structural applied", { proposed, buttons: [...new Set(texts(".learn-waiting .btn"))], waitingDiff, clicked, moved, waiting: waiting(), applied: applied(), toasts: texts(".toast") });
   },
 
   /** 5a. Skills tab over real telemetry: the list, then the first skill opened on its runs. */
@@ -160,7 +162,7 @@ const steps: Record<string, () => Promise<void>> = {
     const rows = texts(".skill-row");
     all(".skill-row")[0]?.click();
     const opened = await until(() => all(".run-row").length > 0, 5000);
-    await report("skills", { loaded, head: texts(".page-title"), rows: rows.slice(0, 8), rowCount: rows.length, opened, runs: texts(".run-row").slice(0, 4), unused: texts(".unused-row").slice(0, 5), banner: texts(".banner-text") });
+    await report("skills", { loaded, head: texts(".page-title"), rows: rows.slice(0, 8), rowCount: rows.length, opened, runs: texts(".run-row").slice(0, 4), unused: texts(".unused-row").slice(0, 5), toasts: texts(".toast") });
   },
 
   /** 5b. Brag tab over real entries. */
@@ -169,7 +171,7 @@ const steps: Record<string, () => Promise<void>> = {
     const loaded = await until(() => all(".brag-row").length > 0, 15_000);
     all(".brag-row")[0]?.click();
     await sleep(300);
-    await report("brag", { loaded, head: texts(".page-title"), count: all(".brag-row").length, titles: texts(".brag-title").slice(0, 8), meta: texts(".brag-meta").slice(0, 3), detail: texts(".lib-detail"), banner: texts(".banner-text") });
+    await report("brag", { loaded, head: texts(".page-title"), count: all(".brag-row").length, titles: texts(".brag-title").slice(0, 8), meta: texts(".brag-meta").slice(0, 3), detail: texts(".lib-detail"), toasts: texts(".toast") });
   },
 
   /** 6. Workflows tab lists the YAML files; a row opens on its runs, and "Run now" there on a shell-step workflow records a run. */
@@ -177,13 +179,13 @@ const steps: Record<string, () => Promise<void>> = {
     await go("#/workflows");
     const loaded = await until(() => all(".workflow-row").length > 0, 15_000);
     const name = env.VITE_COCKPIT_SELFTEST_FLOW ?? "";
-    await report("workflows listed", { loaded, names: texts(".workflow-row .row-title"), rows: texts(".workflow-row"), banner: texts(".banner-text") });
+    await report("workflows listed", { loaded, names: texts(".workflow-row .row-title"), rows: texts(".workflow-row"), toasts: texts(".toast") });
     all(".workflow-row").find((r) => r.querySelector(".row-title")?.textContent?.trim() === name)?.click();
     await until(() => Boolean(document.querySelector(`[aria-label="Run ${name} now"]`)), 3000);
     const ran = document.querySelector<HTMLElement>(`[aria-label="Run ${name} now"]`);
     ran?.click();
     await sleep(6000);
-    await report("workflow run", { clicked: Boolean(ran), runs: await api.workflowRuns(name), shown: texts(".run-row").slice(0, 4), banner: texts(".banner-text") });
+    await report("workflow run", { clicked: Boolean(ran), runs: await api.workflowRuns(name), shown: texts(".run-row").slice(0, 4), toasts: texts(".toast") });
   },
 };
 
@@ -196,7 +198,7 @@ Object.assign(steps, {
     const forked = await until(() => location.hash.includes("ession") && location.hash !== parent && Boolean(document.querySelector(".session")), 30_000);
     const shown = await until(() => texts(".msg-assistant").length > 0, 15_000);
     const row = await api.sessionsGet(decodeURIComponent(location.hash).split(/\/session\/|\/s:/).pop() ?? "");
-    await report("fork", { forked, parent, fork: location.hash, shown, row, messages: texts(".msg").length, banner: texts(".banner-text") });
+    await report("fork", { forked, parent, fork: location.hash, shown, row, messages: texts(".msg").length, toasts: texts(".toast") });
   },
 
   /** Make the open session a project, then exercise the canvas commands on it directly (the `project` step drives the canvas view). */
@@ -218,7 +220,7 @@ Object.assign(steps, {
     await api.canvasRemove(note);
     const after = await api.canvasLoad(itemId);
     const brief = (c: typeof first) => ({ nodes: c.nodes.map((n) => `${n.kind}@${n.x},${n.y} ${n.w}x${n.h} ${n.text}`.trim()), edges: c.edges.map((e) => e.origin) });
-    await report("canvas", { promoted, hash: location.hash, title: texts(".page-title"), workItems: (await api.workItemsList()).map((i) => `${i.source}:${i.title}`), first: brief(first), withNote: brief(withNote), after: brief(after), banner: texts(".banner-text") });
+    await report("canvas", { promoted, hash: location.hash, title: texts(".page-title"), workItems: (await api.workItemsList()).map((i) => `${i.source}:${i.title}`), first: brief(first), withNote: brief(withNote), after: brief(after), toasts: texts(".toast") });
   },
 });
 
@@ -330,7 +332,7 @@ Object.assign(steps, {
     document.querySelector<HTMLElement>(".inbox-detail .option")?.click();
     const cleared = await until(() => !texts(".inbox-list .row-meta").some((t) => t.startsWith("Question")), 10_000);
     const answered = (await api.inboxList("answered")).filter((i) => i.kind === "question");
-    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), count: texts(".nav-count"), banner: texts(".banner-text") });
+    await report("question answered", { listed, ...shown, cleared, answeredBefore: before, answer: answered.map((i) => i.answer), count: texts(".nav-count"), toasts: texts(".toast") });
   },
 });
 
@@ -369,7 +371,7 @@ Object.assign(steps, {
     const emptied = await until(() => all(".archived-row").length === 0, 5000);
     await go("#/work");
     const back = await until(() => cards().includes(project) && cards().includes("Rebase onto main"), 5000);
-    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".recent-title"), stillHidden: !recentRow("Bisect flaky upload test"), banner: texts(".banner-text") });
+    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".recent-title"), stillHidden: !recentRow("Bisect flaky upload test"), toasts: texts(".toast") });
 
     // Tabs: open two sessions of the project, close the current one, then the other.
     await go(`#/item/${encodeURIComponent(itemId)}`);
@@ -388,6 +390,221 @@ Object.assign(steps, {
     document.querySelector<HTMLElement>(".tabstrip .tab-close")?.click();
     await sleep(600);
     await report("tabs closed", { open, afterClosingCurrent: one, afterClosingBoth: { tabs: tabs(), hash: location.hash, stored: localStorage.getItem(`cockpit.tabs.${itemId}`) } });
+  },
+});
+
+// ───────── audit-round walks: the daily paths, end to end, in the real window ─────────
+const hasText = (sel: string, text: string) => texts(sel).some((t) => t.includes(text));
+const key = (k: string, init: KeyboardEventInit = {}) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }));
+const typeInto = (sel: string, value: string) => type(document.querySelector<HTMLInputElement | HTMLTextAreaElement>(sel), value);
+const enter = (sel: string) => document.querySelector<HTMLElement>(sel)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+const sessionIdOfHash = () => decodeURIComponent(location.hash.match(/(?:session\/|s%3A|s:)([^/]+)$/)?.[1] ?? "");
+const replied = (n: number, ms = 180_000) => until(() => texts(".msg-assistant").length >= n && state() !== "working", ms);
+const WRITE = "Use the Write tool to create a file named hello.txt in the current folder containing exactly: hi";
+
+Object.assign(steps, {
+  /** (a) first half: a quick chat gets an answer. */
+  async chat() {
+    await go("#/new");
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    send("reply with the single word ok");
+    const opened = await until(() => /#\/session\//.test(location.hash), 60_000);
+    const ok = await replied(1);
+    await report("chat", { opened, ok, id: sessionIdOfHash(), assistant: texts(".msg-assistant"), errors: texts(".send-error, .toast"), sessions: (await api.sessionsList()).length, recent: texts(".recent-title") });
+  },
+  /** (a) second half, after quitting and reopening: the same session takes the next message; still one row. */
+  async again() {
+    const before = await api.sessionsList();
+    const first = before[before.length - 1];
+    await go(`#/session/${encodeURIComponent(first?.id ?? "")}`);
+    await until(() => texts(".msg-assistant").length >= 1, 20_000);
+    const had = texts(".msg-assistant").length;
+    send("reply with the single word again");
+    const ok = await replied(had + 1);
+    const after = await api.sessionsList();
+    await report("again", { ok, sameId: sessionIdOfHash() === first?.id, hash: location.hash, sessionsBefore: before.length, sessionsAfter: after.length, forkButton: hasText("button", "Fork"), composer: all(".composer-input").length, assistant: texts(".msg-assistant"), recent: texts(".recent-title"), errors: texts(".send-error, .toast") });
+  },
+  /** (b) New project → folder → new session opens in it → rename both → note → search finds the note's body. */
+  async walkb() {
+    await go("#/work");
+    document.querySelector<HTMLElement>(".side-nav .menu-trigger")?.click();
+    await sleep(200);
+    click(".menu-item", "New project");
+    await until(() => Boolean(document.querySelector(".recent-edit input")), 3000);
+    typeInto(".recent-edit input", "Walk project");
+    document.querySelector<HTMLInputElement>(".recent-edit input")?.blur();
+    const created = await until(() => location.hash.startsWith("#/item/"), 10_000);
+    const id = decodeURIComponent(location.hash.split("/")[2] ?? "");
+    await report("b project created", { created, hash: location.hash, title: texts(".page-title") });
+    // The native picker cannot be driven: this is the call it feeds.
+    await api.projectResourceAdd(id, "folder", env.VITE_COCKPIT_SELFTEST_DIR ?? "");
+    await until(() => all(".dash-section .row").length > 0, 5000);
+    click(".quiet-add", "New session");
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    const chooser = all(".quiet-pick").length;
+    send("reply with the single word ok");
+    const opened = await until(() => /s(%3A|:)/.test(location.hash), 60_000);
+    const ok = await replied(1);
+    const sid = sessionIdOfHash();
+    const session = await api.sessionsGet(sid);
+    await report("b session", { opened, ok, chooser, cwd: session?.cwd, inFolder: session?.cwd === env.VITE_COCKPIT_SELFTEST_DIR, project: session?.work_item_id === id, errors: texts(".send-error, .toast") });
+    click(".tabstrip .tab", "Dashboard");
+    await sleep(400);
+    document.querySelector<HTMLElement>(".page-title.inline-edit, .page-title .inline-edit, h1.inline-edit")?.click();
+    await sleep(200);
+    typeInto(".dash-head input, .page-head input", "Walk project renamed");
+    document.querySelector<HTMLInputElement>(".dash-head input, .page-head input")?.blur();
+    const renamed = await until(() => hasText(".page-title", "renamed") && hasText(".recent-title", "Walk project renamed"), 5000);
+    const row = all(".dash-session")[0];
+    row?.querySelector<HTMLElement>(".menu > .icon-btn")?.click();
+    await sleep(200);
+    click(".menu-item", "Rename");
+    await sleep(200);
+    typeInto(".dash-session input", "Named session");
+    enter(".dash-session input");
+    document.querySelector<HTMLInputElement>(".dash-session input")?.blur();
+    const sessionRenamed = await until(() => hasText(".dash-session .row-title", "Named session"), 5000);
+    await report("b renamed", { renamed, sessionRenamed, title: texts(".page-title"), sessions: texts(".dash-session .row-title"), tabs: texts(".tabstrip .tab"), toasts: texts(".toast") });
+    click(".quiet-add", "New note");
+    await until(() => Boolean(document.querySelector(".note-edit")), 3000);
+    typeInto(".note-edit-title", "Walk note");
+    typeInto(".note-edit-text", "The zanzibar marker lives in this body.");
+    click(".note-edit .btn", "Save");
+    const noteOpen = await until(() => /a(%3A|:)/.test(location.hash) || hasText(".dash-artifact", "Walk note"), 5000);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    await until(() => Boolean(document.querySelector(".palette input")), 2000);
+    typeInto(".palette input", "zanzibar");
+    const found = await until(() => hasText(".palette-item", "Walk note"), 5000);
+    const results = texts(".palette-item, .palette-group");
+    find(".palette-item", "Walk note")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await sleep(600);
+    await report("b note and search", { noteOpen, found, results, hash: location.hash, note: texts(".note-title, .artifact").map((t) => t.slice(0, 80)), toasts: texts(".toast") });
+  },
+  /** (c) Add a repository → sync → the ticket waits in "To pick up" → Start → worktree and a session explaining it → PR status and feed. */
+  async walkc() {
+    await go("#/settings");
+    const added = await api.repoAdd(env.VITE_COCKPIT_SELFTEST_REPO ?? "").then((r) => r.repo, (e) => `FAILED ${String(e)}`);
+    const sync = await api.githubSync().then((r) => r, (e) => ({ failed: String(e) }));
+    await sleep(800);
+    await report("c repo", { added, sync, rows: texts(".page .row"), status: await api.githubStatus() });
+    await go("#/work");
+    const lane = await until(() => all('[data-lane="pickup"] .card').length > 0, 20_000);
+    const cards = texts('[data-lane="pickup"] .card-title');
+    await report("c pick up", { lane, cards, lanes: texts(".lane-pill") });
+    const want = env.VITE_COCKPIT_SELFTEST_TICKET ?? "";
+    const card = all('[data-lane="pickup"] .card').find((c) => c.textContent?.includes(want)) ?? all('[data-lane="pickup"] .card')[0];
+    const title = card?.querySelector(".card-title")?.textContent;
+    card?.querySelector<HTMLElement>(".btn")?.click();
+    const landed = await until(() => /s(%3A|:)/.test(location.hash), 180_000);
+    const itemId = decodeURIComponent(location.hash.split("/")[2] ?? "");
+    const sid = sessionIdOfHash();
+    const explained = await replied(1, 400_000);
+    const session = await api.sessionsGet(sid);
+    const spaces = (await api.workspacesList()).filter((w) => w.work_item_id === itemId);
+    await report("c started", { title, landed, hash: location.hash, explained, user: texts(".msg-user").map((t) => t.slice(0, 120)), assistant: texts(".msg-assistant").map((t) => t.slice(0, 300)), cwd: session?.cwd, branch: session?.branch, worktrees: spaces.map((w) => [w.kind, w.path, w.branch]), errors: texts(".send-error, .toast, .turn-failed") });
+    click(".tabstrip .tab", "Dashboard");
+    await sleep(1500);
+    await report("c dashboard", { sections: texts(".dash-section .label"), rows: texts(".dash-section .row").map((t) => t.slice(0, 140)), resources: await api.projectResources(itemId), activity: (await api.projectActivity(itemId)).slice(0, 5).map((a) => [a.kind, a.author, a.occurred_at]) });
+  },
+  /** (d) A permission asked in a project is answered from the dashboard's card; the session goes on. */
+  async walkd() {
+    const item = await api.projectCreate({ title: "Permission walk", folder: env.VITE_COCKPIT_SELFTEST_DIR ?? null });
+    await go(`#/item/${encodeURIComponent(item.id)}/new`);
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    send(WRITE);
+    await until(() => /s(%3A|:)/.test(location.hash), 60_000);
+    const sid = sessionIdOfHash();
+    const asked = await until(() => all(".session .ask").length > 0, 180_000);
+    click(".tabstrip .tab", "Dashboard");
+    const card = await until(() => all(".dash .ask").length > 0, 5000);
+    const shown = { title: texts(".dash .ask-title"), evidence: texts(".dash .ask pre").map((t) => t.slice(0, 160)), buttons: texts(".dash .ask .btn") };
+    click(".dash .ask .btn", "Allow");
+    const cleared = await until(() => all(".dash .ask").length === 0, 10_000);
+    let final = await api.sessionsGet(sid);
+    for (let n = 0; n < 240 && final && (final.state === "working" || final.state === "waiting"); n++) (await sleep(500), (final = await api.sessionsGet(sid)));
+    await go(`#/item/${encodeURIComponent(item.id)}/${encodeURIComponent(`s:${sid}`)}`);
+    await sleep(1500);
+    await report("d permission", { asked, card, shown, cleared, state: final?.state, tools: texts(".tool-head").map((t) => t.slice(0, 80)), lastAssistant: texts(".msg-assistant").slice(-1), toasts: texts(".toast") });
+  },
+  /** (e) Marked seen; one session finishes and another blocks; back on the board both are under "Since you were away" and the blocked one is answered there. */
+  async walke() {
+    await api.markSeen();
+    const start = (prompt: string) => api.sessionStart({ harness: "claude_code", cwd: env.VITE_COCKPIT_SELFTEST_DIR ?? null, prompt, model: null, permission_mode: null, work_item_id: null, workspace_id: null });
+    const quick = await start("reply with the single word ok");
+    const blocked = await start(WRITE.replace("hello.txt", "away.txt"));
+    await go("#/settings");
+    let ready = false;
+    for (let n = 0; n < 360 && !ready; n++) {
+      await sleep(500);
+      const [a, b] = [await api.sessionsGet(quick.id), await api.sessionsGet(blocked.id)];
+      ready = a?.state !== "working" && (await api.inboxList("open")).some((i) => i.session_id === b?.id);
+    }
+    const data = await api.catchUp();
+    await go("#/work");
+    const shown = await until(() => all(".cu-row").length >= 2, 10_000);
+    const rows = texts(".cu-row");
+    const ask = all<HTMLElement>(".cu-row").find((r) => r.getAttribute("aria-expanded") !== null);
+    ask?.click();
+    const card = await until(() => all(".cu-under .ask").length > 0, 3000);
+    click(".cu-under .ask .btn", "Allow");
+    let after = await api.sessionsGet(blocked.id);
+    for (let n = 0; n < 240 && after && (after.state === "working" || after.state === "waiting"); n++) (await sleep(500), (after = await api.sessionsGet(blocked.id)));
+    await report("e catch-up", { ready, total: data.total, needsYou: data.needs_you, kinds: [...data.projects.flatMap((g) => g.entries), ...data.loose.entries, ...data.other].map((e) => [e.kind, e.session_id === quick.id ? "quick" : e.session_id === blocked.id ? "blocked" : e.title]), shown, heading: texts(".cu-head h2, .catchup h2"), rows, card, blockedAfter: after?.state, toasts: texts(".toast") });
+    click(".btn", "Dismiss");
+    const gone = await until(() => all(".cu-row").length === 0, 5000);
+    await report("e dismissed", { gone, again: (await api.catchUp()).total });
+  },
+  /** (f) Typing in a session is only ever typing; a command that fails says so and keeps what was typed. */
+  async walkf() {
+    await openSession();
+    await until(() => Boolean(document.querySelector(".composer-input")), 5000);
+    const hash = location.hash;
+    const box = () => document.querySelector<HTMLTextAreaElement>(".composer-input");
+    (document.activeElement as HTMLElement | null)?.blur();
+    const sessions = (await api.sessionsList()).length;
+    const inbox = (await api.inboxList("open")).length;
+    for (const k of ["e", "j", "k", "a", "d", "x", "t", "g", "i", "?", "1"]) (key(k), await sleep(40));
+    await sleep(300);
+    const afterBlur = { draft: box()?.value, focused: document.activeElement === box(), hash: location.hash === hash, modal: all("[data-modal]").length, panel: all(".side-panel").length };
+    box()?.focus();
+    for (const k of ["g", "a", "e", "?"]) (key(k), await sleep(40));
+    await sleep(300);
+    const afterFocus = { hash: location.hash === hash, modal: all("[data-modal]").length, sessions: (await api.sessionsList()).length === sessions, inbox: (await api.inboxList("open")).length === inbox };
+    // A failing command, forced: the send is refused once.
+    const real = api.sessionSend;
+    (api as { sessionSend: typeof api.sessionSend }).sessionSend = () => Promise.reject(new Error("sidecar: connection refused at /Users/x/.cockpit/sock"));
+    send("this draft must survive");
+    const shown = await until(() => all(".send-error").length > 0, 5000);
+    const failed = { shown, message: texts(".send-error"), draft: box()?.value, bubbles: texts(".msg-user").filter((t) => t.includes("must survive")).length };
+    (api as { sessionSend: typeof api.sessionSend }).sessionSend = real;
+    type(box(), "");
+    await report("f keys and errors", { afterBlur, afterFocus, failed });
+  },
+  /** (13) The model is changed on a real session, the next turn runs on it, and the inspector's numbers are the transcript's. */
+  async model() {
+    await openSession();
+    await until(() => Boolean(document.querySelector(".session-lead .menu-trigger")), 15_000);
+    const sid = sessionIdOfHash();
+    const before = await api.sessionInspect(sid);
+    const was = texts(".session-lead .menu-trigger");
+    document.querySelector<HTMLElement>(".session-lead .menu-trigger")?.click();
+    await sleep(300);
+    const offered = texts(".session-lead .menu-item");
+    const picked = click(".session-lead .menu-item", "Haiku");
+    await sleep(800);
+    const had = texts(".msg-assistant").length;
+    send("reply with the single word model");
+    const ok = await replied(had + 1);
+    await sleep(2500);
+    const after = await api.sessionInspect(sid);
+    const last = after.usage.turns[after.usage.turns.length - 1];
+    document.querySelector<HTMLElement>('[aria-label="Inspector"]')?.click();
+    await sleep(600);
+    for (const h of all(".insp-head")) if (h.getAttribute("aria-expanded") === "false") h.click();
+    await sleep(400);
+    const messages = await api.transcriptMessages(sid);
+    const calls = messages.flatMap((m) => m.blocks).filter((b) => b.type === "tool_call").length;
+    await report("model", { was, offered, picked, ok, now: texts(".session-lead .menu-trigger"), chosen: after.chosen_model, modelBefore: before.model, modelAfter: after.model, lastTurnModel: last?.model, turnsInspector: after.usage.turns.length, userMessages: texts(".msg-user").length, toolsInspector: after.tools.total_calls, toolCallsTranscript: calls, context: [after.context.used_tokens, after.context.window_tokens], meter: document.querySelector(".meter")?.getAttribute("aria-label"), heads: texts(".insp-head"), lines: texts(".insp-line").slice(0, 40), toasts: texts(".toast") });
   },
 });
 

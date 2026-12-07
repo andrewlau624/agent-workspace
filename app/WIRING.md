@@ -97,6 +97,68 @@ and failures go to the `errors` table.
   the user wins. Starting a session before that install finishes fails with "sidecar dependencies are not installed".
 - The sidecar is stopped on app exit; its sessions stay resumable.
 
+## New in audit round
+
+All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/types.ts`. A GitHub issue or pull request attached to a project is a `WorkItem` with `parent_id` set: hide those from the board and show them through `projectResources`.
+
+### Projects (`ops.rs`)
+
+- `workItemsList(): Promise<WorkItem[]>` (changed): projects, pinned first, with `description`, `pinned_at`, `upstream_state`, `role`, `head_ref`, `head_sha`, `base_ref`, `review_decision`, `unresolved_threads`, `parent_id`, `needs_attention`. `role: "review"` = the user's review was requested.
+- `projectCreate(project: NewProject): Promise<WorkItem>` → `project_create`: a new project; `folder` becomes its primary folder, `github_url` makes the project that issue or pull request.
+- `projectUpdate(workItemId: string, patch: ProjectPatch): Promise<WorkItem>` → `project_update`: rename, describe, pin, mark done (`done: true`) or reopen (`done: false`).
+- `projectDelete(workItemId: string): Promise<void>` → `project_delete`: deletes the project, its canvas, resources and artifacts; its sessions stay as chats.
+- `projectResources(workItemId: string): Promise<ProjectResource[]>` → `project_resources`: folders, files, links, repos and linked issues / pull requests (each with state, head branch, review decision, unresolved threads, check counts). The project's own ticket has id `self:<id>`.
+- `projectResourceAdd(workItemId: string, kind: ResourceKind, value: string, label?: string, primary?: boolean): Promise<ProjectResource>` → `project_resource_add`: adds one; `github` takes an issue / pull request URL and attaches it (several pull requests per project are fine).
+- `projectResourceRemove(resourceId: string): Promise<void>` → `project_resource_remove`: removes or detaches one; a detached pull request becomes its own card again and is not re-linked by sync.
+- `projectResourceSetPrimary(resourceId: string): Promise<void>` → `project_resource_set_primary`: the folder or repo new sessions start in.
+- `projectAddRepo(workItemId: string, folder: string): Promise<ProjectResource>` → `project_add_repo`: another repository the project works in; it gets a worktree on the same branch and is passed to sessions as an additional directory.
+- `projectPlace(workItemId: string): Promise<SessionPlace>` → `project_place`: where a new session of the project would run (cwd, additional dirs, branch); creates nothing.
+- `projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>` → `work_item_activity`: comments, reviews, bot reviews, check runs, merged / closed / reopened, across all the project's pull requests, newest first, each with `needs_attention` and the pull request it is about.
+- `projectMarkSeen(workItemId: string): Promise<void>` → `work_item_mark_seen`: clears "said since you last looked" attention.
+- `workItemChecks(workItemId): Promise<Check[]>` (changed shape): current check runs of every pull request in the project, running ones included, `failed` decided by the backend.
+- `workItemStart(workItemId: string): Promise<StartedWork>` → `work_item_start`: fetch, a worktree per repo (a pull request's on its head branch, an issue's on `cockpit/<n>-<slug>`), then a session whose first prompt is `/explain <url>`. Calling it again returns the same session (`created_session: false`).
+- `workItemCleanup(workItemId: string, force: boolean): Promise<Cleanup>` → `work_item_cleanup`: removes all the project's worktrees; ones with uncommitted work are kept and listed with the reason unless `force`.
+- `sessionPromote(request: PromoteRequest)` (changed): `work_item_id` puts the session in an existing project instead of creating one.
+- `sessionStart(request)` (changed): with `work_item_id` and no `cwd` the session starts in the project's place; `additional_dirs?: string[]` adds folders.
+
+### Sessions, notes, search (`agents.rs`, `commands.rs`)
+
+- `sessionRename(sessionId: string, title: string | null): Promise<Session>` → `session_rename`: the user's name for a session; null goes back to the derived name.
+- `sessionPrompts(): Promise<Record<string, string>>` (changed): derived names: Claude Code's own title, else the first prompt. Display `session.title ?? prompts[id]`.
+- `sessionSetProject(sessionId: string, workItemId: string | null): Promise<Session>` → `session_set_project`: attach, move or detach; the session's artifacts follow.
+- `sessionOwner(sessionId: string): Promise<SessionOwner>` → `session_owner`: `app`, `terminal` (with pid: "running in your terminal", sending is refused with that message) or `none`. Sending to a session nobody owns resumes it in place under the same id; nothing forks implicitly. `sessionFork` stays the only way to fork.
+- `inboxAnswer(id: string, answer: InboxAnswer, note?: string): Promise<Session | null>` (changed): answers from any screen and resolves to the unblocked session's state; `note` is sent to the agent with the answer; `{ type: "allow", session: true }` allows all similar calls for this session.
+- `search(query: string, limit?: number): Promise<SearchHit[]>` → `search`: projects, sessions, notes / artifacts (titles and bodies), resources; archived ones included and flagged; `target` is a `NavTarget`.
+- `artifactsList(subject)` (changed): `{}` lists all; artifacts carry `origin: "agent" | "user"` and `updated_at`, and live under the cockpit home (`projects/<id>/artifacts`), not in a worktree.
+- `noteCreate(note: NewNote): Promise<Artifact>` → `artifact_create`: a note the user wrote, in a project, kept from a session, or neither.
+- `artifactUpdate(id: string, patch: { title?: string; markdown?: string }): Promise<Artifact>` → `artifact_update`: edits any artifact, an agent's included.
+- `artifactSetProject(id: string, workItemId: string | null): Promise<Artifact>` → `artifact_set_project`: moves an artifact between projects.
+- `artifactDelete(id: string): Promise<void>` → `artifact_delete`.
+
+### GitHub (`ops.rs`)
+
+- `repoAdd(folder: string): Promise<LinkedRepo>` → `repo_add`: links the clone at `folder` (owner/name from its origin). No config file editing.
+- `repoList(): Promise<LinkedRepo[]>` → `repo_list`.
+- `repoRemove(repo: string): Promise<void>` → `repo_remove`: stops polling `owner/name`; projects and worktrees stay.
+- `githubStatus(): Promise<GithubStatus>` → `github_status`: per-repo last sync, last error and open-item count, the gh login, and the error that stopped the last sync as a whole.
+- `githubSync(): Promise<SyncReport>` (changed): only open issues / pull requests (authored, assigned, review-requested) are tracked; tracked ones that close or merge turn done; `errors` lists repos that failed.
+- `workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>` (changed): "Run now" for a GitHub-triggered workflow, on the chosen project.
+- `GithubEventKind` gains `merged | closed | reopened`. Inline review comments that arrive together start one workflow run per pull request, not one per comment.
+
+### Catch-up (`ops.rs`)
+
+- `catchUp(since?: string): Promise<CatchUp>` → `catch_up`: what happened since `since` (default: the last `markSeen`), grouped by project, then chats, then other; each entry has a `NavTarget`, and blocked ones an `inbox_item_id` to answer in place.
+- `markSeen(): Promise<string>` → `mark_seen`: records now as seen; resolves to that time.
+
+### Inspector and model control (`inspect.rs`)
+
+- `sessionInspect(sessionId: string): Promise<SessionInspection>` → `session_inspect`: context, usage per turn and total, what was loaded (memory files, skills, MCP, hooks, subagents) and tools; every section lists what it could not fill in `unavailable` with the reason.
+- `sessionInspectFollow(sessionId: string, onUpdate: (update: InspectUpdate) => void): Unsubscribe` → `session_inspect_follow` / `session_inspect_unfollow`: a snapshot now and on every change (terminal sessions too), with usage / init / compaction events of an app-driven turn in between.
+- `modelsList(): Promise<ModelInfo[]>` → `models_list`: the models to offer in a picker.
+- `sessionSetModel(sessionId: string, model: string): Promise<SettingChange>` → `session_set_model`: `applied: "live"` when the app hosts the session (also mid-turn), else `"next_resume"`; persisted per session.
+- `sessionSetPermissionMode(sessionId: string, mode: PermissionMode): Promise<SettingChange>` → `session_set_permission_mode`: same rule; `mode` is snake_case (`accept_edits`).
+- `sessionSetEffort(sessionId: string, effort: Effort): Promise<SettingChange>` → `session_set_effort`: same rule.
+
 ## Still stubbed, limited or not verified
 
 - Notification click-through: the banner comes from `osascript`, is attributed to Script Editor and cannot open the inbox

@@ -4,7 +4,9 @@ use crate::service::AgentService;
 use crate::types::{AgentEvent, Block, Message, PermissionMode, StartOpts};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
+use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxItem, InboxService};
+use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, InboxState};
 use cockpit_core::Db;
 use futures::StreamExt;
@@ -28,10 +30,18 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<McpCmd>,
     },
-    /// Publish a markdown file as an artifact, the way the MCP tool does (under ./.cockpit/artifacts).
+    /// Notes and artifacts: publish the way the MCP tool does, or write, edit, list and delete your own.
     Artifact {
         #[command(subcommand)]
         cmd: ArtifactCmd,
+    },
+    /// Search projects, sessions, notes (titles and bodies), canvas notes and folders, archived ones included.
+    Search {
+        query: Vec<String>,
+        #[arg(long, default_value_t = cockpit_core::search::DEFAULT_LIMIT)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -47,6 +57,36 @@ pub enum ArtifactCmd {
         #[arg(long)]
         item: Option<String>,
     },
+    /// Write a note of your own into a project, a session, or neither. Prints its id.
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        item: Option<String>,
+        /// The session it was kept from.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Change an artifact's title and/or replace its body.
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Every artifact, or the ones of a project or a session.
+    List {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Print an artifact's body.
+    Show { id: String },
+    Delete { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -98,9 +138,64 @@ pub enum SessionsCmd {
         /// MCP servers as JSON in the harness's own shape, e.g. '{"cockpit":{"command":"cockpit","args":["mcp"]}}'.
         #[arg(long)]
         mcp_config: Option<String>,
+        /// More folders the agent may work in (Claude Code's --add-dir). Repeatable.
+        #[arg(long = "add-dir", value_name = "DIR")]
+        add_dir: Vec<PathBuf>,
+        /// Extra environment for the agent, e.g. --env COCKPIT_WORK_ITEM_URL=https://... Repeatable.
+        #[arg(long = "env", value_name = "NAME=VALUE")]
+        env: Vec<String>,
     },
+    /// Who has a session open: this app, a terminal (with the process id), or nobody.
+    Owner { id: String },
+    /// Name a session yourself; without a title it goes back to the derived name.
+    Rename { id: String, title: Option<String> },
+    /// Put a session in a project, move it to another, or (without --item) make it a loose chat.
+    Move {
+        id: String,
+        #[arg(long)]
+        item: Option<String>,
+    },
+    /// Read each session's own title and first prompt from its transcript and print the names.
+    Names,
     /// Send a message to an existing session and stream its events until the turn ends.
     Send { id: String, text: String },
+    /// What a session loaded, what fills its context, what it spent and which tools it ran.
+    Inspect {
+        id: String,
+        #[arg(long)]
+        json: bool,
+        /// Open the session in this process first (no message is sent), so the sections only the
+        /// running Claude Code process knows are filled.
+        #[arg(long)]
+        resume: bool,
+    },
+    /// The models Claude Code offers this account.
+    Models {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a session's model. Stored for its next reopen; with --send the session is opened
+    /// here, the model is applied to the running session, and the message is sent with it.
+    SetModel {
+        id: String,
+        model: String,
+        #[arg(long)]
+        send: Option<String>,
+    },
+    /// Change a session's permission mode: default | accept_edits | plan | bypass_permissions | dont_ask | auto.
+    SetPermissionMode {
+        id: String,
+        mode: PermissionMode,
+        #[arg(long)]
+        send: Option<String>,
+    },
+    /// Change a session's effort: low | medium | high | xhigh | max.
+    SetEffort {
+        id: String,
+        effort: crate::inspect::Effort,
+        #[arg(long)]
+        send: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -115,7 +210,13 @@ pub enum InboxCmd {
     },
     /// Answer an item with JSON. Permissions: '{"type":"allow"}' or '{"type":"deny","message":"..."}'.
     /// Questions: '{"type":"answers","answers":{"<question>":"<label>"}}'. Decisions: any JSON, e.g. '{"choice":"yes"}'.
-    Answer { id: String, json: String },
+    Answer {
+        id: String,
+        json: String,
+        /// Text for the agent: a denial's reason, or extra instructions stored with the answer.
+        #[arg(long)]
+        note: Option<String>,
+    },
     Dismiss { id: String },
 }
 
@@ -137,6 +238,47 @@ pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
             print!("{}", crate::mcp::install::instructions(&std::env::current_exe().context("current exe")?));
             Ok(())
         }
+        Cmd::Search { query, limit, json } => {
+            let hits = cockpit_core::search::SearchService::new(db).search(&query.join(" "), limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+                return Ok(());
+            }
+            for hit in &hits {
+                println!("{:<9} {}{}  [{}]  {}", hit.kind.to_string(), hit.title, if hit.archived { " (archived)" } else { "" }, hit.field, hit.id);
+                if let Some(snippet) = &hit.snippet {
+                    println!("          {snippet}");
+                }
+            }
+            if hits.is_empty() {
+                println!("no results");
+            }
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::Create { title, file, item, session } } => {
+            let markdown = std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+            let new = NewArtifact { title: &title, markdown: &markdown, work_item_id: item.as_deref(), session_id: session.as_deref(), origin: ArtifactOrigin::User };
+            let artifact = ArtifactService::open(db).publish(&new)?;
+            println!("{}\t{}", artifact.id, artifact.path);
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::Edit { id, title, file } } => {
+            let markdown = file.map(|f| std::fs::read_to_string(&f).with_context(|| format!("read {}", f.display()))).transpose()?;
+            let artifact = ArtifactService::open(db).update(&id, title.as_deref(), markdown.as_deref())?;
+            println!("{}\t{}\t{}", artifact.id, artifact.title, artifact.updated_at);
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::List { item, session } } => {
+            for a in ArtifactService::open(db).list(session.as_deref(), item.as_deref())? {
+                println!("{}\t{}\t{}\t{}\t{}", a.id, a.origin, a.updated_at, a.title, a.path);
+            }
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::Show { id } } => {
+            print!("{}", ArtifactService::open(db).read(&id)?.content);
+            Ok(())
+        }
+        Cmd::Artifact { cmd: ArtifactCmd::Delete { id } } => ArtifactService::open(db).delete(&id),
         Cmd::Artifact { cmd: ArtifactCmd::Publish { title, file, item } } => {
             let markdown = std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
             let tools = crate::mcp::server::Tools::from_env(db.clone())?;
@@ -201,13 +343,28 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
                 }
             }
         }
-        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config } => {
+        SessionsCmd::Owner { id } => {
+            println!("{}", serde_json::to_string(&service.owner(&id)?)?);
+            Ok(())
+        }
+        SessionsCmd::Rename { id, title } => SessionService::new(db).rename(&id, title.as_deref()),
+        SessionsCmd::Move { id, item } => SessionService::new(db).set_work_item(&id, item.as_deref()),
+        SessionsCmd::Names => {
+            let mut names: Vec<(String, String)> = service.refresh_names()?.into_iter().collect();
+            names.sort();
+            for (id, name) in names {
+                println!("{id}\t{name}");
+            }
+            Ok(())
+        }
+        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env } => {
+            let env = env.iter().map(|v| v.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("--env {v} must be NAME=VALUE"))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
             let dir = match dir {
                 Some(d) => d,
                 None => std::env::current_dir()?,
             };
             let mcp_servers = mcp_config.map(|c| serde_json::from_str(&c).context("--mcp-config is not JSON")).transpose()?;
-            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None };
+            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env };
             // Subscribe before starting so no event of the first turn is missed.
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
@@ -221,6 +378,86 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
             service.send(&id, &text).await?;
             stream_turn(&service, &id, events).await
         }
+        SessionsCmd::Inspect { id, json, resume } => {
+            if resume {
+                service.resume(&id).await?;
+            }
+            let inspection = service.inspect(&id).await;
+            service.shutdown().await;
+            let inspection = inspection?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&inspection)?);
+            } else {
+                print_inspection(&inspection);
+            }
+            Ok(())
+        }
+        SessionsCmd::Models { json } => {
+            let models = service.models().await;
+            service.shutdown().await;
+            let models = models?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&models)?);
+                return Ok(());
+            }
+            for m in &models {
+                println!("{:<28} {:<24} {}", m.value, m.display_name, m.description);
+            }
+            println!("({} models, source: {})", models.len(), models.first().map(|m| m.source.to_string()).unwrap_or_default());
+            Ok(())
+        }
+        SessionsCmd::SetModel { id, model, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_model(&id, &model).await })).await,
+        SessionsCmd::SetPermissionMode { id, mode, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_permission_mode(&id, mode).await })).await,
+        SessionsCmd::SetEffort { id, effort, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_effort(&id, effort).await })).await,
+    }
+}
+
+type Change = futures::future::BoxFuture<'static, Result<crate::inspect::SettingChange>>;
+
+/// Applies a setting and says whether it reached a running session. With `send`, the session is
+/// opened in this process first, so the change is applied live, and the message is sent after it.
+async fn change_setting(service: &Arc<AgentService>, id: &str, send: Option<String>, change: impl FnOnce(Arc<AgentService>, String) -> Change) -> Result<()> {
+    let Some(text) = send else {
+        let outcome = change(service.clone(), id.to_owned()).await?;
+        println!("{} ({})", outcome.value, outcome.applied);
+        return Ok(());
+    };
+    let events = service.subscribe();
+    let _bridge = service.spawn_bridge();
+    service.resume(id).await?;
+    let outcome = change(service.clone(), id.to_owned()).await?;
+    println!("{} ({})", outcome.value, outcome.applied);
+    service.send(id, &text).await?;
+    stream_turn(service, id, events).await
+}
+
+fn print_inspection(i: &crate::inspect::SessionInspection) {
+    let show = |v: Option<String>| v.unwrap_or_else(|| "?".into());
+    println!("session {}  live={}  model={}  mode={}  effort={}", i.session_id, i.live, show(i.model.clone()), show(i.permission_mode.map(|m| m.to_string())), show(i.effort.clone()));
+    println!("context  {} / {} tokens ({}), {} compactions", show(i.context.used_tokens.map(|t| t.to_string())), show(i.context.window_tokens.map(|t| t.to_string())), show(i.context.source.map(|s| s.to_string())), i.context.compactions.len());
+    for c in &i.context.categories {
+        println!("  {:<26} {:>9}{}", c.name, c.tokens, if c.estimated { " (estimate)" } else { "" });
+    }
+    let u = &i.usage;
+    println!("usage    {} turns, {} responses: in {} out {} cache read {} cache write {}  hit {}  cost {}", u.turns.len(), u.responses, u.totals.input_tokens, u.totals.output_tokens, u.totals.cache_read_tokens, u.totals.cache_write_tokens, show(u.cache_hit_ratio.map(|r| format!("{:.0}%", r * 100.0))), show(u.cost_usd.map(|c| format!("${c:.4}"))));
+    for t in &u.turns {
+        println!("  #{} {:<20} in {} out {} read {} write {}  {}", t.index, show(t.model.clone()), t.tokens.input_tokens, t.tokens.output_tokens, t.tokens.cache_read_tokens, t.tokens.cache_write_tokens, t.prompt);
+    }
+    let l = &i.loaded;
+    println!("loaded   {} memory files, {} skills ({} invoked), {} MCP servers, {} subagents, {} hook runs", l.memory_files.len(), l.skills_available.len(), l.skills_invoked.len(), l.mcp_servers.len(), l.subagents.len(), l.hooks_total);
+    for f in &l.memory_files {
+        println!("  {} ({} bytes)", f.path, f.bytes);
+    }
+    for s in &l.mcp_servers {
+        println!("  mcp {:<24} {} {}", s.name, s.status.as_deref().unwrap_or("status unknown"), s.tool_count.map(|n| format!("{n} tools")).unwrap_or_default());
+    }
+    println!("tools    {} calls, {} failed, {} permission decisions", i.tools.total_calls, i.tools.total_failures, i.tools.permission_decisions.len());
+    for t in &i.tools.by_tool {
+        println!("  {:<26} {:>5}{}", t.name, t.calls, if t.failures > 0 { format!("  ({} failed)", t.failures) } else { String::new() });
+    }
+    let missing = i.unavailable.iter().chain(&i.context.unavailable).chain(&i.usage.unavailable).chain(&i.loaded.unavailable).chain(&i.tools.unavailable);
+    for m in missing {
+        println!("unavailable {}: {}", m.field, m.reason);
     }
 }
 
@@ -245,6 +482,9 @@ async fn stream_turn(service: &AgentService, id: &str, mut events: futures::stre
             AgentEvent::PermissionRequested(p) => println!("[permission] {} {} — answer with `cockpit inbox list` / `cockpit inbox answer`", p.tool_name, crate::claude::transcript::summarize_input(&p.tool_name, &p.input)),
             AgentEvent::QuestionAsked(q) => println!("[question] {} — answer with `cockpit inbox list` / `cockpit inbox answer`", q.questions.first().map(|x| x.question.as_str()).unwrap_or("?")),
             AgentEvent::RequestCancelled { request_id, .. } => println!("[request cancelled] {request_id}"),
+            AgentEvent::Usage(u) => println!("[usage {}] {} in {} out {} cache read {} cache write {}{}", u.kind.map(|k| k.to_string()).unwrap_or_default(), u.model.as_deref().unwrap_or("-"), u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd.map(|c| format!(" cost ${c:.4}")).unwrap_or_default()),
+            AgentEvent::Init(i) => println!("[init] model={} mode={} tools={} mcp={} skills={}", i.model.as_deref().unwrap_or("?"), i.permission_mode.map(|m| m.to_string()).unwrap_or_else(|| "?".into()), i.tools.len(), i.mcp_servers.len(), i.skills.len()),
+            AgentEvent::Compacted { pre_tokens, post_tokens, .. } => println!("[compacted] {pre_tokens:?} -> {post_tokens:?} tokens"),
             AgentEvent::Finished { ok, result, error, .. } => {
                 println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
                 break if *ok { Ok(result.clone()) } else { Err(anyhow::anyhow!("session failed: {}", error.as_deref().unwrap_or("unknown error"))) };
@@ -309,9 +549,14 @@ fn inbox(db: &Db, cmd: InboxCmd) -> Result<()> {
             }
             Ok(())
         }
-        InboxCmd::Answer { id, json } => {
-            let answer: serde_json::Value = serde_json::from_str(&json).context("the answer must be JSON, e.g. '{\"type\":\"allow\"}'")?;
+        InboxCmd::Answer { id, json, note } => {
+            let mut answer: serde_json::Value = serde_json::from_str(&json).context("the answer must be JSON, e.g. '{\"type\":\"allow\"}'")?;
             let item = resolve_item(&inbox, &id)?;
+            // The process hosting the agent delivers the answer; a note can only ride inside it from here.
+            if let (Some(note), Some(fields)) = (note.as_deref().map(str::trim).filter(|n| !n.is_empty()), answer.as_object_mut()) {
+                let key = if fields.get("type").and_then(|t| t.as_str()) == Some("deny") { "message" } else { "note" };
+                fields.entry(key).or_insert_with(|| serde_json::json!(note));
+            }
             // Items that stand for a waiting agent request only accept a reply the agent can use.
             if item.payload.get("request_id").is_some() || item.payload.get("source").and_then(|s| s.as_str()) == Some(crate::claude::hooks::HOOK_SOURCE) {
                 crate::types::Reply::from_answer(&answer)?;
@@ -356,6 +601,19 @@ mod tests {
             vec!["cockpit", "inbox", "dismiss", "abc"],
             vec!["cockpit", "mcp"],
             vec!["cockpit", "mcp", "install", "--dry-run"],
+            vec!["cockpit", "sessions", "start", "hi", "--add-dir", "/a", "--add-dir", "/b", "--env", "K=V"],
+            vec!["cockpit", "sessions", "owner", "abc"],
+            vec!["cockpit", "sessions", "rename", "abc", "A better name"],
+            vec!["cockpit", "sessions", "move", "abc", "--item", "w1"],
+            vec!["cockpit", "inbox", "answer", "abc", "{}", "--note", "use rg"],
+            vec!["cockpit", "artifact", "create", "--title", "Notes", "--file", "n.md", "--item", "w1"],
+            vec!["cockpit", "artifact", "edit", "abc", "--title", "Notes 2"],
+            vec!["cockpit", "search", "amortized", "analysis"],
+            vec!["cockpit", "sessions", "inspect", "abc", "--json"],
+            vec!["cockpit", "sessions", "models"],
+            vec!["cockpit", "sessions", "set-model", "abc", "sonnet"],
+            vec!["cockpit", "sessions", "set-permission-mode", "abc", "accept_edits", "--send", "go on"],
+            vec!["cockpit", "sessions", "set-effort", "abc", "xhigh"],
         ] {
             Cli::try_parse_from(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }
@@ -370,12 +628,12 @@ mod tests {
         let decision = new(InboxKind::Decision, json!({"source": "mcp", "options": ["yes", "no"]}));
         let permission = new(InboxKind::Permission, json!({"source": "adapter", "request_id": "r1"}));
 
-        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: decision[..10].to_string(), json: r#"{"choice":"yes"}"#.into() } }).unwrap();
+        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: decision[..10].to_string(), json: r#"{"choice":"yes"}"#.into(), note: None } }).unwrap();
         assert_eq!(service.get(&decision).unwrap().unwrap().answer.unwrap()["choice"], "yes");
-        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"choice":"yes"}"#.into() } }).is_err());
-        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: "not json".into() } }).is_err());
+        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"choice":"yes"}"#.into(), note: None } }).is_err());
+        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: "not json".into(), note: None } }).is_err());
         assert_eq!(service.get(&permission).unwrap().unwrap().state, InboxState::Open);
-        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"type":"allow"}"#.into() } }).unwrap();
+        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"type":"allow"}"#.into(), note: None } }).unwrap();
         assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Dismiss { id: "zzzz".into() } }).is_err());
         run(&db, Cmd::Inbox { cmd: InboxCmd::List { all: true, json: false } }).unwrap();
         assert!(run(&db, Cmd::Mcp { cmd: Some(McpCmd::Install { dry_run: false }) }).is_err());

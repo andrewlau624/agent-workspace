@@ -6,6 +6,7 @@ mod background;
 mod boot;
 mod commands;
 mod insight;
+mod inspect;
 mod learn;
 mod ops;
 mod types;
@@ -21,6 +22,7 @@ pub fn run() {
         .manage(db.clone())
         .setup(move |app| {
             agents::init(app, &db)?;
+            inspect::init(app);
             ops::init(app, &db)?;
             learn::init(app, &db)?;
             insight::init(app, &db)?;
@@ -40,6 +42,15 @@ pub fn run() {
             commands::inbox_list,
             commands::inbox_answer,
             commands::inbox_dismiss,
+            commands::session_rename,
+            commands::session_set_project,
+            commands::search,
+            commands::artifacts_list,
+            commands::artifact_read,
+            commands::artifact_create,
+            commands::artifact_update,
+            commands::artifact_set_project,
+            commands::artifact_delete,
             commands::canvas_load,
             commands::canvas_place,
             commands::canvas_add,
@@ -58,8 +69,14 @@ pub fn run() {
             agents::session_fork,
             agents::session_interrupt,
             agents::session_prompts,
-            agents::artifacts_list,
-            agents::artifact_read,
+            agents::session_owner,
+            inspect::session_inspect,
+            inspect::session_inspect_follow,
+            inspect::session_inspect_unfollow,
+            inspect::models_list,
+            inspect::session_set_model,
+            inspect::session_set_permission_mode,
+            inspect::session_set_effort,
             // ops
             ops::terminal_open,
             ops::terminals_list,
@@ -82,6 +99,25 @@ pub fn run() {
             ops::session_promote,
             ops::work_item_create_worktree,
             ops::work_item_checks,
+            ops::project_create,
+            ops::project_update,
+            ops::project_delete,
+            ops::project_resources,
+            ops::project_resource_add,
+            ops::project_resource_remove,
+            ops::project_resource_set_primary,
+            ops::project_add_repo,
+            ops::project_place,
+            ops::work_item_start,
+            ops::work_item_activity,
+            ops::work_item_mark_seen,
+            ops::work_item_cleanup,
+            ops::repo_add,
+            ops::repo_list,
+            ops::repo_remove,
+            ops::github_status,
+            ops::catch_up,
+            ops::mark_seen,
             // learn
             learn::learn_list,
             learn::learn_apply,

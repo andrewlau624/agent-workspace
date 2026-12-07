@@ -3,7 +3,8 @@ use super::sidecar::{Sidecar, SIDECAR_EXITED};
 use super::transcript::{self, FollowFrom};
 use crate::adapter::AgentAdapter;
 use crate::types::{
-    AgentEvent, Message, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts,
+    AgentEvent, InitInfo, InitMcpServer, Message, PermissionMode, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts, UsageEvent,
+    UsageKind,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -16,16 +17,40 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_stream::wrappers::BroadcastStream;
 
+/// What a session that is reopened needs besides its id and cwd, as sidecar `StartParams` fields
+/// (`additionalDirectories`, `mcpServers`, `env`): the transcript does not record them.
+pub type ReopenParams = Arc<dyn Fn(&str) -> serde_json::Map<String, Value> + Send + Sync>;
+
 pub struct ClaudeAdapter {
     projects_root: PathBuf,
     sidecar: Arc<Sidecar>,
     /// Sessions the sidecar has open, so they can be failed if it dies.
     live: Arc<Mutex<HashSet<SessionId>>>,
+    reopen: Option<ReopenParams>,
 }
 
 impl ClaudeAdapter {
     pub fn new(projects_root: PathBuf, sidecar: Sidecar) -> Self {
-        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default() }
+        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default(), reopen: None }
+    }
+
+    /// Asked for every session the sidecar has to reopen (`send` to a cold session, `resume`).
+    pub fn with_reopen_params(mut self, reopen: ReopenParams) -> Self {
+        self.reopen = Some(reopen);
+        self
+    }
+
+    /// Whether this process's sidecar is hosting the session right now.
+    pub fn is_live(&self, id: &str) -> bool {
+        self.live.lock().unwrap().contains(id)
+    }
+
+    /// `{ sessionId, cwd, ...reopen params }` for a session the sidecar is not hosting.
+    fn reopen_params(&self, id: &str) -> Result<Value> {
+        let mut params = self.reopen.as_ref().map(|f| f(id)).unwrap_or_default();
+        params.insert("sessionId".into(), json!(id));
+        params.insert("cwd".into(), json!(self.session_cwd(id)?));
+        Ok(Value::Object(params))
     }
 
     /// `~/.claude/projects` and the sidecar found on first use (a missing sidecar only fails drive calls).
@@ -48,15 +73,71 @@ impl ClaudeAdapter {
 
     /// What the user first asked the session; `None` while it has no transcript or no prompt yet.
     pub fn first_prompt(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.names(id)?.first_prompt)
+    }
+
+    /// Claude Code's own title for the session, its first prompt and the last thing the agent said.
+    /// All `None` while it has no transcript.
+    pub fn names(&self, id: &str) -> Result<transcript::Names> {
         match transcript::find_transcript(&self.projects_root, id)? {
-            Some(path) => transcript::first_prompt(&path),
-            None => Ok(None),
+            Some(path) => transcript::names(&path),
+            None => Ok(transcript::Names::default()),
         }
     }
 
     /// The working directory recorded in the session's transcript; the sidecar needs it to reopen the session.
     fn session_cwd(&self, id: &str) -> Result<String> {
         transcript::session_cwd(&self.transcript_path(id)?)?.with_context(|| format!("transcript for {id} records no cwd"))
+    }
+
+    /// The models Claude Code offers, as the sidecar's `models` answer (`{ models, source, fetchedAt }`).
+    /// Starts the sidecar when it is not running: the list only exists inside a Claude Code process.
+    pub async fn models(&self) -> Result<Value> {
+        self.sidecar.request("models", json!({})).await
+    }
+
+    /// Sends a setting to the session if the sidecar has it open. `Ok(None)`: not live, nothing sent
+    /// (the sidecar is not started just to find that out). `Ok(Some(answer))`: applied.
+    async fn set_live(&self, method: &str, id: &str, key: &str, value: &str) -> Result<Option<Value>> {
+        if !self.is_live(id) {
+            return Ok(None);
+        }
+        let answer = self.sidecar.request(method, json!({ "sessionId": id, key: value })).await?;
+        // The sidecar closes idle sessions without saying so.
+        if answer.get("applied").and_then(Value::as_bool) != Some(true) {
+            self.live.lock().unwrap().remove(id);
+            return Ok(None);
+        }
+        Ok(Some(answer))
+    }
+
+    /// Changes the model of a live session from its next response on. `false`: the session is not live.
+    pub async fn set_model_live(&self, id: &str, model: &str) -> Result<bool> {
+        Ok(self.set_live("set_model", id, "model", model).await?.is_some())
+    }
+
+    /// Changes a live session's permission mode and returns the mode now in effect. `None`: not live.
+    pub async fn set_permission_mode_live(&self, id: &str, mode: PermissionMode) -> Result<Option<PermissionMode>> {
+        let answer = self.set_live("set_permission_mode", id, "mode", mode.sdk_name()).await?;
+        Ok(answer.map(|a| a.get("mode").and_then(Value::as_str).and_then(PermissionMode::from_sdk_name).unwrap_or(mode)))
+    }
+
+    /// Changes a live session's effort level. `false`: the session is not live.
+    pub async fn set_effort_live(&self, id: &str, effort: &str) -> Result<bool> {
+        Ok(self.set_live("set_effort", id, "effort", effort).await?.is_some())
+    }
+
+    /// What only the running Claude Code process knows (the sidecar's `inspect` answer). `None`: not live.
+    pub async fn inspect_live(&self, id: &str) -> Result<Option<Value>> {
+        if !self.is_live(id) {
+            return Ok(None);
+        }
+        let answer = self.sidecar.request("inspect", json!({ "sessionId": id })).await?;
+        if answer.get("live").and_then(Value::as_bool) != Some(true) {
+            self.live.lock().unwrap().remove(id);
+            return Ok(None);
+        }
+        Ok(Some(answer))
     }
 
     /// Stops the sidecar. Its sessions stay as they are on disk (resumable); they are not failed.
@@ -124,6 +205,33 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             result: text("result"),
             error: text("error"),
         }],
+        "usage" => {
+            let usage = raw.get("usage").unwrap_or(&Value::Null);
+            let count = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let kind = text("kind").and_then(|k| k.parse::<UsageKind>().ok());
+
+            vec![AgentEvent::Usage(UsageEvent {
+                session_id,
+                kind,
+                model: text("model"),
+                input_tokens: count("input_tokens"),
+                output_tokens: count("output_tokens"),
+                cache_read_tokens: count("cache_read_input_tokens"),
+                cache_write_tokens: count("cache_creation_input_tokens"),
+                cost_usd: raw.get("costUsd").and_then(Value::as_f64),
+                duration_ms: raw.get("durationMs").and_then(Value::as_u64),
+                context_tokens: raw.get("contextTokens").and_then(Value::as_u64),
+                context_window: raw.get("contextWindow").and_then(Value::as_u64),
+                subagent: raw.get("subagent").and_then(Value::as_bool).unwrap_or(false),
+            })]
+        }
+        "init" => vec![AgentEvent::Init(init_info(raw, session_id))],
+        "compacted" => vec![AgentEvent::Compacted {
+            session_id,
+            trigger: text("trigger"),
+            pre_tokens: raw.get("preTokens").and_then(Value::as_u64),
+            post_tokens: raw.get("postTokens").and_then(Value::as_u64),
+        }],
         SIDECAR_EXITED => {
             // Every session the dead process was hosting is over as far as the app can tell.
             let orphaned: Vec<SessionId> = live.lock().unwrap().drain().collect();
@@ -138,6 +246,25 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 .collect()
         }
         _ => Vec::new(),
+    }
+}
+
+/// The sidecar's `init` payload (also the `init` part of its `inspect` answer) → `InitInfo`.
+pub(crate) fn init_info(raw: &Value, session_id: SessionId) -> InitInfo {
+    let text = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
+    let names = |k: &str| raw.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let servers = raw.get("mcpServers").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| Some(InitMcpServer { name: s.get("name")?.as_str()?.to_owned(), status: s.get("status").and_then(Value::as_str).unwrap_or_default().to_owned() })).collect());
+    InitInfo {
+        session_id,
+        model: text("model"),
+        permission_mode: text("permissionMode").and_then(|m| PermissionMode::from_sdk_name(&m)),
+        effort: text("effort"),
+        claude_code_version: text("claudeCodeVersion"),
+        tools: names("tools"),
+        mcp_servers: servers.unwrap_or_default(),
+        skills: names("skills"),
+        slash_commands: names("slashCommands"),
+        agents: names("agents"),
     }
 }
 
@@ -217,6 +344,12 @@ impl AgentAdapter for ClaudeAdapter {
         if let Some(tools) = opts.tools {
             fields.insert("tools".into(), json!(tools));
         }
+        if !opts.additional_dirs.is_empty() {
+            fields.insert("additionalDirectories".into(), json!(opts.additional_dirs));
+        }
+        if !opts.env.is_empty() {
+            fields.insert("env".into(), json!(opts.env));
+        }
         let result = self.sidecar.request("start", params).await?;
         let id = result.get("sessionId").and_then(Value::as_str).context("sidecar start returned no sessionId")?.to_owned();
         self.live.lock().unwrap().insert(id.clone());
@@ -224,16 +357,24 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn send(&self, id: &SessionId, text: &str) -> Result<()> {
-        // The sidecar reopens the session itself when it is not live, and needs the cwd for that.
-        let cwd = if self.live.lock().unwrap().contains(id) { None } else { Some(self.session_cwd(id)?) };
-        self.sidecar.request("send", json!({ "sessionId": id, "text": text, "cwd": cwd })).await?;
+        // The sidecar reopens the session itself when it is not live (same id, the SDK's `resume`),
+        // and needs the cwd and the session's extra folders for that.
+        // They go along even when the session looks live here: the sidecar closes a session that sat
+        // idle for a while without saying so, and then reopens it from these.
+        let mut params = match self.reopen_params(id) {
+            Ok(params) => params,
+            // Started a moment ago: no transcript yet, and the sidecar still has it open.
+            Err(_) if self.is_live(id) => json!({ "sessionId": id }),
+            Err(e) => return Err(e),
+        };
+        params["text"] = json!(text);
+        self.sidecar.request("send", params).await?;
         self.live.lock().unwrap().insert(id.clone());
         Ok(())
     }
 
     async fn resume(&self, id: &SessionId) -> Result<()> {
-        let cwd = self.session_cwd(id)?;
-        self.sidecar.request("resume", json!({ "sessionId": id, "cwd": cwd })).await?;
+        self.sidecar.request("resume", self.reopen_params(id)?).await?;
         self.live.lock().unwrap().insert(id.clone());
         Ok(())
     }
@@ -280,13 +421,14 @@ mod tests {
     async fn drives_a_session_and_translates_events() {
         let (adapter, mut peer, root) = adapter_with_fake();
         let mut events = adapter.subscribe();
-        let opts = StartOpts { model: Some("haiku".into()), permission_mode: Some(crate::types::PermissionMode::AcceptEdits), tools: Some(vec![]), ..Default::default() };
+        let opts = StartOpts { model: Some("haiku".into()), permission_mode: Some(crate::types::PermissionMode::AcceptEdits), tools: Some(vec![]), additional_dirs: vec!["/work/other".into()], env: [("COCKPIT_WORK_ITEM_URL".to_owned(), "https://x/1".to_owned())].into(), ..Default::default() };
         let id = adapter.start(root.path(), "hi", opts).await.unwrap();
         assert_eq!(id, "sess-1");
         let start = peer.requests.recv().await.unwrap();
         assert_eq!(start["params"]["permissionMode"], "acceptEdits");
         assert_eq!(start["params"]["tools"], json!([]));
         assert_eq!(start["params"]["origin"], "app");
+        assert_eq!((&start["params"]["additionalDirectories"], &start["params"]["env"]), (&json!(["/work/other"]), &json!({"COCKPIT_WORK_ITEM_URL": "https://x/1"})));
 
         peer.emit(json!({"type": "ready", "sessionId": ""}));
         peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
@@ -305,7 +447,7 @@ mod tests {
         assert_eq!((q.questions[0].key.as_str(), q.questions[0].options.len(), q.questions[0].allow_custom), ("Which db?", 2, true));
         assert!(matches!(next(&mut events).await, AgentEvent::Finished { ok: true, .. }));
 
-        adapter.reply(&"r1".to_string(), Reply::Allow { always: true, updated_input: None }).await.unwrap();
+        adapter.reply(&"r1".to_string(), Reply::Allow { always: true, updated_input: None, session: false }).await.unwrap();
         let reply = loop {
             let request = peer.requests.recv().await.unwrap();
             if request["method"] == "reply" {
@@ -320,14 +462,15 @@ mod tests {
     #[tokio::test]
     async fn send_to_a_cold_session_passes_the_transcript_cwd() {
         let (adapter, mut peer, root) = adapter_with_fake();
+        let adapter = adapter.with_reopen_params(Arc::new(|id| json!({ "additionalDirectories": ["/work/notes"], "for": id }).as_object().cloned().map(|mut m| { m.remove("for"); m }).unwrap()));
         let project = root.path().join("-work-app");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("old-1.jsonl"), "{\"type\":\"user\",\"cwd\":\"/work/app\",\"message\":{\"content\":\"hi\"}}\n").unwrap();
         adapter.send(&"old-1".to_string(), "continue").await.unwrap();
-        assert_eq!(peer.requests.recv().await.unwrap()["params"], json!({"sessionId": "old-1", "text": "continue", "cwd": "/work/app"}));
-        // Now live: no cwd lookup needed.
+        assert_eq!(peer.requests.recv().await.unwrap()["params"], json!({"sessionId": "old-1", "text": "continue", "cwd": "/work/app", "additionalDirectories": ["/work/notes"]}));
+        // Live now, and the cwd still goes along: the sidecar may have closed the idle session meanwhile.
         adapter.send(&"old-1".to_string(), "more").await.unwrap();
-        assert_eq!(peer.requests.recv().await.unwrap()["params"]["cwd"], Value::Null);
+        assert_eq!(peer.requests.recv().await.unwrap()["params"]["cwd"], "/work/app");
         assert!(adapter.send(&"unknown".to_string(), "x").await.unwrap_err().to_string().contains("no Claude Code transcript"));
         assert_eq!(adapter.messages(&"old-1".to_string()).await.unwrap().len(), 1);
     }
@@ -340,5 +483,20 @@ mod tests {
         assert!(matches!(&events[1], AgentEvent::StateChanged { state: SessionState::Failed, .. }));
         assert!(live.lock().unwrap().is_empty());
         assert!(translate(&json!({"type": "something_new", "sessionId": "s1"}), &live).is_empty());
+    }
+
+    #[test]
+    fn init_usage_and_compaction_events_are_translated() {
+        let live = Mutex::default();
+        let init = translate(&json!({"type": "init", "sessionId": "s1", "model": "claude-haiku-4-5", "permissionMode": "acceptEdits", "claudeCodeVersion": "2.1.0", "effort": null, "tools": ["Read", "Bash"], "mcpServers": [{"name": "cockpit", "status": "connected"}, {"status": "nameless"}], "skills": ["learn"], "slashCommands": ["compact"], "agents": ["Explore"]}), &live);
+        let [AgentEvent::Init(info)] = init.as_slice() else { panic!("{init:?}") };
+        assert_eq!((info.model.as_deref(), info.permission_mode, info.tools.len(), info.skills.as_slice()), (Some("claude-haiku-4-5"), Some(PermissionMode::AcceptEdits), 2, ["learn".to_owned()].as_slice()));
+        assert_eq!(info.mcp_servers, [InitMcpServer { name: "cockpit".into(), status: "connected".into() }]);
+        // A mode this build does not know reads as unknown, not as an error.
+        assert!(matches!(translate(&json!({"type": "init", "sessionId": "s1", "permissionMode": "brandNew"}), &live).as_slice(), [AgentEvent::Init(i)] if i.permission_mode.is_none()));
+        let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "usage": {"input_tokens": 2, "output_tokens": 9, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 7}, "model": "claude-a", "contextTokens": 34000, "contextWindow": 200000, "costUsd": 0.5, "durationMs": 900}), &live);
+        let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
+        assert_eq!((u.kind, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.duration_ms, u.context_tokens, u.context_window), (Some(UsageKind::Turn), 2, 9, 50, 7, Some(0.5), Some(900), Some(34000), Some(200000)));
+        assert_eq!(translate(&json!({"type": "compacted", "sessionId": "s1", "trigger": "auto", "preTokens": 150000, "postTokens": null}), &live), [AgentEvent::Compacted { session_id: "s1".into(), trigger: Some("auto".into()), pre_tokens: Some(150000), post_tokens: None }]);
     }
 }

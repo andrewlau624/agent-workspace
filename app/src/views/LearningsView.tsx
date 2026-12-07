@@ -3,17 +3,14 @@ import "../styles/learnings.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, Menu, Page } from "../components/ui";
-import { useAction, useKeys, useListNav, useQuery } from "../lib/hooks";
+import { Button, Empty, Icon, IconButton, Page } from "../components/ui";
+import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { relTime } from "../lib/model";
 import type { LearnChange } from "../types";
 
 export const LEARNINGS_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "j / k", label: "Select a change" },
   { keys: "↵", label: "Show or hide the selected change's diff" },
-  { keys: "a", label: "Apply the selected waiting change" },
-  { keys: "x", label: "Dismiss the selected waiting change" },
-  { keys: "u", label: "Undo the selected applied change" },
 ];
 
 /** A unified diff from learn, already without its file header: the hunks only. */
@@ -53,19 +50,10 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
           )}
         </span>
         <span className="row-end" onClick={(e) => e.stopPropagation()}>
-          {waiting ? (
-            <>
-              <Button variant="primary" busy={busy} onClick={onApply}>
-                Apply
-              </Button>
-              <Button variant="ghost" busy={busy} onClick={onDismiss}>
-                Dismiss
-              </Button>
-            </>
-          ) : (
+          {!waiting && (
             <>
               {relTime(change.at).replace(" ago", "")}
-              <Menu items={[{ label: "Undo", icon: "restore", disabled: busy, onSelect: onUndo }]} />
+              <IconButton icon="restore" label="Undo" disabled={busy} onClick={onUndo} />
             </>
           )}
         </span>
@@ -78,6 +66,16 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
             <span title={change.target_path}>{change.target}</span>
           </p>
           <Diff text={change.diff} />
+          {waiting && (
+            <div className="lib-actions">
+              <Button variant="primary" busy={busy} onClick={onApply}>
+                Apply
+              </Button>
+              <Button variant="ghost" disabled={busy} onClick={onDismiss}>
+                Dismiss
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </li>
@@ -88,7 +86,8 @@ export function LearningsView() {
   const app = useApp();
   const learnings = useQuery(() => api.learnList(), []);
   const [open, setOpen] = useState<string | null>(null);
-  const [run, busy] = useAction(app.fail);
+  const [run] = useAction(app.fail);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const waiting = learnings.data?.waiting ?? [];
   const applied = learnings.data?.applied ?? [];
   const rows = [...waiting, ...applied];
@@ -96,20 +95,13 @@ export function LearningsView() {
   const [selected, setSelected] = useListNav(rows.length, (i) => toggle(rows[i]!.id), true, -1);
   useEffect(() => document.querySelector(".learn-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
 
-  const act = (fn: (id: string) => Promise<void>) => (id: string) => run(() => fn(id).then(learnings.reload));
+  const act = (fn: (id: string) => Promise<void>) => (id: string) => (setBusyId(id), run(() => fn(id).then(learnings.reload)).finally(() => setBusyId((b) => (b === id ? null : b))));
   const apply = act(api.learnApply);
   const dismiss = act(api.learnDismiss);
   const undo = act(api.learnUndo);
-  const current = rows[selected];
-  const isWaiting = selected < waiting.length;
-  useKeys({
-    a: current && isWaiting && !busy ? () => apply(current.id) : undefined,
-    x: current && isWaiting && !busy ? () => dismiss(current.id) : undefined,
-    u: current && !isWaiting && !busy ? () => undo(current.id) : undefined,
-  });
 
   const row = (c: LearnChange, i: number, isWaitingRow: boolean) => (
-    <ChangeRow key={c.id} change={c} waiting={isWaitingRow} selected={i === selected} open={open === c.id} busy={busy} onToggle={() => (setSelected(i), toggle(c.id))} onApply={() => apply(c.id)} onDismiss={() => dismiss(c.id)} onUndo={() => undo(c.id)} />
+    <ChangeRow key={c.id} change={c} waiting={isWaitingRow} selected={i === selected} open={open === c.id} busy={busyId === c.id} onToggle={() => (setSelected(i), toggle(c.id))} onApply={() => apply(c.id)} onDismiss={() => dismiss(c.id)} onUndo={() => undo(c.id)} />
   );
   return (
     <Page title="Learnings">

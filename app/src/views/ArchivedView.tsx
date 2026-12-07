@@ -1,6 +1,6 @@
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, Menu, Page } from "../components/ui";
+import { Empty, Icon, IconButton, Page } from "../components/ui";
 import { useAction, useQuery } from "../lib/hooks";
 import { relTime, sessionTitle } from "../lib/model";
 
@@ -14,19 +14,23 @@ export function ArchivedView() {
   const rows = [
     ...(items.data ?? []).map((i) => ({ kind: "item" as const, id: i.id, title: i.title, at: i.updated_at })),
     ...(sessions.data ?? []).map((s) => ({ kind: "session" as const, id: s.id, title: sessionTitle(s, app.prompts), at: s.updated_at })),
-  ];
+  ].sort((a, b) => b.at.localeCompare(a.at));
   return (
     <Page title="Archived">
-      {items.data && sessions.data && rows.length === 0 && <Empty>Nothing is archived.</Empty>}
+      {items.error && <p className="inline-error">{items.error}</p>}
+      {sessions.error && <p className="inline-error">{sessions.error}</p>}
+      {items.data && sessions.data && rows.length === 0 && <Empty>Nothing archived</Empty>}
       <ul className="list">
         {rows.map((r) => (
-          <li key={`${r.kind}:${r.id}`} className="row archived-row">
+          <li key={`${r.kind}:${r.id}`} className="row archived-row" onClick={() => app.go({ view: r.kind, id: r.id })}>
             <Icon name={r.kind === "item" ? "layout" : "chat"} />
             <span className="row-main">
               <span className="row-title">{r.title}</span>
             </span>
-            <span className="row-end">{relTime(r.at)}</span>
-            <Menu items={[{ label: "Restore", icon: "restore", onSelect: () => restore(r.kind, r.id) }]} />
+            <span className="row-end" onClick={(e) => e.stopPropagation()}>
+              {relTime(r.at)}
+              <IconButton icon="restore" label="Restore" onClick={() => restore(r.kind, r.id)} />
+            </span>
           </li>
         ))}
       </ul>

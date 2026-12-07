@@ -7,9 +7,29 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { MOCK_MODE } from "./mock/flag";
 import { mock } from "./mock";
 import type {
+  ActivityItem,
   AppInfo,
   Artifact,
   ArtifactContent,
+  CatchUp,
+  Cleanup,
+  Effort,
+  GithubStatus,
+  InspectUpdate,
+  ModelInfo,
+  SessionInspection,
+  SettingChange,
+  LinkedRepo,
+  NewNote,
+  PermissionMode,
+  NewProject,
+  ProjectPatch,
+  ProjectResource,
+  ResourceKind,
+  SearchHit,
+  SessionOwner,
+  SessionPlace,
+  StartedWork,
   BragAdd,
   BragEdit,
   BragEntry,
@@ -51,7 +71,12 @@ export interface Backend {
   sessionsList(state?: SessionState): Promise<Session[]>;
   sessionsGet(id: string): Promise<Session | null>;
   inboxList(state?: InboxState, kind?: InboxKind): Promise<InboxItem[]>;
-  inboxAnswer(id: string, answer: InboxAnswer): Promise<void>;
+  /**
+   * Answers an inbox item from anywhere; resolves to the session it unblocked, as it is now (null: no session).
+   * `note` is text for the agent: with a denial it is the reason, otherwise it is sent as the next message.
+   * `{ type: "allow", session: true }` allows every similar call for the rest of the session.
+   */
+  inboxAnswer(id: string, answer: InboxAnswer, note?: string): Promise<Session | null>;
   inboxDismiss(id: string): Promise<void>;
   // A work item's canvas (cockpit_core::canvas), drawn by views/project/Canvas.tsx.
   canvasLoad(workItemId: string): Promise<Canvas>;
@@ -81,8 +106,26 @@ export interface Backend {
   sessionFork(sessionId: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
-  /** First prompts of the sessions that have no title, by session id: what such a session is called. */
+  /** Derived names by session id: Claude Code's own title (generated or `/rename`d), else the first prompt. `Session.title`, set by the user, wins over it. */
   sessionPrompts(): Promise<Record<string, string>>;
+  /** Names a session; null goes back to the derived name. */
+  sessionRename(sessionId: string, title: string | null): Promise<Session>;
+  /** Puts a session in a project, moves it to another, or (null) makes it a chat of its own. Its artifacts move with it. */
+  sessionSetProject(sessionId: string, workItemId: string | null): Promise<Session>;
+  /** What the session loaded, what fills its context, what it spent and which tools it ran. No model call. */
+  sessionInspect(sessionId: string): Promise<SessionInspection>;
+  /** A snapshot now and after every change, and usage / init / compaction events of a running turn in between. */
+  sessionInspectFollow(sessionId: string, onUpdate: (update: InspectUpdate) => void): Unsubscribe;
+  /** The models Claude Code offers this account. */
+  modelsList(): Promise<ModelInfo[]>;
+  /** Changes the model: now if the session is open in the app (also mid-turn), else on its next reopen. */
+  sessionSetModel(sessionId: string, model: string): Promise<SettingChange>;
+  sessionSetPermissionMode(sessionId: string, mode: PermissionMode): Promise<SettingChange>;
+  sessionSetEffort(sessionId: string, effort: Effort): Promise<SettingChange>;
+  /** Who has the session open: this app, a terminal (with the process id), or nobody. Only `terminal` blocks sending. */
+  sessionOwner(sessionId: string): Promise<SessionOwner>;
+  /** Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links; archived ones are flagged. */
+  search(query: string, limit?: number): Promise<SearchHit[]>;
   /** Archives or restores a session or a project. Archived things leave the default lists. */
   archiveSet(kind: "session" | "item", id: string, archived: boolean): Promise<void>;
   archivedSessions(): Promise<Session[]>;
@@ -100,10 +143,46 @@ export interface Backend {
   terminalResize(terminalId: string, cols: number, rows: number): Promise<void>;
   terminalClose(terminalId: string): Promise<void>;
 
+  /** Projects, pinned first. Issues and pull requests attached to a project are included, with `parent_id` set: hide those from the board. */
   workItemsList(): Promise<WorkItem[]>;
+  /** A new project. With `github_url` the project is that issue or pull request. */
+  projectCreate(project: NewProject): Promise<WorkItem>;
+  /** Rename, describe, pin, mark done or reopen. Absent fields stay as they are. */
+  projectUpdate(workItemId: string, patch: ProjectPatch): Promise<WorkItem>;
+  /** Deletes the project with its canvas, resources and artifacts. Its sessions stay, as chats. */
+  projectDelete(workItemId: string): Promise<void>;
+  projectResources(workItemId: string): Promise<ProjectResource[]>;
+  /** Adds a folder, file, url, github (issue / pull request URL) or repo (the clone's folder) to a project. */
+  projectResourceAdd(workItemId: string, kind: ResourceKind, value: string, label?: string, primary?: boolean): Promise<ProjectResource>;
+  projectResourceRemove(resourceId: string): Promise<void>;
+  /** Makes a folder or repository the place the project's sessions start. */
+  projectResourceSetPrimary(resourceId: string): Promise<void>;
+  /** Adds a repository (its clone) the project also works in; it gets a worktree on the project's branch. */
+  projectAddRepo(workItemId: string, folder: string): Promise<ProjectResource>;
+  /** Where a new session of the project would run. Creates nothing. */
+  projectPlace(workItemId: string): Promise<SessionPlace>;
+  /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
+  projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
+  /** The user looked at the project: what was said so far stops asking for attention. */
+  projectMarkSeen(workItemId: string): Promise<void>;
+  /** Picks a project up: worktrees (a pull request's on its head branch), then a session whose first prompt explains the ticket. Idempotent. */
+  workItemStart(workItemId: string): Promise<StartedWork>;
+  /** Removes every worktree of the project; ones with uncommitted work are kept and reported unless `force`. */
+  workItemCleanup(workItemId: string, force: boolean): Promise<Cleanup>;
+  /** Links the repository cloned at `folder` (owner/name comes from its origin remote). */
+  repoAdd(folder: string): Promise<LinkedRepo>;
+  repoList(): Promise<LinkedRepo[]>;
+  /** Stops polling `owner/name`. Projects, sessions and worktrees made from it stay. */
+  repoRemove(repo: string): Promise<void>;
+  /** Linked repos with their last sync and its error, and the state of the last sync as a whole. */
+  githubStatus(): Promise<GithubStatus>;
+  /** What happened since `since` (default: the last markSeen), grouped by project. */
+  catchUp(since?: string): Promise<CatchUp>;
+  /** Records that the user has seen everything up to now; resolves to that moment. */
+  markSeen(): Promise<string>;
   /** Creates the item's worktree, or returns the one it already has. */
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
-  /** A pull request's CI checks, each with its latest conclusion. */
+  /** The current check runs of the project's pull requests, running ones included. */
   workItemChecks(workItemId: string): Promise<Check[]>;
   /** The project itself when it is a pull request, plus the pull requests on its sessions' branches. */
   workItemPullRequests(workItemId: string): Promise<WorkItem[]>;
@@ -115,8 +194,8 @@ export interface Backend {
 
   workflowsList(): Promise<WorkflowEntry[]>;
   workflowsValidate(): Promise<WorkflowEntry[]>;
-  /** "Run now": resolves when the run has finished; it is listed as running meanwhile. */
-  workflowRun(name: string): Promise<WorkflowRun>;
+  /** "Run now": resolves when the run has finished; it is listed as running meanwhile. With `workItemId` it runs on that project, issue or pull request. */
+  workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>;
   /** Newest first. */
   workflowRuns(name: string): Promise<WorkflowRun[]>;
 
@@ -147,8 +226,16 @@ export interface Backend {
   /** The brag document (markdown) for the period containing today; hidden entries are left out. */
   bragExport(period: BragPeriod): Promise<string>;
 
+  /** Artifacts of a session, of a project (its sessions' included), or with neither: all of them. */
   artifactsList(subject: { session_id?: string; work_item_id?: string }): Promise<Artifact[]>;
   artifactRead(id: string): Promise<ArtifactContent>;
+  /** A note of the user's own, in a project, kept from a session, or neither. */
+  noteCreate(note: NewNote): Promise<Artifact>;
+  /** Changes the title and/or replaces the body of any artifact, the agent's included. */
+  artifactUpdate(id: string, patch: { title?: string; markdown?: string }): Promise<Artifact>;
+  /** Moves an artifact into a project, or (null) out of any. */
+  artifactSetProject(id: string, workItemId: string | null): Promise<Artifact>;
+  artifactDelete(id: string): Promise<void>;
 }
 
 const DB_CHANGED = "cockpit://db-changed"; // app/src-tauri/src/types.rs
@@ -159,7 +246,14 @@ const real: Backend = {
   sessionsList: (state) => invoke("sessions_list", { state: state ?? null, limit: null }),
   sessionsGet: (id) => invoke("sessions_get", { id }),
   inboxList: (state, kind) => invoke("inbox_list", { state: state ?? null, kind: kind ?? null }),
-  inboxAnswer: (id, answer) => invoke("inbox_answer", { id, answer }),
+  inboxAnswer: (id, answer, note) => invoke("inbox_answer", { id, answer, note: note ?? null }),
+  sessionRename: (sessionId, title) => invoke("session_rename", { sessionId, title }),
+  sessionSetProject: (sessionId, workItemId) => invoke("session_set_project", { sessionId, workItemId }),
+  search: (query, limit) => invoke("search", { query, limit: limit ?? null }),
+  noteCreate: (note) => invoke("artifact_create", { note }),
+  artifactUpdate: (id, patch) => invoke("artifact_update", { id, title: patch.title ?? null, markdown: patch.markdown ?? null }),
+  artifactSetProject: (id, workItemId) => invoke("artifact_set_project", { id, workItemId }),
+  artifactDelete: (id) => invoke("artifact_delete", { id }),
   inboxDismiss: (id) => invoke("inbox_dismiss", { id }),
   canvasLoad: (workItemId) => invoke("canvas_load", { workItemId }),
   canvasPlace: (nodeId, x, y, w, h) => invoke("canvas_place", { nodeId, x, y, w, h }),
@@ -186,6 +280,20 @@ const real: Backend = {
   },
   sessionSend: (sessionId, text) => invoke("session_send", { sessionId, text }),
   sessionPrompts: () => invoke("session_prompts"),
+  sessionOwner: (sessionId) => invoke("session_owner", { sessionId }),
+  // ── inspector (src-tauri/src/inspect.rs) ──
+  sessionInspect: (sessionId) => invoke("session_inspect", { sessionId }),
+  sessionInspectFollow: (sessionId, onUpdate) => {
+    const onUpdateChannel = new Channel<InspectUpdate>(onUpdate);
+    const started = invoke("session_inspect_follow", { sessionId, onUpdate: onUpdateChannel });
+    started.catch((e) => console.error("session_inspect_follow failed", e));
+    // Unfollow only after the follow is registered, or a quick unmount would leave it running.
+    return () => void started.finally(() => invoke("session_inspect_unfollow", { channelId: onUpdateChannel.id }));
+  },
+  modelsList: () => invoke("models_list"),
+  sessionSetModel: (sessionId, model) => invoke("session_set_model", { sessionId, model }),
+  sessionSetPermissionMode: (sessionId, mode) => invoke("session_set_permission_mode", { sessionId, mode }),
+  sessionSetEffort: (sessionId, effort) => invoke("session_set_effort", { sessionId, effort }),
   archiveSet: (kind, id, archived) => invoke("archive_set", { kind, id, archived }),
   archivedSessions: () => invoke("archived_sessions"),
   archivedWorkItems: () => invoke("archived_work_items"),
@@ -218,6 +326,25 @@ const real: Backend = {
   terminalResize: (id, cols, rows) => invoke("terminal_resize", { id, cols, rows }),
   terminalClose: (id) => invoke("terminal_close", { id }),
   workItemsList: () => invoke("work_items_list"),
+  projectCreate: (project) => invoke("project_create", { project }),
+  projectUpdate: (workItemId, patch) => invoke("project_update", { workItemId, patch }),
+  projectDelete: (workItemId) => invoke("project_delete", { workItemId }),
+  projectResources: (workItemId) => invoke("project_resources", { workItemId }),
+  projectResourceAdd: (workItemId, kind, value, label, primary) => invoke("project_resource_add", { workItemId, kind, value, label: label ?? null, primary: primary ?? null }),
+  projectResourceRemove: (resourceId) => invoke("project_resource_remove", { resourceId }),
+  projectResourceSetPrimary: (resourceId) => invoke("project_resource_set_primary", { resourceId }),
+  projectAddRepo: (workItemId, folder) => invoke("project_add_repo", { workItemId, folder }),
+  projectPlace: (workItemId) => invoke("project_place", { workItemId }),
+  projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
+  projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
+  workItemStart: (workItemId) => invoke("work_item_start", { workItemId }),
+  workItemCleanup: (workItemId, force) => invoke("work_item_cleanup", { workItemId, force }),
+  repoAdd: (folder) => invoke("repo_add", { folder }),
+  repoList: () => invoke("repo_list"),
+  repoRemove: (repo) => invoke("repo_remove", { repo }),
+  githubStatus: () => invoke("github_status"),
+  catchUp: (since) => invoke("catch_up", { since: since ?? null }),
+  markSeen: () => invoke("mark_seen"),
   workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
   workItemPullRequests: (workItemId) => invoke("work_item_pull_requests", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
@@ -227,7 +354,7 @@ const real: Backend = {
   workspaceRemove: (idOrPath, force) => invoke("workspace_remove", { idOrPath, force }),
   workflowsList: () => invoke("workflows_list"),
   workflowsValidate: () => invoke("workflows_validate"),
-  workflowRun: (name) => invoke("workflow_run", { name }),
+  workflowRun: (name, workItemId) => invoke("workflow_run", { name, workItemId: workItemId ?? null }),
   workflowRuns: (name) => invoke("workflow_runs", { name, limit: null }),
 
   // ── learn (src-tauri/src/learn.rs) ──

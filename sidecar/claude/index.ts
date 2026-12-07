@@ -1,10 +1,12 @@
 // Agent Cockpit sidecar: one process hosting the Claude Agent SDK for every app-driven session.
 //
 // Protocol: newline-delimited JSON-RPC 2.0 over stdio.
-//   requests  (stdin):  start, send, resume, fork, interrupt, close, list, messages, reply, ping, shutdown
+//   requests  (stdin):  start, send, resume, fork, interrupt, close, list, messages, reply, ping, shutdown,
+//                       models, set_model, set_permission_mode, set_effort, inspect
 //   responses (stdout): { jsonrpc, id, result } | { jsonrpc, id, error: { code, message } }
 //   events    (stdout): { jsonrpc, method: "event", params: { type, sessionId, ... } }
 //     type = message | state | permission_requested | question_asked | request_cancelled | finished
+//            | init (what the session loaded) | usage (per assistant response and per turn) | compacted
 // stdout carries protocol lines only; diagnostics go to stderr.
 //
 // Runs under bun (`bun index.ts`) or node >= 22.6 (`node --experimental-strip-types index.ts`):
@@ -15,6 +17,7 @@ import {
   listSessions,
   getSessionMessages,
   type CanUseTool,
+  type ModelInfo,
   type Options,
   type PermissionResult,
   type PermissionUpdate,
@@ -30,13 +33,14 @@ type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
 
 /** What the Rust side sends in `reply`. */
 type Reply =
-  | { type: "allow"; always?: boolean; updated_input?: Json | null }
+  | { type: "allow"; always?: boolean; session?: boolean; updated_input?: Json | null }
   | { type: "deny"; message?: string | null; interrupt?: boolean }
   | { type: "answers"; answers: Record<string, string | string[]> }
   | { type: "cancel" };
 
 interface Pending {
   sessionId: string;
+  toolName: string;
   input: Json;
   suggestions?: PermissionUpdate[];
   resolve: (result: PermissionResult) => void;
@@ -49,6 +53,10 @@ interface Live {
   end: () => void;
   state: SessionState;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** The SDK's `system:init` message, as sent in the `init` event; kept for `inspect`. */
+  init?: Json;
+  /** The model of the latest main-thread response. */
+  lastModel?: string;
 }
 
 interface StartParams {
@@ -61,12 +69,25 @@ interface StartParams {
   tools?: string[];
   env?: Record<string, string>;
   origin?: string;
+  /** More folders the agent may work in besides `cwd` (the SDK's `additionalDirectories`, as `--add-dir`). */
+  additionalDirectories?: string[];
+  /** The SDK's `effort` option: low | medium | high | xhigh | max. */
+  effort?: Options["effort"];
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
 const IDLE_CLOSE_MS = Number(process.env.COCKPIT_SIDECAR_IDLE_MS ?? 10 * 60 * 1000);
 
+/** A control request to a busy CLI gets this long before `inspect` reports the field as unavailable. */
+const CONTROL_TIMEOUT_MS = Number(process.env.COCKPIT_SIDECAR_CONTROL_MS ?? 8000);
+
+const PROBE_TIMEOUT_MS = 45_000;
+/** How long the end of a turn waits for the context size before it is reported without it. */
+const TURN_CONTEXT_TIMEOUT_MS = 2000;
+
 const live = new Map<string, Live>();
+/** The model list is only available from a running CLI: the last answer is kept for when none is live. */
+let modelsCache: { models: ModelInfo[]; fetchedAt: string } | undefined;
 const pending = new Map<string, Pending>();
 
 function write(line: Json): void {
@@ -147,10 +168,12 @@ function cancelPending(sessionId: string, reason: string): void {
 /** Permissions and AskUserQuestion both arrive here and stay pending until the Rust side sends `reply`. */
 function canUseToolFor(sessionId: string): CanUseTool {
   return (toolName, input, options) =>
+    // The app's own tools (publish an artifact, ask the user, notify) never need the user's permission.
+    toolName.startsWith("mcp__cockpit__") ? Promise.resolve<PermissionResult>({ behavior: "allow", updatedInput: input }) :
     new Promise<PermissionResult>((resolve) => {
       const requestId = randomUUID();
       const session = live.get(sessionId);
-      pending.set(requestId, { sessionId, input, suggestions: options.suggestions, resolve });
+      pending.set(requestId, { sessionId, toolName, input, suggestions: options.suggestions, resolve });
       options.signal.addEventListener("abort", () => {
         if (!pending.delete(requestId)) return;
         resolve({ behavior: "deny", message: "aborted" });
@@ -182,7 +205,11 @@ function toPermissionResult(p: Pending, reply: Reply): PermissionResult {
       return {
         behavior: "allow",
         updatedInput: reply.updated_input ?? p.input,
-        ...(reply.always && p.suggestions?.length ? { updatedPermissions: p.suggestions } : {}),
+        ...(reply.session
+          ? { updatedPermissions: sessionRules(p) }
+          : reply.always && p.suggestions?.length
+            ? { updatedPermissions: p.suggestions }
+            : {}),
       };
     case "answers": {
       // AskUserQuestion: answers keyed by question text; multi-select labels are joined with ", ".
@@ -199,6 +226,17 @@ function toPermissionResult(p: Pending, reply: Reply): PermissionResult {
     default:
       throw new Error(`unknown reply type: ${JSON.stringify(reply)}`);
   }
+}
+
+/**
+ * "Allow all similar for this session": the rules Claude Code suggested for this request, kept in
+ * the session only (`destination: "session"`, nothing written to a settings file). Without a
+ * suggestion, a rule for the whole tool.
+ */
+function sessionRules(p: Pending): PermissionUpdate[] {
+  const suggested = (p.suggestions ?? []).filter((s) => s.type === "addRules" || s.type === "addDirectories");
+  if (suggested.length > 0) return suggested.map((s) => ({ ...s, destination: "session" }) as PermissionUpdate);
+  return [{ type: "addRules", rules: [{ toolName: p.toolName }], behavior: "allow", destination: "session" }];
 }
 
 /** Opens a live streaming-input session. `resume` continues an existing transcript under the same id. */
@@ -223,6 +261,8 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     ...(params.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
     ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
     ...(params.tools ? { tools: params.tools } : {}),
+    ...(params.additionalDirectories?.length ? { additionalDirectories: params.additionalDirectories } : {}),
+    ...(params.effort ? { effort: params.effort } : {}),
     ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
   };
   const q = query({ prompt: input.iterable, options });
@@ -235,7 +275,8 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
 async function pump(session: Live): Promise<void> {
   const { sessionId } = session;
   try {
-    for await (const message of session.query) forward(session, message);
+    // One at a time: a turn's end waits a moment for the context size, and nothing may overtake it.
+    for await (const message of session.query) await forward(session, message);
     if (live.get(sessionId) === session) {
       live.delete(sessionId);
       emit("state", sessionId, { state: "done" });
@@ -251,11 +292,15 @@ async function pump(session: Live): Promise<void> {
   }
 }
 
-function forward(session: Live, message: SDKMessage): void {
+async function forward(session: Live, message: SDKMessage): Promise<void> {
   const { sessionId } = session;
   switch (message.type) {
     case "assistant":
     case "user":
+      if (message.type === "assistant") {
+        emitUsage(sessionId, message.message as unknown as Json, Boolean(message.parent_tool_use_id));
+        if (!message.parent_tool_use_id && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
+      }
       if (message.parent_tool_use_id) return; // subagent chatter stays out of the main transcript view
       emit("message", sessionId, { role: message.type, uuid: (message as { uuid?: string }).uuid ?? null, message: message.message as unknown as Json });
       if (session.state !== "waiting") setState(session, "working");
@@ -264,6 +309,22 @@ function forward(session: Live, message: SDKMessage): void {
       const ok = message.subtype === "success" && !message.is_error;
       // State first, so `finished` is the last event of a turn.
       setState(session, "idle");
+      // What fills the context window now and how big the window is, as `/context` counts them
+      // (the `contextWindow` in the result's `modelUsage` is the model's maximum, not this session's
+      // window). Answered from local numbers; skipped if Claude Code does not answer at once.
+      const context = live.get(sessionId) === session ? (await settle(session.query.getContextUsage({ detail: "summary" }), TURN_CONTEXT_TIMEOUT_MS)).value : undefined;
+      // Before `finished`, which stays the last event of a turn. `costUsd` is the session's total so far.
+      emit("usage", sessionId, {
+        kind: "turn",
+        model: session.lastModel ?? null,
+        usage: (message.usage ?? null) as Json | null,
+        contextTokens: context?.totalTokens ?? null,
+        contextWindow: context?.maxTokens ?? null,
+        costUsd: message.total_cost_usd ?? null,
+        durationMs: message.duration_ms ?? null,
+        durationApiMs: message.duration_api_ms ?? null,
+        numTurns: message.num_turns ?? null,
+      });
       emit("finished", sessionId, {
         ok,
         result: message.subtype === "success" ? message.result : null,
@@ -275,7 +336,24 @@ function forward(session: Live, message: SDKMessage): void {
     }
     case "system":
       if (message.subtype === "init") {
-        emit("init", sessionId, { model: message.model, cwd: message.cwd, permissionMode: message.permissionMode, claudeCodeVersion: message.claude_code_version ?? null });
+        session.init = {
+          model: message.model,
+          cwd: message.cwd,
+          permissionMode: message.permissionMode,
+          claudeCodeVersion: message.claude_code_version ?? null,
+          effort: message.effort ?? null,
+          tools: message.tools ?? [],
+          mcpServers: message.mcp_servers ?? [],
+          skills: message.skills ?? [],
+          slashCommands: message.slash_commands ?? [],
+          agents: message.agents ?? [],
+          plugins: (message.plugins ?? []).map((p) => p.name),
+          outputStyle: message.output_style ?? null,
+        };
+        emit("init", sessionId, session.init);
+      } else if (message.subtype === "compact_boundary") {
+        const meta = message.compact_metadata;
+        emit("compacted", sessionId, { trigger: meta.trigger, preTokens: meta.pre_tokens, postTokens: meta.post_tokens ?? null, durationMs: meta.duration_ms ?? null });
       } else if (message.subtype === "session_state_changed") {
         const map = { idle: "idle", running: "working", requires_action: "waiting" } as const;
         setState(session, map[message.state]);
@@ -284,6 +362,91 @@ function forward(session: Live, message: SDKMessage): void {
     default:
       return; // stream events, status, hook progress...: not needed by the app
   }
+}
+
+/** One assistant API response's token usage; `subagent` when it belongs to a Task/Agent tool call. */
+function emitUsage(sessionId: string, message: Json, subagent: boolean): void {
+  if (!message.usage) return;
+  emit("usage", sessionId, { kind: "message", messageId: message.id ?? null, model: message.model ?? null, usage: message.usage as Json, subagent });
+}
+
+/** Resolves to `{ value }`, or to `{ error }` when the call fails or the CLI does not answer in time. */
+async function settle<T>(call: Promise<T>, timeoutMs = CONTROL_TIMEOUT_MS): Promise<{ value?: T; error?: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ error: string }>((resolve) => {
+    timer = setTimeout(() => resolve({ error: `no answer from Claude Code within ${timeoutMs} ms` }), timeoutMs);
+  });
+  try {
+    return await Promise.race([call.then((value) => ({ value })), timeout]);
+  } catch (error) {
+    return { error: String((error as Error)?.message ?? error) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * The models Claude Code offers this account. The list comes from a running CLI (its `initialize`
+ * answer): a live session when there is one, else the cached last answer, else a short-lived CLI
+ * that is opened with no prompt (no model call is made) and closed again.
+ */
+async function listModels(params: Json): Promise<Json> {
+  const preferred = typeof params.sessionId === "string" ? live.get(params.sessionId) : undefined;
+  const session = preferred ?? live.values().next().value;
+  if (session) {
+    const answer = await settle(session.query.supportedModels());
+    if (answer.value) {
+      modelsCache = { models: answer.value, fetchedAt: new Date().toISOString() };
+      return { models: answer.value, source: "live", fetchedAt: modelsCache.fetchedAt };
+    }
+  }
+  if (modelsCache && params.refresh !== true) return { models: modelsCache.models, source: "cached", fetchedAt: modelsCache.fetchedAt };
+  const input = inputQueue();
+  const probe = query({
+    prompt: input.iterable,
+    options: {
+      cwd: typeof params.cwd === "string" ? params.cwd : process.cwd(),
+      persistSession: false,
+      stderr: (data) => log(`claude[models] ${data.trimEnd()}`),
+      ...(process.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.COCKPIT_CLAUDE_PATH } : {}),
+    },
+  });
+  try {
+    // A cold start of Claude Code: usually 1-2 s, much longer on a busy machine.
+    const answer = await settle(probe.supportedModels(), PROBE_TIMEOUT_MS);
+    if (!answer.value) throw new Error(`could not list models: ${answer.error}`);
+    modelsCache = { models: answer.value, fetchedAt: new Date().toISOString() };
+    return { models: answer.value, source: "probe", fetchedAt: modelsCache.fetchedAt };
+  } finally {
+    input.end();
+    probe.close();
+  }
+}
+
+/**
+ * What only a running CLI knows about a session: its init info, MCP server status and the context
+ * breakdown. `detail: "summary"` answers from the last response's usage and local estimates, so
+ * reading it makes no API call. Each part is `{ value }` or `{ error }`.
+ */
+async function inspectLive(sessionId: string): Promise<Json> {
+  const session = live.get(sessionId);
+  if (!session) return { live: false };
+  const [context, mcp] = await Promise.all([settle(session.query.getContextUsage({ detail: "summary" })), settle(session.query.mcpServerStatus())]);
+  return {
+    live: true,
+    state: session.state,
+    init: session.init ?? null,
+    context: context.value ? { value: slimContext(context.value as unknown as Json) } : { error: context.error ?? "unavailable" },
+    mcpServers: mcp.value
+      ? { value: mcp.value.map((s) => ({ name: s.name, status: s.status, error: s.error ?? null, scope: s.scope ?? null, source: s.source ?? null, toolCount: s.tools ? s.tools.length : null })) }
+      : { error: mcp.error ?? "unavailable" },
+  };
+}
+
+/** The context answer without its rendering grid. */
+function slimContext(context: Json): Json {
+  const { gridRows: _gridRows, ...rest } = context;
+  return rest;
 }
 
 function requireString(params: Json, key: string): string {
@@ -296,6 +459,8 @@ async function handle(method: string, params: Json): Promise<unknown> {
   switch (method) {
     case "ping":
       return { ok: true, pid: process.pid, live: live.size, pending: pending.size };
+    case "is_live":
+      return { live: live.has(requireString(params, "sessionId")) };
     case "start": {
       const start = params as unknown as StartParams;
       requireString(params, "cwd");
@@ -325,6 +490,31 @@ async function handle(method: string, params: Json): Promise<unknown> {
       session.push(userMessage(text));
       return { ok: true };
     }
+    case "models":
+      return listModels(params);
+    case "set_model": {
+      // Applies to the next response of a live session, also in the middle of a turn. Not live: the caller stores it for the next reopen.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { applied: false };
+      await session.query.setModel(requireString(params, "model"));
+      return { applied: true };
+    }
+    case "set_permission_mode": {
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { applied: false };
+      const mode = requireString(params, "mode") as NonNullable<Options["permissionMode"]>;
+      const answer = await session.query.setPermissionMode(mode);
+      // The mode now in effect, which is not always the one asked for.
+      return { applied: true, mode: answer?.mode ?? mode };
+    }
+    case "set_effort": {
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { applied: false };
+      await session.query.applyFlagSettings({ effortLevel: requireString(params, "effort") as NonNullable<Options["effort"]> });
+      return { applied: true };
+    }
+    case "inspect":
+      return inspectLive(requireString(params, "sessionId"));
     case "fork": {
       const sessionId = requireString(params, "sessionId");
       const result = await forkSession(sessionId, {

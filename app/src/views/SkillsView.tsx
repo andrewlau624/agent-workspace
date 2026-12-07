@@ -46,14 +46,14 @@ function RunRow({ inv }: { inv: SkillInvocation }) {
   const other = inv.signals.filter((k) => k !== "rating_up" && k !== "rating_down").map((k) => SIGNAL_LABEL[k]);
   const set = (rating: SkillRating) => run(() => api.skillsRate(inv.id, rating));
   return (
-    <li className="row run-row" onClick={() => session && app.go({ view: "session", id: session.id })}>
+    <li className={session ? "row run-row" : "row row-static run-row"} onClick={() => session && app.go({ view: "session", id: session.id })}>
       <span className="row-main">
         <span className="row-title">{session ? sessionTitle(session, app.prompts) : "Earlier session"}</span>
         <span className="row-meta">{[relTime(inv.started_at), inv.trigger === "slash" ? "you typed it" : "the model chose it", ...other].join(" · ")}</span>
       </span>
       <span className="row-end" onClick={(e) => e.stopPropagation()}>
-        <IconButton icon="check" label="Helped" active={rated === "up"} disabled={busy} onClick={() => set("up")} />
-        <IconButton icon="x" label="Did not help" active={rated === "down"} disabled={busy} onClick={() => set("down")} />
+        <IconButton icon="up" label="Helped" active={rated === "up"} disabled={busy} onClick={() => set("up")} />
+        <IconButton icon="down" label="Did not help" active={rated === "down"} disabled={busy} onClick={() => set("down")} />
       </span>
     </li>
   );
@@ -106,7 +106,7 @@ export function SkillsView() {
           <h2 className="label">Unused for 30 days</h2>
           <ul className="list">
             {unused.map((name) => (
-              <li key={name} className="row unused-row">
+              <li key={name} className="row row-static unused-row">
                 <span className="row-main">
                   <span className="row-title">{name}</span>
                 </span>

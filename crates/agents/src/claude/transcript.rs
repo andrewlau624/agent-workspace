@@ -88,9 +88,23 @@ pub fn list_sessions(root: &Path, dir: Option<&Path>) -> Result<Vec<SessionSumma
     Ok(found.into_iter().map(|(_, s)| s).collect())
 }
 
+/// What a transcript says the session is about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Names {
+    /// Claude Code's own title: the user's `/rename`, else the generated one, else a compaction summary.
+    pub title: Option<String>,
+    pub first_prompt: Option<String>,
+    /// The last thing the agent said, trimmed to a couple of lines.
+    pub last_reply: Option<String>,
+}
+
+const LAST_REPLY_CHARS: usize = 280;
+
 #[derive(Default)]
 struct Scan {
     title: Option<String>,
+    custom_title: bool,
+    last_reply: Option<String>,
     first_prompt: Option<String>,
     cwd: Option<String>,
     branch: Option<String>,
@@ -106,8 +120,14 @@ fn scan_summary(path: &Path, len: u64) -> Result<Scan> {
     let note = |record: &Value, scan: &mut Scan| {
         let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
         match record.get("type").and_then(Value::as_str) {
-            Some("ai-title") => scan.title = text("aiTitle").or(scan.title.take()),
-            Some("custom-title") => scan.title = text("customTitle").or(scan.title.take()),
+            // A title the user gave with `/rename` is never replaced by a generated one.
+            Some("ai-title") if !scan.custom_title => scan.title = text("aiTitle").or(scan.title.take()),
+            Some("custom-title") => {
+                if let Some(title) = text("customTitle") {
+                    scan.title = Some(title);
+                    scan.custom_title = true;
+                }
+            }
             Some("summary") if scan.title.is_none() => scan.title = text("summary"),
             _ => {}
         }
@@ -121,12 +141,13 @@ fn scan_summary(path: &Path, len: u64) -> Result<Scan> {
         if scan.created_at.is_none() {
             scan.created_at = text("timestamp");
         }
-        if scan.first_prompt.is_none() {
-            if let Some(m) = parse_record(record, "") {
-                let prompt = m.text();
-                if m.role == Role::User && !prompt.trim().is_empty() && !prompt.trim_start().starts_with('<') {
-                    scan.first_prompt = Some(truncate(&prompt.split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
-                }
+        if let Some(m) = parse_record(record, "") {
+            let said = m.text();
+            if scan.first_prompt.is_none() && m.role == Role::User && !said.trim().is_empty() && !said.trim_start().starts_with('<') {
+                scan.first_prompt = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
+            }
+            if m.role == Role::Assistant && !said.trim().is_empty() {
+                scan.last_reply = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), LAST_REPLY_CHARS));
             }
         }
     };
@@ -157,6 +178,11 @@ pub fn session_cwd(path: &Path) -> Result<Option<String>> {
 /// What the user first asked in a transcript, on one line: what a session without a title is called.
 pub fn first_prompt(path: &Path) -> Result<Option<String>> {
     Ok(scan_summary(path, std::fs::metadata(path)?.len())?.first_prompt)
+}
+
+pub fn names(path: &Path) -> Result<Names> {
+    let scan = scan_summary(path, std::fs::metadata(path)?.len())?;
+    Ok(Names { title: scan.title, first_prompt: scan.first_prompt, last_reply: scan.last_reply })
 }
 
 /// Every displayable message in a transcript, in file order.

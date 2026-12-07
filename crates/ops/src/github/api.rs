@@ -19,6 +19,21 @@ impl GithubApi for GhCli {
         let out = exec::run(&mut cmd, Some(std::time::Duration::from_secs(60)))?;
         parse_response(&out.stdout).with_context(|| format!("gh api {path}: {}", out.stderr.trim()))
     }
+
+    fn graphql(&self, query: &str, vars: &[(&str, String)]) -> Result<serde_json::Value> {
+        let mut cmd = Command::new("gh");
+        cmd.args(["api", "graphql", "-f", &format!("query={query}")]);
+        for (name, value) in vars {
+            // -F sends digits as a number, which is what an `Int!` variable needs.
+            cmd.args(["-F", &format!("{name}={value}")]);
+        }
+        let out = exec::run(&mut cmd, Some(std::time::Duration::from_secs(60)))?;
+        let body: serde_json::Value = serde_json::from_str(&out.stdout).with_context(|| format!("gh api graphql: {}", out.stderr.trim()))?;
+        if let Some(error) = body["errors"][0]["message"].as_str() {
+            bail!("GitHub GraphQL: {error}");
+        }
+        Ok(body["data"].clone())
+    }
 }
 
 /// Parses `gh api -i` output: status line, headers, blank line, body.
@@ -56,6 +71,11 @@ impl FakeGithub {
         }
     }
 
+    /// The GraphQL answer for one pull request (`data.repository.pullRequest`).
+    pub fn set_pull_request_graph(&self, repo: &str, number: i64, pull_request: serde_json::Value) {
+        self.set(&format!("graphql:{repo}#{number}"), serde_json::json!({ "repository": { "pullRequest": pull_request } }));
+    }
+
     fn etag_of(body: &str) -> String {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -73,6 +93,15 @@ impl GithubApi for FakeGithub {
             return Ok(ApiResponse { status: 304, etag: Some(current), poll_interval, body: String::new() });
         }
         Ok(ApiResponse { status: 200, etag: Some(current), poll_interval, body })
+    }
+
+    fn graphql(&self, _query: &str, vars: &[(&str, String)]) -> Result<serde_json::Value> {
+        let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str()).unwrap_or_default();
+        let key = format!("graphql:{}/{}#{}", var("owner"), var("name"), var("number"));
+        match self.routes.borrow().get(&key) {
+            Some((body, _)) => Ok(serde_json::from_str(body)?),
+            None => bail!("no GraphQL answer set for {key}"),
+        }
     }
 }
 

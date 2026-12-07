@@ -1,28 +1,10 @@
-/* Inbox: one heading, a plain list, and the selected item straight on the page. Tokens only. */
+/* Inbox: one heading, a plain list, and the selected item's answer card straight on the page. Tokens only. */
 
 .inbox { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: var(--space-7) var(--space-6) 0; gap: var(--space-5); }
 .inbox-head { flex: none; padding: 0 var(--space-2); }
 .inbox-body { gap: var(--space-7); }
 .inbox-list { align-content: start; padding-bottom: var(--space-6); }
-.inbox-detail { padding-bottom: var(--space-8); }
-
-.inbox .detail { display: grid; gap: var(--space-4); max-width: var(--column); padding-top: var(--space-2); }
-.inbox .detail-title { font-size: var(--text-xl); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-.inbox .detail-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin-top: calc(-1 * var(--space-2)); color: var(--ink-3); font-size: var(--text-sm); }
-.inbox .detail-note { color: var(--ink-2); overflow-wrap: anywhere; }
-.inbox .answered { display: flex; align-items: center; gap: var(--space-2); }
-.inbox .answered span { color: var(--ink-3); }
-
-.inbox .code-block { display: grid; gap: var(--space-1); min-width: 0; }
-.inbox .code-head { padding: 0 var(--space-1); color: var(--ink-3); font-size: var(--text-xs); }
-
-.inbox .answers, .inbox .options { display: grid; gap: var(--space-2); }
-.inbox .option { min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--fill); overflow-wrap: anywhere; transition: background var(--dur-1) var(--ease-out); }
-.inbox .option:hover:not(:disabled), .inbox .option[aria-pressed="true"] { background: var(--fill-2); }
-.inbox .option:disabled { opacity: 0.45; cursor: default; }
-.inbox .option-note { color: var(--ink-3); }
-.inbox .reply { display: flex; gap: var(--space-2); }
-.inbox .answer-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.inbox-detail { padding: 0 var(--space-2) var(--space-8); }
 
 @media (max-width: 860px) {
   .inbox-body { gap: var(--space-5); }

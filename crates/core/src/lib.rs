@@ -2,11 +2,14 @@
 //! Feature crates (learn, insight, agents, ops) depend on this and never on each other;
 //! they share data through the one SQLite database.
 pub mod archive;
+pub mod artifacts;
 pub mod canvas;
 pub mod db;
 pub mod hook;
 pub mod inbox;
+pub mod nav;
 pub mod paths;
+pub mod search;
 pub mod sessions;
 pub mod types;
 

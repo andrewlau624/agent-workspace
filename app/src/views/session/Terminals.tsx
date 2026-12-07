@@ -5,15 +5,28 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import { Icon, IconButton } from "../../components/ui";
+import { Icon, IconButton, Menu, QueryError } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
+import { baseName } from "../../lib/model";
 import type { Session, TerminalInfo } from "../../types";
+import type { Place } from "../project/ProjectView";
 
 const SCROLLBACK = 5000; // spec §3.4; the backend keeps the same number of lines
 const [COLS, ROWS] = [80, 24]; // until the first fit
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const label = (t: TerminalInfo, index: number) => `${t.cmd?.[0] ?? "Shell"} ${index + 1}`;
+const theme = () => ({ background: css("--term-bg"), foreground: css("--term-fg"), cursor: css("--term-fg"), selectionBackground: css("--term-select") });
+// A terminal keeps the number it was given: closing "Shell 1" does not rename "Shell 2".
+const numbers = new Map<string, number>();
+const counters = new Map<string, number>();
+function label(t: TerminalInfo, named: boolean): string {
+  if (!numbers.has(t.id)) {
+    const n = (counters.get(t.cwd) ?? 0) + 1;
+    counters.set(t.cwd, n);
+    numbers.set(t.id, n);
+  }
+  return `${named ? baseName(t.cwd) : (t.cmd?.[0] ?? "Shell")} ${numbers.get(t.id)}`;
+}
 
 /**
  * Shows one terminal while it is on screen. The process and its scrollback live in the backend
@@ -32,8 +45,11 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
       fontSize: 12.5,
       cursorBlink: true,
       allowProposedApi: false,
-      theme: { background: css("--term-bg"), foreground: css("--term-fg"), cursor: css("--term-fg"), selectionBackground: css("--term-select") },
+      theme: theme(),
     });
+    // Light or dark follows the app while the terminal is open.
+    const themed = new MutationObserver(() => (term.options.theme = theme()));
+    themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
@@ -60,6 +76,7 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
     observer.observe(el);
     return () => {
       observer.disconnect();
+      themed.disconnect();
       detach();
       input.dispose();
       resize.dispose();
@@ -68,10 +85,12 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
   }, [id, mount]);
 }
 
-/** The terminals of the session's folder, in the side panel: one tab each. Opening the panel with none starts one. */
-export function Terminals({ session, onClose }: { session: Session; onClose: () => void }) {
+/** The terminals of the session's folder (in a project: of every folder the project works in), one tab each. Opening the panel with none starts one. */
+export function Terminals({ session, places, onClose }: { session: Session; places?: Place[]; onClose: () => void }) {
   const app = useApp();
-  const list = useQuery(() => api.terminalsList(session.cwd), [session.cwd]);
+  const folders = [...new Set([session.cwd, ...(places ?? []).map((p) => p.path)])];
+  const several = folders.length > 1;
+  const list = useQuery(async () => (await Promise.all(folders.map((cwd) => api.terminalsList(cwd)))).flat(), [folders.join("\n")]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [run, busy] = useAction(app.fail);
   const mount = useRef<HTMLDivElement>(null);
@@ -79,9 +98,9 @@ export function Terminals({ session, onClose }: { session: Session; onClose: () 
   const active = terminals.find((t) => t.id === activeId) ?? terminals[0];
   useTerminal(active?.id, mount, app.fail, list.reload);
 
-  const open = () =>
+  const open = (cwd: string | null = session.cwd) =>
     run(async () => {
-      const t = await api.terminalOpen(session.cwd, COLS, ROWS);
+      const t = await api.terminalOpen(cwd, COLS, ROWS);
       list.reload();
       setActiveId(t.id);
     });
@@ -101,21 +120,25 @@ export function Terminals({ session, onClose }: { session: Session; onClose: () 
   return (
     <>
       <div className="side-panel-head terminals" role="tablist" aria-label="Terminals">
-        {terminals.map((t, i) => (
-          <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} onClick={() => setActiveId(t.id)}>
+        {terminals.map((t) => (
+          <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} title={t.cwd} onClick={() => setActiveId(t.id)}>
             <Icon name="terminal" size={13} />
-            <span className="tab-title">{label(t, i)}</span>
-            <button type="button" className="tab-close" aria-label={`Close ${label(t, i)}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
+            <span className="tab-title">{label(t, several)}</span>
+            <button type="button" className="tab-close" aria-label={`Close ${label(t, several)}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
               <Icon name="x" size={12} />
             </button>
           </span>
         ))}
-        <IconButton icon="plus" label="New terminal" disabled={busy} onClick={open} />
+        {several ? (
+          <Menu icon="plus" label="New terminal" items={[{ label: session.cwd ? baseName(session.cwd) : "Home", title: session.cwd ?? undefined, onSelect: () => void open(session.cwd) }, ...(places ?? []).filter((p) => p.path !== session.cwd).map((p) => ({ label: p.label, title: p.path, onSelect: () => void open(p.path) }))]} />
+        ) : (
+          <IconButton icon="plus" label="New terminal" disabled={busy} onClick={() => void open()} />
+        )}
         <span className="tabstrip-end">
           <IconButton icon="x" label="Close" onClick={onClose} />
         </span>
       </div>
-      {list.error && <p className="inline-error">{list.error}</p>}
+      <QueryError error={list.error} retry={list.reload} />
       {active && (
         <div className="term-mount" key={active.id}>
           <div className="term-host" ref={mount} />

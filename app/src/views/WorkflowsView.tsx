@@ -2,15 +2,14 @@ import "../styles/library.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, Menu, Page, type IconName } from "../components/ui";
-import { useKeys, useListNav, useQuery } from "../lib/hooks";
+import { Button, Empty, Icon, IconButton, Page, type IconName } from "../components/ui";
+import { useListNav, useQuery } from "../lib/hooks";
 import { baseName, duration, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
 import type { RunStatus, WorkflowEntry, WorkflowRun } from "../types";
 
 export const WORKFLOWS_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "j / k", label: "Select a workflow" },
   { keys: "↵", label: "Open or close the selected workflow" },
-  { keys: "r", label: "Run the selected workflow now" },
 ];
 
 const RUNS = 10;
@@ -57,9 +56,11 @@ function RunRow({ run }: { run: WorkflowRun }) {
           <span className="row-title">{runLine(run)}</span>
           <span className="row-meta">{[relTime(run.started_at), duration(run.started_at, run.finished_at), REASON[run.reason.type]].join(" · ")}</span>
         </span>
-        <span className="row-end">
-          <Menu items={[sessionId ? { label: "Open session", icon: "chat", onSelect: () => app.go({ view: "session", id: sessionId }) } : null]} />
-        </span>
+        {sessionId && (
+          <span className="row-end" onClick={(e) => e.stopPropagation()}>
+            <IconButton icon="chat" label="Open session" onClick={() => app.go({ view: "session", id: sessionId })} />
+          </span>
+        )}
       </div>
       {open && out && <pre className="code run-out">{out}</pre>}
     </li>
@@ -73,9 +74,11 @@ function Detail({ entry, onRun }: { entry: WorkflowEntry; onRun: (name: string) 
   if (!name) return <div className="lib-detail">{entry.error && <p className="lib-text tone-danger">{entry.error}</p>}</div>;
   return (
     <div className="lib-detail">
-      <Button icon="play" busy={!!entry.state?.running_run_id} aria-label={`Run ${name} now`} onClick={() => onRun(name)}>
-        Run now
-      </Button>
+      {entry.workflow?.trigger.type !== "github" && (
+        <Button icon="play" busy={!!entry.state?.running_run_id} aria-label={`Run ${name} now`} onClick={() => onRun(name)}>
+          Run now
+        </Button>
+      )}
       {runs.error && <p className="inline-error">{runs.error}</p>}
       {runs.data?.length === 0 ? <Empty>Has not run yet</Empty> : <ul className="list">{runs.data?.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
       {(runs.data?.length ?? 0) > shown && (
@@ -94,18 +97,15 @@ export function WorkflowsView() {
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (path: string) => setOpen((o) => (o === path ? null : path));
   const [selected, setSelected] = useListNav(list.length, (i) => toggle(list[i]!.path), true, -1);
-  const current = list[selected];
-  const currentName = current?.workflow?.name;
   useEffect(() => document.querySelector(".workflow-row[aria-selected='true']")?.scrollIntoView({ block: "nearest" }), [selected]);
 
   // A run can take minutes, so nothing waits on it: the run row shows up as running at once.
   const runNow = (name: string) => void api.workflowRun(name).catch((e: unknown) => app.fail(e instanceof Error ? e.message : String(e)));
   // Reads the files again; one that does not parse says why on its row.
   const validate = () => void api.workflowsValidate().then(workflows.reload, (e: unknown) => app.fail(e instanceof Error ? e.message : String(e)));
-  useKeys({ r: currentName && !current.state?.running_run_id ? () => runNow(currentName) : undefined });
 
   return (
-    <Page title="Workflows" actions={<Menu items={[{ label: "Validate files", icon: "refresh", onSelect: validate }]} />}>
+    <Page title="Workflows" actions={<IconButton icon="refresh" label="Validate files" onClick={validate} />}>
       {workflows.error && <p className="inline-error">{workflows.error}</p>}
       {workflows.data && list.length === 0 && <Empty>No workflows yet</Empty>}
       <ul className="list">
@@ -133,9 +133,9 @@ export function WorkflowsView() {
                     </span>
                   )}
                 </span>
-                {w && (
-                  <span className="row-end">
-                    <Menu items={[{ label: "Run now", icon: "play", disabled: !!e.state?.running_run_id, onSelect: () => runNow(w.name) }]} />
+                {w && w.trigger.type !== "github" && (
+                  <span className="row-end" onClick={(ev) => ev.stopPropagation()}>
+                    <IconButton icon="play" label="Run now" disabled={!!e.state?.running_run_id} onClick={() => runNow(w.name)} />
                   </span>
                 )}
               </div>

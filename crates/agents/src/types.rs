@@ -29,6 +29,60 @@ impl PermissionMode {
             PermissionMode::Auto => "auto",
         }
     }
+
+    /// From the Agent SDK's spelling (`acceptEdits`); `None` for a mode this build does not know.
+    pub fn from_sdk_name(name: &str) -> Option<Self> {
+        [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::Plan, PermissionMode::BypassPermissions, PermissionMode::DontAsk, PermissionMode::Auto].into_iter().find(|m| m.sdk_name() == name)
+    }
+}
+
+text_enum!(
+    /// What a `Usage` event covers: `Message` is one model response (one API call); `Turn` is a
+    /// whole turn, sent when it ends, with the session's cost so far.
+    UsageKind { Message, Turn }
+);
+
+/// Token usage as the SDK reports it while a session runs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UsageEvent {
+    pub session_id: SessionId,
+    pub kind: Option<UsageKind>,
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    /// `Turn` only: the session's total cost so far, as Claude Code reports it.
+    pub cost_usd: Option<f64>,
+    /// `Turn` only.
+    pub duration_ms: Option<u64>,
+    /// `Turn` only: tokens in the context window now, as Claude Code's `/context` counts them.
+    pub context_tokens: Option<u64>,
+    /// `Turn` only: the size of the session's context window.
+    pub context_window: Option<u64>,
+    /// `Message` only: the response belongs to a subagent (a Task/Agent tool call).
+    pub subagent: bool,
+}
+
+/// What a session loaded when it started or was reopened (the SDK's `system:init` message).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct InitInfo {
+    pub session_id: SessionId,
+    pub model: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+    pub effort: Option<String>,
+    pub claude_code_version: Option<String>,
+    pub tools: Vec<String>,
+    pub mcp_servers: Vec<InitMcpServer>,
+    pub skills: Vec<String>,
+    pub slash_commands: Vec<String>,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct InitMcpServer {
+    pub name: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -83,6 +137,13 @@ pub struct StartOpts {
     pub tools: Option<Vec<String>>,
     /// Recorded on the session row; defaults to `App`.
     pub origin: Option<SessionOrigin>,
+    /// Claude Code: more folders the agent may read and write besides its cwd (`--add-dir`):
+    /// a project's other folders and the worktrees of its other repos.
+    #[serde(default)]
+    pub additional_dirs: Vec<String>,
+    /// Extra environment for the agent process, e.g. `COCKPIT_WORK_ITEM_URL`.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -149,6 +210,12 @@ pub enum AgentEvent {
     RequestCancelled { session_id: SessionId, request_id: RequestId },
     /// A turn ended. The session may stay open for another `send`.
     Finished { session_id: SessionId, harness: Harness, ok: bool, result: Option<String>, error: Option<String> },
+    /// Token usage of one response, or of the turn that just ended (sent before its `Finished`).
+    Usage(UsageEvent),
+    /// What the session loaded: model, permission mode, tools, MCP servers, skills.
+    Init(InitInfo),
+    /// Claude Code compacted the conversation.
+    Compacted { session_id: SessionId, trigger: Option<String>, pre_tokens: Option<u64>, post_tokens: Option<u64> },
 }
 
 impl AgentEvent {
@@ -157,9 +224,12 @@ impl AgentEvent {
             AgentEvent::Message { session_id, .. }
             | AgentEvent::StateChanged { session_id, .. }
             | AgentEvent::RequestCancelled { session_id, .. }
+            | AgentEvent::Compacted { session_id, .. }
             | AgentEvent::Finished { session_id, .. } => session_id,
             AgentEvent::PermissionRequested(p) => &p.session_id,
             AgentEvent::QuestionAsked(q) => &q.session_id,
+            AgentEvent::Usage(u) => &u.session_id,
+            AgentEvent::Init(i) => &i.session_id,
         }
     }
 }
@@ -176,6 +246,10 @@ pub enum Reply {
         always: bool,
         #[serde(default)]
         updated_input: Option<Value>,
+        /// Allow everything similar for the rest of this session only (a session-scoped rule;
+        /// nothing is written to settings files).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session: bool,
     },
     Deny {
         #[serde(default)]
@@ -206,7 +280,8 @@ mod tests {
 
     #[test]
     fn reply_parses_inbox_answers() {
-        assert_eq!(Reply::from_answer(&json!({"type": "allow"})).unwrap(), Reply::Allow { always: false, updated_input: None });
+        assert_eq!(Reply::from_answer(&json!({"type": "allow"})).unwrap(), Reply::Allow { always: false, updated_input: None, session: false });
+        assert_eq!(Reply::from_answer(&json!({"type": "allow", "session": true})).unwrap(), Reply::Allow { always: false, updated_input: None, session: true });
         assert_eq!(
             Reply::from_answer(&json!({"type": "deny", "message": "no"})).unwrap(),
             Reply::Deny { message: Some("no".into()), interrupt: false }

@@ -35,6 +35,19 @@ impl WorkspaceStore<'_> {
         Ok(self.db.conn()?.query_row(&format!("SELECT {COLS} FROM workspaces WHERE id = ?1 OR path = ?1"), [id_or_path], from_row).optional()?)
     }
 
+    /// The item's worktree of one repo (`repo` as `Workspace::repo` holds it). A project has one per repo.
+    pub fn worktree_for_item_repo(&self, work_item_id: &str, repo: &str) -> Result<Option<Workspace>> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                &format!("SELECT {COLS} FROM workspaces WHERE work_item_id = ?1 AND kind = ?2 AND repo = ?3 ORDER BY created_at DESC LIMIT 1"),
+                params![work_item_id, WorkspaceKind::Worktree, repo],
+                from_row,
+            )
+            .optional()?)
+    }
+
     pub fn worktree_for_item(&self, work_item_id: &str) -> Result<Option<Workspace>> {
         Ok(self
             .db

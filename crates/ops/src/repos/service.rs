@@ -1,0 +1,190 @@
+use super::types::{GithubStatus, LinkedRepo};
+use crate::config::{expand_tilde, Config};
+use crate::exec;
+use crate::workspaces::service::repo_slug;
+use anyhow::{ensure, Context, Result};
+use cockpit_core::Db;
+use rusqlite::{params, OptionalExtension};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// `kv` key holding the state of the last whole sync: `{ at, login, error }`.
+const SYNC_STATE: &str = "github.sync";
+
+pub struct RepoService<'a> {
+    db: &'a Db,
+}
+
+impl<'a> RepoService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+
+    /// Links the repo cloned at `folder` (any path inside the clone): its `owner/name` comes from
+    /// the `origin` remote, and the clone's root is where worktrees are cut from. Linking a repo
+    /// again updates its folder.
+    pub fn add(&self, folder: &Path) -> Result<LinkedRepo> {
+        let folder = expand_tilde(&folder.to_string_lossy());
+        ensure!(folder.is_dir(), "{} is not a folder on this Mac", folder.display());
+        let git = |args: &[&str]| exec::run_ok(Command::new("git").arg("-C").arg(&folder).args(args));
+        // The main checkout, also when the folder picked is one of its worktrees.
+        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).with_context(|| format!("{} is not a git repository", folder.display()))?;
+        let root = match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
+            true => PathBuf::from(&common).parent().map(Path::to_path_buf).context("git dir has no parent")?,
+            false => PathBuf::from(git(&["rev-parse", "--show-toplevel"])?),
+        };
+        let remote = git(&["remote", "get-url", "origin"]).with_context(|| format!("{} has no `origin` remote, so it cannot be matched to a GitHub repository", root.display()))?;
+        let repo = repo_slug(&remote).with_context(|| format!("the origin remote of {} (`{remote}`) is not a GitHub repository", root.display()))?;
+        let path = root.canonicalize().unwrap_or(root).to_string_lossy().into_owned();
+        let now = cockpit_core::now();
+        self.db.conn()?.execute(
+            "INSERT INTO github_repos (repo, first_synced_at, path, added_at) VALUES (?1, '', ?3, ?2)
+             ON CONFLICT(repo) DO UPDATE SET path = excluded.path, removed_at = NULL, added_at = COALESCE(added_at, excluded.added_at)",
+            params![repo, now, path],
+        )?;
+        self.get(&repo)?.with_context(|| format!("repo {repo} disappeared"))
+    }
+
+    /// Unlinks the repo: it is no longer polled, and its issues and pull requests stop updating.
+    /// Projects, sessions and worktrees made from it stay.
+    pub fn remove(&self, repo: &str) -> Result<()> {
+        let n = self.db.conn()?.execute("UPDATE github_repos SET removed_at = ?2, last_error = NULL WHERE repo = ?1 AND removed_at IS NULL", params![repo, cockpit_core::now()])?;
+        ensure!(n == 1, "repository {repo} is not linked");
+        Ok(())
+    }
+
+    /// Reads the repos config.toml names (the older way of linking) into the list. A repo the user
+    /// unlinked stays unlinked, and a folder set here wins over the one in the file.
+    pub fn import_config(&self, config: &Config) -> Result<()> {
+        let conn = self.db.conn()?;
+        let now = cockpit_core::now();
+        for repo in config.github.repos.iter().chain(config.workspaces.repos.keys()) {
+            conn.execute("INSERT OR IGNORE INTO github_repos (repo, first_synced_at, added_at) VALUES (?1, '', ?2)", params![repo, now])?;
+        }
+        for (repo, path) in &config.workspaces.repos {
+            conn.execute("UPDATE github_repos SET path = ?2 WHERE repo = ?1 AND path IS NULL AND removed_at IS NULL", params![repo, expand_tilde(path).to_string_lossy()])?;
+        }
+        Ok(())
+    }
+
+    const COLS: &'static str = "g.repo, g.path, g.added_at, g.last_synced_at, g.last_ok_at, g.last_error,
+        (SELECT COUNT(*) FROM work_items w WHERE w.repo = g.repo AND w.source = 'github' AND w.upstream_state = 'open')";
+
+    fn from_row(r: &rusqlite::Row) -> rusqlite::Result<LinkedRepo> {
+        Ok(LinkedRepo { repo: r.get(0)?, path: r.get(1)?, added_at: r.get(2)?, last_synced_at: r.get(3)?, last_ok_at: r.get(4)?, last_error: r.get(5)?, open_items: r.get(6)? })
+    }
+
+    pub fn get(&self, repo: &str) -> Result<Option<LinkedRepo>> {
+        Ok(self.db.conn()?.query_row(&format!("SELECT {} FROM github_repos g WHERE g.repo = ?1 AND g.removed_at IS NULL", Self::COLS), [repo], Self::from_row).optional()?)
+    }
+
+    /// The linked repos, by name.
+    pub fn list(&self) -> Result<Vec<LinkedRepo>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM github_repos g WHERE g.removed_at IS NULL ORDER BY g.repo", Self::COLS))?;
+        let rows = stmt.query_map([], Self::from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The local clone of a linked repo.
+    pub fn path(&self, repo: &str) -> Result<Option<PathBuf>> {
+        Ok(self.get(repo)?.and_then(|r| r.path).map(PathBuf::from))
+    }
+
+    /// The clone to cut a worktree from, or an error that says how to get one.
+    pub fn require_path(&self, repo: &str) -> Result<PathBuf> {
+        let path = self.path(repo)?.with_context(|| format!("repository {repo} has no local folder yet: add its clone under Repositories (repo_add) and try again"))?;
+        ensure!(path.is_dir(), "the folder of repository {repo} ({}) no longer exists: add its clone again under Repositories", path.display());
+        Ok(path)
+    }
+
+    /// Records how the sync of one repo went.
+    pub fn record_sync(&self, repo: &str, at: &str, error: Option<&str>) -> Result<()> {
+        self.db.conn()?.execute(
+            "UPDATE github_repos SET last_synced_at = ?2, last_error = ?3, last_ok_at = CASE WHEN ?3 IS NULL THEN ?2 ELSE last_ok_at END WHERE repo = ?1",
+            params![repo, at, error],
+        )?;
+        Ok(())
+    }
+
+    /// Records how the sync as a whole went (`error`: it could not run at all).
+    pub fn record_run(&self, at: &str, login: Option<&str>, error: Option<&str>) -> Result<()> {
+        let previous = self.status_state()?;
+        let state = json!({ "at": at, "login": login.map(str::to_owned).or(previous.0), "error": error });
+        self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![SYNC_STATE, state.to_string()])?;
+        Ok(())
+    }
+
+    /// `(login, last sync, error)` of the last whole sync.
+    fn status_state(&self) -> Result<(Option<String>, Option<String>, Option<String>)> {
+        let raw: Option<String> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [SYNC_STATE], |r| r.get(0)).optional()?;
+        let state: serde_json::Value = raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let text = |k: &str| state[k].as_str().map(str::to_owned);
+        Ok((text("login"), text("at"), text("error")))
+    }
+
+    pub fn status(&self) -> Result<GithubStatus> {
+        let (login, last_synced_at, last_error) = self.status_state()?;
+        Ok(GithubStatus { repos: self.list()?, login, last_synced_at, last_error })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_db;
+    use crate::workspaces::service::tests::temp_repo;
+
+    #[test]
+    fn links_a_clone_by_its_remote_and_keeps_reading_the_old_config() {
+        let (dir, db) = test_db();
+        let svc = RepoService::new(&db);
+        let repo = temp_repo(dir.path());
+        let git = |args: &[&str]| exec::run_ok(Command::new("git").arg("-C").arg(&repo).args(args)).unwrap();
+
+        assert!(format!("{:#}", svc.add(&dir.path().join("nope")).unwrap_err()).contains("not a folder"));
+        assert!(format!("{:#}", svc.add(dir.path()).unwrap_err()).contains("not a git repository"));
+        assert!(format!("{:#}", svc.add(&repo).unwrap_err()).contains("no `origin` remote"));
+        git(&["remote", "add", "origin", "https://gitlab.com/acme/web.git"]);
+        assert!(format!("{:#}", svc.add(&repo).unwrap_err()).contains("not a GitHub repository"));
+        git(&["remote", "set-url", "origin", "git@github.com:acme/web.git"]);
+
+        // Any folder inside the clone links the clone's root.
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let linked = svc.add(&repo.join("src")).unwrap();
+        assert_eq!((linked.repo.as_str(), linked.path.as_deref().map(PathBuf::from)), ("acme/web", Some(repo.canonicalize().unwrap())));
+        assert_eq!(svc.require_path("acme/web").unwrap(), repo.canonicalize().unwrap());
+        assert_eq!(svc.list().unwrap().len(), 1);
+
+        // The two TOML sections still work: listed repos are imported, with their clone when one is mapped.
+        let mut config = Config::default();
+        config.github.repos = vec!["acme/web".into(), "acme/api".into()];
+        config.workspaces.repos.insert("acme/api".into(), "/clones/api".into());
+        config.workspaces.repos.insert("acme/web".into(), "/somewhere/else".into());
+        svc.import_config(&config).unwrap();
+        let names: Vec<(String, Option<String>)> = svc.list().unwrap().into_iter().map(|r| (r.repo, r.path)).collect();
+        assert_eq!(names, [("acme/api".to_owned(), Some("/clones/api".to_owned())), ("acme/web".to_owned(), linked.path.clone())], "a folder linked here wins over the file");
+        assert!(format!("{:#}", svc.require_path("acme/api").unwrap_err()).contains("no longer exists"));
+        assert!(format!("{:#}", svc.require_path("acme/none").unwrap_err()).contains("repo_add"));
+
+        // Sync results are kept per repo and for the run as a whole.
+        svc.record_sync("acme/api", "2026-03-01T00:00:00Z", Some("GitHub answered 404")).unwrap();
+        svc.record_sync("acme/web", "2026-03-01T00:00:00Z", None).unwrap();
+        svc.record_run("2026-03-01T00:00:00Z", Some("me"), None).unwrap();
+        let status = svc.status().unwrap();
+        assert_eq!((status.login.as_deref(), status.last_error.as_deref(), status.last_synced_at.as_deref()), (Some("me"), None, Some("2026-03-01T00:00:00Z")));
+        assert_eq!((status.repos[0].last_error.as_deref(), status.repos[0].last_ok_at.as_deref(), status.repos[1].last_ok_at.as_deref()), (Some("GitHub answered 404"), None, Some("2026-03-01T00:00:00Z")));
+        svc.record_run("2026-03-01T00:01:00Z", None, Some("gh: not logged in")).unwrap();
+        assert_eq!(svc.status().unwrap().last_error.as_deref(), Some("gh: not logged in"));
+        assert_eq!(svc.status().unwrap().login.as_deref(), Some("me"));
+
+        // Unlinked stays unlinked, even though the file still lists it; adding the folder links it again.
+        svc.remove("acme/api").unwrap();
+        assert!(svc.remove("acme/api").is_err());
+        svc.import_config(&config).unwrap();
+        assert_eq!(svc.list().unwrap().len(), 1);
+        svc.remove("acme/web").unwrap();
+        assert_eq!(svc.add(&repo).unwrap().repo, "acme/web");
+    }
+}

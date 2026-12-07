@@ -1,0 +1,24 @@
+/* Settings and the "Since you were away" block. Tokens only. */
+
+.set-section { display: grid; gap: var(--space-2); }
+.set-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 32px; padding-inline: var(--space-2); }
+.set-title { font-size: var(--text-md); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-note { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
+.set-bad { color: var(--danger-ink); }
+.set-bad .mark { margin-right: var(--space-1); vertical-align: -2px; }
+.set-section .load-error { padding-block: var(--space-4); }
+
+.cu { display: grid; gap: var(--space-3); }
+.cu-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding-left: var(--space-2); }
+.cu-title { font-size: var(--text-md); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cu-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+.cu-label { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; font-size: var(--text-xs); text-align: start; }
+button.cu-label { border-radius: var(--radius-sm); cursor: pointer; }
+button.cu-label:hover { color: var(--ink); }
+.cu-entry { display: grid; grid-template-columns: minmax(0, 1fr); }
+.cu-row { font: inherit; color: inherit; text-align: start; background: none; border: 0; }
+.cu-mark { display: inline-grid; place-items: center; flex: none; width: 13px; }
+/* Under a row, in line with its title: the mark's slot plus the row's own padding and gap. */
+.cu-under { padding: 0 var(--space-2) var(--space-2) calc(var(--space-2) + 13px + var(--space-3)); }
+.cu-under .btn { height: 26px; margin-left: calc(-1 * var(--space-3)); font-size: var(--text-sm); }
+.cu-more { justify-self: start; margin-left: calc(var(--space-2) + 13px + var(--space-3)); font-size: var(--text-sm); }

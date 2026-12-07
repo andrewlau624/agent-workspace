@@ -1,6 +1,7 @@
 //! Tauri commands backed by `cockpit_agents`: parse → service → shape. No logic here.
 use crate::commands::{shape, CmdResult};
-use crate::types::{Artifact, ArtifactContent, StartSessionRequest};
+use crate::types::StartSessionRequest;
+use cockpit_agents::claude::owner::SessionOwner;
 use anyhow::Context;
 use cockpit_agents::claude::transcript::FollowFrom;
 use cockpit_agents::types::{AgentEvent, Message, StartOpts};
@@ -24,10 +25,6 @@ pub type Agents = Arc<AgentService>;
 #[derive(Default)]
 pub struct Follows(Mutex<HashMap<u32, JoinHandle<()>>>);
 
-/// First prompts already read from transcripts, by session id. A session's first prompt never changes.
-#[derive(Default)]
-pub struct FirstPrompts(Mutex<HashMap<String, String>>);
-
 /// Messages go to the UI in batches, so opening a long transcript is a few IPC messages, not thousands.
 const FOLLOW_BATCH: usize = 512;
 /// How often a session whose transcript file does not exist yet is looked for again.
@@ -42,7 +39,6 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     tauri::async_runtime::block_on(async { service.spawn_bridge() });
     app.manage(service);
     app.manage(Follows::default());
-    app.manage(FirstPrompts::default());
     Ok(())
 }
 
@@ -109,24 +105,27 @@ pub async fn transcript_unfollow(follows: State<'_, Follows>, channel_id: u32) -
     Ok(())
 }
 
-/// What each session without a usable title was first asked, by session id: the name the UI shows for it.
+/// The derived name of every session that has one, by session id: Claude Code's own title (its
+/// generated one, or the one set with `/rename`), else the first prompt. A title the user set in
+/// the app (`Session.title`) wins over it. Reads only the transcripts that changed since the last call.
 #[tauri::command]
-pub async fn session_prompts(db: State<'_, Db>, agents: State<'_, Agents>, known: State<'_, FirstPrompts>) -> CmdResult<HashMap<String, String>> {
-    let untitled: Vec<String> = shape(SessionService::new(&db).list(None, u32::MAX))?.into_iter().filter(|s| s.title.as_deref().is_none_or(|t| t.starts_with("workflow:"))).map(|s| s.id).collect();
-    let mut known = known.0.lock().unwrap();
-    for id in &untitled {
-        if !known.contains_key(id) {
-            // A transcript that cannot be read leaves the session unnamed; it is tried again on the next call.
-            if let Ok(Some(prompt)) = agents.first_prompt(id) {
-                known.insert(id.clone(), prompt);
-            }
-        }
+pub async fn session_prompts(agents: State<'_, Agents>) -> CmdResult<HashMap<String, String>> {
+    let service = agents.inner().clone();
+    match tauri::async_runtime::spawn_blocking(move || service.refresh_names()).await {
+        Ok(names) => shape(names),
+        Err(e) => Err(format!("reading session names failed: {e}")),
     }
-    Ok(untitled.into_iter().filter_map(|id| known.get(&id).map(|p| (id, p.clone()))).collect())
+}
+
+/// Who has the session open: this app, a terminal (with its process id), or nobody. A session
+/// open in a terminal cannot be continued here until it ends there; any other is resumed in place.
+#[tauri::command]
+pub async fn session_owner(agents: State<'_, Agents>, session_id: String) -> CmdResult<SessionOwner> {
+    shape(agents.owner(&session_id))
 }
 
 /// `~/x` → the home directory; `None` → a fresh scratch folder under the cockpit home.
-fn session_dir(cwd: Option<&str>) -> anyhow::Result<PathBuf> {
+pub(crate) fn session_dir(cwd: Option<&str>) -> anyhow::Result<PathBuf> {
     let dir = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
         Some(cwd) => match cwd.strip_prefix('~') {
             Some(rest) => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(rest.trim_start_matches('/')),
@@ -152,13 +151,21 @@ fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
 
 #[tauri::command]
 pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
+    let mut request = request;
+    // A project's session with no folder named starts where the project works.
+    if let (Some(item), None, None) = (request.work_item_id.clone(), &request.cwd, &request.workspace_id) {
+        let place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
+        request.cwd = place.cwd;
+        request.workspace_id = place.workspace_id;
+        request.additional_dirs.extend(place.additional_dirs);
+    }
     let dir = shape(session_dir(request.cwd.as_deref()))?;
     // A session on a work item's worktree carries the workspace's repo and branch (ops owns the table, read only here).
     let place: Option<(Option<String>, Option<String>)> = match &request.workspace_id {
         Some(workspace) => shape(workspace_place(&db, workspace))?,
         None => None,
     };
-    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, ..Default::default() };
+    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, ..Default::default() };
     let id = shape(agents.start(request.harness, &dir, &request.prompt, opts).await)?;
     let sessions = SessionService::new(&db);
     if request.prompt.trim().is_empty() {
@@ -220,33 +227,4 @@ pub async fn session_fork(db: State<'_, Db>, agents: State<'_, Agents>, session_
 #[tauri::command]
 pub async fn session_interrupt(agents: State<'_, Agents>, session_id: String) -> CmdResult<()> {
     shape(agents.interrupt(&session_id).await)
-}
-
-const ARTIFACT_COLS: &str = "id, work_item_id, session_id, title, kind, path, created_at";
-
-fn artifact_from_row(r: &rusqlite::Row) -> rusqlite::Result<Artifact> {
-    Ok(Artifact { id: r.get(0)?, work_item_id: r.get(1)?, session_id: r.get(2)?, title: r.get(3)?, kind: r.get(4)?, path: r.get(5)?, created_at: r.get(6)? })
-}
-
-/// Rows of core's `artifacts` table (written by the MCP `publish_artifact` tool; no crate has a reader for it).
-/// A work item's artifacts include the ones its sessions published.
-fn artifact_rows(db: &Db, session_id: Option<&str>, work_item_id: Option<&str>, id: Option<&str>) -> anyhow::Result<Vec<Artifact>> {
-    let conn = db.conn()?;
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {ARTIFACT_COLS} FROM artifacts WHERE (?3 IS NOT NULL AND id = ?3) OR (?3 IS NULL AND (session_id = ?1 OR work_item_id = ?2 OR session_id IN (SELECT id FROM sessions WHERE work_item_id = ?2))) ORDER BY created_at DESC, id"
-    ))?;
-    let rows = stmt.query_map(rusqlite::params![session_id, work_item_id, id], artifact_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-#[tauri::command]
-pub async fn artifacts_list(db: State<'_, Db>, session_id: Option<String>, work_item_id: Option<String>) -> CmdResult<Vec<Artifact>> {
-    shape(artifact_rows(&db, session_id.as_deref(), work_item_id.as_deref(), None))
-}
-
-#[tauri::command]
-pub async fn artifact_read(db: State<'_, Db>, id: String) -> CmdResult<ArtifactContent> {
-    let artifact = shape(artifact_rows(&db, None, None, Some(&id)).and_then(|mut rows| rows.pop().with_context(|| format!("no artifact {id}"))))?;
-    let content = shape(std::fs::read_to_string(&artifact.path).with_context(|| format!("read {}", artifact.path)))?;
-    Ok(ArtifactContent { artifact, content })
 }

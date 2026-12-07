@@ -104,6 +104,62 @@ impl<'a> SessionService<'a> {
         anyhow::ensure!(n == 1, "no session {id}");
         Ok(())
     }
+
+    /// Every session of a project, archived or not, most recently updated first (not capped like `list`).
+    pub fn of_work_item(&self, work_item_id: &str) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE work_item_id = ?1 ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map([work_item_id], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The user's own name for a session; `None` or blank goes back to the derived one.
+    pub fn rename(&self, id: &str, title: Option<&str>) -> Result<()> {
+        self.set_field(id, "title", title.map(str::trim).filter(|t| !t.is_empty()))
+    }
+
+    /// Puts the session in a project, moves it to another one, or (`None`) makes it a loose chat again.
+    /// The artifacts the session produced go with it.
+    pub fn set_work_item(&self, id: &str, work_item_id: Option<&str>) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        if let Some(item) = work_item_id {
+            let known: i64 = tx.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [item], |r| r.get(0))?;
+            anyhow::ensure!(known == 1, "no work item {item}");
+        }
+        let n = tx.execute("UPDATE sessions SET work_item_id = ?2, updated_at = ?3 WHERE id = ?1", params![id, work_item_id, crate::now()])?;
+        anyhow::ensure!(n == 1, "no session {id}");
+        tx.execute("UPDATE artifacts SET work_item_id = ?2 WHERE session_id = ?1", params![id, work_item_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores what the harness's own records call the session (its generated title, the first prompt)
+    /// and the last thing the agent said. Derived data: `updated_at` does not move, absent values are kept.
+    pub fn set_derived(&self, id: &str, derived: &Derived) -> Result<()> {
+        self.db.conn()?.execute(
+            "UPDATE sessions SET first_prompt = COALESCE(?2, first_prompt), harness_title = COALESCE(?3, harness_title), summary = COALESCE(?4, summary) WHERE id = ?1
+               AND (COALESCE(?2, first_prompt) IS NOT first_prompt OR COALESCE(?3, harness_title) IS NOT harness_title OR COALESCE(?4, summary) IS NOT summary)",
+            params![id, derived.first_prompt, derived.harness_title, derived.summary],
+        )?;
+        Ok(())
+    }
+
+    /// The name of every session the user has not named: the harness's title, else the first prompt.
+    pub fn derived_names(&self) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT id, COALESCE(harness_title, first_prompt) FROM sessions WHERE COALESCE(harness_title, first_prompt) IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+}
+
+/// See `SessionService::set_derived`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Derived {
+    pub first_prompt: Option<String>,
+    pub harness_title: Option<String>,
+    pub summary: Option<String>,
 }
 
 #[cfg(test)]
@@ -127,5 +183,41 @@ mod tests {
         svc.set_field("s1", "title", Some("hi")).unwrap();
         assert!(svc.set_field("s1", "state", Some("x")).is_err());
         assert_eq!(svc.list(Some(SessionState::Done), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sessions_are_renamed_and_moved_between_projects_with_their_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let svc = SessionService::new(&db);
+        svc.seen(&SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        let now = crate::now();
+        for id in ["w1", "w2"] {
+            db.conn().unwrap().execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES (?1, 'manual', ?1, 'open', ?2, ?2)", [id, &now]).unwrap();
+        }
+        db.conn().unwrap().execute("INSERT INTO artifacts (id, session_id, title, kind, path, created_at) VALUES ('a1', 's1', 'Kept', 'markdown', '/x.md', ?1)", [&now]).unwrap();
+        let place = || -> (Option<String>, Option<String>) { (svc.get("s1").unwrap().unwrap().work_item_id, db.conn().unwrap().query_row("SELECT work_item_id FROM artifacts WHERE id = 'a1'", [], |r| r.get(0)).unwrap()) };
+
+        svc.set_work_item("s1", Some("w1")).unwrap();
+        assert_eq!(place(), (Some("w1".into()), Some("w1".into())));
+        svc.set_work_item("s1", Some("w2")).unwrap();
+        assert_eq!(place(), (Some("w2".into()), Some("w2".into())));
+        assert_eq!(svc.of_work_item("w2").unwrap().len(), 1);
+        assert!(svc.set_work_item("s1", Some("nope")).is_err() && svc.set_work_item("nope", None).is_err());
+        svc.set_work_item("s1", None).unwrap();
+        assert_eq!(place(), (None, None));
+
+        // Derived names never move the session in "recent", and a user's name wins over them.
+        let before = svc.get("s1").unwrap().unwrap().updated_at;
+        svc.set_derived("s1", &Derived { first_prompt: Some("how do heaps work".into()), ..Default::default() }).unwrap();
+        assert_eq!(svc.derived_names().unwrap()["s1"], "how do heaps work");
+        svc.set_derived("s1", &Derived { harness_title: Some("Heaps explained".into()), summary: Some("A heap is a tree.".into()), ..Default::default() }).unwrap();
+        assert_eq!(svc.derived_names().unwrap()["s1"], "Heaps explained");
+        let row = svc.get("s1").unwrap().unwrap();
+        assert_eq!((row.updated_at, row.summary.as_deref(), row.title), (before, Some("A heap is a tree."), None));
+        svc.rename("s1", Some("  Heaps  ")).unwrap();
+        assert_eq!(svc.get("s1").unwrap().unwrap().title.as_deref(), Some("Heaps"));
+        svc.rename("s1", Some(" ")).unwrap();
+        assert_eq!(svc.get("s1").unwrap().unwrap().title, None);
     }
 }

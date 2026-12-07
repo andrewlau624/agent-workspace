@@ -448,7 +448,8 @@ impl AgentAdapter for OpenCodeAdapter {
         let (Some(kind), Some(session_id), Some(id)) = (parts.next(), parts.next(), parts.next()) else { bail!("not an OpenCode request id: {req}") };
         let client = &self.inner.client;
         match (kind, reply) {
-            ("perm", Reply::Allow { always, .. }) => client.permission_reply(session_id, id, if always { "always" } else { "once" }, None).await?,
+            // OpenCode's "always" lasts for the session, which is also what `session` asks for.
+            ("perm", Reply::Allow { always, session, .. }) => client.permission_reply(session_id, id, if always || session { "always" } else { "once" }, None).await?,
             ("perm", Reply::Deny { message, .. }) => client.permission_reply(session_id, id, "reject", message.as_deref()).await?,
             ("perm", Reply::Cancel) => client.permission_reply(session_id, id, "reject", None).await?,
             ("form", Reply::Answers { answers }) => client.form_reply(session_id, id, &Value::Object(answers)).await?,
@@ -608,11 +609,11 @@ pub(crate) mod tests {
         adapter.send(&id, "again").await.unwrap();
         assert_eq!(adapter.fork(&id).await.unwrap(), "ses_fork");
         adapter.interrupt(&id).await.unwrap();
-        adapter.reply(&format!("perm:{id}:per_1"), Reply::Allow { always: true, updated_input: None }).await.unwrap();
+        adapter.reply(&format!("perm:{id}:per_1"), Reply::Allow { always: true, updated_input: None, session: false }).await.unwrap();
         adapter.reply(&format!("perm:{id}:per_2"), Reply::Deny { message: Some("no".into()), interrupt: false }).await.unwrap();
         adapter.reply(&format!("form:{id}:frm_1"), Reply::Answers { answers: json!({"db": "sqlite"}).as_object().unwrap().clone() }).await.unwrap();
         adapter.reply(&format!("form:{id}:frm_2"), Reply::Cancel).await.unwrap();
-        assert!(adapter.reply(&format!("form:{id}:frm_3"), Reply::Allow { always: false, updated_input: None }).await.is_err());
+        assert!(adapter.reply(&format!("form:{id}:frm_3"), Reply::Allow { always: false, updated_input: None, session: false }).await.is_err());
         assert!(adapter.reply(&"garbage".to_string(), Reply::Cancel).await.is_err());
 
         assert_eq!(

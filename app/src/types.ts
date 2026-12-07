@@ -88,8 +88,11 @@ export interface StartSessionRequest {
   prompt: string;
   model: string | null;
   permission_mode: PermissionMode | null;
+  /** The project. Without `cwd` the session starts where the project works (its primary worktree, created if missing, or its primary folder). */
   work_item_id: string | null;
   workspace_id: string | null;
+  /** More folders the agent may work in. A project's other worktrees and folders are added by the backend. */
+  additional_dirs?: string[];
 }
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
@@ -126,7 +129,7 @@ export interface Question {
 }
 /** cockpit_agents::types::Reply: what a permission or question item is answered with. */
 export type Reply =
-  | { type: "allow"; always?: boolean }
+  | { type: "allow"; always?: boolean; /** allow every similar call for the rest of this session */ session?: boolean }
   | { type: "deny"; message?: string }
   | { type: "answers"; answers: Record<string, string | string[]> };
 /** decision: the MCP tool hands the JSON to the agent as is. */
@@ -138,7 +141,13 @@ export type InboxAnswer = Reply | DecisionAnswer;
 
 // cockpit_ops::work_items::WorkItem, cockpit_ops::workspaces::Workspace (serde shapes, do not drift)
 export type WorkItemKind = "issue" | "pr";
+/** The project's own state: open, or done (`done`: the user said so; `merged` / `closed`: every pull request and issue in it is). */
 export type WorkItemStatus = "open" | "closed" | "merged" | "done";
+/** What GitHub says about one issue or pull request. */
+export type UpstreamState = "open" | "closed" | "merged";
+/** Why an issue or pull request is tracked. `review`: the user's review was requested. `linked`: attached by URL. */
+export type WorkItemRole = "author" | "assignee" | "review" | "linked";
+/** A project. A GitHub issue or pull request is one too, unless it is attached to another (`parent_id`). */
 export interface WorkItem {
   id: string;
   source: WorkItemSource;
@@ -150,13 +159,191 @@ export interface WorkItem {
   status: WorkItemStatus;
   created_at: string;
   updated_at: string;
+  /** The user's own note on the project. */
+  description: string;
+  pinned_at: string | null;
+  upstream_state: UpstreamState | null;
+  role: WorkItemRole | null;
+  author: string | null;
+  /** The ticket text from GitHub. */
+  body: string | null;
+  head_ref: string | null; // a pull request's head branch
+  head_sha: string | null;
+  base_ref: string | null;
+  review_decision: string | null; // approved | changes_requested | review_required
+  unresolved_threads: number | null; // null = not known
+  seen_at: string | null;
+  /** The project this issue or pull request is attached to: it is shown inside that project, not as a card. */
+  parent_id: string | null;
+  /** A failed check, an open review thread, requested changes, or something said since the user last looked. */
+  needs_attention: boolean;
 }
-// cockpit_ops::work_items::Check: the latest result of one CI check on a pull request
+/** `work_items::Project` in the UI's words. */
+export type Project = WorkItem;
+// cockpit_ops::work_items::Check: one check run on a pull request's head commit (running ones included)
 export interface Check {
+  work_item_id: string; // the pull request (a project can hold several)
+  number: number | null;
   name: string;
-  conclusion: string; // GitHub's: success, failure, cancelled, skipped, ...
+  status: string; // queued | in_progress | completed
+  conclusion: string; // GitHub's once completed: success, failure, cancelled, skipped, ...; "" while running
+  failed: boolean; // decided by the backend
   url: string | null;
-  completed_at: string;
+  completed_at: string | null;
+}
+
+// cockpit_ops::work_items (projects)
+export type ResourceKind = "folder" | "file" | "url" | "github" | "repo";
+export interface LinkedItem {
+  id: string;
+  kind: WorkItemKind | null;
+  repo: string | null;
+  number: number | null;
+  title: string;
+  upstream_state: UpstreamState | null;
+  head_ref: string | null;
+  review_decision: string | null;
+  unresolved_threads: number | null;
+  checks_total: number;
+  checks_failed: number;
+  checks_running: number;
+}
+export interface ProjectResource {
+  id: string; // `self:<work item id>` for the project's own issue or pull request (cannot be removed)
+  work_item_id: string;
+  kind: ResourceKind;
+  value: string; // absolute path, URL, or issue / pull request URL
+  label: string | null;
+  is_primary: boolean; // folder or repo: where new sessions start
+  created_at: string;
+  item: LinkedItem | null; // github: the linked issue or pull request and its state
+}
+export interface ProjectPatch {
+  title?: string;
+  description?: string;
+  pinned?: boolean;
+  done?: boolean; // true marks done, false reopens
+}
+export interface NewProject {
+  title: string; // may be empty with github_url: GitHub's title is used
+  folder?: string | null;
+  github_url?: string | null;
+  description?: string | null;
+}
+export type ActivityKind = "review_comment" | "review" | "bot_review" | "comment" | "check" | "review_requested" | "merged" | "closed" | "reopened";
+export interface ActivityItem {
+  id: string;
+  kind: ActivityKind;
+  work_item_id: string; // the pull request or issue it happened on
+  repo: string | null;
+  number: number | null;
+  item_title: string;
+  item_kind: WorkItemKind | null;
+  author: string | null;
+  body: string;
+  state: string | null; // a review's state, or a check's conclusion / status
+  name: string | null; // a check's name
+  path: string | null; // an inline comment's file
+  line: number | null;
+  url: string | null;
+  occurred_at: string;
+  needs_attention: boolean;
+  event_id: number | null; // the GitHub event behind it; null for checks
+}
+export interface SessionPlace {
+  cwd: string | null; // the primary repo's worktree, else the primary folder; null = a scratch folder
+  workspace_id: string | null;
+  repo: string | null;
+  branch: string | null;
+  additional_dirs: string[];
+  warning: string | null; // a repo of the project that could not be used, and why
+}
+export interface StartedWork {
+  work_item: WorkItem;
+  session_id: string;
+  workspaces: Workspace[]; // one worktree per repo of the project
+  place: SessionPlace;
+  created_session: boolean; // false: the project already had a session, which is the one returned
+}
+export interface Cleanup {
+  removed: Workspace[];
+  kept: { workspace: Workspace; reason: string }[];
+}
+
+// cockpit_ops::repos
+export interface LinkedRepo {
+  repo: string; // owner/name
+  path: string | null; // the local clone; null for a repo config.toml lists without one
+  added_at: string | null;
+  last_synced_at: string | null;
+  last_ok_at: string | null;
+  last_error: string | null;
+  open_items: number;
+}
+export interface GithubStatus {
+  repos: LinkedRepo[];
+  login: string | null;
+  last_synced_at: string | null;
+  last_error: string | null; // a failure that stopped the whole sync (gh missing, not logged in, bad config.toml)
+}
+
+// cockpit_core::nav::NavTarget: where the UI goes for a search hit or a catch-up entry
+export type NavTarget =
+  | { type: "project"; work_item_id: string }
+  | { type: "session"; session_id: string; work_item_id: string | null }
+  | { type: "artifact"; artifact_id: string; work_item_id: string | null; session_id: string | null }
+  | { type: "canvas"; work_item_id: string; node_id: string }
+  | { type: "inbox"; inbox_item_id: string; session_id: string | null; work_item_id: string | null }
+  | { type: "workflow_run"; workflow: string; run_id: string }
+  | { type: "learnings" }
+  | { type: "url"; url: string; work_item_id: string | null };
+
+// cockpit_core::search
+export type SearchKind = "project" | "session" | "artifact" | "note" | "resource"; // artifact: agent artifacts and the user's notes; note: a canvas note
+export interface SearchHit {
+  kind: SearchKind;
+  id: string;
+  title: string;
+  snippet: string | null;
+  field: string; // what matched: title, description, body, first prompt, ...
+  archived: boolean;
+  updated_at: string | null;
+  target: NavTarget;
+}
+
+// cockpit_ops::catchup
+export type CatchUpKind = "session_finished" | "session_blocked" | "session_failed" | "artifact" | "review_comment" | "review" | "bot_review" | "comment" | "review_requested" | "ci_failed" | "ci_passed" | "pr_merged" | "pr_closed" | "workflow_succeeded" | "workflow_failed" | "learning_applied";
+export interface CatchUpEntry {
+  kind: CatchUpKind;
+  at: string;
+  title: string;
+  summary: string | null; // one or two lines: a session's result, a comment's first lines, a run's error
+  target: NavTarget;
+  inbox_item_id: string | null; // blocked sessions: answer it in place with inboxAnswer
+  session_id: string | null;
+  item: { work_item_id: string; repo: string | null; number: number | null; title: string } | null; // GitHub entries: which pull request or issue
+  needs_you: boolean;
+}
+export interface CatchUpGroup {
+  work_item_id: string | null; // null: sessions that belong to no project
+  title: string;
+  needs_you: boolean;
+  entries: CatchUpEntry[]; // what waits for the user first, then newest first
+}
+export interface CatchUp {
+  since: string;
+  until: string;
+  projects: CatchUpGroup[];
+  loose: CatchUpGroup;
+  other: CatchUpEntry[]; // scheduled workflow runs, applied learnings
+  total: number;
+  needs_you: number;
+}
+
+// cockpit_agents::claude::owner::SessionOwner
+export interface SessionOwner {
+  owner: "app" | "terminal" | "none"; // terminal: a `claude` process in a terminal has it open
+  pid: number | null;
 }
 export interface Workspace {
   id: string;
@@ -168,14 +355,24 @@ export interface Workspace {
   created_at: string;
 }
 export type ArtifactKind = "markdown" | "mermaid";
+export type ArtifactOrigin = "agent" | "user";
+// cockpit_core::artifacts::Artifact: an agent's artifact or a note the user wrote
 export interface Artifact {
   id: string;
   work_item_id: string | null;
   session_id: string | null;
   title: string;
   kind: ArtifactKind;
-  path: string;
+  path: string; // under the cockpit home, never in a worktree
+  origin: ArtifactOrigin;
   created_at: string;
+  updated_at: string;
+}
+export interface NewNote {
+  title: string;
+  markdown: string;
+  work_item_id: string | null;
+  session_id: string | null; // the session it was kept from (a selected assistant message, say)
 }
 export interface ArtifactContent {
   artifact: Artifact;
@@ -183,13 +380,14 @@ export interface ArtifactContent {
 }
 // cockpit_ops::github::SyncReport
 export interface SyncReport {
-  repos: number; // 0 = no repos configured in config.toml
+  repos: number; // repos synced; 0 with no errors = no repository is linked
   requests: number; // reached GitHub
   not_modified: number; // of those, answered 304
   within_poll_interval: number; // served from the cache without a request
   work_items: number;
   new_events: number;
   ignored_own: number; // dropped by the loop guard
+  errors: string[]; // repos whose sync failed, as `owner/name: why`
 }
 
 // transcripts (cockpit_agents::types::{Message, Block})
@@ -209,7 +407,8 @@ export interface Message {
 // cockpit_app::ops request shapes (app/src-tauri/src/ops.rs)
 export interface PromoteRequest {
   session_id: string;
-  title: string;
+  title: string; // the new project's name; ignored with work_item_id
+  work_item_id?: string | null; // an existing project to put the session in
 }
 export interface ItemWorktreeRequest {
   work_item_id: string;
@@ -239,7 +438,7 @@ export type TerminalEvent = { type: "output"; bytes: Uint8Array } | { type: "exi
 // cockpit_ops::scheduler + cockpit_ops::workflows
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 export type Missed = "skip" | "run_once" | "run_all";
-export type GithubEventKind = "pr_review_comment" | "issue_comment" | "pr_review" | "bot_review" | "ci_completed" | "ci_failed" | "review_requested";
+export type GithubEventKind = "pr_review_comment" | "issue_comment" | "pr_review" | "bot_review" | "ci_completed" | "ci_failed" | "review_requested" | "merged" | "closed" | "reopened";
 export type WorkflowTrigger =
   | { type: "every"; seconds: number }
   | { type: "at"; hour: number; minute: number; days: Day[] } // local wall-clock time
@@ -496,3 +695,255 @@ export interface BragAdd {
   repo?: string | null;
   date?: string | null; // YYYY-MM-DD, today when absent
 }
+
+// ── session inspector (cockpit_agents::inspect::types) ──
+export type Applied = "live" | "next_resume";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type InspectSource = "sdk" | "transcript";
+export type ModelsSource = "live" | "cached" | "probe";
+
+export interface ModelInfo {
+  /** What to pass to sessionSetModel, e.g. "sonnet". */
+  value: string;
+  display_name: string;
+  description: string;
+  resolved_model: string | null;
+  supports_effort: boolean;
+  effort_levels: Effort[];
+  /** Where the list came from: a running session, the sidecar's cache, or a short-lived Claude Code process. */
+  source: ModelsSource;
+}
+
+/** The outcome of a model / permission-mode / effort change. */
+export interface SettingChange {
+  /** "live": the running session has it now. "next_resume": stored; applies when the session is next reopened (its next message). */
+  applied: Applied;
+  /** The value now in effect or stored ("sonnet", "accept_edits", "high"). */
+  value: string;
+}
+
+/** A field the inspector could not fill, and why. Show the reason; never show a guess. */
+export interface Unavailable {
+  field: string;
+  reason: string;
+}
+
+export interface TokenCounts {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+}
+
+export interface ContextCategory {
+  /** system_prompt | system_tools | mcp_tools | mcp_instructions | memory_files | skills | messages | tool_results | autocompact_buffer | ... */
+  id: string;
+  name: string;
+  tokens: number;
+  /** true: bytes / 4 from the transcript, not counted by Claude Code. */
+  estimated: boolean;
+}
+
+export interface Compaction {
+  at: string | null;
+  trigger: string | null; // "auto" | "manual"
+  pre_tokens: number | null;
+  post_tokens: number | null;
+  duration_ms: number | null;
+}
+
+export interface ContextSection {
+  source: InspectSource | null;
+  used_tokens: number | null;
+  window_tokens: number | null;
+  /** 0-100. */
+  percent: number | null;
+  auto_compact_threshold: number | null;
+  categories: ContextCategory[];
+  compactions: Compaction[];
+  unavailable: Unavailable[];
+}
+
+export interface TurnUsage extends TokenCounts {
+  index: number;
+  started_at: string | null;
+  prompt: string;
+  model: string | null;
+  /** 0-1. */
+  cache_hit_ratio: number | null;
+  /** Model responses (API calls) in the turn. */
+  responses: number;
+  duration_ms: number | null;
+}
+
+export interface ModelUsage extends TokenCounts {
+  model: string;
+  responses: number;
+  cost_usd: number | null;
+}
+
+export interface UsageSection extends TokenCounts {
+  turns: TurnUsage[];
+  cache_hit_ratio: number | null;
+  responses: number;
+  duration_ms: number | null;
+  /** Session total as Claude Code reports it (subagents included). */
+  cost_usd: number | null;
+  by_model: ModelUsage[];
+  unavailable: Unavailable[];
+}
+
+export interface LoadedFile {
+  path: string;
+  kind: string | null; // "User" | "Project" | "Local" | ...
+  bytes: number;
+  tokens: number | null; // live sessions only
+}
+
+export interface InspectedSkill {
+  name: string;
+  at: string | null;
+  via: string; // "tool" | "mention" | "loaded"
+}
+
+export interface McpServerInfo {
+  name: string;
+  status: string | null; // "connected" | "failed" | "needs-auth" | "pending" | "disabled"; null = unknown (cold)
+  tool_count: number | null;
+  error: string | null;
+}
+
+export interface SubagentRun {
+  tool_use_id: string;
+  agent_type: string | null;
+  description: string | null;
+  at: string | null;
+  tokens: TokenCounts | null;
+  responses: number | null;
+  model: string | null;
+}
+
+export interface HookRun {
+  event: string; // SessionStart | UserPromptSubmit | Stop | ...
+  name: string | null;
+  command: string | null;
+  at: string | null;
+  outcome: string; // success | additional_context | blocking_error | system_message | cancelled | ran | error
+  exit_code: number | null;
+  duration_ms: number | null;
+  /** The start (400 chars) of what the hook put into the agent's context. */
+  injected: string | null;
+  injected_bytes: number;
+}
+
+export interface NameCount {
+  name: string;
+  count: number;
+}
+
+export interface LoadedSection {
+  memory_files: LoadedFile[];
+  system_prompt_bytes: number | null;
+  system_prompt_append: string | null;
+  skills_available: string[];
+  skills_invoked: InspectedSkill[];
+  mcp_servers: McpServerInfo[];
+  subagents: SubagentRun[];
+  agents_available: string[];
+  /** The most recent 200; hooks_total is the full count. */
+  hooks: HookRun[];
+  hooks_total: number;
+  /** Hook events `cockpit hook` stored, by event name. */
+  hook_events: NameCount[];
+  tools_available: string[];
+  slash_commands: string[];
+  unavailable: Unavailable[];
+}
+
+export interface ToolCount {
+  name: string;
+  calls: number;
+  failures: number;
+}
+
+export interface ToolFailure {
+  tool: string;
+  at: string | null;
+  error: string;
+}
+
+export interface PermissionDecision {
+  tool: string;
+  decision: string; // allow | allow_session | allow_always | deny | dismissed | open | answered
+  asked_at: string;
+  answered_at: string | null;
+  message: string | null;
+}
+
+export interface ToolsSection {
+  by_tool: ToolCount[];
+  total_calls: number;
+  total_failures: number;
+  failures: ToolFailure[];
+  /** What you decided in the inbox. */
+  permission_decisions: PermissionDecision[];
+  /** How Claude Code settled the rest, e.g. "accept/config/mode". */
+  automatic_decisions: NameCount[];
+  unavailable: Unavailable[];
+}
+
+export interface SessionInspection {
+  session_id: string;
+  harness: Harness;
+  /** The app's sidecar is hosting the session: SDK data is included. */
+  live: boolean;
+  generated_at: string;
+  transcript_path: string | null;
+  model: string | null;
+  /** Stored for the next reopen. */
+  chosen_model: string | null;
+  permission_mode: PermissionMode | null;
+  chosen_permission_mode: PermissionMode | null;
+  effort: string | null;
+  chosen_effort: Effort | null;
+  claude_code_version: string | null;
+  context: ContextSection;
+  usage: UsageSection;
+  loaded: LoadedSection;
+  tools: ToolsSection;
+  unavailable: Unavailable[];
+}
+
+/** Sent between snapshots while the app drives a turn (cockpit_agents::types::AgentEvent, three variants). */
+export type InspectEvent =
+  | ({
+      type: "usage";
+      session_id: string;
+      /** "message": one model response. "turn": the turn that just ended. */
+      kind: "message" | "turn" | null;
+      model: string | null;
+      /** turn only: session cost so far. */
+      cost_usd: number | null;
+      duration_ms: number | null;
+      /** turn only: tokens in the context window now / its size. */
+      context_tokens: number | null;
+      context_window: number | null;
+      /** message only: the response belongs to a subagent. */
+      subagent: boolean;
+    } & TokenCounts)
+  | {
+      type: "init";
+      session_id: string;
+      model: string | null;
+      permission_mode: PermissionMode | null;
+      effort: string | null;
+      claude_code_version: string | null;
+      tools: string[];
+      mcp_servers: { name: string; status: string }[];
+      skills: string[];
+      slash_commands: string[];
+      agents: string[];
+    }
+  | { type: "compacted"; session_id: string; trigger: string | null; pre_tokens: number | null; post_tokens: number | null };
+
+export type InspectUpdate = { type: "snapshot"; inspection: SessionInspection } | { type: "event"; event: InspectEvent };

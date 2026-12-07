@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { baseName, entryOf, KIND_LABEL, recentFolders, type Route } from "../lib/model";
+import { useFocusTrap } from "../lib/hooks";
+import { openTarget } from "../lib/nav";
+import type { SearchHit } from "../types";
+import { baseName, entryOf, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
 import { toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
 import { INBOX_SHORTCUTS } from "../views/InboxView";
 import { LEARNINGS_SHORTCUTS } from "../views/LearningsView";
 import { CANVAS_SHORTCUTS } from "../views/project/Canvas";
+import { PROJECT_SHORTCUTS } from "../views/project/ProjectView";
 import { SESSION_SHORTCUTS } from "../views/SessionView";
 import { SKILLS_SHORTCUTS } from "../views/SkillsView";
 import { WORKFLOWS_SHORTCUTS } from "../views/WorkflowsView";
@@ -21,12 +25,22 @@ interface Command {
   /** A tooltip, e.g. a full path. */
   title?: string;
   icon: IconName;
+  /** Search results: the words around the match. */
+  snippet?: string;
+  /** A heading drawn above the first row of each group. */
+  group?: string;
   /** Absent on a row that only documents a shortcut. */
   run?: () => void;
   /** Stays open after running (the row changes what the palette lists). */
   stay?: boolean;
 }
 
+const HIT_GROUPS: [SearchHit["kind"], string, IconName][] = [
+  ["project", "Projects", "layout"],
+  ["session", "Sessions", "chat"],
+  ["note", "Notes", "file"],
+  ["resource", "Resources", "link"],
+];
 const TABS: [Route, string, IconName, string][] = [
   [{ view: "work" }, "Go to Work", "board", "g w"],
   [{ view: "inbox" }, "Go to Inbox", "inbox", "g i"],
@@ -35,11 +49,24 @@ const TABS: [Route, string, IconName, string][] = [
   [{ view: "workflows" }, "Go to Workflows", "clock", "g f"],
   [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
   [{ view: "archived" }, "Go to Archived", "archive", "g a"],
+  [{ view: "settings" }, "Go to Settings", "settings", "g ,"],
 ];
 /** Every key the app answers to. This list is the only place they are written down. */
 const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
-  ["Anywhere", [{ keys: "⌘K", label: "Search and commands" }, { keys: "⌘B", label: "Show or hide the sidebar" }, { keys: "c", label: "New session" }, ...TABS.map(([, label, , keys]) => ({ keys, label }))]],
+  [
+    "Anywhere",
+    [
+      { keys: "⌘K", label: "Search and commands" },
+      { keys: "⌘N", label: "New chat" },
+      { keys: "⌘O", label: "Open a folder" },
+      { keys: "⌘[ / ⌘]", label: "Back, forward" },
+      { keys: "⌘B", label: "Show or hide the sidebar" },
+      { keys: "?", label: "Keyboard shortcuts" },
+      ...TABS.map(([, label, , keys]) => ({ keys, label })),
+    ],
+  ],
   ["Work", WORK_SHORTCUTS],
+  ["Project", PROJECT_SHORTCUTS],
   ["Session", SESSION_SHORTCUTS],
   ["Canvas", CANVAS_SHORTCUTS],
   ["Inbox", INBOX_SHORTCUTS],
@@ -48,44 +75,80 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   ["Workflows", WORKFLOWS_SHORTCUTS],
   ["Learnings", LEARNINGS_SHORTCUTS],
 ];
-const MAX_RESULTS = 12;
+const MAX_RESULTS = 40;
+/** A command a view carries out itself (close the tab, show terminals): the palette only asks. */
+export const viewCommand = (name: string) => window.dispatchEvent(new CustomEvent("cockpit:command", { detail: name }));
 
-export function CommandPalette({ onClose }: { onClose: () => void }) {
+export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onClose: () => void }) {
   const app = useApp();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const [keys, setKeys] = useState(false);
+  const [keys, setKeys] = useState(mode === "keys");
   const listRef = useRef<HTMLUListElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  useFocusTrap(root);
 
+  const typed = query.trim().length > 0;
+  // What was typed is looked up in everything the app keeps: titles, first messages, notes, resources.
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (keys || q.length < 2) return setHits(null);
+    let live = true;
+    const timer = setTimeout(() => void api.search(q).then((found) => live && setHits(found), () => live && setHits(null)), 120);
+    return () => ((live = false), clearTimeout(timer));
+  }, [query, keys]);
   const commands = useMemo<Command[]>(() => {
-    if (keys) return SHORTCUTS.flatMap(([where, list]) => list.map((s) => ({ id: `${where}:${s.keys}:${s.label}`, label: `${where}: ${s.label}`, hint: s.keys, icon: "chevron-right" as const })));
+    if (keys) return SHORTCUTS.flatMap(([where, list]) => list.map((s, n) => ({ id: `${where}:${s.keys}:${s.label}`, label: s.label, hint: s.keys, icon: "chevron-right" as const, group: n === 0 ? where : undefined })));
     const open = entryOf(app.entries, app.route);
-    const out: Command[] = [
-      { id: "new", label: "New session…", hint: "c", icon: "plus", run: () => app.startSession() },
-      ...recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New session in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => void app.startSessionIn(path) })),
-      { id: "new-opencode", label: "New OpenCode session…", icon: "plus", run: () => app.startSession(undefined, "opencode") },
+    const tab = app.route.view === "item" ? app.route.tab : undefined;
+    const sessionId = app.route.view === "session" ? app.route.id : tab?.startsWith("s:") ? tab.slice(2) : undefined;
+    const session = app.sessions.find((s) => s.id === sessionId);
+    const here: Command[] = [
+      session?.state === "working" && { id: "stop", label: "Stop the run", hint: "⌘.", icon: "stop" as const, run: () => void api.sessionInterrupt(session.id).catch(app.fail) },
+      session && { id: "terminals", label: "Show or hide terminals", hint: "⌘J", icon: "terminal" as const, run: () => viewCommand("terminals") },
+      session && { id: "notes", label: "Show or hide notes", icon: "file" as const, run: () => viewCommand("artifacts") },
+      session && { id: "inspector", label: "Show or hide the inspector", icon: "gauge" as const, run: () => viewCommand("inspector") },
+      session && { id: "branch", label: "Branch from here", icon: "branch" as const, run: () => app.branch(session) },
+      app.route.view === "item" && { id: "new-here", label: "New chat in this project", hint: "⌘N", icon: "plus" as const, run: () => app.newChat((app.route as { id: string }).id) },
+      tab && /^[sa]:/.test(tab) && { id: "close-tab", label: "Close tab", hint: "⌘W", icon: "x" as const, run: () => viewCommand("close-tab") },
+      open && { id: "archive", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
+    ].filter(Boolean) as Command[];
+    const general: Command[] = [
+      { id: "new", label: "New chat", hint: "⌘N", icon: "chat", run: () => app.newChat() },
+      { id: "open", label: "Open folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
+      { id: "new-project", label: "New project", icon: "layout", run: app.newProject },
+      ...here,
+      { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
       ...TABS.map(([route, label, icon, hint]) => ({ id: label, label, hint, icon, run: () => app.go(route) })),
-      ...(open
-        ? [
-            { id: "archive", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
-            { id: "unrecent", label: `Remove ${open.title} from recents`, icon: "x" as const, run: () => app.hideRecent(open) },
-          ]
-        : []),
-      { id: "sync", label: "Sync GitHub", icon: "refresh", run: () => void api.githubSync().catch((e) => app.fail(String(e))) },
       { id: "theme", label: "Switch theme", icon: "theme", run: toggleTheme },
       { id: "sidebar", label: "Show or hide the sidebar", hint: "⌘B", icon: "sidebar", run: app.toggleSidebar },
-      { id: "keys", label: "Keyboard shortcuts", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
     ];
-    for (const i of app.openInbox) out.push({ id: `in:${i.id}`, label: i.title, hint: KIND_LABEL[i.kind], icon: "inbox", run: () => app.go({ view: "inbox" }) });
-    for (const e of app.entries) out.push({ id: e.key, label: e.title, title: e.placeFull, icon: e.item ? "layout" : "chat", run: () => app.go(e.route) });
-    return out;
-  }, [app, keys]);
+    if (!typed) return general;
+    // Once something is typed, your work comes first and commands after.
+    const work: Command[] = [];
+    for (const i of app.openInbox) work.push({ id: `in:${i.id}`, label: i.title, hint: "Needs you", icon: "inbox", run: () => app.go({ view: "inbox", item: i.id }) });
+    for (const e of app.entries) work.push({ id: e.key, label: e.title, hint: e.item ? "Project" : e.place, title: e.placeFull, icon: e.item ? "layout" : "chat", run: () => app.go(e.route) });
+    for (const s of app.sessions) if (s.work_item_id) work.push({ id: `s:${s.id}`, label: sessionTitle(s, app.prompts), hint: app.items.find((i) => i.id === s.work_item_id)?.title, icon: "chat", run: () => app.go(sessionRoute(s)) });
+    const folders: Command[] = recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New chat in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => app.go({ view: "new", folder: path }) }));
+    return [...work, ...general, ...folders];
+  }, [app, keys, typed]);
 
   const results = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""}`.toLowerCase().includes(w)));
-    return keys ? hits : hits.slice(0, MAX_RESULTS);
-  }, [commands, query, keys]);
+    const local = commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""} ${c.title ?? ""}`.toLowerCase().includes(w)));
+    if (keys) return local;
+    if (!hits) return local.slice(0, MAX_RESULTS);
+    // Grouped by what they are; what needs you and the commands follow.
+    const found: Command[] = [];
+    for (const [kind, heading, icon] of HIT_GROUPS) {
+      const of = hits.filter((h) => h.kind === kind || (kind === "note" && h.kind === "artifact")).slice(0, 6);
+      of.forEach((h, n) => found.push({ id: `hit:${h.kind}:${h.id}`, label: h.title, snippet: h.snippet?.replace(/[#*`>]+/g, "").replace(/\s+/g, " ").trim() || undefined, hint: h.archived ? "Archived" : undefined, icon, group: n === 0 ? heading : undefined, run: () => openTarget(app, h.target) }));
+    }
+    const rest = local.filter((c) => !/^(session:|item:|s:)/.test(c.id) || found.length === 0).slice(0, 8);
+    if (found.length && rest[0]) rest[0] = { ...rest[0], group: "Commands" };
+    return [...found, ...rest];
+  }, [commands, query, keys, hits, app]);
   const active = Math.min(index, Math.max(results.length - 1, 0));
 
   useEffect(() => {
@@ -100,7 +163,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="scrim scrim-top" data-modal onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Search">
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search" ref={root}>
         <div className="palette-input-row">
           <Icon name="search" />
           <input
@@ -117,18 +180,24 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
               if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) (e.preventDefault(), setIndex(Math.min(active + 1, results.length - 1)));
               else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) (e.preventDefault(), setIndex(Math.max(active - 1, 0)));
               else if (e.key === "Enter") (e.preventDefault(), choose(results[active]));
-              else if (e.key === "Escape") (e.preventDefault(), keys ? setKeys(false) : onClose());
+              else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), keys && mode !== "keys" ? setKeys(false) : onClose());
             }}
           />
         </div>
         <ul className="palette-list" role="listbox" ref={listRef}>
-          {results.map((c, i) => (
-            <li key={c.id} role="option" aria-selected={i === active} className="palette-item" title={c.title} onMouseMove={() => setIndex(i)} onMouseDown={(e) => (e.preventDefault(), choose(c))}>
-              <Icon name={c.icon} size={14} />
+          {results.flatMap((c, i) => [
+            c.group && (
+              <li key={`g:${c.id}`} role="presentation" className="palette-group">
+                {c.group}
+              </li>
+            ),
+            <li key={c.id} role={keys ? "presentation" : "option"} aria-selected={i === active && !keys} className="palette-item" data-static={keys || undefined} title={c.title} onMouseMove={() => setIndex(i)} onMouseDown={(e) => (e.preventDefault(), choose(c))}>
+              {!keys && <Icon name={c.icon} size={14} />}
               <span className="palette-label">{c.label}</span>
+              {c.snippet && <span className="palette-snippet">{c.snippet}</span>}
               {c.hint && <span className="palette-hint">{c.hint}</span>}
-            </li>
-          ))}
+            </li>,
+          ])}
           {results.length === 0 && <li className="palette-none">No results</li>}
         </ul>
       </div>

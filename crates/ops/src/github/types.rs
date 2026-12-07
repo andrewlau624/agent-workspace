@@ -5,7 +5,7 @@ use strum::{Display, EnumString};
 
 cockpit_core::text_enum!(
     /// What happened upstream. The names are what a workflow's `trigger.github` accepts.
-    GithubEventKind { PrReviewComment, IssueComment, PrReview, BotReview, CiCompleted, CiFailed, ReviewRequested }
+    GithubEventKind { PrReviewComment, IssueComment, PrReview, BotReview, CiCompleted, CiFailed, ReviewRequested, Merged, Closed, Reopened }
 );
 
 /// Hidden text agents append to anything they post, so the poller never reacts to it
@@ -58,6 +58,12 @@ pub struct ApiResponse {
 /// One GET against the GitHub REST API. `path` is what `gh api` takes, e.g. `repos/o/n/pulls?state=open`.
 pub trait GithubApi {
     fn get(&self, path: &str, etag: Option<&str>) -> Result<ApiResponse>;
+
+    /// One GraphQL query; the answer's `data`. Review threads' resolved state exists only there.
+    /// An API without it answers an error, and sync goes on without that state.
+    fn graphql(&self, _query: &str, _vars: &[(&str, String)]) -> Result<Value> {
+        anyhow::bail!("this GitHub API has no GraphQL")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -73,4 +79,7 @@ pub struct SyncReport {
     pub new_events: usize,
     /// Events dropped by the loop guard (authored by you or carrying the agent marker).
     pub ignored_own: usize,
+    /// Repos whose sync failed, as `owner/name: why`. The other repos were still synced.
+    #[serde(default)]
+    pub errors: Vec<String>,
 }

@@ -1,7 +1,8 @@
 // Small shared pieces. One icon set (24px grid, 1.75 stroke), drawn here so nothing is fetched.
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { STATE_LABEL, STATE_TONE, type Tone } from "../lib/model";
-import type { SessionState } from "../types";
+import { useFocusTrap } from "../lib/hooks";
+import { MARK_LABEL, sessionMark, type Mark, type Tone } from "../lib/model";
+import type { Session, SessionState } from "../types";
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const ICONS = {
@@ -59,6 +60,14 @@ const ICONS = {
   "zoom-out": `${c(11, 11, 7.5)}M21 21l-4.6-4.6M8 11h6`,
   fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
   theme: `${c(12, 12, 9.5)}M12 2.5v19M12 2.5a9.5 9.5 0 0 1 0 19`,
+  pin: "M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6",
+  bookmark: "M6 3h12v18l-6-4.5L6 21z",
+  settings: `${c(12, 12, 3)}M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1`,
+  gauge: "M4 18a9 9 0 1 1 16 0M12 13l4-5",
+  branch: `${c(6, 5, 2.5)}${c(6, 19, 2.5)}${c(18, 8, 2.5)}M6 7.5v9M18 10.5c0 4-6 3-12 6`,
+  move: "M5 12h14M13 6l6 6-6 6",
+  home: "M3 11l9-8 9 8M5 10v10h14V10",
+  send: "M12 19V5M5 12l7-7 7 7",
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -85,15 +94,21 @@ export function Live() {
   return <span className="live" role="img" aria-label="Running" title="Running" />;
 }
 
-const STATE_ICON: Record<SessionState, IconName> = { waiting: "alert", working: "play", idle: "circle", done: "check-circle", failed: "x-circle" };
-/** State is an icon in its tone, with the word as a tooltip. Never a stripe. */
-export function StateIcon({ state, size = 14 }: { state: SessionState; size?: number }) {
+/**
+ * The one state mark. Needs you: a filled accent dot. Running: a pulsing dot. Failed: a crossed circle.
+ * Finished and not yet looked at: an ink dot. Ready: nothing (with `space`, an empty slot so titles line up).
+ */
+export function StateMark({ mark, space }: { mark: Mark; space?: boolean }) {
+  if (mark === "ready") return space ? <span className="mark" aria-hidden="true" /> : null;
   return (
-    <span className={`state-icon tone-${STATE_TONE[state]}`} title={STATE_LABEL[state]}>
-      <Icon name={STATE_ICON[state]} size={size} />
-      <span className="sr-only">{STATE_LABEL[state]}</span>
+    <span className={`mark mark-${mark}`} role="img" aria-label={MARK_LABEL[mark]} title={MARK_LABEL[mark]}>
+      {mark === "failed" && <Icon name="x-circle" size={13} />}
     </span>
   );
+}
+/** A session's mark from its row alone (the canvas and other places that have no inbox at hand). */
+export function StateIcon({ state }: { state: SessionState; size?: number }) {
+  return <StateMark mark={sessionMark({ state } as Session, false)} />;
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -127,9 +142,13 @@ export interface MenuItem {
   disabled?: boolean;
   /** A tooltip, e.g. a full path. */
   title?: string;
+  /** Shown with a check: the current choice of a set. */
+  checked?: boolean;
+  /** A quiet heading above this item: the first of a set (Model, Effort). */
+  section?: string;
 }
 /** The "…" of a row, card or screen: where every secondary action lives. Renders nothing when there are no items. */
-export function Menu({ items, label = "More", icon = "more", align = "end" }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end" }) {
+export function Menu({ items, label = "More", icon = "more", align = "end", trigger }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end"; /** Drawn in place of the icon: a quiet text trigger (the "New" row, the model picker). */ trigger?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const list = items.filter(Boolean) as MenuItem[];
@@ -157,15 +176,20 @@ export function Menu({ items, label = "More", icon = "more", align = "end" }: { 
   }, [open]);
   if (list.length === 0) return null;
   return (
-    <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-      <button type="button" className="icon-btn" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={icon} size={16} />
+    <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => (e.stopPropagation(), e.preventDefault())} onDoubleClick={(e) => e.stopPropagation()}>
+      <button type="button" className={trigger ? "menu-trigger" : "icon-btn"} aria-label={label} title={trigger ? undefined : label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {trigger ?? <Icon name={icon} size={16} />}
       </button>
       {open && (
         <span className={`menu-pop menu-${align}`} role="menu">
-          {list.map((item) => (
+          {list.flatMap((item, n) => [
+            item.section && (
+              <span key={`section:${item.section}`} className="menu-section">
+                {item.section}
+              </span>
+            ),
             <button
-              key={item.label}
+              key={n}
               type="button"
               role="menuitem"
               className={`menu-item ${item.danger ? "menu-danger" : ""}`}
@@ -177,9 +201,10 @@ export function Menu({ items, label = "More", icon = "more", align = "end" }: { 
               }}
             >
               {item.icon && <Icon name={item.icon} size={14} />}
-              <span>{item.label}</span>
-            </button>
-          ))}
+              <span className="menu-label">{item.label}</span>
+              {item.checked && <Icon name="check" size={14} />}
+            </button>,
+          ])}
         </span>
       )}
     </span>
@@ -221,8 +246,10 @@ export function Empty({ children }: { children: ReactNode }) {
 
 export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // A stray click on the scrim must not throw away what was typed.
+  const touched = useRef(false);
+  useFocusTrap(ref);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
     (ref.current?.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current?.querySelector<HTMLElement>(".dialog-body input, .dialog-body textarea, button"))?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -231,18 +258,69 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      previous?.focus?.();
-    };
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
   return (
-    <div className="scrim" data-modal onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={ref} className={`dialog ${wide ? "dialog-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+    <div className="scrim" data-modal onMouseDown={(e) => e.target === e.currentTarget && !touched.current && onClose()}>
+      <div ref={ref} className={`dialog ${wide ? "dialog-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} onInput={() => (touched.current = true)}>
         <h2 className="dialog-title">{title}</h2>
         <div className="dialog-body">{children}</div>
         {footer && <footer className="dialog-foot">{footer}</footer>}
       </div>
     </div>
+  );
+}
+
+/** A load that failed says so where the list would be, with a way to try again. Never an empty list. */
+export function QueryError({ error, retry }: { error: string | null | undefined; retry?: () => void }) {
+  if (!error) return null;
+  return (
+    <p className="inline-error" role="alert">
+      {error}
+      {retry && (
+        <button type="button" className="link" onClick={retry}>
+          Retry
+        </button>
+      )}
+    </p>
+  );
+}
+
+/**
+ * A title that is renamed where it stands: click (or Enter) turns it into a field; Enter or leaving saves, Esc cancels.
+ * `placeholder` shows when the value is empty (a project's description).
+ */
+export function InlineEdit({ value, onSave, onCancel, editing: start = false, className = "", label, placeholder, as: Tag = "span" }: { value: string; onSave: (next: string) => void; /** Left without a change. */ onCancel?: () => void; /** Starts as the field (a row being renamed from its menu). */ editing?: boolean; className?: string; label: string; placeholder?: string; as?: "span" | "h1" | "p" }) {
+  const [editing, setEditing] = useState(start);
+  const [draft, setDraft] = useState(value);
+  const cancelled = useRef(false);
+  if (!editing)
+    return (
+      <Tag className={`inline-edit ${value ? "" : "inline-edit-empty"} ${className}`} role="button" tabIndex={0} title={label} onClick={() => (setDraft(value), setEditing(true))} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), setDraft(value), setEditing(true))}>
+        {value || placeholder}
+      </Tag>
+    );
+  const done = () => {
+    setEditing(false);
+    const next = draft.trim();
+    if (!cancelled.current && next !== value.trim() && (next || placeholder)) onSave(next);
+    else onCancel?.();
+    cancelled.current = false;
+  };
+  return (
+    <input
+      className={`inline-edit-input ${className}`}
+      aria-label={label}
+      autoFocus
+      value={draft}
+      placeholder={placeholder}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={done}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        else if (e.key === "Escape") (e.stopPropagation(), (cancelled.current = true), e.currentTarget.blur());
+      }}
+    />
   );
 }

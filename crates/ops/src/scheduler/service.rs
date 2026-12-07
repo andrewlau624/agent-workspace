@@ -100,7 +100,16 @@ impl<'a> SchedulerService<'a> {
                     if let Some(last) = events.last() {
                         self.store.set_cursor(&schedule.name, last.id)?;
                     }
-                    out.extend(events.iter().filter(|e| Trigger::matches_repo(repos, &e.repo)).map(|e| Due { workflow: schedule.name.clone(), reason: DueReason::Github { event_id: e.id } }));
+                    // One run per issue or pull request, on its newest event: a review with eight inline
+                    // comments is one run (the agent reads every open thread anyway), not eight.
+                    let mut latest: Vec<&crate::github::types::GithubEvent> = vec![];
+                    for event in events.iter().filter(|e| Trigger::matches_repo(repos, &e.repo)) {
+                        match latest.iter_mut().find(|l| event.number.is_some() && l.number == event.number && l.repo == event.repo) {
+                            Some(slot) => *slot = event,
+                            None => latest.push(event),
+                        }
+                    }
+                    out.extend(latest.into_iter().map(|e| Due { workflow: schedule.name.clone(), reason: DueReason::Github { event_id: e.id } }));
                 }
                 trigger => {
                     let sig = serde_json::to_string(trigger)?;
@@ -258,5 +267,13 @@ mod tests {
         let due = svc.tick(&now, &s).unwrap();
         assert_eq!(due, [Due { workflow: "ci".into(), reason: DueReason::Github { event_id: 2 } }]);
         assert!(svc.tick(&now, &s).unwrap().is_empty());
+
+        // Three failed checks on one pull request and one on another: one run each, on the newest event.
+        add("k4", GithubEventKind::CiFailed, "o/n");
+        add("k5", GithubEventKind::CiFailed, "o/n");
+        add("k6", GithubEventKind::CiFailed, "o/m");
+        add("k7", GithubEventKind::CiFailed, "o/n");
+        let ids: Vec<DueReason> = svc.tick(&now, &s).unwrap().into_iter().map(|d| d.reason).collect();
+        assert_eq!(ids, [DueReason::Github { event_id: 8 }, DueReason::Github { event_id: 7 }]);
     }
 }

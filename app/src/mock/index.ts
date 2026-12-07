@@ -1,7 +1,7 @@
 // MOCK BACKEND. In-memory, not persisted, not real. It serves the browser preview only
 // (`bun run dev:mock`, or VITE_COCKPIT_MOCK=all): inside the app src/api.ts never reaches it.
 import type { Backend } from "../api";
-import type { BragEntry, BragPeriod, Canvas, CanvasNode, InboxItem, Message, Session, TerminalInfo, WorkflowRun } from "../types";
+import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, CatchUpEntry, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
@@ -50,6 +50,131 @@ function push(sessionId: string, m: Message) {
 function need<T>(v: T | undefined, what: string): T {
   if (v === undefined) throw new Error(`mock: no ${what}`);
   return v;
+}
+
+/** A project as the backend would create it. */
+const newItem = (title: string): WorkItem => ({
+  id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
+  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false,
+});
+const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
+const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
+const artifactOf = (aid: string): Artifact => need(state.artifacts.find((a) => a.id === aid), `artifact ${aid}`);
+const bodies: Record<string, string> = { ...data.artifactBodies };
+const resources: ProjectResource[] = [
+  { id: "res-1", work_item_id: "wi-m1", kind: "folder", value: "~/notes/on-call", label: null, is_primary: true, created_at: data.ago(4 * 1440), item: null },
+  { id: "res-2", work_item_id: "wi-m1", kind: "url", value: "https://wiki.example.com/on-call", label: "Current handbook", is_primary: false, created_at: data.ago(4 * 1440), item: null },
+];
+let repos: LinkedRepo[] = [
+  { repo: "acme/console", path: "~/code/console", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
+  { repo: "acme/ledger-api", path: "~/code/ledger-api", added_at: data.ago(9 * 1440), last_synced_at: data.ago(1), last_ok_at: data.ago(1), last_error: null, open_items: 2 },
+];
+let lastSeen = data.ago(16 * 60);
+/** The project's own issue or pull request first, the way the backend lists it. */
+function resourcesOf(wid: string): ProjectResource[] {
+  const item = itemOf(wid);
+  const own: ProjectResource[] = item.source === "github" && item.url
+    ? [{ id: `self:${item.id}`, work_item_id: item.id, kind: "github", value: item.url, label: null, is_primary: true, created_at: item.created_at, item: { id: item.id, kind: item.kind, repo: item.repo, number: item.number, title: item.title, upstream_state: item.upstream_state, head_ref: item.head_ref, review_decision: item.review_decision, unresolved_threads: item.unresolved_threads, checks_total: (data.checks[item.id] ?? []).length, checks_failed: (data.checks[item.id] ?? []).filter((c) => c.failed).length, checks_running: 0 } }]
+    : [];
+  return [...own, ...resources.filter((r) => r.work_item_id === wid)];
+}
+function activityOf(wid: string): ActivityItem[] {
+  const item = itemOf(wid);
+  if (item.kind !== "pr") return [];
+  const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, event_id: null };
+  const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open" }));
+  const said: ActivityItem[] = item.needs_attention
+    ? [{ ...base, id: "event:1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", state: null, name: null, path: "src/invoices/cursor.ts", line: 41, url: item.url, occurred_at: data.ago(50), needs_attention: true, event_id: 1 }]
+    : [];
+  return [...said, ...checks].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+}
+
+const mockLive = (sid: string) => state.sessions.find((x) => x.id === sid)?.state === "working";
+
+function mockInspection(sid: string): SessionInspection {
+  const live = mockLive(sid);
+  const cold = (field: string): Unavailable => ({ field, reason: "needs the running Claude Code process; the session is not open in Agent Cockpit" });
+  return {
+    session_id: sid,
+    harness: "claude_code",
+    live,
+    generated_at: new Date().toISOString(),
+    transcript_path: `~/.claude/projects/-work-app/${sid}.jsonl`,
+    model: "claude-sonnet-5-5",
+    chosen_model: "sonnet",
+    permission_mode: "accept_edits",
+    chosen_permission_mode: null,
+    effort: "medium",
+    chosen_effort: null,
+    claude_code_version: "2.1.337",
+    context: {
+      source: live ? "sdk" : "transcript",
+      used_tokens: 48200,
+      window_tokens: live ? 400000 : null,
+      percent: live ? 12.1 : null,
+      auto_compact_threshold: live ? 367000 : null,
+      categories: [
+        { id: "system_tools", name: "System tools", tokens: 14300, estimated: !live },
+        { id: "memory_files", name: "Memory files", tokens: 800, estimated: !live },
+        { id: "skills", name: "Skills", tokens: 9000, estimated: !live },
+        { id: "mcp_tools", name: "MCP tools", tokens: 2800, estimated: !live },
+        { id: "messages", name: "Messages", tokens: 21300, estimated: !live },
+      ],
+      compactions: [{ at: "2026-12-01T10:05:00Z", trigger: "auto", pre_tokens: 215708, post_tokens: 21381, duration_ms: 46270 }],
+      unavailable: live ? [] : [{ field: "window_tokens", reason: "the model's context window size is reported by the SDK when a turn ends in Agent Cockpit; this session has not finished a turn here" }, cold("categories")],
+    },
+    usage: {
+      turns: [
+        { index: 0, started_at: "2026-12-01T10:00:01Z", prompt: "why is the login slow", model: "claude-sonnet-5-5", input_tokens: 12, output_tokens: 1840, cache_read_tokens: 182000, cache_write_tokens: 31200, cache_hit_ratio: 0.85, responses: 6, duration_ms: 64000 },
+        { index: 1, started_at: "2026-12-01T10:06:00Z", prompt: "fix it and add a test", model: "claude-sonnet-5-5", input_tokens: 9, output_tokens: 2610, cache_read_tokens: 301000, cache_write_tokens: 8400, cache_hit_ratio: 0.97, responses: 9, duration_ms: null },
+      ],
+      input_tokens: 21,
+      output_tokens: 4450,
+      cache_read_tokens: 483000,
+      cache_write_tokens: 39600,
+      cache_hit_ratio: 0.92,
+      responses: 15,
+      duration_ms: 131000,
+      cost_usd: 0.4312,
+      by_model: [{ model: "claude-sonnet-5-5", input_tokens: 21, output_tokens: 4450, cache_read_tokens: 483000, cache_write_tokens: 39600, responses: 15, cost_usd: 0.4312 }],
+      unavailable: [{ field: "turns.cost_usd", reason: "Claude Code reports cost for the session, not per turn" }],
+    },
+    loaded: {
+      memory_files: [
+        { path: "~/.claude/CLAUDE.md", kind: "User", bytes: 2400, tokens: live ? 800 : null },
+        { path: "/work/app/CLAUDE.md", kind: "Project", bytes: 5100, tokens: live ? 1650 : null },
+      ],
+      system_prompt_bytes: 5748,
+      system_prompt_append: null,
+      skills_available: ["learn", "explain", "code-review", "verify-pr"],
+      skills_invoked: [{ name: "explain", at: "2026-12-01T10:00:20Z", via: "tool" }],
+      mcp_servers: [
+        { name: "cockpit", status: live ? "connected" : null, tool_count: 4, error: null },
+        { name: "context7", status: live ? "pending" : null, tool_count: null, error: null },
+      ],
+      subagents: [{ tool_use_id: "toolu_01", agent_type: "Explore", description: "Find the session lookup", at: "2026-12-01T10:00:30Z", tokens: { input_tokens: 40, output_tokens: 900, cache_read_tokens: 52000, cache_write_tokens: 6100 }, responses: 4, model: "claude-haiku-5-5" }],
+      agents_available: ["Explore", "Plan", "general-purpose"],
+      hooks: [
+        { event: "SessionStart", name: "SessionStart:startup", command: "python3 ~/.claude/agentmaxx/hooks/lessons.py hook session-start", at: "2026-12-01T10:00:00Z", outcome: "success", exit_code: 0, duration_ms: 860, injected: "Lessons from past corrections (follow them; they override defaults): ...", injected_bytes: 2895 },
+        { event: "Stop", name: null, command: "python3 ~/.claude/agentmaxx/hooks/verify.py", at: "2026-12-01T10:01:05Z", outcome: "ran", exit_code: null, duration_ms: 80, injected: null, injected_bytes: 0 },
+      ],
+      hooks_total: 2,
+      hook_events: [{ name: "PreToolUse", count: 14 }, { name: "PostToolUse", count: 13 }, { name: "Stop", count: 2 }],
+      tools_available: live ? ["Bash", "Read", "Edit", "Write", "Agent", "Skill"] : ["Bash", "Read", "Edit"],
+      slash_commands: live ? ["compact", "context", "model"] : [],
+      unavailable: [{ field: "system_prompt_append", reason: "the transcript does not record a system-prompt append as its own field (sessions started by Agent Cockpit set none)" }, ...(live ? [] : [cold("mcp_servers.status"), cold("slash_commands")])],
+    },
+    tools: {
+      by_tool: [{ name: "Bash", calls: 9, failures: 1 }, { name: "Read", calls: 7, failures: 0 }, { name: "Edit", calls: 3, failures: 0 }],
+      total_calls: 19,
+      total_failures: 1,
+      failures: [{ tool: "Bash", at: "2026-12-01T10:06:40Z", error: "cargo test failed: 1 test failed" }],
+      permission_decisions: [{ tool: "Bash", decision: "allow_session", asked_at: "2026-12-01T10:00:40Z", answered_at: "2026-12-01T10:00:52Z", message: null }],
+      automatic_decisions: [{ name: "accept/config/mode", count: 12 }, { name: "accept/config/classifier", count: 6 }],
+      unavailable: [],
+    },
+    unavailable: live ? [] : [{ field: "sdk", reason: "the session is not open in Agent Cockpit right now (it runs in a terminal, or has not been resumed here), so the running Claude Code process cannot be asked" }],
+  };
 }
 
 const PERIOD_DAYS: Record<BragPeriod, number> = { week: 7, month: 30, quarter: 91 };
@@ -122,10 +247,76 @@ export const mock: Backend = {
   sessionsList: (s) => delay(state.sessions.filter((x) => (!s || x.state === s) && live("session", x.id) && (!x.work_item_id || live("item", x.work_item_id))).sort((a, b) => b.updated_at.localeCompare(a.updated_at))),
   sessionsGet: (sid) => delay(state.sessions.find((x) => x.id === sid) ?? null),
   inboxList: (s, kind) => delay(state.inbox.filter((x) => (!s || x.state === s) && (!kind || x.kind === kind)).sort((a, b) => a.created_at.localeCompare(b.created_at))),
-  inboxAnswer: async (iid, answer) => {
+  inboxAnswer: async (iid, answer, note) => {
     const item = need(state.inbox.find((x) => x.id === iid && x.state === "open"), `open inbox item ${iid}`);
     Object.assign(item, { state: "answered", answer, answered_at: nowIso() } satisfies Partial<InboxItem>);
+    const ses = state.sessions.find((x) => x.id === item.session_id);
+    if (ses && ses.state === "waiting") Object.assign(ses, { state: "working", updated_at: nowIso() });
+    if (ses && note?.trim()) push(ses.id, said(ses.id, "user", note.trim()));
     changed();
+    return ses ? structuredClone(ses) : null;
+  },
+  sessionInspect: (sid) => delay(mockInspection(sid)),
+  sessionInspectFollow: (sid, onUpdate) => {
+    const first = setTimeout(() => onUpdate({ type: "snapshot", inspection: mockInspection(sid) }), 60);
+    let n = 0;
+    const live = state.sessions.find((x) => x.id === sid)?.state === "working";
+    const timer = live
+      ? setInterval(() => {
+          n += 1;
+          onUpdate({ type: "event", event: { type: "usage", session_id: sid, kind: "message", model: "claude-sonnet-5-5", input_tokens: 4, output_tokens: 180 + n * 12, cache_read_tokens: 41000 + n * 900, cache_write_tokens: 700, cost_usd: null, duration_ms: null, context_tokens: null, context_window: null, subagent: false } });
+        }, 2500)
+      : undefined;
+    return () => {
+      clearTimeout(first);
+      if (timer) clearInterval(timer);
+    };
+  },
+  modelsList: () =>
+    delay([
+      { value: "default", display_name: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", resolved_model: "claude-opus-5-5", supports_effort: true, effort_levels: ["low", "medium", "high", "xhigh", "max"], source: "cached" },
+      { value: "sonnet", display_name: "Sonnet", description: "Sonnet 5.5 · Efficient for routine tasks", resolved_model: "claude-sonnet-5-5", supports_effort: true, effort_levels: ["low", "medium", "high"], source: "cached" },
+      { value: "haiku", display_name: "Haiku", description: "Haiku 5.5 · Fastest for quick answers", resolved_model: "claude-haiku-5-5", supports_effort: false, effort_levels: [], source: "cached" },
+    ] satisfies ModelInfo[]),
+  sessionSetModel: (sid, model) => delay({ applied: mockLive(sid) ? "live" : "next_resume", value: model } satisfies SettingChange),
+  sessionSetPermissionMode: (sid, mode) => delay({ applied: mockLive(sid) ? "live" : "next_resume", value: mode } satisfies SettingChange),
+  sessionSetEffort: (sid, effort) => delay({ applied: mockLive(sid) ? "live" : "next_resume", value: effort } satisfies SettingChange),
+  sessionRename: async (sid, title) => {
+    const ses = Object.assign(sessionOf(sid), { title: title?.trim() || null });
+    changed();
+    return structuredClone(ses);
+  },
+  sessionSetProject: async (sid, wid) => {
+    if (wid) itemOf(wid);
+    const ses = Object.assign(sessionOf(sid), { work_item_id: wid });
+    for (const a of state.artifacts.filter((a) => a.session_id === sid)) a.work_item_id = wid;
+    changed();
+    return structuredClone(ses);
+  },
+  sessionOwner: async (sid) => {
+    const ses = sessionOf(sid);
+    return ses.origin === "terminal" && ses.state !== "done" && ses.state !== "failed" ? { owner: "terminal", pid: 4242 } : { owner: ses.state === "working" || ses.state === "waiting" ? "app" : "none", pid: null };
+  },
+  search: async (query, limit = 50) => {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return [];
+    const has = (text: string | null | undefined) => !!text && terms.every((t) => text.toLowerCase().includes(t));
+    const hits: SearchHit[] = [];
+    for (const w of state.workItems) {
+      const field = has(w.title) ? "title" : has(w.description) ? "description" : has(w.body) ? "body" : null;
+      if (field) hits.push({ kind: "project", id: w.id, title: w.title, snippet: field === "title" ? null : (field === "body" ? w.body : w.description), field, archived: !live("item", w.id), updated_at: w.updated_at, target: { type: "project", work_item_id: w.parent_id ?? w.id } });
+    }
+    for (const x of state.sessions) {
+      const prompt = data.prompts[x.id];
+      const field = has(x.title) ? "title" : has(prompt) ? "first prompt" : null;
+      if (field) hits.push({ kind: "session", id: x.id, title: x.title ?? prompt ?? "Session", snippet: field === "title" ? null : (prompt ?? null), field, archived: !live("session", x.id), updated_at: x.updated_at, target: { type: "session", session_id: x.id, work_item_id: x.work_item_id } });
+    }
+    for (const a of state.artifacts) {
+      const field = has(a.title) ? "title" : has(bodies[a.id]) ? "body" : null;
+      if (field) hits.push({ kind: "artifact", id: a.id, title: a.title, snippet: field === "body" ? (bodies[a.id] ?? "").slice(0, 160) : null, field, archived: false, updated_at: a.updated_at, target: { type: "artifact", artifact_id: a.id, work_item_id: a.work_item_id, session_id: a.session_id } });
+    }
+    for (const r of resources) if (has(r.value) || has(r.label)) hits.push({ kind: "resource", id: r.id, title: r.label ?? r.value, snippet: r.value, field: r.kind, archived: false, updated_at: r.created_at, target: { type: "project", work_item_id: r.work_item_id } });
+    return structuredClone(hits.slice(0, limit));
   },
   inboxDismiss: async (iid) => {
     const item = need(state.inbox.find((x) => x.id === iid && x.state === "open"), `open inbox item ${iid}`);
@@ -214,8 +405,8 @@ export const mock: Backend = {
     changed();
   },
   sessionPromote: async (req) => {
-    const item = { id: id("wi"), source: "manual" as const, kind: null, title: req.title, url: null, repo: null, number: null, status: "open" as const, created_at: nowIso(), updated_at: nowIso() };
-    state.workItems.unshift(item);
+    const item = req.work_item_id ? itemOf(req.work_item_id) : newItem(req.title);
+    if (!req.work_item_id) state.workItems.unshift(item);
     const ses = state.sessions.find((x) => x.id === req.session_id);
     if (ses) ses.work_item_id = item.id;
     changed();
@@ -269,7 +460,140 @@ export const mock: Backend = {
     state.termLogs.delete(tid);
   },
 
-  workItemsList: () => delay(state.workItems.filter((w) => live("item", w.id))),
+  workItemsList: () => delay(state.workItems.filter((w) => live("item", w.id)).sort((a, b) => Number(!a.pinned_at) - Number(!b.pinned_at))),
+  projectCreate: async (project) => {
+    if (!project.title.trim() && !project.github_url) throw new Error("a project needs a title");
+    const item = newItem(project.title.trim() || project.github_url || "");
+    if (project.github_url) Object.assign(item, { source: "github", kind: project.github_url.includes("/pull/") ? "pr" : "issue", url: project.github_url, upstream_state: "open", role: "linked" } satisfies Partial<WorkItem>);
+    state.workItems.unshift(item);
+    if (project.folder) resources.push({ id: id("res"), work_item_id: item.id, kind: "folder", value: project.folder, label: null, is_primary: true, created_at: nowIso(), item: null });
+    changed();
+    return structuredClone(item);
+  },
+  projectUpdate: async (wid, patch) => {
+    const item = itemOf(wid);
+    if (patch.title !== undefined && !patch.title.trim()) throw new Error("a project needs a title");
+    if (patch.title !== undefined) item.title = patch.title.trim();
+    if (patch.description !== undefined) item.description = patch.description.trim();
+    if (patch.pinned !== undefined) item.pinned_at = patch.pinned ? (item.pinned_at ?? nowIso()) : null;
+    if (patch.done !== undefined) item.status = patch.done ? "done" : "open";
+    changed();
+    return structuredClone(item);
+  },
+  projectDelete: async (wid) => {
+    itemOf(wid);
+    state.workItems = state.workItems.filter((w) => w.id !== wid);
+    for (const x of state.sessions) if (x.work_item_id === wid) x.work_item_id = null;
+    state.artifacts = state.artifacts.filter((a) => a.work_item_id !== wid);
+    changed();
+  },
+  projectResources: (wid) => delay(resourcesOf(wid)),
+  projectResourceAdd: async (wid, kind, value, label, primary) => {
+    itemOf(wid);
+    const place = kind === "folder" || kind === "repo";
+    const first = place && !resources.some((r) => r.work_item_id === wid && r.is_primary);
+    if (place && primary) resources.forEach((r) => r.work_item_id === wid && (r.is_primary = false));
+    const res: ProjectResource = { id: id("res"), work_item_id: wid, kind, value: value.trim(), label: label ?? null, is_primary: place && (!!primary || first), created_at: nowIso(), item: null };
+    if (kind === "github") {
+      const [, repo, what, number] = value.match(/github\.com\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)/) ?? [];
+      if (!repo) throw new Error(`\`${value}\` is not a GitHub issue or pull request URL`);
+      res.item = { id: id("wi"), kind: what === "pull" ? "pr" : "issue", repo, number: Number(number), title: `${repo}#${number}`, upstream_state: "open", head_ref: null, review_decision: null, unresolved_threads: null, checks_total: 0, checks_failed: 0, checks_running: 0 };
+    }
+    resources.push(res);
+    changed();
+    return structuredClone(res);
+  },
+  projectResourceRemove: async (rid) => {
+    if (rid.startsWith("self:")) throw new Error("this issue or pull request is the project itself; it cannot be detached");
+    const at = resources.findIndex((r) => r.id === rid);
+    if (at < 0) throw new Error(`mock: no resource ${rid}`);
+    resources.splice(at, 1);
+    changed();
+  },
+  projectResourceSetPrimary: async (rid) => {
+    const res = need(resources.find((r) => r.id === rid), `resource ${rid}`);
+    resources.forEach((r) => r.work_item_id === res.work_item_id && (r.is_primary = r === res));
+    changed();
+  },
+  projectAddRepo: (wid, folder) => mock.projectResourceAdd(wid, "repo", folder, folder.split("/").slice(-2).join("/")),
+  projectPlace: async (wid) => {
+    const ws = state.workspaces.find((w) => w.work_item_id === wid && w.kind === "worktree");
+    const folders = resources.filter((r) => r.work_item_id === wid && r.kind === "folder").sort((a, b) => Number(b.is_primary) - Number(a.is_primary)).map((r) => r.value);
+    const dirs = [...(ws?.path ? [ws.path] : []), ...folders];
+    return { cwd: dirs[0] ?? null, workspace_id: ws?.id ?? null, repo: ws?.repo ?? itemOf(wid).repo, branch: ws?.branch ?? null, additional_dirs: dirs.slice(1), warning: null };
+  },
+  projectActivity: (wid) => delay(activityOf(wid)),
+  projectMarkSeen: async (wid) => {
+    Object.assign(itemOf(wid), { seen_at: nowIso() });
+    changed();
+  },
+  workItemStart: async (wid) => {
+    const item = itemOf(wid);
+    const existing = state.sessions.find((x) => x.work_item_id === wid);
+    const ws = await mock.workItemCreateWorktree({ work_item_id: wid, repo_path: null, branch: item.head_ref });
+    const place = { cwd: ws.path, workspace_id: ws.id, repo: ws.repo, branch: ws.branch, additional_dirs: [], warning: null };
+    if (existing) return { work_item: structuredClone(item), session_id: existing.id, workspaces: [ws], place, created_session: false };
+    const ses = await mock.sessionStart({ harness: "claude_code", cwd: ws.path, prompt: `/explain ${item.url ?? item.title}`, model: null, permission_mode: null, work_item_id: wid, workspace_id: ws.id });
+    return { work_item: structuredClone(item), session_id: ses.id, workspaces: [ws], place, created_session: true };
+  },
+  workItemCleanup: async (wid) => {
+    const removed = state.workspaces.filter((w) => w.work_item_id === wid && w.kind === "worktree");
+    state.workspaces = state.workspaces.filter((w) => !removed.includes(w));
+    changed();
+    return { removed: structuredClone(removed), kept: [] };
+  },
+  repoAdd: async (folder) => {
+    const name = folder.replace(/\/+$/, "").split("/").pop() ?? folder;
+    const repo: LinkedRepo = { repo: `acme/${name}`, path: folder, added_at: nowIso(), last_synced_at: null, last_ok_at: null, last_error: null, open_items: 0 };
+    repos = [...repos.filter((r) => r.repo !== repo.repo), repo].sort((a, b) => a.repo.localeCompare(b.repo));
+    changed();
+    return structuredClone(repo);
+  },
+  repoList: () => delay(repos),
+  repoRemove: async (repo) => {
+    if (!repos.some((r) => r.repo === repo)) throw new Error(`repository ${repo} is not linked`);
+    repos = repos.filter((r) => r.repo !== repo);
+    changed();
+  },
+  githubStatus: () => delay({ repos, login: "mock-user", last_synced_at: repos.length ? data.ago(1) : null, last_error: null }),
+  catchUp: async (since) => {
+    const from = since ?? lastSeen;
+    const name = (x: Session) => x.title ?? data.prompts[x.id] ?? "Session";
+    const found: Array<[string | null, boolean, CatchUpEntry]> = [];
+    for (const x of state.sessions.filter((x) => x.updated_at > from && live("session", x.id) && ["idle", "done", "failed"].includes(x.state))) {
+      found.push([x.work_item_id, true, { kind: x.state === "failed" ? "session_failed" : "session_finished", at: x.updated_at, title: name(x), summary: x.summary, target: { type: "session", session_id: x.id, work_item_id: x.work_item_id }, inbox_item_id: null, session_id: x.id, item: null, needs_you: x.state === "failed" }]);
+    }
+    for (const i of state.inbox.filter((i) => i.state === "open" && ["question", "permission", "decision"].includes(i.kind))) {
+      const ses = state.sessions.find((x) => x.id === i.session_id);
+      const project = ses?.work_item_id ?? i.work_item_id;
+      found.push([project, !!ses, { kind: "session_blocked", at: i.created_at, title: ses ? name(ses) : i.title, summary: i.title, target: { type: "inbox", inbox_item_id: i.id, session_id: i.session_id, work_item_id: project }, inbox_item_id: i.id, session_id: i.session_id, item: null, needs_you: true }]);
+    }
+    for (const a of state.artifacts.filter((a) => a.created_at > from && a.origin === "agent")) {
+      const project = a.work_item_id ?? state.sessions.find((x) => x.id === a.session_id)?.work_item_id ?? null;
+      found.push([project, !!a.session_id, { kind: "artifact", at: a.created_at, title: a.title, summary: null, target: { type: "artifact", artifact_id: a.id, work_item_id: project, session_id: a.session_id }, inbox_item_id: null, session_id: a.session_id, item: null, needs_you: false }]);
+    }
+    for (const w of state.workItems.filter((w) => w.kind === "pr")) {
+      for (const act of activityOf(w.id).filter((x) => x.occurred_at > from && (x.kind !== "check" || x.needs_attention))) {
+        found.push([w.parent_id ?? w.id, true, { kind: act.kind === "check" ? "ci_failed" : "review_comment", at: act.occurred_at, title: act.name ?? act.author ?? "", summary: act.kind === "check" ? act.state : act.body, target: act.url ? { type: "url", url: act.url, work_item_id: w.id } : { type: "project", work_item_id: w.id }, inbox_item_id: null, session_id: null, item: { work_item_id: w.id, repo: w.repo, number: w.number, title: w.title }, needs_you: act.needs_attention }]);
+      }
+    }
+    for (const r of state.runs.filter((r) => r.finished_at && r.finished_at > from && r.status !== "running")) {
+      found.push([null, false, { kind: r.status === "failed" ? "workflow_failed" : "workflow_succeeded", at: r.finished_at ?? r.started_at, title: r.workflow, summary: r.error ?? r.output_tail.split("\n").pop() ?? null, target: { type: "workflow_run", workflow: r.workflow, run_id: r.id }, inbox_item_id: null, session_id: r.session_id, item: null, needs_you: r.status === "failed" }]);
+    }
+    const order = (entries: CatchUpEntry[]) => entries.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || b.at.localeCompare(a.at));
+    const groups = new Map<string, CatchUpEntry[]>();
+    for (const [project, , entry] of found) if (project) groups.set(project, [...(groups.get(project) ?? []), entry]);
+    const projects = [...groups].map(([wid, entries]) => ({ work_item_id: wid, title: state.workItems.find((w) => w.id === wid)?.title ?? "Deleted project", needs_you: entries.some((e) => e.needs_you), entries: order(entries) }));
+    projects.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || (b.entries[0]?.at ?? "").localeCompare(a.entries[0]?.at ?? ""));
+    const loose = order(found.filter(([project, ofSession]) => !project && ofSession).map(([, , e]) => e));
+    const other = order(found.filter(([project, ofSession]) => !project && !ofSession).map(([, , e]) => e));
+    return structuredClone({ since: from, until: nowIso(), projects, loose: { work_item_id: null, title: "Chats", needs_you: loose.some((e) => e.needs_you), entries: loose }, other, total: found.length, needs_you: found.filter(([, , e]) => e.needs_you).length });
+  },
+  markSeen: async () => {
+    lastSeen = nowIso();
+    changed();
+    return lastSeen;
+  },
   archivedWorkItems: () => delay(state.workItems.filter((w) => !live("item", w.id))),
   archivedSessions: () => delay(state.sessions.filter((x) => !live("session", x.id))),
   archiveSet: async (kind, id, on) => {
@@ -295,7 +619,8 @@ export const mock: Backend = {
   },
   githubSync: async () => {
     await delay(null, 500);
-    return { repos: 2, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0 };
+    repos = repos.map((r) => ({ ...r, last_synced_at: nowIso(), last_ok_at: nowIso(), last_error: null }));
+    return { repos: repos.length, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0, errors: [] };
   },
   workspacesList: (itemId) => delay(state.workspaces.filter((w) => !itemId || w.work_item_id === itemId)),
   workspaceCreate: async (req) => {
@@ -314,7 +639,7 @@ export const mock: Backend = {
   workflowsList: () => delay(state.workflows),
   workflowsValidate: () => delay(state.workflows.map((e) => ({ ...e, last_run: null }))),
   workflowRuns: (name) => delay(state.runs.filter((r) => r.workflow === name)),
-  workflowRun: (name) => {
+  workflowRun: (name, _workItemId) => {
     const entry = need(state.workflows.find((e) => e.workflow?.name === name), `workflow ${name}`);
     const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null };
     state.runs.unshift(r);
@@ -396,11 +721,37 @@ export const mock: Backend = {
   artifactsList: (subject) =>
     delay(
       state.artifacts.filter(
-        (a) => (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && (a.work_item_id === subject.work_item_id || state.sessions.some((x) => x.id === a.session_id && x.work_item_id === subject.work_item_id))),
+        (a) => (!subject.session_id && !subject.work_item_id) || (subject.session_id && a.session_id === subject.session_id) || (subject.work_item_id && (a.work_item_id === subject.work_item_id || state.sessions.some((x) => x.id === a.session_id && x.work_item_id === subject.work_item_id))),
       ),
     ),
-  artifactRead: async (aid) => {
-    const artifact = need(state.artifacts.find((a) => a.id === aid), `artifact ${aid}`);
-    return delay({ artifact, content: data.artifactBodies[aid] ?? "" });
+  artifactRead: async (aid) => delay({ artifact: artifactOf(aid), content: bodies[aid] ?? "" }),
+  noteCreate: async (note) => {
+    if (!note.title.trim()) throw new Error("a note needs a title");
+    const project = note.work_item_id ?? state.sessions.find((x) => x.id === note.session_id)?.work_item_id ?? null;
+    const artifact: Artifact = { id: id("ar"), work_item_id: project, session_id: note.session_id, title: note.title.trim(), kind: "markdown", path: `~/.cockpit/notes/${id("note")}.md`, origin: "user", created_at: nowIso(), updated_at: nowIso() };
+    state.artifacts.unshift(artifact);
+    bodies[artifact.id] = note.markdown;
+    changed();
+    return structuredClone(artifact);
+  },
+  artifactUpdate: async (aid, patch) => {
+    const artifact = artifactOf(aid);
+    if (patch.title !== undefined && !patch.title.trim()) throw new Error("an artifact needs a title");
+    if (patch.title !== undefined) artifact.title = patch.title.trim();
+    if (patch.markdown !== undefined) bodies[aid] = patch.markdown;
+    artifact.updated_at = nowIso();
+    changed();
+    return structuredClone(artifact);
+  },
+  artifactSetProject: async (aid, wid) => {
+    const artifact = Object.assign(artifactOf(aid), { work_item_id: wid, updated_at: nowIso() });
+    changed();
+    return structuredClone(artifact);
+  },
+  artifactDelete: async (aid) => {
+    artifactOf(aid);
+    state.artifacts = state.artifacts.filter((a) => a.id !== aid);
+    delete bodies[aid];
+    changed();
   },
 };
