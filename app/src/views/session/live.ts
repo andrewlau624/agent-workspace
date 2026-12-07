@@ -195,6 +195,11 @@ export interface Live extends Data {
   earlier: number;
   /** Reads the whole transcript instead of its end. */
   loadAll: () => void;
+  /** Messages read but let go to stay within HELD; `trimmedUsers` of them were yours. */
+  trimmed: number;
+  trimmedUsers: number;
+  /** Holds HELD more messages and reads the transcript again from its start to fill them. */
+  loadEarlier: () => void;
   sent: () => void;
 }
 
@@ -204,6 +209,13 @@ export interface Live extends Data {
  * 300 MB in the web view (docs/audit/memory.md).
  */
 const TAIL_BYTES = 16 * 1024 * 1024;
+
+/**
+ * At most this many messages are held per session; older ones are let go as new ones arrive and are read again on
+ * request (scrolling to the top, or "Load earlier"). Six sessions stay mounted (components/shell/Kept.tsx), so this
+ * and TAIL_BYTES are what bound the transcript memory of the window (docs/DESIGN.md, "Nothing reloads").
+ */
+export const HELD = 1000;
 
 export function useLive(sessionId: string): Live {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -215,6 +227,9 @@ export function useLive(sessionId: string): Live {
   /** The session whose whole transcript the user asked for. */
   const [wholeOf, setWholeOf] = useState<string | null>(null);
   const whole = wholeOf === sessionId;
+  const [held, setHeld] = useState<{ of: string; n: number }>({ of: sessionId, n: HELD });
+  const limit = held.of === sessionId ? held.n : HELD;
+  const [trimmed, setTrimmed] = useState({ all: 0, users: 0 });
   const ids = useRef(new Set<string>());
   const aliases = useRef(new Map<string, string>());
 
@@ -227,6 +242,10 @@ export function useLive(sessionId: string): Live {
     setMessages([]);
     setLoadError(null);
     setEarlier(0);
+    setTrimmed({ all: 0, users: 0 });
+    let list: Message[] = [];
+    let dropped = 0;
+    let droppedUsers = 0;
     const todos = () => void api.sessionChecklist(sessionId).then((t) => live && setChecklist(t), () => {});
     todos();
     const onBatch = (batch: Message[]) => {
@@ -234,7 +253,15 @@ export function useLive(sessionId: string): Live {
       got = true;
       const fresh = batch.filter((m) => m.id === null || (!seen.has(m.id) && seen.add(m.id)));
       if (fresh.length === 0) return;
-      setMessages((prev) => [...prev, ...fresh]);
+      list = [...list, ...fresh];
+      if (list.length > limit) {
+        const gone = list.slice(0, list.length - limit);
+        dropped += gone.length;
+        droppedUsers += gone.filter((m) => m.role === "user" && m.blocks.some((b) => b.type === "text")).length;
+        list = list.slice(-limit);
+        setTrimmed({ all: dropped, users: droppedUsers });
+      }
+      setMessages(list);
       dispatch({ type: "stored", stored: seen });
       if (fresh.some((m) => m.blocks.some((b) => (b.type === "tool_call" && CHECKLIST_TOOLS.test(b.name)) || (b.type === "tool_result" && (b.detail?.kind === "todos" || b.detail?.kind === "task_change"))))) todos();
     };
@@ -245,7 +272,7 @@ export function useLive(sessionId: string): Live {
       if (!got) api.transcriptTail(sessionId).catch((e) => live && setLoadError(humanError(e)));
     }, 1500);
     return () => ((live = false), clearTimeout(probe), off());
-  }, [sessionId, follow, whole]);
+  }, [sessionId, follow, whole, limit]);
 
   useEffect(() => {
     let live = true;
@@ -267,5 +294,13 @@ export function useLive(sessionId: string): Live {
   }, []);
   const sent = useCallback(() => dispatch({ type: "sent" }), []);
   const loadAll = useCallback(() => setWholeOf(sessionId), [sessionId]);
-  return useMemo(() => ({ ...data, messages, aliases: aliases.current, loadError, checklist, refollow, sent, earlier, loadAll }), [data, messages, loadError, checklist, refollow, sent, earlier, loadAll]);
+  const loadEarlier = useCallback(() => {
+    setHeld((now) => ({ of: sessionId, n: (now.of === sessionId ? now.n : HELD) + HELD }));
+    setWholeOf(sessionId);
+  }, [sessionId]);
+  return useMemo(
+    () => ({ ...data, messages, aliases: aliases.current, loadError, checklist, refollow, sent, earlier, loadAll, trimmed: trimmed.all, trimmedUsers: trimmed.users, loadEarlier }),
+    [data, messages, loadError, checklist, refollow, sent, earlier, loadAll, trimmed, loadEarlier],
+  );
+
 }

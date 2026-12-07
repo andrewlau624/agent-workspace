@@ -9,6 +9,12 @@
 .transcript-row:hover .msg-menu, .msg-menu:focus-within, .msg-menu:has([data-open]), .msg-menu:has([aria-expanded="true"]) { opacity: 1; }
 .msg-attached { display: block; color: var(--ink-3); font-size: var(--text-sm); }
 
+/* ───────── who speaks: the line before each assistant turn ───────── */
+.turn-head { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
+.turn-mark { flex: none; width: calc(var(--space-4) + var(--space-1)); height: calc(var(--space-4) + var(--space-1)); border-radius: var(--r-xs); }
+.turn-name { color: var(--ink-2); font-weight: var(--w-medium); }
+.turn-time { font-variant-numeric: tabular-nums; }
+
 /* ───────── the work of a turn: one quiet line ───────── */
 .work-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); font-size: var(--text-sm); margin: var(--space-1) 0 var(--space-2) 5px; padding-left: calc(var(--space-3) + 1px); box-shadow: inset 1px 0 0 var(--rule); min-width: 0; }
 .tool-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
@@ -127,7 +133,11 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 .prx-who { display: flex; align-items: baseline; gap: var(--space-2); color: var(--ink-3); }
 .prx-author { color: var(--ink); font-weight: var(--w-medium); }
 .prx-say[data-open] .prx-author::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--needs); vertical-align: 1px; }
-.prx-where { font-family: var(--font-mono); font-size: 0.92em; }
+.prx-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-family: var(--font-mono); font-size: 0.92em; }
+.prx-finding-title .prx-where { flex: 0 1 40%; }
+.prx-check { min-width: 0; }
+.prx-check .prx-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prx-title { overflow-wrap: anywhere; }
 .prx-body { color: var(--ink-2); font-size: var(--text-sm); }
 
 @media (prefers-reduced-motion: reduce) {
@@ -135,7 +145,8 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 .rec { display: flex; flex-direction: column; gap: var(--space-3); }
-.rec-empty { display: grid; gap: var(--space-2); justify-items: center; padding: var(--space-4) 0; }
+.rec-empty { display: grid; gap: var(--space-3); justify-items: center; padding: var(--space-6) 0; text-align: center; }
+.rec-empty-title { margin: 0; color: var(--ink-2); }
 .rec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .rec-state { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink-2); }
 .rec-state[data-status="failed"], .rec-state[data-status="error"] { color: var(--danger-text); }
@@ -143,24 +154,35 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 .rec-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
 .rec-pick { max-width: 100%; }
 .rec-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; color: var(--ink-3); font-size: var(--text-sm); }
-.rec-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(160px, 0.8fr); gap: var(--space-3); align-items: start; }
-@media (max-width: 900px) { .rec-body { grid-template-columns: 1fr; } }
+.rec-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: var(--space-3); align-items: start; }
+/* The panel is a container: in its usual width the screenshot sits above the steps. */
+@container (max-width: 720px) { .rec-body { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) { .rec-body { grid-template-columns: minmax(0, 1fr); } }
 .rec-shot { border: 1px solid var(--rule); border-radius: var(--r-sm); overflow: hidden; background: var(--fill); min-height: 120px; }
 .rec-shot img { display: block; width: 100%; height: auto; }
-.rec-steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.rec-step { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); text-align: left; font-size: var(--text-sm); }
+.rec-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space-1) / 2); min-width: 0; margin: 0; padding: 0; list-style: none; }
+.rec-steps > li { min-width: 0; }
+.rec-step { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); text-align: left; font-size: var(--text-sm); }
+.rec-step > .glyph { flex: none; margin-top: calc(var(--space-1) / 2); }
 .rec-step:hover { background: var(--fill); }
 .rec-step[aria-current="step"] { background: var(--fill-2); }
-.rec-step-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rec-step-time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.rec-step-note { margin: 2px 0 var(--space-2) 26px; color: var(--ink-3); font-size: var(--text-sm); }
+/* A long step title wraps to two lines inside the panel, then ends in an ellipsis (the full title is its tooltip). */
+.rec-step-title { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.rec-step-time { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.rec-step-note { margin: calc(var(--space-1) / 2) 0 var(--space-2) calc(var(--space-5) + var(--space-1) / 2); color: var(--ink-3); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rec-meta > span { min-width: 0; overflow-wrap: anywhere; }
 .rec-summary { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
 .rec-start { display: grid; gap: var(--space-3); }
-.prx-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--rule); }
-.prx-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--ink-2); font-size: var(--text-sm); }
-.prx-actions { display: inline-flex; align-items: center; gap: var(--space-1); }
-.prx-analysis { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); font-size: var(--text-sm); }
-.prx-risk { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; color: var(--ink-2); }
+.prx-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--rule); }
+.prx-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; color: var(--ink-2); font-size: var(--text-sm); }
+.prx-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.prx-analysis { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.prx-risk { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; margin: 0; color: var(--ink-2); }
+.prx-risk .tag { flex: none; white-space: nowrap; }
+.prx-check-list li { min-width: 0; }
+.prx-check-list .md > :first-child { margin-top: 0; }
+.prx-check-list .md > :last-child { margin-bottom: 0; }
+
 .prx-analysis[data-risk="high"] .prx-risk .tag { background: var(--danger-tint); color: var(--danger-text); }
 .prx-analysis[data-risk="medium"] .prx-risk .tag { background: var(--needs-tint); color: var(--needs-text); }
 .prx-check-list { display: grid; gap: 2px; margin: 0; padding-left: var(--space-4); color: var(--ink-2); }

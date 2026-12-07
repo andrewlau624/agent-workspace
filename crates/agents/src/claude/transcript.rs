@@ -630,6 +630,13 @@ pub fn follow(path: PathBuf, from: FollowFrom) -> ReceiverStream<Message> {
 
 /// `follow` for a conversation that may have been rewound and not continued yet.
 pub fn follow_at(path: PathBuf, from: FollowFrom, rewound: Option<RewindPoint>) -> ReceiverStream<Message> {
+    follow_with(path, from, rewound, None)
+}
+
+/// The file offset at each of a follower's poll waits, for tests to see where it waited.
+type Waits = Option<std::sync::Arc<std::sync::Mutex<Vec<u64>>>>;
+
+fn follow_with(path: PathBuf, from: FollowFrom, rewound: Option<RewindPoint>, waits: Waits) -> ReceiverStream<Message> {
     let (tx, rx) = mpsc::channel(256);
     let session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
     tokio::spawn(async move {
@@ -696,6 +703,9 @@ pub fn follow_at(path: PathBuf, from: FollowFrom, rewound: Option<RewindPoint>) 
                     return;
                 }
                 continue; // the rest of the file, without waiting
+            }
+            if let Some(waits) = &waits {
+                waits.lock().unwrap().push(offset);
             }
             tokio::select! {
                 _ = tx.closed() => return,
@@ -937,10 +947,13 @@ mod tests {
         let big_line = long_transcript(1, 3 * FOLLOW_CHUNK as usize).replace("\"m0\"", "\"big\"");
         std::fs::write(&path, format!("{}{big_line}{}", long_transcript(5000, 1000), long_transcript(3, 10).replace("\"uuid\":\"m", "\"uuid\":\"z"))).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 5 * FOLLOW_CHUNK);
-        let started = std::time::Instant::now();
-        let ids: Vec<String> = follow(path.clone(), FollowFrom::Start).take(5004).map(|m| m.id.unwrap()).collect().await;
-        // The pieces follow each other without the poll's wait in between.
-        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        let waits: Waits = Some(Default::default());
+        let ids: Vec<String> = follow_with(path.clone(), FollowFrom::Start, None, waits.clone()).take(5004).map(|m| m.id.unwrap()).collect().await;
+        // The pieces follow each other without the poll's wait in between: the follower does not
+        // wait before it has read to the end of the file (if it has waited at all yet).
+        let len = std::fs::metadata(&path).unwrap().len();
+        let first_wait = waits.unwrap().lock().unwrap().first().copied();
+        assert!(first_wait.is_none_or(|at| at == len), "waited at byte {first_wait:?} of {len}");
         assert_eq!((ids[0].as_str(), ids[4999].as_str(), ids[5000].as_str(), ids[5003].as_str()), ("m0", "m4999", "big", "z2"));
         assert_eq!(read_messages(&path).unwrap().len(), 5004);
     }

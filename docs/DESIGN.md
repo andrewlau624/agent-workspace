@@ -51,7 +51,10 @@ Surfaces `--chrome` (window, sidebar) › `--surface` (the stage) › `--raised`
 2. **Nothing reloads on a revisit.** Up to six sessions stay mounted behind the one on screen
    (`components/shell/Kept.tsx`): messages, follow subscription, scroll, draft, unfolded rows and panel are kept, the
    least recently shown is dropped, and a row or tab under the pointer or the arrow keys is warmed. Lists live in a
-   window cache (`lib/cache.ts`): drawn from it on the first frame, read again behind it.
+   window cache (`lib/cache.ts`): drawn from it on the first frame, read again behind it. Memory stays bounded: each
+   kept session holds at most its last 1,000 messages (`HELD` in `views/session/live.ts`) from at most the last 16 MB
+   of its transcript (`TAIL_BYTES`); older messages are let go as new ones arrive and read again only when you scroll
+   to the top or choose "Load earlier messages". Only the rows near the viewport are in the DOM.
 3. **Every gesture shows at once.** Send, start, create, rename, move, mark done, archive, delete, answer, mark seen,
    model/mode and automation toggles change the screen in the same frame (`optimistic` in `lib/cache.ts`, stand-in rows
    with `new:` ids in `lib/starting.ts`) and are taken back with a toast when the backend refuses. In dev,

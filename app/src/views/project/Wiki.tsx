@@ -1,7 +1,7 @@
 // A project's wiki: its page tree on the left, the page on the right, an ask box under it, and where the wiki is
 // written from. Generate writes it (a model run), Refresh rewrites only stale pages; both report progress through
 // `onWikiProgress`. Pages are artifacts of the project, so "Place on canvas" puts one on its Canvas.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Markdown } from "../../components/Markdown";
@@ -69,7 +69,7 @@ export function Wiki({ item }: { item: WorkItem }) {
   const stale = st?.stale || (st?.stale_pages.length ?? 0) > 0;
 
   // Pages name each other as [[slug]]: shown as links that open the page here.
-  const linked = (markdown: string) => markdown.replace(/\[\[([a-z0-9-]+)\]\]/g, (whole, slug: string) => { const to = rows.find((r) => r.slug === slug); return to ? `[${to.title}](#wiki-page:${slug})` : whole; });
+  const titles = useCallback((slug: string) => rows.find((r) => r.slug === slug)?.title ?? null, [rows]);
   const follow = (e: React.MouseEvent) => {
     const slug = (e.target as HTMLElement).closest("a")?.getAttribute("href")?.split("#wiki-page:")[1];
     if (!slug) return;
@@ -141,7 +141,7 @@ export function Wiki({ item }: { item: WorkItem }) {
                 </span>
               </header>
               {page.data.sources.length > 0 && <p className="wiki-page-sources">{page.data.sources.join(" · ")}</p>}
-              <Markdown source={linked(page.data.markdown)} />
+              <Markdown source={page.data.markdown} wiki={titles} />
             </article>
           ) : (
             <Empty>
@@ -150,7 +150,8 @@ export function Wiki({ item }: { item: WorkItem }) {
           )}
           {answer && (
             <article className="article wiki-answer">
-              <Markdown source={linked(answer.answer)} />
+              <Markdown source={answer.answer} wiki={titles} />
+
               {answer.citations.length > 0 && (
                 <p className="wiki-cites">
                   From

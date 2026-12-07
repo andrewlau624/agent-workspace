@@ -59,12 +59,11 @@ export function Recording({ ctx }: { ctx: PanelContext }) {
   if (!run) {
     return (
       <div className="panel-body" data-recording>
-        <Empty>No recording yet</Empty>
         <div className="rec-empty">
+          <p className="rec-empty-title">No recording yet</p>
           <Button icon="play" disabled={busyElsewhere} onClick={() => setStarting(true)}>
             Record a test run
           </Button>
-          <p className="set-note">A run opens the app, follows a plan, and keeps a screenshot of each step. It costs a model call.</p>
           {elsewhere}
         </div>
         {starting && <StartDialog onClose={() => setStarting(false)} onStarted={() => (setStarting(false), runs.reload(), active.reload())} ctx={ctx} />}
@@ -133,7 +132,6 @@ function Run({ run, live, liveSteps }: { run: Run; live: RecordingProgress | nul
         <span>{run.title}</span>
         <span>{done}/{steps.length} steps</span>
         <span>{run.finished_at ? duration(run.started_at, run.finished_at) : "running"}</span>
-        {run.cost_usd > 0 && <span className="set-note">${run.cost_usd.toFixed(2)}</span>}
       </p>
       <div className="rec-body">
         <div className="rec-shot">
@@ -156,7 +154,10 @@ function Run({ run, live, liveSteps }: { run: Run; live: RecordingProgress | nul
             <li key={s.index}>
               <button type="button" className="rec-step" data-status={s.status} aria-current={s === current ? "step" : undefined} onClick={() => setStep(s.index)}>
                 <Glyph kind={glyph(s.status)} />
-                <span className="rec-step-title">{s.title}</span>
+                <span className="rec-step-title" title={s.title}>
+                  {s.title}
+                </span>
+
                 {s.duration_ms != null && <span className="rec-step-time">{(s.duration_ms / 1000).toFixed(1)}s</span>}
               </button>
               {(current === s || s.status === "failed") && (s.note || s.instruction) && <p className="rec-step-note">{s.note ?? s.instruction}</p>}

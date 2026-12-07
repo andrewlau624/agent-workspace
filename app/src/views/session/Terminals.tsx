@@ -5,11 +5,12 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import { Icon, IconButton, Menu, QueryError } from "../../components/ui";
+import { Icon, IconButton, Menu, QueryError, type MenuItem } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
 import { baseName } from "../../lib/model";
 import type { Session, TerminalInfo } from "../../types";
 import type { Place } from "../project/ProjectView";
+import { usePanelMenu } from "./panel/menu";
 
 const SCROLLBACK = 5000; // spec §3.4; the backend keeps the same number of lines
 const [COLS, ROWS] = [80, 24]; // until the first fit
@@ -127,8 +128,15 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.data]);
 
+  // One shell needs no tab row: "New terminal" is then in the panel's "…".
+  const starts: MenuItem[] = several
+    ? [{ label: session.cwd ? baseName(session.cwd) : "Home", title: session.cwd ?? undefined, section: "New terminal", onSelect: () => void open(session.cwd) }, ...(places ?? []).filter((p) => p.path !== session.cwd).map((p) => ({ label: p.label, title: p.path, onSelect: () => void open(p.path) }))]
+    : [{ label: "New terminal", icon: "terminal", disabled: busy, onSelect: () => void open() }];
+  const inPanel = usePanelMenu(terminals.length < 2 ? starts : []);
+
   return (
     <>
+      {(terminals.length >= 2 || !inPanel || onClose) && (
       <div className="side-panel-head terminals" role="tablist" aria-label="Terminals">
         {terminals.map((t) => (
           <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} title={t.cwd} onClick={() => setActiveId(t.id)}>
@@ -140,7 +148,7 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
           </span>
         ))}
         {several ? (
-          <Menu icon="plus" label="New terminal" items={[{ label: session.cwd ? baseName(session.cwd) : "Home", title: session.cwd ?? undefined, onSelect: () => void open(session.cwd) }, ...(places ?? []).filter((p) => p.path !== session.cwd).map((p) => ({ label: p.label, title: p.path, onSelect: () => void open(p.path) }))]} />
+          <Menu icon="plus" label="New terminal" items={starts} />
         ) : (
           <IconButton icon="plus" label="New terminal" disabled={busy} onClick={() => void open()} />
         )}
@@ -150,6 +158,7 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
           </span>
         )}
       </div>
+      )}
       <QueryError error={list.error} retry={list.reload} />
       {active && (
         <div className="term-mount" key={active.id}>

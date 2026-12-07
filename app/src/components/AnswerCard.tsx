@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { hold, release } from "../lib/held";
-import { baseName, sessionRoute, sessionTitle } from "../lib/model";
+import { baseName, sessionRoute } from "../lib/model";
 import "../styles/answer.css";
 import type { InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply } from "../types";
 import { Markdown } from "./Markdown";
@@ -14,7 +14,7 @@ export interface AnswerCardProps {
   item: InboxItem;
   /** "page": the inbox detail. "inline": inside a session, a dashboard or a list. "box": the canvas action box (narrow; evidence opens on demand). */
   variant?: "page" | "inline" | "box";
-  /** Name the session and project it came from. Off inside that session. */
+  /** Offer to open the session it came from. Off inside that session. */
   source?: boolean;
   /** Called once an answer was accepted (or queued behind Undo). */
   onAnswered?: (item: InboxItem) => void;
@@ -63,8 +63,8 @@ function Evidence({ item, closed }: { item: InboxItem; closed: boolean }) {
   const lines = all ? ev.lines : ev.lines.slice(0, CLAMP);
   return (
     <div className="ask-evidence">
-      {/* Inline, the description is already the card's body: do not say it twice. */}
-      {ev.head && (closed || ev.head.trim() !== (item.body ?? "").trim()) && (
+      {/* Inline, the description is already the card's body: do not say it twice. A bare tool name ("Bash") says nothing. */}
+      {ev.head && ev.head !== (item.kind === "permission" ? item.payload.tool_name : undefined) && (closed || ev.head.trim() !== (item.body ?? "").trim()) && (
         <div className="ask-evidence-head" title={ev.title}>
           {ev.head}
         </div>
@@ -149,7 +149,6 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
   const [text, setText] = useState("");
   const noteRef = useRef<HTMLInputElement>(null);
   const session = app.sessions.find((s) => s.id === item.session_id);
-  const project = app.items.find((i) => i.id === (item.work_item_id ?? session?.work_item_id));
   const options = item.kind === "decision" ? (item.payload.options ?? []).slice(0, 9) : [];
   const questions = item.kind === "question" ? (item.payload.questions ?? []) : [];
   // A terminal session without a waiting hook cannot receive the answer: the item is a pointer to that terminal.
@@ -212,11 +211,7 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
           ]}
         />
       </header>
-      {source && (session || project) && (
-        <button type="button" className="ask-source" onClick={open}>
-          {[session && sessionTitle(session, app.prompts), project?.title].filter(Boolean).join(" · ")}
-        </button>
-      )}
+
       {item.body && !plan && item.body.trim() !== item.title.trim() && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
       {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
       {plan ? perm.plan && variant !== "box" && <Markdown className="ask-plan" source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
