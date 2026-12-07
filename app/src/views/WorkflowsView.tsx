@@ -86,7 +86,7 @@ function Detail({ a, onRun, onOptions }: { a: Automation; onRun: () => void; onO
     a.autonomy ? MAY[a.autonomy] : "",
     a.enabled && a.state?.next_run ? `Next ${relTime(a.state.next_run)}` : "",
     w.step.type !== "shell" ? `Up to $${w.max_cost.toFixed(2)} a run` : "",
-    a.week.runs ? `${a.week.runs} runs this week, ${a.week.ok} ok${a.week.cost_usd ? `, ${money(a.week.cost_usd)}` : ""}` : "",
+    a.week.runs ? `${a.week.runs} ${a.week.runs === 1 ? "run" : "runs"} this week, ${a.week.ok} ok${a.week.cost_usd ? `, ${money(a.week.cost_usd)}` : ""}` : "",
   ].filter(Boolean);
   return (
     <div className="auto-detail">

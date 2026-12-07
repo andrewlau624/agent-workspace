@@ -16,7 +16,7 @@ const MAIN: [Tab, string, IconName][] = [
 const MORE: [Tab, string, IconName][] = [
   ["skills", "Skills", "activity"],
   ["brag", "Brag sheet", "award"],
-  ["workflows", "Workflows", "clock"],
+  ["workflows", "Automations", "clock"],
   ["learnings", "Learnings", "book"],
   ["archived", "Archived", "archive"],
 ];

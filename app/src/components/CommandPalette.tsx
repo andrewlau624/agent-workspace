@@ -46,7 +46,7 @@ const TABS: [Route, string, IconName, string][] = [
   [{ view: "inbox" }, "Go to Inbox", "inbox", "g i"],
   [{ view: "skills" }, "Go to Skills", "activity", "g s"],
   [{ view: "brag" }, "Go to Brag sheet", "award", "g b"],
-  [{ view: "workflows" }, "Go to Workflows", "clock", "g f"],
+  [{ view: "workflows" }, "Go to Automations", "clock", "g f"],
   [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
   [{ view: "archived" }, "Go to Archived", "archive", "g a"],
   [{ view: "settings" }, "Go to Settings", "settings", "g ,"],
@@ -74,7 +74,7 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   ["Inbox", INBOX_SHORTCUTS],
   ["Skills", SKILLS_SHORTCUTS],
   ["Brag sheet", BRAG_SHORTCUTS],
-  ["Workflows", WORKFLOWS_SHORTCUTS],
+  ["Automations", WORKFLOWS_SHORTCUTS],
   ["Learnings", LEARNINGS_SHORTCUTS],
 ];
 const MAX_RESULTS = 40;

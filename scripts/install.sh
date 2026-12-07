@@ -54,7 +54,7 @@ cp -n "$REPO/workflows/brag-digest.yaml" "$REPO/workflows/learn-prune.yaml" "$HO
 
 echo
 echo "Done. New Claude Code sessions pick this up. Opt-in extras:"
-echo "  cp $REPO/workflows/{pr-feedback,ci-fix,morning-checkin}.yaml ~/.cockpit/workflows/   # agents acting on your PRs"
+echo "  cp $REPO/workflows/{pr-feedback,ci-fix,morning-brief}.yaml ~/.cockpit/workflows/   # agents acting on your PRs"
 echo "  claude plugin install hookify@claude-plugins-official"
 echo "  claude plugin install claude-md-management@claude-plugins-official"
 echo "  After the first approved profile rule: add '@~/.agent-profile/profile.md' to ~/.claude/CLAUDE.md"
