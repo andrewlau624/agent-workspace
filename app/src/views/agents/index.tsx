@@ -11,6 +11,7 @@ import { useAction, useQuery } from "../../lib/hooks";
 import { ago, routeHash, type Route } from "../../lib/model";
 import type { Effort, Harness, ModelInfo, PermissionMode } from "../../types";
 import { DEFAULT_AVATAR, TINTS, emptyProfile, listText, parseList } from "./draft";
+import { Page } from "../../components/layout";
 import "../../styles/library.css";
 
 const MODES: [PermissionMode, string, string][] = [
@@ -29,10 +30,10 @@ const FOLDERS: [FolderBehaviour, string][] = [
   ["ask", "Ask every time"],
 ];
 
-function AvatarMark({ avatar, size = 22 }: { avatar: Avatar; size?: number }) {
+function AvatarMark({ avatar, large }: { avatar: Avatar; large?: boolean }) {
   const tint = TINTS.includes(avatar.color) ? avatar.color : "slate";
   return (
-    <span className="agent-avatar" data-tint={tint} style={{ width: size, height: size, fontSize: size * 0.55 }} aria-hidden>
+    <span className="agent-avatar" data-tint={tint} data-large={large || undefined} aria-hidden>
       {avatar.emoji || "•"}
     </span>
   );
@@ -183,161 +184,162 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const efforts = model?.effort_levels?.length ? model.effort_levels : EFFORTS;
 
   return (
-    <div className="page" data-main="agents">
-      <div className="page-inner page-wide">
-        <header className="page-head agent-head">
-          <div className="agent-title">
-            <AvatarMark avatar={draft.avatar} size={34} />
-            <div>
-              <input className="input agent-name" aria-label="Agent name" value={draft.name} onChange={(e) => set("name", e.target.value)} />
-              <p className="agent-meta">
-                {entry.session_count === 0 ? "Not used yet" : entry.session_count === 1 ? "Used by 1 session" : `Used by ${entry.session_count} sessions`}
-                {entry.last_session && <> · last {ago(entry.last_session.updated_at)}</>}
-                {entry.builtin_key && <> · starter</>}
-              </p>
+    <Page
+      wide
+      data-main="agents"
+      title={
+        <div className="agent-title">
+          <AvatarMark avatar={draft.avatar} large />
+          <input className="input agent-name" aria-label="Agent name" value={draft.name} onChange={(e) => set("name", e.target.value)} />
+        </div>
+      }
+      actions={
+        <>
+          {dirty && (
+            <Button variant="ghost" onClick={() => reset()} disabled={busy}>
+              Revert
+            </Button>
+          )}
+          <Button icon="check" onClick={() => void save()} busy={busy} disabled={!dirty || !draft.name.trim()}>
+            Save
+          </Button>
+          <Menu
+            label="Agent actions"
+            items={[
+              { label: "Duplicate", icon: "copy", onSelect: () => void duplicate() },
+              { label: "Move up", icon: "up", disabled: position <= 0, onSelect: () => move(-1) },
+              { label: "Move down", icon: "down", disabled: position < 0 || position >= list.length - 1, onSelect: () => move(1) },
+              { label: "Delete", icon: "trash", danger: true, onSelect: () => setConfirmDelete(true) },
+            ]}
+          />
+        </>
+      }
+    >
+      <p className="agent-meta">
+        {entry.session_count === 0 ? "Not used yet" : entry.session_count === 1 ? "Used by 1 session" : `Used by ${entry.session_count} sessions`}
+        {entry.last_session && <> · last {ago(entry.last_session.updated_at)}</>}
+        {entry.builtin_key && <> · starter</>}
+      </p>
+      {entry.last_session && (
+        <button type="button" className="agent-last" onClick={() => app.go({ view: "session", id: entry.last_session!.session_id })}>
+          <Icon name="chat" />
+          <span>{entry.last_session.title ?? "Untitled session"}</span>
+          {entry.last_session.line && <span className="agent-last-line">{entry.last_session.line}</span>}
+        </button>
+      )}
+
+      <div className="agent-grid">
+        <section className="set-section" aria-label="What it is">
+          <h2 className="agent-h">What it is</h2>
+          <label className="field">
+            <span className="field-label">Description</span>
+            <input className="input" value={draft.description} placeholder="One line: what this agent is for" onChange={(e) => set("description", e.target.value)} />
+          </label>
+          <div className="field">
+            <span className="field-label">Avatar</span>
+            <div className="agent-avatar-edit">
+              <input className="input agent-emoji" aria-label="Emoji" value={draft.avatar.emoji} onChange={(e) => set("avatar", { ...draft.avatar, emoji: [...e.target.value].slice(-2).join("") })} />
+              <Segmented
+                label="Tint"
+                value={TINTS.includes(draft.avatar.color) ? draft.avatar.color : DEFAULT_AVATAR.color}
+                onChange={(color) => set("avatar", { ...draft.avatar, color })}
+                options={TINTS.map((t) => ({ value: t, label: <span className="agent-tint" data-tint={t} /> }))}
+              />
             </div>
           </div>
-          <div className="page-actions">
-            {dirty && (
-              <Button variant="ghost" onClick={() => reset()} disabled={busy}>
-                Revert
-              </Button>
-            )}
-            <Button icon="check" onClick={() => void save()} busy={busy} disabled={!dirty || !draft.name.trim()}>
-              Save
-            </Button>
+          <label className="field">
+            <span className="field-label">Appended to the system prompt</span>
+            <textarea className="input agent-text" rows={5} value={draft.prompt_append} placeholder="How it should work. Skills named here are also preferred." onChange={(e) => set("prompt_append", e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="field-label">Skills to prefer</span>
+            <input className="input" value={skills} placeholder="explain, review" onChange={(e) => (setSkills(e.target.value), setDirty(true))} />
+          </label>
+          <label className="field agent-check">
+            <input type="checkbox" checked={draft.read_only} onChange={(e) => set("read_only", e.target.checked)} />
+            <span>
+              Read-only
+              <span className="field-label"> Edit tools are removed and Bash cannot write in the session's folders.</span>
+            </span>
+          </label>
+        </section>
+
+        <section className="set-section" aria-label="How it starts">
+          <h2 className="agent-h">How it starts</h2>
+          <div className="field">
+            <span className="field-label">Harness</span>
+            <Segmented<Harness>
+              label="Harness"
+              value={draft.harness}
+              onChange={(h) => set("harness", h)}
+              options={[
+                { value: "claude_code", label: "Claude Code" },
+                { value: "opencode", label: "OpenCode" },
+              ]}
+            />
+            {draft.harness === "opencode" && <span className="set-note">Only the model applies for OpenCode; the appended prompt opens the first message.</span>}
+          </div>
+          <div className="set-row">
+            <span>Model</span>
             <Menu
-              label="Agent actions"
+              label="Agent model"
+              trigger={<span className="model-name">{modelName}</span>}
               items={[
-                { label: "Duplicate", icon: "copy", onSelect: () => void duplicate() },
-                { label: "Move up", icon: "up", disabled: position <= 0, onSelect: () => move(-1) },
-                { label: "Move down", icon: "down", disabled: position < 0 || position >= list.length - 1, onSelect: () => move(1) },
-                { label: "Delete", icon: "trash", danger: true, onSelect: () => setConfirmDelete(true) },
+                { label: "Harness default", checked: draft.model === null, onSelect: () => set("model", null) },
+                ...(models.data ?? []).map((m: ModelInfo) => ({ label: m.display_name, title: m.description, checked: m.value === draft.model, section: m === models.data?.[0] ? "Model" : undefined, onSelect: () => (set("model", m.value), set("effort", m.effort_levels.includes(draft.effort as Effort) ? draft.effort : null)) })),
               ]}
             />
           </div>
-        </header>
-        {entry.last_session && (
-          <button type="button" className="agent-last" onClick={() => app.go({ view: "session", id: entry.last_session!.session_id })}>
-            <Icon name="chat" />
-            <span>{entry.last_session.title ?? "Untitled session"}</span>
-            {entry.last_session.line && <span className="agent-last-line">{entry.last_session.line}</span>}
-          </button>
-        )}
+          <div className="set-row">
+            <span>Effort</span>
+            <Menu
+              label="Agent effort"
+              trigger={<span className="model-name">{draft.effort ?? "Default"}</span>}
+              items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e.slice(0, 1).toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
+            />
+          </div>
+          <div className="set-row">
+            <span>Thinking</span>
+            <Segmented<ThinkingMode | "default">
+              label="Thinking"
+              value={draft.thinking ?? "default"}
+              onChange={(t) => set("thinking", t === "default" ? null : t)}
+              options={[
+                { value: "default", label: "Default" },
+                { value: "adaptive", label: "Adaptive" },
+                { value: "off", label: "Off" },
+              ]}
+            />
+          </div>
+          <div className="set-row">
+            <span>Permissions</span>
+            <Menu
+              label="Agent permission mode"
+              trigger={<span className="model-name">{modeLabel(draft.permission_mode)}</span>}
+              items={[{ label: "Default", checked: draft.permission_mode === null, onSelect: () => set("permission_mode", null) }, ...MODES.map(([value, label, title]) => ({ label, title, danger: value === "bypass_permissions", checked: draft.permission_mode === value, onSelect: () => set("permission_mode", value) }))]}
+            />
+          </div>
+          <div className="set-row">
+            <span>Starts</span>
+            <Menu
+              label="Where it starts"
+              trigger={<span className="model-name">{FOLDERS.find(([v]) => v === draft.folder)?.[1] ?? "In the project"}</span>}
+              items={FOLDERS.map(([value, label]) => ({ label, checked: draft.folder === value, onSelect: () => set("folder", value) }))}
+            />
+          </div>
+        </section>
 
-        <div className="agent-grid">
-          <section className="set-section" aria-label="What it is">
-            <h2 className="agent-h">What it is</h2>
-            <label className="field">
-              <span className="field-label">Description</span>
-              <input className="input" value={draft.description} placeholder="One line: what this agent is for" onChange={(e) => set("description", e.target.value)} />
-            </label>
-            <div className="field">
-              <span className="field-label">Avatar</span>
-              <div className="agent-avatar-edit">
-                <input className="input" style={{ width: 64 }} aria-label="Emoji" value={draft.avatar.emoji} onChange={(e) => set("avatar", { ...draft.avatar, emoji: [...e.target.value].slice(-2).join("") })} />
-                <Segmented
-                  label="Tint"
-                  value={TINTS.includes(draft.avatar.color) ? draft.avatar.color : DEFAULT_AVATAR.color}
-                  onChange={(color) => set("avatar", { ...draft.avatar, color })}
-                  options={TINTS.map((t) => ({ value: t, label: <span className="agent-tint" data-tint={t} /> }))}
-                />
-              </div>
-            </div>
-            <label className="field">
-              <span className="field-label">Appended to the system prompt</span>
-              <textarea className="input agent-text" rows={5} value={draft.prompt_append} placeholder="How it should work. Skills named here are also preferred." onChange={(e) => set("prompt_append", e.target.value)} />
-            </label>
-            <label className="field">
-              <span className="field-label">Skills to prefer</span>
-              <input className="input" value={skills} placeholder="explain, review" onChange={(e) => (setSkills(e.target.value), setDirty(true))} />
-            </label>
-            <label className="field agent-check">
-              <input type="checkbox" checked={draft.read_only} onChange={(e) => set("read_only", e.target.checked)} />
-              <span>
-                Read-only
-                <span className="field-label"> Edit tools are removed and Bash cannot write in the session's folders.</span>
-              </span>
-            </label>
-          </section>
-
-          <section className="set-section" aria-label="How it starts">
-            <h2 className="agent-h">How it starts</h2>
-            <div className="field">
-              <span className="field-label">Harness</span>
-              <Segmented<Harness>
-                label="Harness"
-                value={draft.harness}
-                onChange={(h) => set("harness", h)}
-                options={[
-                  { value: "claude_code", label: "Claude Code" },
-                  { value: "opencode", label: "OpenCode" },
-                ]}
-              />
-              {draft.harness === "opencode" && <span className="set-note">Only the model applies for OpenCode; the appended prompt opens the first message.</span>}
-            </div>
-            <div className="set-row">
-              <span>Model</span>
-              <Menu
-                label="Agent model"
-                trigger={<span className="model-name">{modelName}</span>}
-                items={[
-                  { label: "Harness default", checked: draft.model === null, onSelect: () => set("model", null) },
-                  ...(models.data ?? []).map((m: ModelInfo) => ({ label: m.display_name, title: m.description, checked: m.value === draft.model, section: m === models.data?.[0] ? "Model" : undefined, onSelect: () => (set("model", m.value), set("effort", m.effort_levels.includes(draft.effort as Effort) ? draft.effort : null)) })),
-                ]}
-              />
-            </div>
-            <div className="set-row">
-              <span>Effort</span>
-              <Menu
-                label="Agent effort"
-                trigger={<span className="model-name">{draft.effort ?? "Default"}</span>}
-                items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e.slice(0, 1).toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
-              />
-            </div>
-            <div className="set-row">
-              <span>Thinking</span>
-              <Segmented<ThinkingMode | "default">
-                label="Thinking"
-                value={draft.thinking ?? "default"}
-                onChange={(t) => set("thinking", t === "default" ? null : t)}
-                options={[
-                  { value: "default", label: "Default" },
-                  { value: "adaptive", label: "Adaptive" },
-                  { value: "off", label: "Off" },
-                ]}
-              />
-            </div>
-            <div className="set-row">
-              <span>Permissions</span>
-              <Menu
-                label="Agent permission mode"
-                trigger={<span className="model-name">{modeLabel(draft.permission_mode)}</span>}
-                items={[{ label: "Default", checked: draft.permission_mode === null, onSelect: () => set("permission_mode", null) }, ...MODES.map(([value, label, title]) => ({ label, title, danger: value === "bypass_permissions", checked: draft.permission_mode === value, onSelect: () => set("permission_mode", value) }))]}
-              />
-            </div>
-            <div className="set-row">
-              <span>Starts</span>
-              <Menu
-                label="Where it starts"
-                trigger={<span className="model-name">{FOLDERS.find(([v]) => v === draft.folder)?.[1] ?? "In the project"}</span>}
-                items={FOLDERS.map(([value, label]) => ({ label, checked: draft.folder === value, onSelect: () => set("folder", value) }))}
-              />
-            </div>
-          </section>
-
-          <section className="set-section" aria-label="Tools">
-            <h2 className="agent-h">Tools</h2>
-            <label className="field">
-              <span className="field-label">Allowed without asking</span>
-              <input className="input" value={allowed} placeholder="Read, Bash(git status:*)" onChange={(e) => (setAllowed(e.target.value), setDirty(true))} />
-            </label>
-            <label className="field">
-              <span className="field-label">Removed</span>
-              <input className="input" value={disallowed} placeholder="Edit, Write, mcp__linear" onChange={(e) => (setDisallowed(e.target.value), setDirty(true))} />
-            </label>
-          </section>
-        </div>
+        <section className="set-section" aria-label="Tools">
+          <h2 className="agent-h">Tools</h2>
+          <label className="field">
+            <span className="field-label">Allowed without asking</span>
+            <input className="input" value={allowed} placeholder="Read, Bash(git status:*)" onChange={(e) => (setAllowed(e.target.value), setDirty(true))} />
+          </label>
+          <label className="field">
+            <span className="field-label">Removed</span>
+            <input className="input" value={disallowed} placeholder="Edit, Write, mcp__linear" onChange={(e) => (setDisallowed(e.target.value), setDirty(true))} />
+          </label>
+        </section>
       </div>
 
       {confirmDelete && (
@@ -356,7 +358,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
           <p>Sessions it started stay, and keep its name. This cannot be undone.</p>
         </Dialog>
       )}
-    </div>
+    </Page>
   );
 }
 

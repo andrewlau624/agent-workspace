@@ -138,13 +138,13 @@ function Run({ run, live, liveSteps }: { run: Run; live: RecordingProgress | nul
           {current ? <StepShot recordingId={run.id} step={current} /> : <Empty>{live?.label ?? "No screenshot yet"}</Empty>}
           {current && steps.length > 1 && (
             <div className="rec-scrub">
-              <IconButton icon="chevron-left" label="Previous step" size={14} disabled={at <= 0} onClick={() => setStep(steps[at - 1]!.index)} />
+              <IconButton icon="chevron-left" label="Previous step" disabled={at <= 0} onClick={() => setStep(steps[at - 1]!.index)} />
               <span className="rec-segments" role="tablist" aria-label="Steps">
                 {steps.map((s) => (
                   <button key={s.index} type="button" role="tab" className="rec-segment" data-status={s.status} aria-selected={s === current} aria-label={`Step ${s.index}: ${s.title}`} title={s.title} onClick={() => setStep(s.index)} />
                 ))}
               </span>
-              <IconButton icon="chevron-right" label="Next step" size={14} disabled={at >= steps.length - 1} onClick={() => setStep(steps[at + 1]!.index)} />
+              <IconButton icon="chevron-right" label="Next step" disabled={at >= steps.length - 1} onClick={() => setStep(steps[at + 1]!.index)} />
               <span className="rec-step-time">{at + 1}/{steps.length}</span>
             </div>
           )}

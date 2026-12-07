@@ -2,6 +2,7 @@
 // list pane, the breadcrumb, cards and the panel share them. Colour lives in app.css (`.glyph-*`); it is the only
 // colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, idle.
 import type { ReactNode } from "react";
+import type { IconSize } from "./ui";
 import { onBranch, prTone, sessionPr, type Mark, type PrTone } from "../lib/model";
 import type { Session, WorkItem } from "../types";
 
@@ -84,10 +85,10 @@ const LABEL: Partial<Record<GlyphKind, string>> = { needs: "Needs you", failed: 
 const PR_LABEL: Record<PrTone, string> = { open: "Pull request open", attention: "Pull request needs you", failed: "Pull request closed", merged: "Pull request merged", draft: "Draft pull request" };
 
 /** One glyph. `tone` colours a pull request by its state. With no `label` (and no built-in one) it is decoration. */
-export function Glyph({ kind, tone, label, size = 16 }: { kind: GlyphKind; tone?: PrTone; label?: string; size?: number }) {
+export function Glyph({ kind, tone, label, size = "md" }: { kind: GlyphKind; tone?: PrTone; label?: string; size?: IconSize }) {
   const name = label ?? (kind === "pr" && tone ? PR_LABEL[tone] : LABEL[kind]);
   return (
-    <svg className={`glyph glyph-${kind}`} data-tone={tone} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" role={name ? "img" : undefined} aria-label={name} aria-hidden={name ? undefined : true}>
+    <svg className={`glyph glyph-${kind} size-${size}`} data-tone={tone} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" role={name ? "img" : undefined} aria-label={name} aria-hidden={name ? undefined : true}>
       {name && <title>{name}</title>}
       {SHAPES[kind]}
     </svg>

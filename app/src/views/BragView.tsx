@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Markdown } from "../components/Markdown";
-import { Button, Dialog, Empty, Icon, IconButton, Menu, Page, Segmented } from "../components/ui";
+import { Button, Dialog, Empty, Icon, IconButton, Menu, Segmented } from "../components/ui";
+import { Page } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { baseName } from "../lib/model";
 import type { BragEdit, BragEntry, BragPeriod, BragTag } from "../types";
@@ -237,14 +238,18 @@ export function BragView() {
       {groups.map((g, n) => {
         const offset = groups.slice(0, n).reduce((sum, x) => sum + x.rows.length, 0);
         return (
-          <section key={g.label ?? "own"} className={g.label ? "lib-section" : undefined}>
-            {g.label && <h2 className="label">{g.label}</h2>}
+          <section key={g.label ?? "own"} className="section">
+            {g.label && (
+              <header className="section-head">
+                <h2 className="section-title">{g.label}</h2>
+              </header>
+            )}
             <ul className="list">
               {g.rows.map((e, k) => (
                 <li key={e.id}>
                   <div className="row brag-row" aria-selected={offset + k === selected} aria-expanded={open === e.id} onClick={() => (setSelected(offset + k), toggle(e.id))}>
                     <span className="row-icon lib-chevron">
-                      <Icon name={open === e.id ? "chevron-down" : "chevron-right"} size={14} />
+                      <Icon name={open === e.id ? "chevron-down" : "chevron-right"} />
                     </span>
                     <span className="row-main">
                       <span className="row-title brag-title">{e.title}</span>

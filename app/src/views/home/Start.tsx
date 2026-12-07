@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
+import { Page } from "../../components/layout";
 import { Icon, Menu, type MenuItem } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
 import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
@@ -76,7 +77,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const chip = (label: string, title?: string) => (
     <span className="composer-chip" title={title}>
       <span className="composer-chip-text">{label}</span>
-      <Icon name="chevron-down" size={12} />
+      <Icon name="chevron-down" size="sm" />
     </span>
   );
 
@@ -112,11 +113,9 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   );
   if (embedded) return box;
   return (
-    <div className="start" data-start>
-      <div className="start-col">
-        {box}
-        <HomeBoard />
-      </div>
-    </div>
+    <Page title="Home" data-start>
+      {box}
+      <HomeBoard />
+    </Page>
   );
 }

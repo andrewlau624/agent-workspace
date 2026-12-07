@@ -1,35 +1,34 @@
 /* The answer card: what is asked, the evidence, who asks, and the answer. One component everywhere. Tokens only. */
 
 .ask { display: grid; gap: var(--space-3); width: 100%; min-width: 0; padding: var(--space-4); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow-1); text-align: left; }
-.ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-radius: var(--r-md); }
+.ask:focus-visible { box-shadow: var(--focus-ring); }
 .ask-page { max-width: var(--column); padding: var(--space-2) 0 0; background: none; box-shadow: none; gap: var(--space-4); }
-.ask-page:focus-visible { outline-offset: 8px; }
 .ask-box { gap: var(--space-2); padding: var(--space-3); font-size: var(--text-sm); }
 .ask-head { display: flex; align-items: flex-start; gap: var(--space-2); }
-.ask-title { flex: 1; min-width: 0; font-weight: var(--w-semibold); line-height: 1.35; overflow-wrap: anywhere; }
-.ask-page .ask-title { font-size: var(--text-xl); letter-spacing: -0.01em; line-height: 1.3; }
-.ask-head .menu { margin: -5px -5px -5px 0; }
+.ask-title { flex: 1; min-width: 0; font-weight: var(--w-semibold); line-height: var(--lh-tight); overflow-wrap: anywhere; }
+.ask-page .ask-title { font-size: var(--text-xl); letter-spacing: var(--track-title); line-height: var(--lh-tight); }
+.ask-head .menu { margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0; }
 .ask-source { justify-self: start; max-width: 100%; margin-top: calc(-1 * var(--space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); }
-.ask-source:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.ask-source:hover { color: var(--ink); text-decoration: underline; text-underline-offset: var(--space-0); }
 .ask-body { color: var(--ink-2); max-height: 9em; overflow: auto; }
 .ask-quiet { color: var(--ink-3); font-size: var(--text-sm); margin-right: auto; }
 .ask-evidence { display: grid; gap: var(--space-1); min-width: 0; }
 .ask-evidence-head { padding: 0 var(--space-1); color: var(--ink-3); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ask-code { max-height: 260px; padding: var(--space-2) var(--space-3); }
+.ask-code { max-height: var(--measure-lg); padding: var(--space-2) var(--space-3); }
 .ask-code i { display: inline-block; width: 1.5ch; font-style: normal; user-select: none; }
 .ask-code .diff-add { color: var(--ok-text); }
 .ask-code .diff-del { color: var(--danger-text); }
-.ask-more { justify-self: start; color: var(--ink-3); font-size: var(--text-sm); text-decoration: underline; text-underline-offset: 2px; }
+.ask-more { justify-self: start; color: var(--ink-3); font-size: var(--text-sm); text-decoration: underline; text-underline-offset: var(--space-0); }
 .ask-more:hover { color: var(--ink); }
 .ask-form, .ask-options { display: grid; gap: var(--space-2); }
 .ask-q { color: var(--ink-2); }
-.ask-option { min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--fill); overflow-wrap: anywhere; }
+.ask-option { min-height: var(--row-h); padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--fill); overflow-wrap: anywhere; }
 .ask-option:hover:not(:disabled), .ask-option[aria-pressed="true"] { background: var(--fill-2); }
-.ask-option[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.ask-option[aria-pressed="true"] { box-shadow: inset 0 0 0 var(--stroke) var(--ink-3); }
 .ask-option:disabled { opacity: 0.45; cursor: default; }
 .ask-option-note { display: block; color: var(--ink-3); font-size: var(--text-sm); }
 .ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .ask-why { margin: calc(-1 * var(--space-2)) 0 0; }
 .ask-inline .ask-plan { max-height: 26vh; }
 .ask-plan { max-height: 38vh; overflow: auto; padding: var(--space-3) var(--space-4); border-radius: var(--r-sm); background: var(--fill); font-size: var(--text-sm); }
-.input.ask-mode { flex: none; width: auto; height: 32px; padding: 0 var(--space-2); font-size: var(--text-sm); }
+.input.ask-mode { flex: none; width: auto; height: var(--ctl-lg); padding: 0 var(--space-2); font-size: var(--text-sm); }

@@ -27,7 +27,7 @@ function Ring({ ratio }: { ratio: number }) {
   const r = 6.5;
   const around = 2 * Math.PI * r;
   return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+    <svg className="size-lg" viewBox="0 0 18 18" aria-hidden="true">
       <circle className="meter-track" cx="9" cy="9" r={r} />
       {ratio > 0 && <circle className="meter-used" cx="9" cy="9" r={r} strokeDasharray={`${Math.max(ratio * around, 1)} ${around}`} />}
     </svg>
@@ -69,7 +69,7 @@ function Section({ title, summary, open: initial, children }: { title: string; s
   return (
     <section className="insp-section">
       <button type="button" className="insp-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={open ? "chevron-down" : "chevron-right"} size={13} />
+        <Icon name={open ? "chevron-down" : "chevron-right"} size="sm" />
         <span className="insp-title">{title}</span>
         {summary && <span className="insp-num">{summary}</span>}
       </button>

@@ -200,7 +200,7 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
               </li>
             ),
             <li key={c.id} role={keys ? "presentation" : "option"} aria-selected={i === active && !keys} className="palette-item" data-static={keys || undefined} title={c.title} onMouseMove={() => setIndex(i)} onMouseDown={(e) => (e.preventDefault(), choose(c))}>
-              {!keys && <Icon name={c.icon} size={14} />}
+              {!keys && <Icon name={c.icon} />}
               <span className="palette-label">{c.label}</span>
               {c.snippet && <span className="palette-snippet">{c.snippet}</span>}
               {c.hint && <span className="palette-hint">{c.hint}</span>}

@@ -8,6 +8,7 @@ import { initNative } from "./lib/native";
 import { initTheme } from "./lib/theme";
 import "./styles/tokens.css";
 import "./styles/app.css";
+import "./styles/layout.css";
 import "./styles/shell.css";
 
 initTheme();

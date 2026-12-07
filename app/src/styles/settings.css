@@ -1,15 +1,17 @@
-/* Settings. Tokens only. */
+/* Settings: grouped inset lists. A group is one --fill surface (no ring) holding --row-h-lg rows with inset separators,
+ * capped at --measure-3xl. Tokens only. */
 
-.set-section { display: grid; gap: var(--space-2); }
-.set-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 32px; padding-inline: var(--space-2); }
+.set-section { display: grid; gap: var(--space-2); align-content: start; }
+.set-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: var(--ctl-lg); padding-inline: var(--space-2); }
 .set-title { font-size: var(--text-md); font-weight: var(--w-semibold); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.set-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 40px; padding-inline: var(--space-2); }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: var(--row-h); padding-inline: var(--space-2); }
+.set-row > :first-child { min-width: 0; }
 .set-note { padding: 0 var(--space-2); color: var(--ink-3); font-size: var(--text-sm); }
 .set-bad { color: var(--danger-text); }
-.set-memory { min-width: 0; color: var(--ink-3); font-size: var(--text-sm); text-align: right; }
-.set-memory-total { color: var(--ink-3); font-size: var(--text-sm); }
-.set-bad .mark { margin-right: var(--space-1); vertical-align: -2px; }
+.set-value { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; text-align: right; }
+.set-bad .mark { margin-right: var(--space-1); vertical-align: middle; }
 .set-section .load-error { padding-block: var(--space-4); }
+.set-foot { display: flex; margin-top: var(--space-2); }
 
 
 /* ───────── Connectors: grouped, inset lists like System Settings; one state or one button per row ───────── */

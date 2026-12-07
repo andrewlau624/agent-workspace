@@ -73,7 +73,7 @@ export function Checklist({ todos }: { todos: TodoItem[] }) {
       {todos.map((t, i) => (
         <li key={t.id ?? i} className="todo" data-state={MARK[t.status]}>
           <span className="todo-box" role="img" aria-label={t.status === "completed" ? "Done" : t.status === "in_progress" ? "In progress" : "To do"}>
-            {t.status === "completed" && <Icon name="check" size={11} />}
+            {t.status === "completed" && <Icon name="check" size="sm" />}
           </span>
           <span className="todo-text">{t.status === "in_progress" ? (t.active_form ?? t.content) : t.content}</span>
         </li>
@@ -91,7 +91,7 @@ export function PinnedChecklist({ todos }: { todos: TodoItem[] }) {
   return (
     <div className="pinned" data-pinned-checklist>
       <button type="button" className="pinned-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={open ? "chevron-down" : "chevron-right"} size={13} />
+        <Icon name={open ? "chevron-down" : "chevron-right"} size="sm" />
         <span className="pinned-now">{open ? "Checklist" : (current.active_form ?? current.content)}</span>
         <span className="pinned-count">
           {done}/{todos.length}
@@ -202,7 +202,7 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
   const head = (name: string, summary: ReactNode, title?: string, extra?: ReactNode) => (
     <div className="tool-line">
       <button type="button" className="tool-head" aria-expanded={isOpen} onClick={() => onToggle(step.key)}>
-        <Icon name={failed ? "x-circle" : isOpen ? "chevron-down" : "chevron-right"} size={13} />
+        <Icon name={failed ? "x-circle" : isOpen ? "chevron-down" : "chevron-right"} size="sm" />
         {connector && <BrandMark name={connector.server} />}
         <span className="tool-name">{name}</span>
         <span className="tool-summary" title={title}>
@@ -365,7 +365,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
     return (
       <div className="work" data-work data-open={isOpen || undefined}>
         <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(row.key)}>
-          <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+          <Icon name={isOpen ? "chevron-down" : "chevron-right"} size="sm" />
           <span className="work-label">{label}</span>
         </button>
         {isOpen && (
@@ -387,7 +387,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
         return (
           <div key={g.key} className="work-group" data-phase={g.phase} data-open={isOpen || undefined}>
             <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(g.key)}>
-              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size="sm" />
               {g.phase === "connector" && <ConnectorMarks steps={g.steps} />}
               <span className="work-label">{d.phrase}</span>
               {d.add !== undefined && <Counts add={d.add} del={d.del ?? 0} />}
@@ -396,7 +396,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
                   {d.result.text}
                 </span>
               )}
-              {failed && !isOpen && <Icon name="alert" size={13} />}
+              {failed && !isOpen && <Icon name="alert" />}
             </button>
             {isOpen && (
               <div className="work-steps">

@@ -65,7 +65,7 @@ function ToastRow({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number, 
   }, [toast.id, toast.ms, onDismiss]);
   return (
     <div className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}>
-      {toast.tone === "error" && <Icon name="alert" size={14} />}
+      {toast.tone === "error" && <Icon name="alert" />}
       <span className="toast-text">{toast.text}</span>
       {toast.action && (
         <button type="button" className="toast-action" onClick={() => (toast.action!.run(), onDismiss(toast.id, true))}>
@@ -74,7 +74,7 @@ function ToastRow({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number, 
       )}
       {toast.tone === "error" && (
         <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => onDismiss(toast.id)}>
-          <Icon name="x" size={13} />
+          <Icon name="x" />
         </button>
       )}
     </div>

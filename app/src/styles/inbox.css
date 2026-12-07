@@ -6,6 +6,6 @@
 .inbox-list { align-content: start; padding-bottom: var(--space-6); }
 .inbox-detail { padding: 0 var(--space-2) var(--space-8); }
 
-@media (max-width: 860px) {
+@media (max-width: 53.75em) {
   .inbox-body { gap: var(--space-5); }
 }

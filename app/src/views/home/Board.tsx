@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
+import { Section as LayoutSection } from "../../components/layout";
 import { Glyph, sessionGlyph } from "../../components/glyphs";
 import { prefetchSession } from "../../components/shell/Kept";
 import { optimistic } from "../../lib/cache";
@@ -33,19 +34,14 @@ function Section<T>({ label, rows, render, action }: { label: string; rows: T[];
   const [all, setAll] = useState(false);
   if (rows.length === 0) return null;
   return (
-    <section className="home-section" data-home={label}>
-      <h2 className="home-label">
-        {label}
-        <span className="pane-count">{rows.length}</span>
-        {action}
-      </h2>
+    <LayoutSection className="home-section" data-home={label} title={label} count={rows.length} actions={action}>
       {(all ? rows : rows.slice(0, SHOWN)).map(render)}
       {rows.length > SHOWN && !all && (
         <button type="button" className="home-more" onClick={() => setAll(true)}>
           Show all {rows.length}
         </button>
       )}
-    </section>
+    </LayoutSection>
   );
 }
 

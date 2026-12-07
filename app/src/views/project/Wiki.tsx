@@ -109,10 +109,10 @@ export function Wiki({ item }: { item: WorkItem }) {
             data-child={p.depth > 0 || undefined}
             data-stale={p.stale || undefined}
             aria-current={p.slug === current ? "page" : undefined}
-            style={p.depth > 0 ? { paddingLeft: `${12 + p.depth * 14}px` } : undefined}
+            style={p.depth > 0 ? ({ "--depth": p.depth } as React.CSSProperties) : undefined}
             onClick={() => setPicked(p.slug)}
           >
-            {p.title}
+            <span className="wiki-page-title">{p.title}</span>
           </button>
         ))}
         {!rows.length && st && st.status !== "empty" && <p className="pane-empty">No pages yet</p>}

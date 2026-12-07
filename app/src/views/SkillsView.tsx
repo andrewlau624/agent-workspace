@@ -2,7 +2,8 @@ import "../styles/library.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, IconButton, Page, Segmented } from "../components/ui";
+import { Empty, Icon, IconButton, Segmented } from "../components/ui";
+import { Page } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { pct, relTime, sessionTitle } from "../lib/model";
 import type { SignalKind, SkillInvocation, SkillRating, SkillStat } from "../types";
@@ -90,7 +91,7 @@ export function SkillsView() {
           <li key={s.skill}>
             <div className="row skill-row" aria-selected={i === selected} aria-expanded={open === s.skill} onClick={() => (setSelected(i), toggle(s.skill))}>
               <span className="row-icon lib-chevron">
-                <Icon name={open === s.skill ? "chevron-down" : "chevron-right"} size={14} />
+                <Icon name={open === s.skill ? "chevron-down" : "chevron-right"} />
               </span>
               <span className="row-main">
                 <span className="row-title">{s.skill}</span>
@@ -102,8 +103,10 @@ export function SkillsView() {
         ))}
       </ul>
       {unused.length > 0 && (
-        <section className="lib-section">
-          <h2 className="label">Unused for 30 days</h2>
+        <section className="section">
+          <header className="section-head">
+            <h2 className="section-title">Unused for 30 days</h2>
+          </header>
           <ul className="list">
             {unused.map((name) => (
               <li key={name} className="row row-static unused-row">

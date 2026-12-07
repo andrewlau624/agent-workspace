@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { ListPane, PaneRow } from "../components/shell/ListPane";
 import { useUsage } from "../lib/usage";
-import { Button, Empty, Menu, Page, QueryError, Segmented, StateMark } from "../components/ui";
+import { Button, Empty, Icon, Menu, QueryError, Segmented, StateMark } from "../components/ui";
+import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
 import { optimistic } from "../lib/cache";
@@ -19,6 +20,13 @@ import { ConnectorsSection } from "./settings/Connectors";
 const MEMORY_EVERY_MS = 3000;
 const LIVE_CAPS = [1, 2, 3, 4, 6, 8, 12, 0];
 const capLabel = (cap: number) => (cap === 0 ? "No limit" : String(cap));
+/** A pop-up's face: the value and a small up/down chevron, no fill (the NSPopUpButton look). */
+const popup = (value: ReactNode) => (
+  <span className="popup">
+    <span className="model-name">{value}</span>
+    <Icon name="updown" size="sm" />
+  </span>
+);
 const mb = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`);
 
 /** Live: the app, its web view, the sidecar, the agent processes and the terminals, and the cap on live agent sessions. */
@@ -37,24 +45,34 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
   const setCap = (cap: number) => api.agentLimitSet(cap).then((max_live) => setUsage((u) => u && { ...u, max_live }), fail);
   return (
     <section className="set-section" aria-label="Memory">
-      <header className="set-head">
-        <span className="set-memory-total mono">{usage ? mb(usage.total_mb) : "…"}</span>
-      </header>
-      <div className="set-row">
-        <span>In use now</span>
-        <span className="set-memory mono" data-testid="memory-line">
-          {usage
-            ? `App ${mb(usage.app_mb)} · Web view ${mb(usage.webview_mb)} · Sidecar ${mb(usage.sidecar_mb)} · Agents ${mb(usage.agents_mb)} (${usage.live_sessions ?? 0} live, ${usage.agent_processes} processes) · Terminals ${mb(usage.terminals_mb)}`
-            : "…"}
-        </span>
+      <div className="set-group" data-testid="memory-line">
+        <div className="set-row">
+          <span>Memory in use</span>
+          <span className="set-value">{usage ? mb(usage.total_mb) : "…"}</span>
+        </div>
+        {usage &&
+          ([
+            ["App", mb(usage.app_mb)],
+            ["Web view", mb(usage.webview_mb)],
+            ["Sidecar", mb(usage.sidecar_mb)],
+            ["Agents", `${mb(usage.agents_mb)} · ${usage.live_sessions ?? 0} live, ${usage.agent_processes} processes`],
+            ["Terminals", mb(usage.terminals_mb)],
+          ] as const).map(([label, value]) => (
+            <div key={label} className="set-row set-sub">
+              <span>{label}</span>
+              <span className="set-value">{value}</span>
+            </div>
+          ))}
       </div>
+      <div className="set-group">
       <div className="set-row">
         <span title="Each live session keeps a Claude Code process and its MCP servers in memory. Over the limit, the session idle longest is closed; it resumes where it was on its next message.">Live agent sessions at once</span>
         <Menu
           label="Live agent sessions at once"
-          trigger={<span className="model-name">{usage ? capLabel(usage.max_live) : "…"}</span>}
+          trigger={popup(usage ? capLabel(usage.max_live) : "…")}
           items={LIVE_CAPS.map((cap) => ({ label: capLabel(cap), checked: usage?.max_live === cap, onSelect: () => void setCap(cap) }))}
         />
+      </div>
       </div>
     </section>
   );
@@ -66,7 +84,7 @@ function RecordingsSection({ fail }: { fail: (e: unknown) => void }) {
   const set = (next: RecordingSettings) => void optimistic<RecordingSettings, RecordingSettings>("recording-settings", () => next, api.recordingSettingsSet(next)).catch(fail);
   const now = settings.data;
   return (
-    <section className="set-section" aria-label="Recordings">
+    <section className="set-section set-group" aria-label="Recordings">
       <div className="set-row">
         <span title="After a session opens a pull request, the app is started with the project's run command and the change is tested step by step. Projects without a run command are skipped.">Record a test run when a pull request opens</span>
         {now && (
@@ -83,7 +101,7 @@ function RecordingsSection({ fail }: { fail: (e: unknown) => void }) {
       </div>
       <div className="set-row">
         <span>Recordings kept per project</span>
-        {now && <Menu label="Recordings kept per project" trigger={<span className="model-name">{now.keep_recordings}</span>} items={[5, 10, 20, 50].map((n) => ({ label: String(n), checked: now.keep_recordings === n, onSelect: () => set({ ...now, keep_recordings: n }) }))} />}
+        {now && <Menu label="Recordings kept per project" trigger={popup(now.keep_recordings)} items={[5, 10, 20, 50].map((n) => ({ label: String(n), checked: now.keep_recordings === n, onSelect: () => set({ ...now, keep_recordings: n }) }))} />}
       </div>
     </section>
   );
@@ -122,14 +140,14 @@ function UsageSection() {
   const usage = useUsage();
   if (!usage) return <Empty>Usage shows here once a session has run</Empty>;
   return (
-    <section className="set-section" aria-label="Usage">
+    <section className="set-section set-group" aria-label="Usage">
       <div className="set-row">
         <span>This week</span>
-        <span className="set-memory">{share(usage.week)}</span>
+        <span className="set-value">{share(usage.week)}</span>
       </div>
       <div className="set-row">
         <span>This session window</span>
-        <span className="set-memory">{share(usage.session)}</span>
+        <span className="set-value">{share(usage.session)}</span>
       </div>
     </section>
   );
@@ -186,14 +204,12 @@ export function SettingsView({ section = "new" }: { section?: string }) {
   return (
     <Page title={SECTIONS.find(([id]) => id === section)?.[1] ?? "Settings"}>
       {section === "new" && (
-      <section className="set-section" aria-label="New sessions">
-        <header className="set-head">
-        </header>
+      <section className="set-section set-group" aria-label="New sessions">
           <div className="set-row">
             <span>Model</span>
                           <Menu
                 label="Default model"
-                trigger={<span className="model-name">{models.data?.find((m) => m.value === (start.model ?? "default"))?.display_name ?? start.model ?? "Default"}</span>}
+                trigger={popup(models.data?.find((m) => m.value === (start.model ?? "default"))?.display_name ?? start.model ?? "Default")}
                 items={(models.data ?? []).map((m) => ({ label: m.display_name, checked: m.value === (start.model ?? "default"), onSelect: () => (defaults.setModel(m.value), setStart({ ...start, model: defaults.model() })) }))}
               />
           </div>
@@ -201,15 +217,16 @@ export function SettingsView({ section = "new" }: { section?: string }) {
             <span>Permission mode</span>
                           <Menu
                 label="Default permission mode"
-                trigger={<span className="model-name">{modeLabel(start.mode ?? "default")}</span>}
+                trigger={popup(modeLabel(start.mode ?? "default"))}
                 items={MODES.map(([value, label, title]) => ({ label, title, checked: value === (start.mode ?? "default"), danger: value === "bypass_permissions", onSelect: () => (defaults.setMode(value), setStart({ ...start, mode: defaults.mode() })) }))}
               />
           </div>
       </section>
       )}
       {section === "appearance" && (
-      <section className="set-section" aria-label="Appearance">
-        <header className="set-head">
+      <section className="set-section set-group" aria-label="Appearance">
+        <div className="set-row">
+          <span>Appearance</span>
           <Segmented
             label="Appearance"
             value={look}
@@ -220,7 +237,7 @@ export function SettingsView({ section = "new" }: { section?: string }) {
               { value: "dark", label: "Dark" },
             ]}
           />
-        </header>
+        </div>
       </section>
       )}
       {section === "memory" && <MemorySection fail={app.fail} />}
@@ -229,11 +246,6 @@ export function SettingsView({ section = "new" }: { section?: string }) {
       {section === "connectors" && <ConnectorsSection />}
       {section === "repositories" && (
       <section className="set-section" aria-label="Repositories">
-        <header className="set-head">
-          <Button icon="plus" busy={adding} onClick={() => void add()}>
-            Add repository
-          </Button>
-        </header>
         <QueryError error={status.error} retry={status.reload} />
         {status.data && status.data.login === null && <p className="set-note">GitHub CLI is not signed in</p>}
         {overall && (
@@ -245,7 +257,7 @@ export function SettingsView({ section = "new" }: { section?: string }) {
           </p>
         )}
         {status.data && repos.length === 0 && <Empty>No repositories yet</Empty>}
-        <ul className="list">
+        {repos.length > 0 && <ul className="list set-group">
           {repos.map((r) => {
             const busy = syncing === r.repo;
             return (
@@ -276,7 +288,12 @@ export function SettingsView({ section = "new" }: { section?: string }) {
               </li>
             );
           })}
-        </ul>
+        </ul>}
+        <div className="set-foot">
+          <Button icon="plus" busy={adding} onClick={() => void add()}>
+            Add repository
+          </Button>
+        </div>
       </section>
       )}
     </Page>

@@ -81,7 +81,7 @@ export function PaneGroup({ label, count, href, active, folded, onFold, menu, ov
         )}
         {onFold && href && (
           <button type="button" className="pane-fold" aria-label={folded ? `Show ${label}` : `Hide ${label}`} aria-expanded={!folded} onClick={onFold}>
-            <Icon name={folded ? "chevron-right" : "chevron-down"} size={12} />
+            <Icon name={folded ? "chevron-right" : "chevron-down"} size="sm" />
           </button>
         )}
         {menu}

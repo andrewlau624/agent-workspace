@@ -1,6 +1,7 @@
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, IconButton, Page } from "../components/ui";
+import { Empty, Icon, IconButton } from "../components/ui";
+import { Page } from "../components/layout";
 import { useAction, useQuery } from "../lib/hooks";
 import { relTime, sessionTitle } from "../lib/model";
 

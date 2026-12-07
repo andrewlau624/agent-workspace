@@ -9,6 +9,7 @@ import type { FileChange, Message, Session, SessionChanges } from "../../types";
 import { PanelMenu } from "./panel/menu";
 import { PANEL_TAB_IDS, PANEL_TABS, type PanelContext, type PanelTab } from "./panel/registry";
 import { changeSize } from "./rows";
+import { tokenPx } from "../../lib/tokens";
 
 export type Tab = PanelTab;
 
@@ -18,13 +19,15 @@ export interface WorkspaceState {
   width: number;
 }
 const key = (sessionId: string) => `cockpit.workspace.${sessionId}`;
-const [MIN, MAX, START] = [360, 720, 580];
 /** The narrowest the conversation beside the panel may get before the panel lies over it instead. */
 export const MIN_COLUMN = 560;
 /** 480 was the old default, stored with every open and close: it is not a width anyone chose. */
 const OLD_START = 480;
+/** Default width and drag limits, from tokens.css. */
+const limits = () => ({ MIN: tokenPx("--panel-min"), MAX: tokenPx("--panel-max"), START: tokenPx("--panel-w") });
 export function useWorkspace(sessionId: string) {
   const load = (): WorkspaceState => {
+    const { MIN, MAX, START } = limits();
     try {
       const v = JSON.parse(localStorage.getItem(key(sessionId)) ?? "null") as Partial<WorkspaceState> | null;
       return { open: v?.open === true, tab: v?.tab && PANEL_TAB_IDS.includes(v.tab) ? v.tab : "changes", width: typeof v?.width === "number" && v.width !== OLD_START ? Math.min(MAX, Math.max(MIN, v.width)) : START };
@@ -91,6 +94,7 @@ export function Workspace({ ctx, state, onChange }: WorkspaceProps) {
   const tabs = panelTabs(ctx, state.tab);
   const tab = tabs.find((t) => t.id === state.tab) ?? tabs[0]!;
   const drag = useRef<{ x: number; width: number } | null>(null);
+  const { MIN, MAX } = limits();
   const clamp = (w: number) => Math.round(Math.min(MAX, Math.max(MIN, w)));
   // Escape closes the panel, unless something inside it (a menu, a field, the terminal) wants the key.
   useEffect(() => {
@@ -121,7 +125,7 @@ export function Workspace({ ctx, state, onChange }: WorkspaceProps) {
         onPointerMove={(e) => drag.current && onChange({ width: clamp(drag.current.width + drag.current.x - e.clientX) })}
         onPointerUp={() => (drag.current = null)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), onChange({ width: clamp(state.width + (e.key === "ArrowLeft" ? 40 : -40)) }));
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), onChange({ width: clamp(state.width + (e.key === "ArrowLeft" ? 1 : -1) * tokenPx("--space-6")) }));
         }}
       />
       <div className="panel-tabs" role="tablist" aria-label="Panel">

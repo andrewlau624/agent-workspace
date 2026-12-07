@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
+import { Page } from "../../components/layout";
 import { AnswerCard } from "../../components/AnswerCard";
 import { NoteEditor } from "../../components/NoteEditor";
 import { Glyph } from "../../components/glyphs";
@@ -12,6 +13,7 @@ import type { ActivityItem, LinkedItem, ProjectPatch, ProjectResource, ResourceK
 import type { Recording as Run } from "../../rrw/types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
+import { tokenPx } from "../../lib/tokens";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
 const PASSED = new Set(["success", "passed"]);
@@ -171,7 +173,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   }
   const openFacet = (sessionId: string, tab: "recording" | "pr") => {
     try {
-      localStorage.setItem(`cockpit.workspace.${sessionId}`, JSON.stringify({ open: true, tab, width: 480 }));
+      localStorage.setItem(`cockpit.workspace.${sessionId}`, JSON.stringify({ open: true, tab, width: tokenPx("--panel-w") }));
     } catch {
       /* private mode: the panel opens on its last tab */
     }
@@ -223,259 +225,258 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   };
 
   return (
-    <div className="page">
-      <div className="page-inner">
-        <header className="page-head">
-          <InlineEdit as="h1" className="page-title" label="Rename" value={item.title} onSave={(title) => update({ title })} />
-          <div className="page-actions">
-            {actions}
+    <Page
+      title={<InlineEdit as="h1" className="page-title" label="Rename" value={item.title} onSave={(title) => update({ title })} />}
+      actions={
+        <>
+          {actions}
+          <Menu
+            items={[
+              { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
+              { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
+              onCleanup && { label: "Remove worktrees", icon: "trash", onSelect: onCleanup },
+              { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
+              { label: "Delete project", icon: "trash", danger: true, onSelect: onDelete },
+            ]}
+          />
+        </>
+      }
+    >
+      <InlineEdit as="p" className="dash-desc" label="Description" placeholder="Add a description" value={project.description ?? ""} onSave={(description) => update({ description })} />
+      <div className="dash">
+        {children}
+        {waiting.length > 0 && (
+          <section className="section" aria-label="Needs you">
+            {waiting.map((i) => (
+              <AnswerCard key={i.id} item={i} />
+            ))}
+          </section>
+        )}
+
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">Sessions</h2>
+            <button type="button" className="quiet-add" onClick={() => app.newChat(item.id)}>
+              <Icon name="plus" />
+              New session
+            </button>
+          </div>
+          <ul className="list">
+            {tree.map(({ session: s, depth }) => (
+              <li key={s.id} className="row dash-session" data-child={depth > 0 || undefined} style={depth > 0 ? ({ "--depth": depth } as React.CSSProperties) : undefined} onClick={() => onOpen(`s:${s.id}`)}>
+                <span className="row-icon">
+                  <StateMark mark={sessionMark(s, blocked.has(s.id))} space />
+                </span>
+                <span className="row-main">
+                  {renaming === s.id ? (
+                    <Field className="inline-edit-input" label="Rename" initial={s.title ?? ""} placeholder={sessionTitle(s, app.prompts)} onSubmit={(title) => app.renameSession(s, title)} onClose={() => setRenaming(null)} />
+                  ) : (
+                    <span className="row-title">{sessionTitle(s, app.prompts)}</span>
+                  )}
+                  {s.summary && <span className="row-meta">{plain(s.summary)}</span>}
+                </span>
+                <span className="row-end">{ago(s.updated_at)}</span>
+                <Menu
+                  items={[
+                    { label: "Rename", icon: "edit", onSelect: () => setRenaming(s.id) },
+                    { label: "Move out of project", icon: "move", onSelect: () => app.moveSession(s, null) },
+                    { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${s.id}`, route: { view: "session", id: s.id }, item: null, sessions: [s] }) },
+                    ...others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => app.moveSession(s, p.id) })),
+                  ]}
+                />
+              </li>
+            ))}
+          </ul>
+          {sessions.length === 0 && <Empty>No sessions yet</Empty>}
+        </section>
+
+
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">Resources</h2>
             <Menu
+              icon="plus"
+              label="Add a resource"
               items={[
-                { label: project.pinned_at ? "Unpin" : "Pin", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
-                { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
-                onCleanup && { label: "Remove worktrees", icon: "trash", onSelect: onCleanup },
-                { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `item:${item.id}`, route: { view: "item", id: item.id }, item, sessions }) },
-                { label: "Delete project", icon: "trash", danger: true, onSelect: onDelete },
+                { label: "Folder", icon: "folder", onSelect: () => addFolder("folder") },
+                { label: "Repository", icon: "branch", onSelect: () => addFolder("repo") },
+                { label: "File", icon: "file", onSelect: () => addFolder("file") },
+                { label: "Link or GitHub URL", icon: "link", onSelect: () => setLinking(true) },
               ]}
             />
           </div>
-        </header>
-        <InlineEdit as="p" className="dash-desc" label="Description" placeholder="Add a description" value={project.description ?? ""} onSave={(description) => update({ description })} />
-        <div className="dash">
-          {children}
-          {waiting.length > 0 && (
-            <section className="dash-section" aria-label="Needs you">
-              {waiting.map((i) => (
-                <AnswerCard key={i.id} item={i} />
-              ))}
-            </section>
-          )}
-
-          <section className="dash-section">
-            <div className="dash-head">
-              <h2 className="label">Sessions</h2>
-              <button type="button" className="quiet-add" onClick={() => app.newChat(item.id)}>
-                <Icon name="plus" size={14} />
-                New session
-              </button>
-            </div>
+          {listed.length > 0 && (
             <ul className="list">
-              {tree.map(({ session: s, depth }) => (
-                <li key={s.id} className="row dash-session" data-child={depth > 0 || undefined} style={depth > 0 ? { paddingLeft: `${depth * 18}px` } : undefined} onClick={() => onOpen(`s:${s.id}`)}>
+              {listed.map((r) => {
+                const url = r.kind === "url" || r.kind === "github" ? r.value : null;
+                return (
+                  <li key={r.id} className={`row ${url ? "" : "row-static"}`} title={r.value} onClick={() => url && open(url)}>
+                    <span className="row-icon">
+                      <Icon name={r.item?.kind === "pr" ? "pr" : RESOURCE_ICON[r.kind]} />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title">{resourceLabel(r)}</span>
+                    </span>
+                    {(r.kind === "folder" || r.kind === "repo") && r.is_primary && <span className="row-end">Primary</span>}
+                    <Menu
+                      items={[
+                        (r.kind === "folder" || r.kind === "repo") && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
+                        url && { label: "Open", icon: "external", onSelect: () => open(url) },
+                        ...(r.kind === "url" || r.kind === "github" ? others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveResource(r, p) })) : []),
+                        { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
+                      ]}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {linking && (
+            <div className="dash-add">
+              <Field keep className="input" label="Link or GitHub URL" placeholder="Paste a link" onSubmit={addLink} onClose={() => setLinking(false)} />
+            </div>
+          )}
+        </section>
+
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">Notes and artifacts</h2>
+            {!composing && (
+              <button type="button" className="quiet-add" onClick={() => setComposing(true)}>
+                <Icon name="plus" />
+                New note
+              </button>
+            )}
+          </div>
+          {composing && (
+            <NoteEditor
+              title=""
+              markdown=""
+              busy={busy}
+              onCancel={() => setComposing(false)}
+              onSave={(title, markdown) =>
+                {
+                  // The note is listed before it is stored; it opens once it has its id.
+                  const now = new Date().toISOString();
+                  const row = { id: `new:${now}`, work_item_id: item.id, session_id: null, title: title || "Note", kind: "markdown", path: "", origin: "user", created_at: now, updated_at: now } as Artifact;
+                  setComposing(false);
+                  optimistic<Artifact[], Artifact>(`artifacts:${item.id}`, (list) => [row, ...list], api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown })).then((note) => onOpen(`a:${note.id}`), app.fail);
+                }
+              }
+            />
+          )}
+          {artifacts.length > 0 ? (
+            <ul className="list">
+              {artifacts.map((a) => (
+                <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
                   <span className="row-icon">
-                    <StateMark mark={sessionMark(s, blocked.has(s.id))} space />
+                    <Icon name={a.kind === "wiki" ? "book" : "file"} />
                   </span>
                   <span className="row-main">
-                    {renaming === s.id ? (
-                      <Field className="inline-edit-input" label="Rename" initial={s.title ?? ""} placeholder={sessionTitle(s, app.prompts)} onSubmit={(title) => app.renameSession(s, title)} onClose={() => setRenaming(null)} />
-                    ) : (
-                      <span className="row-title">{sessionTitle(s, app.prompts)}</span>
-                    )}
-                    {s.summary && <span className="row-meta">{plain(s.summary)}</span>}
+                    <span className="row-title">{a.title}</span>
+                    {a.kind === "wiki" && <span className="row-meta">Wiki page</span>}
                   </span>
-                  <span className="row-end">{ago(s.updated_at)}</span>
-                  <Menu
-                    items={[
-                      { label: "Rename", icon: "edit", onSelect: () => setRenaming(s.id) },
-                      { label: "Move out of project", icon: "move", onSelect: () => app.moveSession(s, null) },
-                      { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${s.id}`, route: { view: "session", id: s.id }, item: null, sessions: [s] }) },
-                      ...others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => app.moveSession(s, p.id) })),
-                    ]}
-                  />
+                  <span className="row-end">{ago(a.created_at)}</span>
+                  {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
                 </li>
               ))}
             </ul>
-            {sessions.length === 0 && <Empty>No sessions yet</Empty>}
-          </section>
+          ) : (
+            !composing && <Empty>No notes yet</Empty>
+          )}
+        </section>
 
+        <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), checks.reload(), fallback.reload())} />
 
-          <section className="dash-section">
-            <div className="dash-head">
-              <h2 className="label">Resources</h2>
-              <Menu
-                icon="plus"
-                label="Add a resource"
-                items={[
-                  { label: "Folder", icon: "folder", onSelect: () => addFolder("folder") },
-                  { label: "Repository", icon: "branch", onSelect: () => addFolder("repo") },
-                  { label: "File", icon: "file", onSelect: () => addFolder("file") },
-                  { label: "Link or GitHub URL", icon: "link", onSelect: () => setLinking(true) },
-                ]}
-              />
-            </div>
-            {listed.length > 0 && (
-              <ul className="list">
-                {listed.map((r) => {
-                  const url = r.kind === "url" || r.kind === "github" ? r.value : null;
-                  return (
-                    <li key={r.id} className={`row ${url ? "" : "row-static"}`} title={r.value} onClick={() => url && open(url)}>
-                      <span className="row-icon">
-                        <Icon name={r.item?.kind === "pr" ? "pr" : RESOURCE_ICON[r.kind]} size={14} />
-                      </span>
-                      <span className="row-main">
-                        <span className="row-title">{resourceLabel(r)}</span>
-                      </span>
-                      {(r.kind === "folder" || r.kind === "repo") && r.is_primary && <span className="row-end">Primary</span>}
-                      <Menu
-                        items={[
-                          (r.kind === "folder" || r.kind === "repo") && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
-                          url && { label: "Open", icon: "external", onSelect: () => open(url) },
-                          ...(r.kind === "url" || r.kind === "github" ? others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveResource(r, p) })) : []),
-                          { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
-                        ]}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {linking && (
-              <div className="dash-add">
-                <Field keep className="input" label="Link or GitHub URL" placeholder="Paste a link" onSubmit={addLink} onClose={() => setLinking(false)} />
-              </div>
-            )}
-          </section>
-
-          <section className="dash-section">
-            <div className="dash-head">
-              <h2 className="label">Notes and artifacts</h2>
-              {!composing && (
-                <button type="button" className="quiet-add" onClick={() => setComposing(true)}>
-                  <Icon name="plus" size={14} />
-                  New note
-                </button>
-              )}
-            </div>
-            {composing && (
-              <NoteEditor
-                title=""
-                markdown=""
-                busy={busy}
-                onCancel={() => setComposing(false)}
-                onSave={(title, markdown) =>
-                  {
-                    // The note is listed before it is stored; it opens once it has its id.
-                    const now = new Date().toISOString();
-                    const row = { id: `new:${now}`, work_item_id: item.id, session_id: null, title: title || "Note", kind: "markdown", path: "", origin: "user", created_at: now, updated_at: now } as Artifact;
-                    setComposing(false);
-                    optimistic<Artifact[], Artifact>(`artifacts:${item.id}`, (list) => [row, ...list], api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown })).then((note) => onOpen(`a:${note.id}`), app.fail);
-                  }
-                }
-              />
-            )}
-            {artifacts.length > 0 ? (
-              <ul className="list">
-                {artifacts.map((a) => (
-                  <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
-                    <span className="row-icon">
-                      <Icon name={a.kind === "wiki" ? "book" : "file"} size={14} />
+        {prs.length > 0 && (
+          <section className="section">
+            <h2 className="section-title">Pull requests</h2>
+            <ul className="list">
+              {prs.map((pr) => (
+                <li key={pr.key} className={`row dash-pr ${pr.url ? "" : "row-static"}`} onClick={() => pr.url && open(pr.url)}>
+                  <span className="row-icon">
+                    <StateMark mark={pr.state.checks_failed > 0 ? "failed" : pr.state.checks_running > 0 ? "running" : "ready"} space />
+                  </span>
+                  <span className="row-main">
+                    <span className="row-title" title={pr.tip}>
+                      {pr.title}
                     </span>
+                    {(findingsOf.get(`${pr.repo}#${pr.number}`) ?? 0) > 0 && <span className="row-meta">{findingsOf.get(`${pr.repo}#${pr.number}`)} findings</span>}
+                  </span>
+                  <span className="row-end">{prText(pr.state)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {(recordings.data ?? []).length > 0 && (
+          <section className="section">
+            <h2 className="section-title">Recordings</h2>
+            <ul className="list">
+              {(recordings.data ?? []).map((r: Run) => {
+                const passed = r.steps.filter((s) => s.status === "passed").length;
+                return (
+                  <li key={r.id} className={`row ${r.session_id ? "" : "row-static"}`} onClick={() => r.session_id && openFacet(r.session_id, "recording")}>
+                    <span className="row-icon"><Glyph kind="recording" /></span>
                     <span className="row-main">
-                      <span className="row-title">{a.title}</span>
-                      {a.kind === "wiki" && <span className="row-meta">Wiki page</span>}
+                      <span className="row-title">{r.title}</span>
+                      <span className="row-meta">{r.status === "running" ? "Running" : r.status === "passed" ? "Passed" : r.status === "failed" ? "Failed" : r.status === "stopped" ? "Stopped" : "Error"} · {passed}/{r.steps.length} steps</span>
                     </span>
-                    <span className="row-end">{ago(a.created_at)}</span>
-                    {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
+                    <span className="row-end">{duration(r.started_at, r.finished_at)}</span>
                   </li>
-                ))}
-              </ul>
-            ) : (
-              !composing && <Empty>No notes yet</Empty>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
+        {loud.length > 0 && (
+          <section className="section">
+            <h2 className="section-title">Checks</h2>
+            <ul className="list">
+              {loud.map((c) => (
+                <li key={`${c.work_item_id}:${c.name}`} className={`row dash-check ${c.url ? "" : "row-static"}`} onClick={() => c.url && open(c.url)}>
+                  <span className="row-icon">
+                    <StateMark mark={c.failed ? "failed" : "running"} space />
+                  </span>
+                  <span className="row-main">
+                    <span className="row-title">{c.name}</span>
+                  </span>
+                  <span className="row-end">{c.failed ? "Failed" : "Running"}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {feed.length > 0 && (
+          <section className="section">
+            <h2 className="section-title">Activity</h2>
+            <ul className="list">
+              {feed.slice(0, shown).map((a) => (
+                <li key={a.id} className={`row ${a.url ? "" : "row-static"}`} title={prTitle(a.repo, a.number, a.item_title)} onClick={() => a.url && open(a.url)}>
+                  <span className="row-main">
+                    <span className="row-title">{activityTitle(a)}</span>
+                    {firstLine(a.body) && <span className="row-meta">{firstLine(a.body)}</span>}
+                  </span>
+                  {a.needs_attention && (
+                    <button type="button" className="quiet-add" disabled={busy} onClick={(e) => (e.stopPropagation(), address(a))}>
+                      Have the agent address this
+                    </button>
+                  )}
+                  <span className="row-end">{ago(a.occurred_at)}</span>
+                </li>
+              ))}
+            </ul>
+            {feed.length > shown && (
+              <button type="button" className="link dash-more" onClick={() => setShown(feed.length)}>
+                Show more
+              </button>
             )}
           </section>
-
-          <QueryError error={loadError} retry={() => (resources.reload(), activity.reload(), checks.reload(), fallback.reload())} />
-
-          {prs.length > 0 && (
-            <section className="dash-section">
-              <h2 className="label">Pull requests</h2>
-              <ul className="list">
-                {prs.map((pr) => (
-                  <li key={pr.key} className={`row dash-pr ${pr.url ? "" : "row-static"}`} onClick={() => pr.url && open(pr.url)}>
-                    <span className="row-icon">
-                      <StateMark mark={pr.state.checks_failed > 0 ? "failed" : pr.state.checks_running > 0 ? "running" : "ready"} space />
-                    </span>
-                    <span className="row-main">
-                      <span className="row-title" title={pr.tip}>
-                        {pr.title}
-                      </span>
-                      {(findingsOf.get(`${pr.repo}#${pr.number}`) ?? 0) > 0 && <span className="row-meta">{findingsOf.get(`${pr.repo}#${pr.number}`)} findings</span>}
-                    </span>
-                    <span className="row-end">{prText(pr.state)}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {(recordings.data ?? []).length > 0 && (
-            <section className="dash-section">
-              <h2 className="label">Recordings</h2>
-              <ul className="list">
-                {(recordings.data ?? []).map((r: Run) => {
-                  const passed = r.steps.filter((s) => s.status === "passed").length;
-                  return (
-                    <li key={r.id} className={`row ${r.session_id ? "" : "row-static"}`} onClick={() => r.session_id && openFacet(r.session_id, "recording")}>
-                      <span className="row-icon"><Glyph kind="recording" /></span>
-                      <span className="row-main">
-                        <span className="row-title">{r.title}</span>
-                        <span className="row-meta">{r.status === "running" ? "Running" : r.status === "passed" ? "Passed" : r.status === "failed" ? "Failed" : r.status === "stopped" ? "Stopped" : "Error"} · {passed}/{r.steps.length} steps</span>
-                      </span>
-                      <span className="row-end">{duration(r.started_at, r.finished_at)}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-
-          {loud.length > 0 && (
-            <section className="dash-section">
-              <h2 className="label">Checks</h2>
-              <ul className="list">
-                {loud.map((c) => (
-                  <li key={`${c.work_item_id}:${c.name}`} className={`row dash-check ${c.url ? "" : "row-static"}`} onClick={() => c.url && open(c.url)}>
-                    <span className="row-icon">
-                      <StateMark mark={c.failed ? "failed" : "running"} space />
-                    </span>
-                    <span className="row-main">
-                      <span className="row-title">{c.name}</span>
-                    </span>
-                    <span className="row-end">{c.failed ? "Failed" : "Running"}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {feed.length > 0 && (
-            <section className="dash-section">
-              <h2 className="label">Activity</h2>
-              <ul className="list">
-                {feed.slice(0, shown).map((a) => (
-                  <li key={a.id} className={`row ${a.url ? "" : "row-static"}`} title={prTitle(a.repo, a.number, a.item_title)} onClick={() => a.url && open(a.url)}>
-                    <span className="row-main">
-                      <span className="row-title">{activityTitle(a)}</span>
-                      {firstLine(a.body) && <span className="row-meta">{firstLine(a.body)}</span>}
-                    </span>
-                    {a.needs_attention && (
-                      <button type="button" className="quiet-add" disabled={busy} onClick={(e) => (e.stopPropagation(), address(a))}>
-                        Have the agent address this
-                      </button>
-                    )}
-                    <span className="row-end">{ago(a.occurred_at)}</span>
-                  </li>
-                ))}
-              </ul>
-              {feed.length > shown && (
-                <button type="button" className="link dash-more" onClick={() => setShown(feed.length)}>
-                  Show more
-                </button>
-              )}
-            </section>
-          )}
-        </div>
+        )}
       </div>
-    </div>
+    </Page>
   );
 }

@@ -272,9 +272,9 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
         <div className="attach-row">
           {attachments.map((a, i) => (
             <span key={i} className="attach" title={a.name ?? undefined} data-attachment>
-              {a.media_type.startsWith("image/") ? <img src={a.url} alt={a.name ?? "Image"} /> : <Icon name="file" size={16} />}
+              {a.media_type.startsWith("image/") ? <img src={a.url} alt={a.name ?? "Image"} /> : <Icon name="file" />}
               <button type="button" className="attach-x" aria-label={`Remove ${a.name ?? "attachment"}`} onClick={() => onAttachments?.((now) => now.filter((_, n) => n !== i))}>
-                <Icon name="x" size={11} />
+                <Icon name="x" size="sm" />
               </button>
             </span>
           ))}
@@ -334,7 +334,7 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
           {onAttachments && !blocked && (
             <>
               <button type="button" className="icon-btn composer-attach" aria-label="Attach an image or PDF" title="Attach an image or PDF" onClick={() => picker.current?.click()}>
-                <Icon name="plus" size={16} />
+                <Icon name="plus" />
               </button>
               <input ref={picker} type="file" hidden multiple accept={ACCEPT.join(",")} onChange={(e) => (e.target.files && attach(e.target.files), (e.target.value = ""))} />
             </>
@@ -344,13 +344,13 @@ export function Composer({ value, onChange, onSend, placeholder, working, onStop
         {end && <span className="composer-end">{end}</span>}
         {working && onStop && (
           <button type="button" className="round-btn stop" aria-label="Stop" title="Stop" onClick={onStop}>
-            <Icon name="stop" size={14} />
+            <Icon name="stop" />
           </button>
         )}
         {!blocked && (
           <span className="send-pill" data-disabled={!canSend || undefined}>
             <button type="submit" className="send-go send" aria-label={working ? "Queue the message" : "Send"} title={working ? "Queue" : "Send"} disabled={!canSend}>
-              <Icon name="arrow-up" size={16} stroke={1.75} />
+              <Icon name="arrow-up" stroke={1.75} />
             </button>
             {sendMenu && sendMenu.length > 0 && <Menu icon="chevron-down" label="More ways to send" items={sendMenu.map((i) => ({ ...i, disabled: i.disabled || !canSend }))} />}
           </span>

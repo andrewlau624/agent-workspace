@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useApp } from "../App";
 import { Glyph, markGlyph } from "../components/glyphs";
 import { DRAG } from "../components/shell/HomePane";
+import { Page } from "../components/layout";
 import { Button, Icon, Menu, Segmented } from "../components/ui";
 import { useKeys, useStored } from "../lib/hooks";
 import { ago, prTone, routeHash, sessionRoute, type Entry } from "../lib/model";
@@ -78,7 +79,7 @@ export function WorkView() {
       <>
         {p && (
           <span className="card-pr">
-            <Glyph kind="pr" tone={prTone(p)} size={14} />#{p.number}
+            <Glyph kind="pr" tone={prTone(p)} />#{p.number}
           </span>
         )}
         {e.sessions.length > 1 && <span>{e.sessions.length}</span>}
@@ -89,10 +90,12 @@ export function WorkView() {
   const glyph = (e: Entry) => <Glyph kind={e.done ? "step-done" : markGlyph(e.mark)} />;
 
   return (
-    <div className="page page-wide" data-main="work">
-      <header className="page-head">
-        <h1 className="page-title">Work</h1>
-        <span className="main-actions">
+    <Page
+      wide
+      title="Work"
+      data-main="work"
+      actions={
+        <>
           <Segmented
             label="View"
             value={mode}
@@ -102,12 +105,12 @@ export function WorkView() {
               { value: "table", label: "Table" },
             ]}
           />
-          <Button onClick={app.newProject}>
-            <Icon name="plus" size={14} />
+          <Button icon="plus" onClick={app.newProject}>
             New
           </Button>
-        </span>
-      </header>
+        </>
+      }
+    >
       {mode === "board" ? (
         <div className="board" style={{ ["--lanes" as string]: LANES.length }}>
           {LANES.map((lane) => (
@@ -140,7 +143,7 @@ export function WorkView() {
                 {lane.key === "done" && (
                   <a className="done-line" href="#/done">
                     Archive
-                    <Icon name="arrow-right" size={12} />
+                    <Icon name="arrow-right" size="sm" />
                   </a>
                 )}
               </div>
@@ -162,7 +165,7 @@ export function WorkView() {
                     <div key={e.key} className="work-rows">
                       <div className="work-row" role="row">
                         <button type="button" className="pane-fold" aria-label={expanded.includes(e.key) ? "Hide sessions" : "Show sessions"} aria-expanded={expanded.includes(e.key)} disabled={e.sessions.length === 0} onClick={() => setExpanded((now) => (now.includes(e.key) ? now.filter((k) => k !== e.key) : [...now, e.key]))}>
-                          <Icon name={expanded.includes(e.key) ? "chevron-down" : "chevron-right"} size={12} />
+                          <Icon name={expanded.includes(e.key) ? "chevron-down" : "chevron-right"} size="sm" />
                         </button>
                         <a className="work-name" href={routeHash(target(e))} data-unread={e.mark === "unseen" || undefined}>
                           {glyph(e)}
@@ -188,6 +191,6 @@ export function WorkView() {
           })}
         </div>
       )}
-    </div>
+    </Page>
   );
 }

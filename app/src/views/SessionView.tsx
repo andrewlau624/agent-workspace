@@ -228,16 +228,16 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             <span className="crumb-path">
               {project ? (
                 <a className="crumb-project" href={routeHash({ view: "item", id: project.id })}>
-                  <Icon name="layout" size={14} />
+                  <Icon name="layout" />
                   {project.title}
                 </a>
               ) : (
                 <span className="crumb-project">
-                  <Icon name="chat" size={14} />
+                  <Icon name="chat" />
                   Chats
                 </span>
               )}
-              <Icon name="chevron-right" size={12} />
+              <Icon name="chevron-right" size="sm" />
               {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
               <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
             </span>

@@ -16,6 +16,7 @@ import { optimistic } from "./lib/cache";
 import { sidecarNotReady } from "./lib/errors";
 import { GHOST, isGhost, seed } from "./lib/starting";
 import { KeptSessions } from "./components/shell/Kept";
+import { tokenPx } from "./lib/tokens";
 
 export interface StartOptions {
   prompt: string;
@@ -82,7 +83,6 @@ const GO_KEYS: Record<string, Route> = { h: { view: "home" }, w: { view: "work" 
 const EMPTY: never[] = [];
 const NO_PROMPTS: Prompts = {};
 const NARROW = 900; // below this the list pane gets out of the way on its own
-const [PANE_MIN, PANE_MAX, PANE_START] = [240, 400, 304];
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
@@ -282,7 +282,8 @@ export function App() {
 
   const toggleSidebar = useCallback(() => (narrow ? setPeek((p) => !p) : setSideOpen((open) => !open)), [narrow, setSideOpen]);
   const railTo = useRailRoute();
-  // The list pane's width is the user's: dragged between 240 and 400, and remembered.
+  // The list pane's width is the user's: dragged between --pane-min and --pane-max (tokens.css), and remembered.
+  const [PANE_MIN, PANE_MAX, PANE_START] = useMemo(() => [tokenPx("--pane-min"), tokenPx("--pane-max"), tokenPx("--pane-w")], []);
   const [paneW, setPaneW] = useStored("cockpit.pane.w", PANE_START);
   const paneDrag = useRef<{ x: number; width: number } | null>(null);
   const clampPane = (w: number) => Math.round(Math.min(PANE_MAX, Math.max(PANE_MIN, w)));
@@ -451,7 +452,7 @@ export function App() {
               onPointerMove={(e) => paneDrag.current && setPaneW(clampPane(paneDrag.current.width + e.clientX - paneDrag.current.x))}
               onPointerUp={() => (paneDrag.current = null)}
               onKeyDown={(e) => {
-                if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), setPaneW(clampPane(clampPane(paneW) + (e.key === "ArrowRight" ? 16 : -16))));
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") (e.preventDefault(), setPaneW(clampPane(clampPane(paneW) + (e.key === "ArrowRight" ? 1 : -1) * tokenPx("--space-4"))));
               }}
             />
           )}
