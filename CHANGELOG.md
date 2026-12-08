@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 (2026-12-08)
+
+### Other
+
+- Every session started in a project is told what the project holds: its pull requests, issues and tickets, links, files, artifacts, worktree and branch (or why it runs in a scratch folder)
+- The cockpit `link_to_project` tool: an agent adds the pull requests, tickets and documents it creates or finds to its project
+- GitHub sync attaches a pull request on the branch of a worktree a project session works in (child sessions too)
+- A worktree that cannot be created, or is removed, leaves no empty folder behind
+
 ## 0.1.4 (2026-12-08)
 
 ### Other
