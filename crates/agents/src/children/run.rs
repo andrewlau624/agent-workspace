@@ -1,65 +1,19 @@
-//! Starting a child session: a worktree of the parent's repository, then a session in it.
-//! Worktrees belong to the ops crate; this crate reaches them through `Worktrees` (the app hands in
-//! ops' `WorkspaceService`, the CLI shells out to `cockpit workspace`).
+//! Starting a child session: a worktree of the parent's repository, then a session in it, started
+//! by the launcher like every other (the parent's project, its folders and brief, the parent's mode).
+//! Worktrees belong to the ops crate; this crate reaches them through core's `Worktrees` (ops'
+//! `ProjectHost`, handed in by the app and the CLI).
 use super::service::ChildService;
-use super::types::{ChildSession, ChildState, ChildWorktree, NewChild};
+use super::types::{ChildSession, ChildState, NewChild};
+use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
 use crate::service::AgentService;
-use crate::types::StartOpts;
 use anyhow::{Context, Result};
+use cockpit_core::project::Worktrees;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-
-pub trait Worktrees: Send + Sync {
-    /// A new worktree of the repository `repo_path` is in, on a new branch `branch` cut from `base`.
-    fn create(&self, repo_path: &Path, branch: &str, base: &str) -> Result<ChildWorktree>;
-    /// Removes it. Without `force` a worktree with uncommitted work is refused.
-    fn remove(&self, workspace_id: &str, force: bool) -> Result<()>;
-}
-
-/// `cockpit workspace create|remove` in another process (the ops crate's CLI).
-pub struct CliWorktrees {
-    pub cockpit: PathBuf,
-}
-
-impl CliWorktrees {
-    /// `$COCKPIT_BIN`, else this process when it is the `cockpit` CLI, else a `cockpit` next to this executable.
-    pub fn discover() -> Result<Self> {
-        let exe = std::env::current_exe().ok();
-        let cockpit = std::env::var_os("COCKPIT_BIN")
-            .map(PathBuf::from)
-            .or_else(|| exe.clone().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit")))
-            .or_else(|| exe.and_then(|p| Some(p.parent()?.join("cockpit"))).filter(|p| p.is_file()))
-            .context("no `cockpit` binary found to make the worktree with; set COCKPIT_BIN")?;
-        Ok(CliWorktrees { cockpit })
-    }
-
-    fn run(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new(&self.cockpit).args(args).output().with_context(|| format!("run {}", self.cockpit.display()))?;
-        anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-}
-
-impl Worktrees for CliWorktrees {
-    fn create(&self, repo_path: &Path, branch: &str, base: &str) -> Result<ChildWorktree> {
-        let out = self.run(&["workspace", "create", "--repo", &repo_path.to_string_lossy(), "--branch", branch, "--base", base])?;
-        let workspace: serde_json::Value = serde_json::from_str(out.get(out.find('{').unwrap_or(0)..).unwrap_or_default()).context("cockpit workspace create printed no workspace")?;
-        let text = |key: &str| workspace.get(key).and_then(|v| v.as_str()).map(str::to_owned).with_context(|| format!("workspace has no {key}"));
-        Ok(ChildWorktree { workspace_id: text("id")?, path: text("path")?, branch: text("branch")? })
-    }
-
-    fn remove(&self, workspace_id: &str, force: bool) -> Result<()> {
-        let mut args = vec!["workspace", "remove", workspace_id];
-        if force {
-            args.push("--force");
-        }
-        self.run(&args).map(drop)
-    }
-}
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().context("run git")?;
@@ -93,33 +47,34 @@ async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
     };
     let harness = super::service::child_harness(db, child.harness, child.profile_id.as_deref(), parent.harness)?;
     // Images are read now, not when asked for, and before the worktree is made so a missing one costs nothing.
-    anyhow::ensure!(child.images.is_empty() || harness == Harness::ClaudeCode, "images can only be sent to a Claude Code child");
+    anyhow::ensure!(child.images.is_empty() || agents.capabilities(harness)?.attachments, "images cannot be sent to a {harness} child");
     let attachments = child.images.iter().map(|p| crate::types::read_attachment(Path::new(p))).collect::<Result<Vec<_>>>()?;
-    let opts = StartOpts { model: child.model.clone(), attachments, ..StartOpts::default() };
     let branch = branch_for(&child.task, &child.id);
     let worktree = {
         let (worktrees, cwd, branch) = (worktrees.clone(), cwd.clone(), branch.clone());
         tokio::task::spawn_blocking(move || worktrees.create(&cwd, &branch, &base)).await.context("worktree task")??
     };
-    let started = crate::profiles::start(agents, db, child.profile_id.as_deref(), harness, Path::new(&worktree.path), &child_prompt(&child.task, &worktree.branch), opts).await;
-    let session_id = match started {
-        Ok(id) => id,
+    let spec = LaunchSpec {
+        attachments,
+        project_id: parent.work_item_id.clone(),
+        folder: LaunchFolder::Path(PathBuf::from(&worktree.path)),
+        workspace_id: Some(worktree.workspace_id.clone()),
+        profile_id: child.profile_id.clone(),
+        parent_session_id: Some(parent.id.clone()),
+        model: child.model.clone(),
+        ..LaunchSpec::new(harness, child_prompt(&child.task, &worktree.branch))
+    };
+    let session_id = match SessionLauncher::new(agents).launch(spec).await {
+        Ok(launched) => launched.session.id,
         Err(e) => {
             // Nothing runs in the worktree, so nothing in it can be lost.
             let (worktrees, workspace) = (worktrees.clone(), worktree.workspace_id.clone());
-            let _ = tokio::task::spawn_blocking(move || worktrees.remove(&workspace, true)).await;
+            if let Err(cleanup) = tokio::task::spawn_blocking(move || worktrees.remove(&workspace, true)).await.context("worktree task").and_then(|r| r) {
+                db.log_error("agents.children.start", &format!("removing the worktree of a child that did not start: {cleanup:#}"));
+            }
             return Err(e);
         }
     };
-    sessions.set_field(&session_id, "parent_session_id", Some(&parent.id))?;
-    sessions.set_field(&session_id, "workspace_id", Some(&worktree.workspace_id))?;
-    sessions.set_field(&session_id, "branch", Some(&worktree.branch))?;
-    if let Some(repo) = &parent.repo {
-        sessions.set_field(&session_id, "repo", Some(repo))?;
-    }
-    if let Some(item) = &parent.work_item_id {
-        sessions.set_field(&session_id, "work_item_id", Some(item))?;
-    }
     ChildService::new(db).started(&child.id, &session_id, &worktree)
 }
 
@@ -245,17 +200,31 @@ mod tests {
     }
 
     impl Worktrees for FakeWorktrees {
-        fn create(&self, _repo: &Path, branch: &str, base: &str) -> Result<ChildWorktree> {
+        fn create(&self, _repo: &Path, branch: &str, base: &str) -> Result<cockpit_core::project::Worktree> {
             let path = self.root.join(branch.replace('/', "-"));
             std::fs::create_dir_all(&path)?;
             // The row ops' WorkspaceService would insert: sessions.workspace_id refers to it.
             self.db.conn()?.execute("INSERT INTO workspaces (id, kind, path, branch, created_at) VALUES (?1, 'worktree', ?2, ?3, 'now')", rusqlite::params![format!("ws:{branch}:{base}"), path.to_string_lossy(), branch])?;
-            Ok(ChildWorktree { workspace_id: format!("ws:{branch}:{base}"), path: path.to_string_lossy().into_owned(), branch: branch.to_owned() })
+            Ok(cockpit_core::project::Worktree { workspace_id: format!("ws:{branch}:{base}"), path: path.to_string_lossy().into_owned(), branch: branch.to_owned() })
         }
         fn remove(&self, workspace_id: &str, force: bool) -> Result<()> {
             anyhow::ensure!(force || !self.dirty, "worktree has uncommitted changes: notes.txt");
             self.removed.lock().unwrap().push((workspace_id.to_owned(), force));
             Ok(())
+        }
+    }
+
+    /// The workspaces it made, as ops' `ProjectHost` reads them; no projects.
+    impl cockpit_core::project::ProjectContext for FakeWorktrees {
+        fn place(&self, project_id: &str, _create: bool) -> Result<cockpit_core::project::SessionPlace> {
+            anyhow::bail!("no project {project_id} in this test")
+        }
+        fn workspace(&self, workspace_id: &str) -> Result<cockpit_core::project::SessionPlace> {
+            let (path, branch): (String, String) = self.db.conn()?.query_row("SELECT path, branch FROM workspaces WHERE id = ?1", [workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(cockpit_core::project::SessionPlace { cwd: Some(path), workspace_id: Some(workspace_id.to_owned()), branch: Some(branch), ..Default::default() })
+        }
+        fn brief(&self, project_id: &str, _place: &cockpit_core::project::SessionPlace) -> Result<cockpit_core::project::SessionBrief> {
+            anyhow::bail!("no project {project_id} in this test")
         }
     }
 
@@ -279,10 +248,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
-        let agents = AgentService::new(db.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
+        let fake = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: false });
+        let agents = AgentService::new(db.clone(), fake.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
         let repo = repo(dir.path());
         session(&db, "parent", SessionState::Working, Some(&repo.to_string_lossy()));
-        let fake = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: false });
         let worktrees: Arc<dyn Worktrees> = fake.clone();
         let reviewer = crate::profiles::ProfileService::new(&db).find("Reviewer").unwrap();
 
@@ -293,7 +262,8 @@ mod tests {
         assert!(branch.starts_with("child/review-the-login-change-"), "{branch}");
         assert_eq!(first.workspace_id.as_deref(), Some(format!("ws:{branch}:trunk").as_str()), "cut from the parent's branch");
         let start = peer.requests.recv().await.unwrap();
-        assert_eq!(start["params"]["cwd"].as_str(), first.worktree_path.as_deref());
+        // The folder as the system names it (the launcher canonicalizes: /var is /private/var here).
+        assert_eq!(start["params"]["cwd"].as_str().map(PathBuf::from), Some(Path::new(first.worktree_path.as_deref().unwrap()).canonicalize().unwrap()));
         assert!(start["params"]["prompt"].as_str().unwrap().starts_with("Review the login change\n\n(You are a child session"));
         assert_eq!(start["params"]["disallowedTools"], json!(["Edit", "Write", "NotebookEdit"]));
         assert!(start["params"]["appendSystemPrompt"].as_str().unwrap().contains("reviewing"));
@@ -331,8 +301,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
-        let agents = AgentService::new(db.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
-        let worktrees: Arc<dyn Worktrees> = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: false });
+        let fake = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: false });
+        let agents = AgentService::new(db.clone(), fake.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
+        let worktrees: Arc<dyn Worktrees> = fake;
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
         let image = dir.path().join("shot.png");
         std::fs::write(&image, b"png").unwrap();
@@ -353,8 +324,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
-        let agents = AgentService::new(db.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
         let fake = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: true });
+        let agents = AgentService::new(db.clone(), fake.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
         let worktrees: Arc<dyn Worktrees> = fake.clone();
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();

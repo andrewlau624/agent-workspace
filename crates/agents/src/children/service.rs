@@ -3,6 +3,7 @@ use super::types::*;
 use crate::profiles::store::{setting, set_setting};
 use crate::profiles::ProfileService;
 use anyhow::{Context, Result};
+use cockpit_core::project::Worktree;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
@@ -249,7 +250,7 @@ impl<'a> ChildService<'a> {
         Ok(None)
     }
 
-    pub fn started(&self, id: &str, session_id: &str, worktree: &ChildWorktree) -> Result<ChildSession> {
+    pub fn started(&self, id: &str, session_id: &str, worktree: &Worktree) -> Result<ChildSession> {
         let n = self.db.conn()?.execute(
             "UPDATE child_sessions SET state = ?2, session_id = ?3, workspace_id = ?4, worktree_path = ?5, branch = ?6, error = NULL, updated_at = ?7 WHERE id = ?1",
             params![id, ChildState::Started, session_id, worktree.workspace_id, worktree.path, worktree.branch, cockpit_core::now()],
@@ -335,8 +336,8 @@ pub(crate) mod tests {
         NewChild { parent_session_id: "parent".into(), task: task.into(), ..Default::default() }
     }
 
-    fn worktree(n: &str) -> ChildWorktree {
-        ChildWorktree { workspace_id: format!("ws-{n}"), path: format!("/wt/{n}"), branch: format!("child/{n}") }
+    fn worktree(n: &str) -> cockpit_core::project::Worktree {
+        cockpit_core::project::Worktree { workspace_id: format!("ws-{n}"), path: format!("/wt/{n}"), branch: format!("child/{n}") }
     }
 
     #[test]

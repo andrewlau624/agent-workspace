@@ -1,7 +1,7 @@
 //! Claude Code adapter: observes every session through its transcript, drives app sessions through the sidecar.
 use super::sidecar::{Sidecar, SIDECAR_EXITED};
 use super::transcript::{self, FollowFrom};
-use crate::adapter::AgentAdapter;
+use crate::adapter::{AgentAdapter, Capabilities};
 use crate::live::{self, LiveEvent};
 use crate::types::{
     AgentEvent, Attachment, InitInfo, InitMcpServer, Message, PermissionKind, PermissionMode, PermissionRequest, PermissionSuggestion, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role,
@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use tokio_stream::wrappers::BroadcastStream;
 
 /// What a session that is reopened needs besides its id and cwd, as sidecar `StartParams` fields
-/// (`additionalDirectories`, `mcpServers`, `env`): the transcript does not record them.
-pub type ReopenParams = Arc<dyn Fn(&str) -> serde_json::Map<String, Value> + Send + Sync>;
+/// (`additionalDirectories`, `mcpServers`, `env`, ...): the transcript does not record them. Built
+/// from the session's launch record (`launch::reopen_params`).
+pub type ReopenParams = Arc<dyn Fn(&str) -> Result<serde_json::Map<String, Value>> + Send + Sync>;
 
 pub struct ClaudeAdapter {
     projects_root: PathBuf,
@@ -48,7 +49,10 @@ impl ClaudeAdapter {
 
     /// `{ sessionId, cwd, ...reopen params }` for a session the sidecar is not hosting.
     fn reopen_params(&self, id: &str) -> Result<Value> {
-        let mut params = self.reopen.as_ref().map(|f| f(id)).unwrap_or_default();
+        let mut params = match &self.reopen {
+            Some(reopen) => reopen(id)?,
+            None => serde_json::Map::new(),
+        };
         // A conversation that was rewound and not continued yet is reopened where it was rewound to
         // (`{ resume_at, old_leaf }`), for as long as its transcript still ends where it did then.
         if let Some(rewind) = params.remove("rewind") {
@@ -382,6 +386,54 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
     }
 }
 
+/// The sidecar `StartParams` fields of a session's options, for a start and for a reopen alike
+/// (the reopen leaves out what only goes with the first message: prompt, attachments, context).
+pub(crate) fn start_params(opts: &StartOpts) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("origin".into(), json!(opts.origin.unwrap_or(cockpit_core::types::SessionOrigin::App).to_string()));
+    if let Some(model) = &opts.model {
+        fields.insert("model".into(), json!(model));
+    }
+    if let Some(mode) = opts.permission_mode {
+        fields.insert("permissionMode".into(), json!(mode.sdk_name()));
+    }
+    if let Some(servers) = &opts.mcp_servers {
+        fields.insert("mcpServers".into(), servers.clone());
+    }
+    if let Some(tools) = &opts.tools {
+        fields.insert("tools".into(), json!(tools));
+    }
+    if !opts.additional_dirs.is_empty() {
+        fields.insert("additionalDirectories".into(), json!(opts.additional_dirs));
+    }
+    if !opts.env.is_empty() {
+        fields.insert("env".into(), json!(opts.env));
+    }
+    // Agent profile options (`profiles::ProfileService::apply`).
+    if let Some(append) = &opts.append_system_prompt {
+        fields.insert("appendSystemPrompt".into(), json!(append));
+    }
+    if let Some(effort) = opts.effort {
+        fields.insert("effort".into(), json!(effort));
+    }
+    if opts.thinking_off {
+        fields.insert("thinking".into(), json!("off"));
+    }
+    if !opts.allowed_tools.is_empty() {
+        fields.insert("allowedTools".into(), json!(opts.allowed_tools));
+    }
+    if !opts.disallowed_tools.is_empty() {
+        fields.insert("disallowedTools".into(), json!(opts.disallowed_tools));
+    }
+    if !opts.connectors_off.is_empty() {
+        fields.insert("deniedMcpServers".into(), json!(opts.connectors_off));
+    }
+    if opts.read_only {
+        fields.insert("readOnly".into(), json!(true));
+    }
+    fields
+}
+
 fn attachments_json(attachments: &[Attachment]) -> Value {
     json!(attachments.iter().map(|a| json!({ "mediaType": a.media_type, "data": a.data, "name": a.name })).collect::<Vec<_>>())
 }
@@ -442,6 +494,10 @@ impl AgentAdapter for ClaudeAdapter {
         Harness::ClaudeCode
     }
 
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::ALL
+    }
+
     async fn list_sessions(&self, dir: Option<&Path>) -> Result<Vec<SessionSummary>> {
         let (root, dir) = (self.projects_root.clone(), dir.map(Path::to_path_buf));
         tokio::task::spawn_blocking(move || transcript::list_sessions(&root, dir.as_deref())).await?
@@ -463,58 +519,16 @@ impl AgentAdapter for ClaudeAdapter {
 
     async fn start(&self, dir: &Path, prompt: &str, opts: StartOpts) -> Result<SessionId> {
         anyhow::ensure!(dir.is_dir(), "{} is not a directory", dir.display());
-        let mut params = json!({
-            "cwd": dir,
-            "prompt": prompt,
-            "origin": opts.origin.unwrap_or(cockpit_core::types::SessionOrigin::App).to_string(),
-        });
-        let fields = params.as_object_mut().expect("object");
-        if let Some(model) = opts.model {
-            fields.insert("model".into(), json!(model));
-        }
-        if let Some(mode) = opts.permission_mode {
-            fields.insert("permissionMode".into(), json!(mode.sdk_name()));
-        }
-        if let Some(servers) = opts.mcp_servers {
-            fields.insert("mcpServers".into(), servers);
-        }
-        if let Some(tools) = opts.tools {
-            fields.insert("tools".into(), json!(tools));
-        }
-        if !opts.additional_dirs.is_empty() {
-            fields.insert("additionalDirectories".into(), json!(opts.additional_dirs));
-        }
-        if !opts.env.is_empty() {
-            fields.insert("env".into(), json!(opts.env));
-        }
+        let mut fields = start_params(&opts);
+        fields.insert("cwd".into(), json!(dir));
+        fields.insert("prompt".into(), json!(prompt));
         if !opts.attachments.is_empty() {
             fields.insert("attachments".into(), attachments_json(&opts.attachments));
         }
         if let Some(context) = &opts.context {
             fields.insert("context".into(), json!(context));
         }
-        // Agent profile options (`profiles::ProfileService::apply`).
-        if let Some(append) = opts.append_system_prompt {
-            fields.insert("appendSystemPrompt".into(), json!(append));
-        }
-        if let Some(effort) = opts.effort {
-            fields.insert("effort".into(), json!(effort));
-        }
-        if opts.thinking_off {
-            fields.insert("thinking".into(), json!("off"));
-        }
-        if !opts.allowed_tools.is_empty() {
-            fields.insert("allowedTools".into(), json!(opts.allowed_tools));
-        }
-        if !opts.disallowed_tools.is_empty() {
-            fields.insert("disallowedTools".into(), json!(opts.disallowed_tools));
-        }
-        if !opts.connectors_off.is_empty() {
-            fields.insert("deniedMcpServers".into(), json!(opts.connectors_off));
-        }
-        if opts.read_only {
-            fields.insert("readOnly".into(), json!(true));
-        }
+        let params = Value::Object(fields);
         let result = self.sidecar.request("start", params).await?;
         let id = result.get("sessionId").and_then(Value::as_str).context("sidecar start returned no sessionId")?.to_owned();
         self.live.lock().unwrap().insert(id.clone());
@@ -615,7 +629,7 @@ mod tests {
     #[tokio::test]
     async fn send_to_a_cold_session_passes_the_transcript_cwd() {
         let (adapter, mut peer, root) = adapter_with_fake();
-        let adapter = adapter.with_reopen_params(Arc::new(|id| json!({ "additionalDirectories": ["/work/notes"], "for": id }).as_object().cloned().map(|mut m| { m.remove("for"); m }).unwrap()));
+        let adapter = adapter.with_reopen_params(Arc::new(|id| Ok(json!({ "additionalDirectories": ["/work/notes"], "for": id }).as_object().cloned().map(|mut m| { m.remove("for"); m }).unwrap())));
         let project = root.path().join("-work-app");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("old-1.jsonl"), "{\"type\":\"user\",\"cwd\":\"/work/app\",\"message\":{\"content\":\"hi\"}}\n").unwrap();

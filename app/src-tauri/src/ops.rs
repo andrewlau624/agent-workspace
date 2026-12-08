@@ -5,12 +5,12 @@ use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
-use cockpit_agents::types::StartOpts;
-use cockpit_core::types::Harness;
+use cockpit_agents::launch::BlockingLauncher;
+use cockpit_core::project::SessionPlace;
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
-use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
+use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -638,33 +638,13 @@ pub async fn project_place(db: State<'_, Db>, work_item_id: String) -> CmdResult
     blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, false)).await
 }
 
-/// For `session_start`: the project's place, with missing worktrees created.
-pub(crate) async fn project_place_for_session(db: Db, work_item_id: String) -> CmdResult<SessionPlace> {
-    blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, true)).await
-}
-
-/// For `session_start`: what the session is told about its project, given where it runs.
-pub(crate) async fn project_brief_for_session(db: Db, work_item_id: String, place: SessionPlace) -> CmdResult<SessionBrief> {
-    blocking(move || WorkItemService::new(&db).session_brief(&work_item_id, &place)).await
-}
-
-/// Starts the session `work_item_start` asks for in this app's agent host.
-struct AppStarter(crate::agents::Agents);
-
-impl SessionStarter for AppStarter {
-    fn start(&self, request: &StartRequest) -> anyhow::Result<String> {
-        let dir = crate::agents::session_dir(request.cwd.as_deref().and_then(|c| c.to_str()))?;
-        let opts = StartOpts { additional_dirs: request.additional_dirs.clone(), env: request.env.clone(), ..Default::default() };
-        tauri::async_runtime::block_on(self.0.start(Harness::ClaudeCode, &dir, &request.prompt, opts))
-    }
-}
-
 /// Picks a project up: worktrees for its repos (a pull request's on its head branch), then a
 /// session there whose first prompt is `/explain <url>` with the ticket. Calling it again returns
 /// the session that exists.
 #[tauri::command]
 pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, work_item_id: String) -> CmdResult<StartedWork> {
-    let (db, starter) = (db.inner().clone(), AppStarter(agents.inner().clone()));
+    // The session is started by the agents crate's launcher, like every other.
+    let (db, starter) = (db.inner().clone(), BlockingLauncher { agents: agents.inner().clone(), runtime: tokio::runtime::Handle::current() });
     blocking(move || WorkItemService::new(&db).start(&Config::load()?, &work_item_id, &starter)).await
 }
 

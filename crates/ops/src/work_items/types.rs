@@ -171,29 +171,6 @@ pub struct ActivityItem {
     pub event_id: Option<i64>,
 }
 
-/// Where a session of a project runs.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct SessionPlace {
-    /// The primary repo's worktree, else the primary folder. `None`: a scratch folder.
-    pub cwd: Option<String>,
-    pub workspace_id: Option<String>,
-    pub repo: Option<String>,
-    pub branch: Option<String>,
-    /// The project's other worktrees and folders, given to the agent as additional directories.
-    pub additional_dirs: Vec<String>,
-    /// A repo of the project that could not be used (no clone linked, branch unknown), and why.
-    pub warning: Option<String>,
-}
-
-/// What a session of a project is told about it when it starts, whichever way it was started.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct SessionBrief {
-    /// The project's issues and pull requests, its other sources and artifacts, and where the session runs.
-    pub text: String,
-    /// `COCKPIT_WORK_ITEM_ID`, and `COCKPIT_WORK_ITEM_URL` when the project has one.
-    pub env: std::collections::BTreeMap<String, String>,
-}
-
 /// What `work_item_start` did, or found already done.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StartedWork {
@@ -201,7 +178,7 @@ pub struct StartedWork {
     pub session_id: String,
     /// One worktree per repo of the project.
     pub workspaces: Vec<crate::workspaces::Workspace>,
-    pub place: SessionPlace,
+    pub place: cockpit_core::project::SessionPlace,
     /// `false`: the project already had a session, which is the one returned.
     pub created_session: bool,
 }

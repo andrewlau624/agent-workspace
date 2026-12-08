@@ -94,6 +94,8 @@ pub fn run() {
             agents::session_send,
             agents::session_resume,
             agents::session_fork,
+            agents::launch_defaults,
+            agents::launch_defaults_set,
             agents::session_interrupt,
             agents::session_prompts,
             agents::session_owner,

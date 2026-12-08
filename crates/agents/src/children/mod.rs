@@ -3,7 +3,6 @@ pub mod run;
 pub mod service;
 pub mod types;
 
-pub use run::{CliWorktrees, Worktrees};
 pub use service::ChildService;
 
 #[cfg(test)]

@@ -103,11 +103,3 @@ pub struct SessionLink {
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
 }
-
-/// The worktree a child session works in (a row of ops' `workspaces`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ChildWorktree {
-    pub workspace_id: String,
-    pub path: String,
-    pub branch: String,
-}

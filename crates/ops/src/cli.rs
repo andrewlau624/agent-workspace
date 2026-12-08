@@ -2,7 +2,8 @@
 use crate::catchup::CatchUpService;
 use crate::config::Config;
 use crate::repos::RepoService;
-use crate::work_items::{NewProject, ProjectPatch, SessionStarter, StartRequest, WorkItemService};
+use crate::work_items::{NewProject, ProjectPatch, WorkItemService};
+use cockpit_core::project::{SessionStarter, StartRequest};
 use crate::github::{GhCli, GithubEventKind, GithubService};
 use crate::notify::{NotifyService, OsascriptNotifier};
 use crate::scheduler::types::DueReason;
@@ -303,50 +304,42 @@ pub enum WorkspaceCmd {
     },
 }
 
-/// Starts the session in another `cockpit` process (`cockpit sessions start`), which hosts the
-/// agent until its first turn ends, and returns as soon as that process names the session.
+/// Starts the session in another `cockpit` process (`cockpit sessions start --handshake`), which
+/// launches it (where the project works, told about the project) and hosts the agent until its
+/// first turn ends. That process prints one JSON line (`Handshake`) once the session exists and
+/// writes nothing else to stdout; this one returns as soon as it reads it.
 struct CliSessionStarter;
+
+/// The line `cockpit sessions start --handshake` prints (agents crate, `launch::Handshake`).
+#[derive(serde::Deserialize)]
+struct Handshake {
+    session_id: String,
+}
 
 impl SessionStarter for CliSessionStarter {
     fn start(&self, request: &StartRequest) -> Result<String> {
         let cockpit = crate::workflows::runner::cockpit_bin().context("no `cockpit` binary found to start the session with; set COCKPIT_BIN")?;
-        let home = cockpit_core::paths::home();
-        let cwd = match &request.cwd {
-            Some(cwd) => cwd.clone(),
-            None => {
-                let dir = home.join("scratch").join(cockpit_core::new_id());
-                std::fs::create_dir_all(&dir)?;
-                dir
-            }
-        };
-        let logs = home.join("logs");
+        let logs = cockpit_core::paths::home().join("logs");
         std::fs::create_dir_all(&logs)?;
         let log_path = logs.join(format!("start-{}.log", request.work_item_id));
         let log = std::fs::File::create(&log_path)?;
-        let mut cmd = std::process::Command::new(cockpit);
-        cmd.args(["sessions", "start", &request.prompt, "--dir"]).arg(&cwd);
-        for dir in &request.additional_dirs {
-            cmd.args(["--add-dir", dir]);
+        let mut child = std::process::Command::new(cockpit)
+            .args(["sessions", "start", "--handshake", "--project", &request.work_item_id, "--title", &request.title, "--", &request.prompt])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(log)
+            .spawn()
+            .context("start `cockpit sessions start`")?;
+        let stdout = child.stdout.take().context("no stdout from `cockpit sessions start`")?;
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line)?;
+        if line.trim().is_empty() {
+            let status = child.wait()?;
+            let text = std::fs::read_to_string(&log_path).with_context(|| format!("read {}", log_path.display()))?;
+            bail!("the session did not start ({status}): {}", crate::exec::tail(text.trim(), 600));
         }
-        for (name, value) in &request.env {
-            cmd.args(["--env", &format!("{name}={value}")]);
-        }
-        let mut child = cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn().context("start `cockpit sessions start`")?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-            if let Some(id) = text.lines().find_map(|l| l.strip_prefix("session ")) {
-                return Ok(id.trim().to_owned());
-            }
-            if let Some(status) = child.try_wait()? {
-                bail!("the session did not start ({status}): {}", crate::exec::tail(text.trim(), 600));
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                bail!("the session did not start within 90 s; see {}", log_path.display());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+        let handshake: Handshake = serde_json::from_str(line.trim()).with_context(|| format!("`cockpit sessions start` printed {line:?}, not its handshake"))?;
+        Ok(handshake.session_id)
     }
 }
 

@@ -4,13 +4,12 @@
 //! queues them, after the user's decision card) and removes the worktrees of archived children.
 use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
-use cockpit_agents::children::run::{self, Worktrees};
-use cockpit_agents::children::types::{ChildSession, ChildSettings, ChildWorktree, NewChild, SessionLink};
+use cockpit_agents::children::run;
+use cockpit_agents::children::types::{ChildSession, ChildSettings, NewChild, SessionLink};
 use cockpit_agents::children::ChildService;
 use cockpit_core::Db;
-use cockpit_ops::config::Config;
-use cockpit_ops::workspaces::{CreateWorktree, WorkspaceService};
-use std::path::Path;
+use cockpit_core::project::Worktrees;
+use cockpit_ops::work_items::ProjectHost;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -18,22 +17,8 @@ use tauri::{Manager, State};
 /// How often queued children and archived children's worktrees are looked for (two indexed SELECTs).
 const SWEEP_EVERY: Duration = Duration::from_secs(2);
 
-struct OpsWorktrees(Db);
-
-impl Worktrees for OpsWorktrees {
-    fn create(&self, repo_path: &Path, branch: &str, base: &str) -> anyhow::Result<ChildWorktree> {
-        // No work item on the workspace: a child's worktree must not become its project's own worktree.
-        let ws = WorkspaceService::new(&self.0, Config::load()?.worktree_root()).create(&CreateWorktree { repo_path: repo_path.to_owned(), branch: Some(branch.to_owned()), base: Some(base.to_owned()), ..Default::default() })?;
-        Ok(ChildWorktree { path: ws.path.ok_or_else(|| anyhow::anyhow!("the worktree has no path"))?, branch: ws.branch.unwrap_or_else(|| branch.to_owned()), workspace_id: ws.id })
-    }
-
-    fn remove(&self, workspace_id: &str, force: bool) -> anyhow::Result<()> {
-        WorkspaceService::new(&self.0, Config::load()?.worktree_root()).remove(workspace_id, force).map(drop)
-    }
-}
-
 fn worktrees(db: &Db) -> Arc<dyn Worktrees> {
-    Arc::new(OpsWorktrees(db.clone()))
+    Arc::new(ProjectHost::new(db.clone()))
 }
 
 /// Starts the sweep. Called once from `lib.rs` setup, after `agents::init`.

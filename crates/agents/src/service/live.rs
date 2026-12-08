@@ -281,7 +281,7 @@ impl AgentService {
     }
 
     /// A copy of a Claude Code session up to and including the message `up_to` ("branch from here").
-    pub async fn fork_at(&self, id: &str, up_to: Option<&str>) -> Result<SessionId> {
+    pub(crate) async fn fork_at(&self, id: &str, up_to: Option<&str>) -> Result<SessionId> {
         self.claude_for(id, "branching from a message")?.fork_at(id, up_to).await
     }
 

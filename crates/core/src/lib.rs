@@ -9,6 +9,7 @@ pub mod hook;
 pub mod inbox;
 pub mod nav;
 pub mod paths;
+pub mod project;
 pub mod search;
 pub mod sessions;
 pub mod types;

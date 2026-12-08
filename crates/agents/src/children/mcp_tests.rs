@@ -1,6 +1,6 @@
 //! The `spawn_session` and `list_child_sessions` MCP tools, without the protocol around them.
 use super::service::tests::{db, session};
-use super::types::{ChildSettings, ChildState, ChildWorktree, NewChild};
+use super::types::{ChildSettings, ChildState, NewChild};
 use super::service::child_harness;
 use super::ChildService;
 use crate::mcp::server::{SpawnSessionParams, Tools, SPAWN_OPTIONS};
@@ -35,7 +35,7 @@ async fn start_queued(db: &Db) {
     for _ in 0..200 {
         if let Some(child) = ChildService::new(db).claim(None).unwrap() {
             session(db, "child-1", SessionState::Working, Some("/wt/a"));
-            ChildService::new(db).started(&child.id, "child-1", &ChildWorktree { workspace_id: "ws".into(), path: "/wt/a".into(), branch: "child/a".into() }).unwrap();
+            ChildService::new(db).started(&child.id, "child-1", &cockpit_core::project::Worktree { workspace_id: "ws".into(), path: "/wt/a".into(), branch: "child/a".into() }).unwrap();
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

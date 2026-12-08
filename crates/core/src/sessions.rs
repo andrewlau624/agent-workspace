@@ -38,6 +38,24 @@ pub struct SessionSeen<'a> {
     pub transcript_path: Option<&'a str>,
 }
 
+/// Everything a session row gets when the launcher starts (or forks) a session.
+#[derive(Debug, Clone)]
+pub struct LaunchedRow<'a> {
+    pub id: &'a str,
+    pub harness: Harness,
+    pub origin: SessionOrigin,
+    /// Used only when the row is new.
+    pub state: SessionState,
+    pub cwd: &'a str,
+    pub model: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub work_item_id: Option<&'a str>,
+    pub workspace_id: Option<&'a str>,
+    pub repo: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub parent_session_id: Option<&'a str>,
+}
+
 const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen";
 
 fn from_row(r: &Row) -> rusqlite::Result<Session> {
@@ -71,6 +89,22 @@ impl<'a> SessionService<'a> {
                cwd = COALESCE(excluded.cwd, cwd), transcript_path = COALESCE(excluded.transcript_path, transcript_path),
                ended_at = excluded.ended_at",
             params![s.id, s.harness, s.origin, s.state, s.cwd, s.transcript_path, now, ended],
+        )?;
+        Ok(())
+    }
+
+    /// Writes every field a session is started with, on `conn` (the launcher's transaction). The row
+    /// may exist already: the agent's first events can arrive before the start call returns. Its
+    /// state is then left as those events set it; every other field is the launch's.
+    pub fn write_launched(conn: &rusqlite::Connection, row: &LaunchedRow) -> Result<()> {
+        let now = crate::now();
+        conn.execute(
+            "INSERT INTO sessions (id, harness, origin, state, cwd, model, title, work_item_id, workspace_id, repo, branch, parent_session_id, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+             ON CONFLICT(id) DO UPDATE SET harness = excluded.harness, origin = excluded.origin, cwd = excluded.cwd, model = excluded.model,
+               title = COALESCE(excluded.title, title), work_item_id = excluded.work_item_id, workspace_id = excluded.workspace_id,
+               repo = excluded.repo, branch = excluded.branch, parent_session_id = excluded.parent_session_id, updated_at = excluded.updated_at",
+            params![row.id, row.harness, row.origin, row.state, row.cwd, row.model, row.title, row.work_item_id, row.workspace_id, row.repo, row.branch, row.parent_session_id, now],
         )?;
         Ok(())
     }

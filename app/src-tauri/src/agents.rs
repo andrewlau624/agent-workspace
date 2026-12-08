@@ -2,21 +2,19 @@
 use crate::commands::{shape, CmdResult};
 use crate::types::StartSessionRequest;
 use cockpit_agents::claude::owner::SessionOwner;
-use anyhow::Context;
 use cockpit_agents::claude::transcript::FollowFrom;
 use cockpit_agents::claude::transcript::Checkpoint;
 use cockpit_agents::compose::{FileSuggestion, PromptEntry};
 use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
-use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, StartOpts, TodoItem};
+use cockpit_agents::launch::{LaunchDefaults, LaunchFolder, LaunchSpec, SessionLauncher};
+use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, TodoItem};
 use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
-use cockpit_core::sessions::{Session, SessionSeen, SessionService};
-use cockpit_core::types::{Harness, SessionOrigin, SessionState};
+use cockpit_core::sessions::{Session, SessionService};
+use cockpit_core::types::Harness;
 use cockpit_core::Db;
-use cockpit_ops::work_items::SessionPlace;
 use futures::StreamExt;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::async_runtime::JoinHandle;
@@ -44,7 +42,8 @@ const PROMPT_HISTORY_LIMIT: usize = 100;
 /// Runs this crate's migrations, starts the adapters and the event bridge. Called once from `lib.rs` setup.
 pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     cockpit_agents::init(db)?;
-    let service: Agents = Arc::new(AgentService::discover(db.clone())?);
+    // Projects and worktrees are ops'; the agents crate reaches them through core's traits.
+    let service: Agents = Arc::new(AgentService::discover(db.clone(), Arc::new(cockpit_ops::work_items::ProjectHost::new(db.clone())))?);
     // A session left waiting on an answer that arrived after its process ended waits on nothing.
     if let Err(e) = service.settle_waits() {
         db.log_error("app.agents.settle-waits", &format!("{e:#}"));
@@ -158,80 +157,29 @@ pub async fn session_owner(agents: State<'_, Agents>, session_id: String) -> Cmd
     shape(agents.owner(&session_id))
 }
 
-/// `~/x` → the home directory; `None` → a fresh scratch folder under the cockpit home.
-pub(crate) fn session_dir(cwd: Option<&str>) -> anyhow::Result<PathBuf> {
-    let dir = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(cwd) => match cwd.strip_prefix('~') {
-            Some(rest) => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(rest.trim_start_matches('/')),
-            None => PathBuf::from(cwd),
-        },
-        None => {
-            let dir = cockpit_core::paths::home().join("scratch").join(cockpit_core::new_id());
-            std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-            dir
-        }
-    };
-    dir.canonicalize().with_context(|| format!("{} is not a folder on this Mac", dir.display()))
-}
+pub(crate) use cockpit_agents::launch::session_dir;
 
-/// The worktree a session was asked to run in: its folder, repo and branch (ops owns the table, read only here).
-fn workspace_place(db: &Db, workspace_id: &str) -> anyhow::Result<SessionPlace> {
-    use rusqlite::OptionalExtension;
-    let found = db.conn()?.query_row("SELECT path, repo, branch FROM workspaces WHERE id = ?1", [workspace_id], |r| Ok(SessionPlace { cwd: r.get(0)?, workspace_id: Some(workspace_id.to_owned()), repo: r.get(1)?, branch: r.get(2)?, ..Default::default() })).optional()?;
-    found.with_context(|| format!("no workspace {workspace_id}"))
-}
-
-fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
-    SessionService::new(db).get(id)?.with_context(|| format!("session {id} has no row"))
-}
-
+/// Starts a session from the composer (or a project's "new session"). The launcher resolves where
+/// it runs, what it is told about its project, its profile, connectors and defaults.
 #[tauri::command]
-pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
-    let mut request = request;
-    let workspace = match &request.workspace_id {
-        Some(workspace) => Some(shape(workspace_place(&db, workspace))?),
-        None => None,
+pub async fn session_start(agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
+    let folder = match request.cwd {
+        Some(cwd) => LaunchFolder::Path(cwd.into()),
+        None => LaunchFolder::Auto,
     };
-    // A worktree named without a folder: the session runs in it.
-    if request.cwd.is_none() {
-        request.cwd = workspace.as_ref().and_then(|w| w.cwd.clone());
-    }
-    // A project's session with no folder named starts where the project works.
-    let mut place = workspace.unwrap_or_default();
-    if let (Some(item), None) = (request.work_item_id.clone(), &request.cwd) {
-        place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
-        if let Some(warning) = &place.warning {
-            eprintln!("cockpit: project worktrees not all set up: {warning}");
-        }
-        request.cwd = place.cwd.clone();
-        request.workspace_id = place.workspace_id.clone();
-        request.additional_dirs.extend(place.additional_dirs.clone());
-    }
-    let dir = shape(session_dir(request.cwd.as_deref()))?;
-    // The session is told what its project is about: tickets, pull requests, sources, artifacts, and where it runs.
-    let brief = match &request.work_item_id {
-        Some(item) => {
-            let here = SessionPlace { cwd: request.cwd.is_some().then(|| dir.to_string_lossy().into_owned()), additional_dirs: request.additional_dirs.clone(), ..place.clone() };
-            Some(crate::ops::project_brief_for_session(db.inner().clone(), item.clone(), here).await?)
-        }
-        None => None,
+    let spec = LaunchSpec {
+        attachments: request.attachments,
+        project_id: request.work_item_id,
+        folder,
+        workspace_id: request.workspace_id,
+        profile_id: request.profile_id,
+        model: request.model,
+        permission_mode: request.permission_mode,
+        connectors_off: request.connectors_off,
+        extra_dirs: request.additional_dirs,
+        ..LaunchSpec::new(request.harness, request.prompt)
     };
-    let opening_only = request.prompt.trim().is_empty() && request.attachments.is_empty();
-    let (context, env) = brief.map(|b| (Some(b.text), b.env)).unwrap_or_default();
-    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, connectors_off: request.connectors_off, policy_project: request.work_item_id.clone(), context, env, ..Default::default() };
-    let id = shape(cockpit_agents::profiles::start(&agents, &db, request.profile_id.as_deref(), request.harness, &dir, &request.prompt, opts).await)?;
-    let sessions = SessionService::new(&db);
-    if opening_only {
-        // Opened without a first message: no turn is running, and no state event will say so.
-        let cwd = dir.to_string_lossy();
-        shape(sessions.seen(&SessionSeen { id: &id, harness: request.harness, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(&cwd), transcript_path: None }))?;
-    }
-    for (column, value) in [("work_item_id", &request.work_item_id), ("workspace_id", &request.workspace_id), ("repo", &place.repo), ("branch", &place.branch)] {
-        if let Some(value) = value {
-            shape(sessions.set_field(&id, column, Some(value)))?;
-        }
-    }
-    shape(session_row(&db, &id))
+    shape(SessionLauncher::new(&agents).launch(spec).await.map(|launched| launched.session))
 }
 
 /// Sends a message from the composer, with images or PDFs. While a turn runs it is queued and
@@ -391,32 +339,23 @@ pub async fn session_changes(db: State<'_, Db>, session_id: String) -> CmdResult
     }
 }
 
-/// The fork gets its own row, in the same place and on the same work item as the session it came from, which it names as its parent.
+/// The fork gets its own row and starts from the source's launch record (same folder, project,
+/// profile, connectors, mode), naming the source as its parent.
 /// With `up_to_message_id` (Claude Code) the fork ends at that message: "branch from here".
 #[tauri::command]
-pub async fn session_fork(db: State<'_, Db>, agents: State<'_, Agents>, session_id: String, up_to_message_id: Option<String>) -> CmdResult<Session> {
-    let id = match up_to_message_id.as_deref() {
-        Some(up_to) => shape(agents.fork_at(&session_id, Some(up_to)).await)?,
-        None => shape(agents.fork(&session_id).await)?,
-    };
-    let sessions = SessionService::new(&db);
-    let parent = shape(sessions.get(&session_id))?;
-    let harness = shape(agents.harness_of(&session_id))?;
-    let cwd = parent.as_ref().and_then(|p| p.cwd.as_deref());
-    shape(sessions.seen(&SessionSeen { id: &id, harness, origin: SessionOrigin::App, state: SessionState::Idle, cwd, transcript_path: None }))?;
-    shape(sessions.set_field(&id, "parent_session_id", Some(&session_id)))?;
-    if let Some(parent) = &parent {
-        for (column, value) in [("work_item_id", &parent.work_item_id), ("workspace_id", &parent.workspace_id), ("repo", &parent.repo), ("branch", &parent.branch), ("model", &parent.model)] {
-            if value.is_some() {
-                shape(sessions.set_field(&id, column, value.as_deref()))?;
-            }
-        }
-        let title = parent.title.as_deref().map(|t| format!("{t} (fork)"));
-        if title.is_some() {
-            shape(sessions.set_field(&id, "title", title.as_deref()))?;
-        }
-    }
-    shape(session_row(&db, &id))
+pub async fn session_fork(agents: State<'_, Agents>, session_id: String, up_to_message_id: Option<String>) -> CmdResult<Session> {
+    shape(SessionLauncher::new(&agents).fork(&session_id, up_to_message_id.as_deref()).await.map(|launched| launched.session))
+}
+
+/// What a new session of `harness` starts with when neither the composer nor its profile chose.
+#[tauri::command]
+pub async fn launch_defaults(db: State<'_, Db>, harness: Harness) -> CmdResult<LaunchDefaults> {
+    shape(cockpit_agents::launch::store::defaults(&db, harness))
+}
+
+#[tauri::command]
+pub async fn launch_defaults_set(db: State<'_, Db>, harness: Harness, defaults: LaunchDefaults) -> CmdResult<LaunchDefaults> {
+    shape(cockpit_agents::launch::store::set_defaults(&db, harness, &defaults))
 }
 
 #[tauri::command]
