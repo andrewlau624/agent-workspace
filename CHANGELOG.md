@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 (2026-12-08)
+
+### Other
+
+- Learn: write AGENTS.md lines only in repos the user owns
+- Cockpit tools for OpenCode, Run as on spawn cards, task output, verified Background
+- Open outside links in the default browser instead of the app window
+- Subagents on OpenCode, an Agents panel, background tasks and image attach
+
 ## 0.1.0 (2026-12-07)
 
 First release of Agent Workspace: a macOS app for running and supervising Claude Code sessions.
