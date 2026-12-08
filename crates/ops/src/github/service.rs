@@ -563,6 +563,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_from_a_child_sessions_worktree_belongs_to_its_project() {
+        let (_dir, db) = test_db();
+        let project = WorkItemService::new(&db).create("Speed up").unwrap();
+        let conn = db.conn().unwrap();
+        // A child session's worktree has no project of its own; the session does.
+        conn.execute("INSERT INTO workspaces (id, kind, path, repo, branch, work_item_id, created_at) VALUES ('ws-child', 'worktree', '/wt/web/child-x', 'acme/web', 'child/x', NULL, '2026-01-01T00:00:00Z')", []).unwrap();
+        conn.execute("INSERT INTO sessions (id, harness, origin, state, workspace_id, work_item_id, started_at, updated_at) VALUES ('child', 'claude_code', 'app', 'idle', 'ws-child', ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", [&project.id]).unwrap();
+        let store = GithubStore { db: &db };
+        assert_eq!(store.project_on_branch("acme/web", "child/x", "pr-1").unwrap().as_deref(), Some(project.id.as_str()));
+        assert_eq!(store.project_on_branch("acme/web", "other", "pr-1").unwrap(), None);
+        assert_eq!(store.project_on_branch("acme/web", "child/x", &project.id).unwrap(), None, "never the pull request itself");
+    }
+
+    #[test]
     fn syncs_open_items_with_their_heads_and_uses_etags() {
         let (_dir, db) = test_db();
         let api = FakeGithub::default();

@@ -234,6 +234,15 @@ impl<'a> WorkItemService<'a> {
         Ok(refused)
     }
 
+    /// A session made a pull request or ticket (`text` is what the tool returned): it joins the
+    /// session's project, if it has one. Returns the links that could not be attached, with why.
+    pub fn link_created(&self, session_id: &str, text: &str) -> Result<Vec<String>> {
+        match SessionService::new(self.db).get(session_id)?.and_then(|s| s.work_item_id) {
+            Some(project) => self.link_mentioned(&project, text),
+            None => Ok(vec![]),
+        }
+    }
+
     /// Records what a source's service says about it: its title (the label) and its state.
     pub fn set_resource_detail(&self, project_id: &str, id: &str, label: Option<&str>, state: Option<&str>) -> Result<ProjectResource> {
         self.store.set_resource_detail(id, label.map(str::trim).filter(|l| !l.is_empty()), state.map(str::trim).filter(|s| !s.is_empty()))?;
@@ -520,6 +529,7 @@ impl<'a> WorkItemService<'a> {
         if let Some(warning) = &place.warning {
             lines.push(format!("Setting up the project's worktrees failed: {warning}. Tell me before working around it."));
         }
+        lines.push("Pull requests and tickets you create in this session are added to this project.".to_owned());
         for member in self.store.members(&project.id)?.iter().filter(|m| m.body.as_deref().is_some_and(|b| !b.trim().is_empty())) {
             let body: String = member.body.as_deref().unwrap_or_default().chars().take(TICKET_CHARS).collect();
             lines.push(String::new());
@@ -970,6 +980,17 @@ pub(crate) mod tests {
         let values: Vec<String> = svc.resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
         assert!(values.contains(&"https://github.com/acme/api/pull/3".to_owned()) && values.contains(&"https://linear.app/acme/issue/ENG-40".to_owned()), "{values:?}");
         assert_eq!(svc.link_mentioned(&project.id, "again https://github.com/acme/api/pull/3").unwrap(), Vec::<String>::new(), "a link already attached is fine");
+
+        // What an agent of the project creates joins it; a session outside any project links nothing.
+        session(&db, "s-in");
+        SessionService::new(&db).set_work_item("s-in", Some(&project.id)).unwrap();
+        assert!(svc.link_created("s-in", "https://github.com/acme/web/pull/12\n").unwrap().is_empty());
+        assert!(svc.link_created("s-in", r#"{"id":"x","identifier":"ENG-77","url":"https://linear.app/acme/issue/ENG-77/new-ticket"}"#).unwrap().is_empty());
+        let values: Vec<String> = svc.resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
+        assert!(values.contains(&"https://github.com/acme/web/pull/12".to_owned()) && values.contains(&"https://linear.app/acme/issue/ENG-77".to_owned()), "{values:?}");
+        session(&db, "s-loose");
+        assert!(svc.link_created("s-loose", "https://github.com/acme/web/pull/13").unwrap().is_empty());
+        assert!(WorkItemStore { db: &db }.by_url("https://github.com/acme/web/pull/13").unwrap().is_none(), "nothing is tracked for a session outside a project");
 
         // Asked through the pull request, the brief is the project's.
         assert!(svc.session_brief("pr-web", &place).unwrap().text.starts_with("This session belongs to my project \"PR 7 review fixes\""));

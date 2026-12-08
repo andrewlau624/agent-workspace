@@ -136,6 +136,23 @@ pub fn record_message(db: &Db, message: &Message) -> Result<()> {
     Ok(())
 }
 
+/// Whether a tool call creates a pull request or a ticket: `gh pr create` / `gh issue create` through
+/// Bash, a GitHub connector's `create_pull_request` / `create_issue`, a Linear connector's
+/// `create_issue` / `save_issue`. What it made is named in the call's result.
+pub fn creates_ticket(name: &str, input: &Value) -> bool {
+    match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, tool)) => {
+            let server = server.to_ascii_lowercase();
+            (server.contains("github") && matches!(tool, "create_pull_request" | "create_issue")) || (server.contains("linear") && matches!(tool, "create_issue" | "save_issue"))
+        }
+        None if name.eq_ignore_ascii_case("bash") => input.get("command").and_then(Value::as_str).is_some_and(|command| {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            words.windows(3).any(|w| w[0] == "gh" && matches!(w[1], "pr" | "issue") && w[2] == "create")
+        }),
+        None => false,
+    }
+}
+
 /// How much a connector was used in the last `days` (default 30).
 pub fn usage(db: &Db, name: &str, days: Option<u32>) -> Result<ConnectorUsage> {
     let since = (chrono::Utc::now() - chrono::Duration::days(i64::from(days.unwrap_or(30)))).format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -165,6 +182,17 @@ mod tests {
     use super::*;
     use crate::types::Role;
     use serde_json::json;
+
+    #[test]
+    fn knows_the_calls_that_create_a_pull_request_or_ticket() {
+        let bash = |command: &str| creates_ticket("Bash", &json!({ "command": command }));
+        assert!(bash("gh pr create --fill") && bash("cd web && gh issue create -t x -b y") && bash("git push -u origin x && gh pr create --draft"));
+        assert!(!bash("gh pr view 7") && !bash("gh pr list") && !bash("echo gh pr"));
+        assert!(creates_ticket("mcp__github__create_pull_request", &json!({})) && creates_ticket("mcp__claude_ai_GitHub__create_issue", &json!({})));
+        assert!(creates_ticket("mcp__linear__save_issue", &json!({})) && creates_ticket("mcp__claude_ai_Linear__create_issue", &json!({})));
+        assert!(!creates_ticket("mcp__linear__get_issue", &json!({})) && !creates_ticket("mcp__github__get_pull_request", &json!({})) && !creates_ticket("mcp__notes__create_issue", &json!({})));
+        assert!(!creates_ticket("Read", &json!({ "command": "gh pr create" })));
+    }
 
     fn db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();

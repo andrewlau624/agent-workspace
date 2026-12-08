@@ -162,9 +162,22 @@ impl GithubStore<'_> {
         Ok(())
     }
 
-    /// The project (not `pr_id` itself) that has a worktree of `repo` on `branch`.
+    /// The project (not `pr_id` itself) that has a worktree of `repo` on `branch`: its own, or one a
+    /// session of it works in (a child session's worktree belongs to no project itself).
     pub fn project_on_branch(&self, repo: &str, branch: &str, pr_id: &str) -> Result<Option<String>> {
-        Ok(self.db.conn()?.query_row("SELECT work_item_id FROM workspaces WHERE repo = ?1 AND branch = ?2 AND work_item_id IS NOT NULL AND work_item_id <> ?3 ORDER BY created_at LIMIT 1", params![repo, branch, pr_id], |r| r.get(0)).optional()?)
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT work_item_id FROM (
+                   SELECT work_item_id, created_at FROM workspaces WHERE repo = ?1 AND branch = ?2 AND work_item_id IS NOT NULL
+                   UNION ALL
+                   SELECT s.work_item_id, w.created_at FROM workspaces w JOIN sessions s ON s.workspace_id = w.id WHERE w.repo = ?1 AND w.branch = ?2 AND s.work_item_id IS NOT NULL
+                 ) WHERE work_item_id <> ?3 ORDER BY created_at LIMIT 1",
+                params![repo, branch, pr_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// The user took this issue or pull request out of a project, so sync must not put it back.

@@ -5,7 +5,9 @@ use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
-use cockpit_agents::types::StartOpts;
+use cockpit_agents::connectors::usage::creates_ticket;
+use cockpit_agents::live::LiveEvent;
+use cockpit_agents::types::{AgentEvent, Block, StartOpts};
 use cockpit_core::types::Harness;
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
@@ -14,7 +16,8 @@ use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectP
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use futures::StreamExt;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -643,6 +646,35 @@ pub(crate) async fn project_place_for_session(db: Db, work_item_id: String) -> C
     blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, true)).await
 }
 
+/// Pull requests and tickets an agent (or one of its subagents) creates join its session's project
+/// as soon as the creating tool returns, before GitHub sync would see them, and Linear ones at all.
+pub(crate) async fn link_created_tickets(mut events: futures::stream::BoxStream<'static, AgentEvent>, db: Db) {
+    // Calls that create one, by call id, until their result arrives.
+    let mut creating: HashSet<String> = HashSet::new();
+    while let Some(event) = events.next().await {
+        let (session_id, message) = match event {
+            AgentEvent::Message { session_id, message } | AgentEvent::Live { session_id, event: LiveEvent::SubagentMessage { message, .. } } => (session_id, message),
+            _ => continue,
+        };
+        for block in message.blocks {
+            match block {
+                Block::ToolCall { id, name, input, .. } if creates_ticket(&name, &input) => {
+                    creating.insert(id);
+                }
+                Block::ToolResult { tool_call_id, text, is_error, .. } if creating.remove(&tool_call_id) && !is_error => {
+                    let (task_db, session_id) = (db.clone(), session_id.clone());
+                    match tauri::async_runtime::spawn_blocking(move || WorkItemService::new(&task_db).link_created(&session_id, &text)).await {
+                        Ok(Ok(refused)) => refused.iter().for_each(|r| db.log_error("app.projects.link-created", &format!("not added to the project: {r}"))),
+                        Ok(Err(e)) => db.log_error("app.projects.link-created", &format!("{e:#}")),
+                        Err(e) => db.log_error("app.projects.link-created", &format!("background task failed: {e}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// For `session_start`: the issues and pull requests the first prompt links to join the project.
 pub(crate) async fn project_link_mentioned(db: Db, work_item_id: String, prompt: String) -> CmdResult<Vec<String>> {
     blocking(move || WorkItemService::new(&db).link_mentioned(&work_item_id, &prompt)).await
@@ -704,6 +736,34 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn what_an_agent_creates_joins_its_sessions_project() {
+        let dir = temp_home("links");
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        cockpit_agents::init(&db).unwrap();
+        cockpit_ops::init(&db).unwrap();
+        let project = WorkItemService::new(&db).create("Speed up").unwrap();
+        let sessions = cockpit_core::sessions::SessionService::new(&db);
+        sessions.seen(&cockpit_core::sessions::SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: cockpit_core::types::SessionOrigin::App, state: cockpit_core::types::SessionState::Working, cwd: None, transcript_path: None }).unwrap();
+        sessions.set_work_item("s1", Some(&project.id)).unwrap();
+        let message = |blocks: Vec<Block>| cockpit_agents::types::Message { id: None, session_id: "s1".into(), role: cockpit_agents::types::Role::Assistant, blocks, timestamp: None };
+        let call = |id: &str, name: &str, input: serde_json::Value| Block::ToolCall { id: id.into(), name: name.into(), input_summary: String::new(), input };
+        let result = |id: &str, text: &str, is_error: bool| Block::ToolResult { tool_call_id: id.into(), text: text.into(), is_error, detail: None };
+        let events = vec![
+            // The main thread opens a pull request; a failed attempt and a read of another one are not links.
+            AgentEvent::Message { session_id: "s1".into(), message: message(vec![call("c1", "Bash", serde_json::json!({ "command": "gh pr create --fill" })), call("c2", "Bash", serde_json::json!({ "command": "gh pr view 99" })), call("c3", "Bash", serde_json::json!({ "command": "gh pr create" }))]) },
+            AgentEvent::Message { session_id: "s1".into(), message: message(vec![result("c1", "https://github.com/acme/web/pull/12\n", false), result("c2", "https://github.com/acme/web/pull/99", false), result("c3", "https://github.com/acme/web/pull/98 exists", true)]) },
+            // A subagent files a Linear ticket.
+            AgentEvent::Live { session_id: "s1".into(), event: LiveEvent::SubagentMessage { parent_tool_use_id: "t".into(), agent_id: None, subagent_type: None, message: message(vec![call("c4", "mcp__linear__save_issue", serde_json::json!({ "title": "x" }))]) } },
+            AgentEvent::Live { session_id: "s1".into(), event: LiveEvent::SubagentMessage { parent_tool_use_id: "t".into(), agent_id: None, subagent_type: None, message: message(vec![result("c4", r#"{"identifier":"ENG-77","url":"https://linear.app/acme/issue/ENG-77/new"}"#, false)]) } },
+        ];
+        tauri::async_runtime::block_on(link_created_tickets(futures::stream::iter(events).boxed(), db.clone()));
+        let mut values: Vec<String> = WorkItemService::new(&db).resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
+        values.sort();
+        assert_eq!(values, ["https://github.com/acme/web/pull/12", "https://linear.app/acme/issue/ENG-77"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn temp_home(name: &str) -> PathBuf {

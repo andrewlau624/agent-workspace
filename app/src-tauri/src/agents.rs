@@ -52,6 +52,7 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     // The bridge spawns onto the current tokio runtime: adapter events → session rows and inbox items,
     // answered inbox items → replies to the waiting agent.
     tauri::async_runtime::block_on(async { service.spawn_bridge() });
+    tauri::async_runtime::spawn(crate::ops::link_created_tickets(service.subscribe(), db.clone()));
     app.manage(service);
     app.manage(Follows::default());
     Ok(())
