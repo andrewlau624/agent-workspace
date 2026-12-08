@@ -63,14 +63,8 @@ export function routeHash(r: Route): string {
   return `#/${r.view}`;
 }
 
-/** Where an entry stands: nobody started it, it wants you, it runs, or it is ready for the next message. */
+/** Where an entry stands: nobody started it (Home's "To pick up"), it wants you, it runs, or it is ready for the next message. */
 export type Group = "pickup" | "needs" | "running" | "ready";
-export const GROUPS: { key: Group; label: string }[] = [
-  { key: "pickup", label: "To pick up" },
-  { key: "needs", label: "Needs you" },
-  { key: "running", label: "Running" },
-  { key: "ready", label: "Ready" },
-];
 
 /**
  * The state of a session or project, the same in the list pane, the breadcrumb and the project overview.

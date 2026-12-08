@@ -2,14 +2,14 @@
 use crate::catchup::CatchUpService;
 use crate::config::Config;
 use crate::repos::RepoService;
-use crate::work_items::{NewProject, ProjectPatch, SessionStarter, StartRequest, WorkItemService};
+use crate::work_items::{NewProject, ProjectPatch, SessionMessenger, SessionStarter, StartRequest, WorkIntent, WorkItemService};
 use crate::github::{GhCli, GithubEventKind, GithubService};
 use crate::notify::{NotifyService, OsascriptNotifier};
 use crate::scheduler::types::DueReason;
 use crate::scheduler::SchedulerService;
 use crate::workflows::{CliAgentRunner, RunStatus, Workflow, WorkflowRun, WorkflowService};
 use crate::workspaces::{CreateWorktree, WorkspaceService};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use clap::Subcommand;
 use cockpit_core::Db;
@@ -129,8 +129,13 @@ pub enum ItemCmd {
     RemoveResource { resource_id: String },
     /// Add a repository (its clone folder) the project also works in.
     AddRepo { id: String, folder: PathBuf },
-    /// Pick the item up: worktrees, then a session that explains the ticket. Prints project and session ids.
-    Start { id: String },
+    /// Pick the item up: worktrees, then a session that explains the ticket. With `--intent`, hand
+    /// that to the project's session (or a new one): explain, review, fix_checks, address_review.
+    Start {
+        id: String,
+        #[arg(long)]
+        intent: Option<WorkIntent>,
+    },
     /// Where a new session of the project would run.
     Place {
         id: String,
@@ -163,7 +168,8 @@ pub enum ItemCmd {
         #[arg(long)]
         archived: bool,
     },
-    /// Hide the item and its sessions from the board and Recent.
+    /// Hide the item and its sessions from the board and Recent, and remove its worktrees (ones with
+    /// uncommitted work stay, listed in the output and in an inbox notice).
     Archive { id: String },
     Unarchive { id: String },
     /// Delete the item with its canvas and artifact rows. Its sessions stay, unlinked.
@@ -305,7 +311,29 @@ pub enum WorkspaceCmd {
 
 /// Starts the session in another `cockpit` process (`cockpit sessions start`), which hosts the
 /// agent until its first turn ends, and returns as soon as that process names the session.
+/// Sends to one the same way (`cockpit sessions send`).
 struct CliSessionStarter;
+
+impl SessionMessenger for CliSessionStarter {
+    /// Returns once the `cockpit sessions send` process is under way; one that fails at once is an error.
+    fn send(&self, session_id: &str, text: &str) -> Result<()> {
+        let cockpit = crate::workflows::runner::cockpit_bin().context("no `cockpit` binary found to send to the session with; set COCKPIT_BIN")?;
+        let logs = cockpit_core::paths::home().join("logs");
+        std::fs::create_dir_all(&logs)?;
+        let log_path = logs.join(format!("send-{session_id}.log"));
+        let log = std::fs::File::create(&log_path)?;
+        let mut child = std::process::Command::new(cockpit).args(["sessions", "send", session_id, text]).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn().context("start `cockpit sessions send`")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "sending to session {session_id} failed ({status}): {}", crate::exec::tail(std::fs::read_to_string(&log_path).unwrap_or_default().trim(), 600));
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Ok(())
+    }
+}
 
 impl SessionStarter for CliSessionStarter {
     fn start(&self, request: &StartRequest) -> Result<String> {
@@ -363,7 +391,7 @@ fn workflow_cmd(db: &Db, cmd: WorkflowCmd) -> Result<()> {
     let runner = CliAgentRunner;
     // `COCKPIT_PR_DRY_RUN=1`: push for real, but only print the pull request that would be opened.
     let dry = crate::workflows::FakePrHost::default();
-    let mut svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), config.clone(), &runner);
+    let mut svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), config.clone(), &runner).with_messenger(&CliSessionStarter);
     if std::env::var_os("COCKPIT_PR_DRY_RUN").is_some() {
         svc = svc.with_pr_host(&dry);
     }
@@ -515,7 +543,7 @@ fn daemon(db: &Db, svc: &WorkflowService, config: &Config, interval: u64) -> Res
                     let (db, config) = (db.clone(), config.clone());
                     std::thread::Builder::new().name(format!("workflow-{name}")).spawn(move || {
                         let runner = CliAgentRunner;
-                        let svc = WorkflowService::new(&db, cockpit_core::paths::workflows_dir(), config, &runner);
+                        let svc = WorkflowService::new(&db, cockpit_core::paths::workflows_dir(), config, &runner).with_messenger(&CliSessionStarter);
                         for job in batch {
                             match svc.run_job(&job) {
                                 Ok(run) => eprintln!("cockpit daemon: {} {} ({})", run.workflow, run.status, run.id),
@@ -597,8 +625,11 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
         ItemCmd::Link { session, kind, value, label } => println!("{}", serde_json::to_string_pretty(&svc.link_for_session(&session, kind, &value, label.as_deref())?)?),
         ItemCmd::RemoveResource { resource_id } => svc.remove_resource(&resource_id)?,
         ItemCmd::AddRepo { id, folder } => println!("{}", serde_json::to_string_pretty(&svc.add_repo(&Config::load()?, &id, &folder)?)?),
-        ItemCmd::Start { id } => {
-            let started = svc.start(&Config::load()?, &id, &CliSessionStarter)?;
+        ItemCmd::Start { id, intent } => {
+            let started = match intent {
+                Some(intent) => svc.start_with(&Config::load()?, &id, intent, &CliSessionStarter, &CliSessionStarter)?,
+                None => svc.start(&Config::load()?, &id, &CliSessionStarter)?,
+            };
             println!("{}", serde_json::to_string_pretty(&started)?);
         }
         ItemCmd::Place { id, create } => println!("{}", serde_json::to_string_pretty(&svc.place(&Config::load()?, &id, create)?)?),
@@ -625,7 +656,7 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
                 println!("{}\t{}\t{}\t{}\t{}\t{}{}{}", item.id, item.status, item.kind.map(|k| k.to_string()).unwrap_or_else(|| "project".into()), place, item.head_ref.as_deref().unwrap_or("-"), item.title, if item.needs_attention { "\t(needs you)" } else { "" }, item.parent_id.as_ref().map(|p| format!("\t(in {p})")).unwrap_or_default());
             }
         }
-        ItemCmd::Archive { id } => ArchiveService::new(db).archive(Archivable::WorkItem, &id)?,
+        ItemCmd::Archive { id } => println!("{}", serde_json::to_string_pretty(&svc.finish(&Config::load()?, &id)?)?),
         ItemCmd::Unarchive { id } => ArchiveService::new(db).unarchive(Archivable::WorkItem, &id)?,
         ItemCmd::Remove { id } => svc.remove(&id)?,
     }

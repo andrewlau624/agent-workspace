@@ -11,7 +11,7 @@ use cockpit_ops::places::{Place, PlaceService};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
-use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
+use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionMessenger, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkIntent, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -170,8 +170,18 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
 }
 
 fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    with_hosted_workflows(db, None, f)
+}
+
+/// `with_workflows` for running them: a run whose worktree the user's session holds is handed to
+/// that session through `host` (without one, it is skipped and says so).
+fn with_hosted_workflows<T>(db: &Db, host: Option<&AppStarter>, f: impl FnOnce(&WorkflowService) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
-    f(&WorkflowService::new(db, cockpit_core::paths::workflows_dir(), Config::load()?, &runner))
+    let svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), Config::load()?, &runner);
+    match host {
+        Some(host) => f(&svc.with_messenger(host)),
+        None => f(&svc),
+    }
 }
 
 // ───────── background loop (called by background.rs) ─────────
@@ -181,11 +191,11 @@ fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result
 /// request, its jobs in order, so one pull request never waits behind another) and returns
 /// without waiting for them. A job is a new run or a parked run whose question was answered.
 /// Run failures stay on the run (Automations) and in the `errors` table.
-pub fn tick(_app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
-    start_due(db)
+pub fn tick(app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
+    start_due(db, Some(AppStarter(app.state::<crate::agents::Agents>().inner().clone())))
 }
 
-fn start_due(db: &Db) -> anyhow::Result<()> {
+fn start_due(db: &Db, host: Option<AppStarter>) -> anyhow::Result<()> {
     let due = with_workflows(db, |svc| {
         svc.recover_stale()?;
         let (due, errors) = svc.due(&Local::now())?;
@@ -199,10 +209,10 @@ fn start_due(db: &Db) -> anyhow::Result<()> {
         by_key.entry(job.key()).or_default().push(job);
     }
     for ((name, _), batch) in by_key {
-        let db = db.clone();
+        let (db, host) = (db.clone(), host.clone());
         std::thread::Builder::new().name(format!("workflow-{name}")).spawn(move || {
             for job in batch {
-                if let Err(e) = with_workflows(&db, |svc| svc.run_job(&job)) {
+                if let Err(e) = with_hosted_workflows(&db, host.as_ref(), |svc| svc.run_job(&job)) {
                     db.log_error("workflow.run", &format!("{name}: {e:#}"));
                 }
             }
@@ -324,10 +334,10 @@ pub async fn workflows_validate(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntr
 /// With `work_item_id` the workflow runs on that project, issue or pull request: what a
 /// GitHub-triggered workflow needs when no new event is there to start it.
 #[tauri::command]
-pub async fn workflow_run(db: State<'_, Db>, name: String, work_item_id: Option<String>) -> CmdResult<WorkflowRun> {
-    let db = db.inner().clone();
+pub async fn workflow_run(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, name: String, work_item_id: Option<String>) -> CmdResult<WorkflowRun> {
+    let (db, host) = (db.inner().clone(), AppStarter(agents.inner().clone()));
     blocking(move || {
-        with_workflows(&db, |svc| {
+        with_hosted_workflows(&db, Some(&host), |svc| {
             svc.recover_stale()?;
             let workflow = svc.load(&name)?;
             match &work_item_id {
@@ -665,8 +675,16 @@ pub(crate) async fn project_brief_for_session(db: Db, work_item_id: String, plac
     blocking(move || WorkItemService::new(&db).session_brief(&work_item_id, &place)).await
 }
 
-/// Starts the session `work_item_start` asks for in this app's agent host.
+/// Starts the session `work_item_start` asks for in this app's agent host, and sends to one the
+/// way the composer does (queued behind a running turn).
+#[derive(Clone)]
 struct AppStarter(crate::agents::Agents);
+
+impl SessionMessenger for AppStarter {
+    fn send(&self, session_id: &str, text: &str) -> anyhow::Result<()> {
+        tauri::async_runtime::block_on(self.0.send_message(session_id, text, &[])).map(drop)
+    }
+}
 
 impl SessionStarter for AppStarter {
     fn start(&self, request: &StartRequest) -> anyhow::Result<String> {
@@ -676,13 +694,21 @@ impl SessionStarter for AppStarter {
     }
 }
 
-/// Picks a project up: worktrees for its repos (a pull request's on its head branch), then a
-/// session there whose first prompt is `/explain <url>` with the ticket. Calling it again returns
-/// the session that exists.
+/// Picks a project (or one of its pull requests) up: worktrees for its repos (a pull request's on
+/// its head branch), then a session there whose first prompt explains the ticket. Calling it again
+/// returns the session that exists. With `intent`, its prompt (fix the failing checks, address
+/// the review, ...) goes to the project's session on the pull request's branch, or starts one.
 #[tauri::command]
-pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, work_item_id: String) -> CmdResult<StartedWork> {
-    let (db, starter) = (db.inner().clone(), AppStarter(agents.inner().clone()));
-    blocking(move || WorkItemService::new(&db).start(&Config::load()?, &work_item_id, &starter)).await
+pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, work_item_id: String, intent: Option<WorkIntent>) -> CmdResult<StartedWork> {
+    let (db, host) = (db.inner().clone(), AppStarter(agents.inner().clone()));
+    blocking(move || {
+        let items = WorkItemService::new(&db);
+        match intent {
+            Some(intent) => items.start_with(&Config::load()?, &work_item_id, intent, &host, &host),
+            None => items.start(&Config::load()?, &work_item_id, &host),
+        }
+    })
+    .await
 }
 
 /// Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first.
@@ -812,16 +838,16 @@ mod tests {
         // test (the run itself takes a second), making the last tick legitimately due again.
         github_poll(&db).unwrap();
         // The first tick only schedules a new workflow; once its time has passed, the next one runs it.
-        start_due(&db).unwrap();
+        start_due(&db, None).unwrap();
         assert!(workflow_entries(&db, true).unwrap()[0].state.as_ref().unwrap().next_run.is_some());
         db.conn().unwrap().execute("UPDATE workflow_state SET next_run = '2020-01-01T00:00:00Z' WHERE name = 'beat'", []).unwrap();
         let started = Instant::now();
-        start_due(&db).unwrap();
+        start_due(&db, None).unwrap();
         assert!(started.elapsed() < Duration::from_millis(900), "tick waited for the run");
         let last = || workflow_entries(&db, true).unwrap().remove(0).last_run;
         wait_for("the run to finish", || last().is_some_and(|r| r.status == RunStatus::Succeeded && r.output_tail.contains("beat-ran")));
         // A tick while nothing is due starts nothing.
-        start_due(&db).unwrap();
+        start_due(&db, None).unwrap();
         assert_eq!(with_workflows(&db, |svc| svc.runs(Some("beat"), 10)).unwrap().len(), 1);
         std::fs::remove_dir_all(home).unwrap();
     }

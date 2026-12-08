@@ -3,9 +3,11 @@ use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, Sync
 use crate::config::{Config, GithubConfig};
 use crate::repos::RepoService;
 use crate::work_items::store::WorkItemStore;
-use crate::work_items::types::{UpstreamState, WorkItemKind, WorkItemRole};
+use crate::work_items::types::{UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
+use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
+use cockpit_core::archive::{Archivable, ArchiveService};
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -250,7 +252,17 @@ impl<'a> GithubService<'a> {
                 // An attached issue or pull request is not a project: its own status is just GitHub's.
                 self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![upserted.id, seen.state])?;
             }
+            let before = items.get(&project)?.map(|p| p.status);
             items.recompute_status(&project)?;
+            // Every pull request and issue of the project just merged or closed: its work is over.
+            // One reopened brings the project back from the archive.
+            let after = items.get(&project)?.map(|p| p.status);
+            let done = |s: Option<WorkItemStatus>| matches!(s, Some(WorkItemStatus::Merged | WorkItemStatus::Closed));
+            if before == Some(WorkItemStatus::Open) && done(after) {
+                WorkItemService::new(self.db).finish(&self.file, &project)?;
+            } else if done(before) && after == Some(WorkItemStatus::Open) {
+                ArchiveService::new(self.db).unarchive(Archivable::WorkItem, &project)?;
+            }
             if seen.state != UpstreamState::Open {
                 self.store.replace_checks(&upserted.id, &[]).ok();
             }
@@ -685,8 +697,9 @@ mod tests {
         let svc = GithubService::new(&db, &api, &config());
         svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
         let items = WorkItemService::new(&db);
-        let id = |n: i64| items.list().unwrap().into_iter().find(|i| i.number == Some(n)).unwrap().id;
+        let id = |n: i64| items.list().unwrap().into_iter().chain(items.list_archived().unwrap()).find(|i| i.number == Some(n)).unwrap().id;
         let status = |n: i64| items.get(&id(n)).unwrap().unwrap().status.to_string();
+        let archived = |n: i64| items.list_archived().unwrap().iter().any(|i| i.number == Some(n));
 
         // The pull request merges: it leaves both lists, so it is asked for by number.
         api.set(ISSUES, json!([issue3()]));
@@ -702,6 +715,7 @@ mod tests {
         assert_eq!((report.work_items, report.new_events), (1, 2));
         assert_eq!((status(5), status(9)), ("merged".to_owned(), "closed".to_owned()));
         assert_eq!(status(3), "open", "the project of issue 3 holds the merged pull request and the issue, which is still open");
+        assert_eq!((archived(3), archived(9)), (false, true), "a project whose work is all merged or closed is finished: archived");
         let kinds: Vec<GithubEventKind> = svc.events(None, 5).unwrap().into_iter().filter(|e| e.kind != GithubEventKind::ReviewRequested).map(|e| e.kind).collect();
         assert_eq!(kinds.len(), 2);
         assert!(kinds.contains(&GithubEventKind::Merged) && kinds.contains(&GithubEventKind::Closed));
@@ -714,6 +728,7 @@ mod tests {
         api.set("repos/o/n/issues/3", closed);
         svc.sync(at("2026-02-04T00:00:00Z")).unwrap();
         assert_eq!(status(3), "merged");
+        assert!(archived(3));
         // Closed items are not asked about again, and nothing closed was ever imported from history.
         let before = api.calls.borrow().len();
         svc.sync(at("2026-02-05T00:00:00Z")).unwrap();
@@ -725,6 +740,7 @@ mod tests {
         api.set(PULLS, json!([{ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "updated_at": "2026-02-06T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def" }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "me" }] }]));
         svc.sync(at("2026-02-07T00:00:00Z")).unwrap();
         assert_eq!(status(9), "open");
+        assert!(!archived(9), "reopened work comes back from the archive");
     }
 
     #[test]

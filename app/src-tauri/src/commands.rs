@@ -8,6 +8,8 @@ use cockpit_core::inbox::{InboxItem, InboxService};
 use cockpit_core::sessions::{Session, SessionService};
 use cockpit_core::types::{InboxKind, InboxState, SessionState};
 use cockpit_core::Db;
+use cockpit_ops::config::Config;
+use cockpit_ops::work_items::WorkItemService;
 use serde_json::Value;
 use tauri::State;
 
@@ -189,7 +191,6 @@ pub async fn dev_control() -> CmdResult<Option<String>> {
     Ok(Some(script))
 }
 
-/// Archives or restores a session (`kind` = "session") or a work item ("item").
 /// The folders of a project's OpenCode sessions.
 fn opencode_folders_of(db: &Db, item: &str) -> anyhow::Result<Vec<String>> {
     let conn = db.conn()?;
@@ -198,6 +199,9 @@ fn opencode_folders_of(db: &Db, item: &str) -> anyhow::Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Archives or restores a session (`kind` = "session") or a work item ("item"). Archiving a work
+/// item finishes it: its worktrees are removed, except ones with uncommitted work or a session
+/// working in them, which are kept and reported as an inbox notice.
 #[tauri::command]
 pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: bool) -> CmdResult<()> {
     use cockpit_core::archive::{Archivable, ArchiveService};
@@ -206,8 +210,17 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
         "item" => Archivable::WorkItem,
         other => return Err(format!("cannot archive a {other}")),
     };
-    let svc = ArchiveService::new(&db);
-    shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })?;
+    if kind == Archivable::WorkItem && archived {
+        // A project put away is finished: its worktrees go too (kept ones are reported in the inbox).
+        let (db, id) = (db.inner().clone(), id.clone());
+        match tauri::async_runtime::spawn_blocking(move || WorkItemService::new(&db).finish(&Config::load()?, &id)).await {
+            Ok(finished) => drop(shape(finished)?),
+            Err(e) => return Err(format!("archiving failed: {e}")),
+        }
+    } else {
+        let svc = ArchiveService::new(&db);
+        shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })?;
+    }
     // An archived OpenCode session no longer needs the cockpit MCP process OpenCode keeps for its
     // folder (it is added back if the session is sent to again).
     // A project's OpenCode folders likewise; each is kept while a live session still works in it.

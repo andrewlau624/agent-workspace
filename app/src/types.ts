@@ -223,6 +223,8 @@ export interface WorkItem {
   base_ref: string | null;
   review_decision: string | null; // approved | changes_requested | review_required
   unresolved_threads: number | null; // null = not known
+  /** Failed check runs on its own head commit (a pull request; 0 otherwise). */
+  checks_failed: number;
   seen_at: string | null;
   /** The project this issue or pull request is attached to: it is shown inside that project, not as a card. */
   parent_id: string | null;
@@ -304,6 +306,8 @@ export interface ActivityItem {
   occurred_at: string;
   needs_attention: boolean;
   event_id: number | null; // the GitHub event behind it; null for checks
+  /** What addressing it asks the agent to do while it is unresolved (a failed check, an open thread, requested changes); null once resolved. */
+  intent: WorkIntent | null;
 }
 export interface SessionPlace {
   cwd: string | null; // the primary repo's worktree, else the primary folder; null = a scratch folder
@@ -322,12 +326,17 @@ export interface Place {
   workspace_id: string | null; // the app's worktree row, when it has one
   is_cwd: boolean; // the session's own folder (never for a project's places)
 }
+
+/** What starting work asks the agent to do. Picks the prompt, built from the item's own data. */
+export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review";
 export interface StartedWork {
   work_item: WorkItem;
   session_id: string;
   workspaces: Workspace[]; // one worktree per repo of the project
   place: SessionPlace;
   created_session: boolean; // false: the project already had a session, which is the one returned
+  intent: WorkIntent;
+  prompted: boolean; // false only when an existing session was returned and nothing was sent to it
 }
 export interface Cleanup {
   removed: Workspace[];

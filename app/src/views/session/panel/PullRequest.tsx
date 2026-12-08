@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useApp } from "../../../App";
 import { api } from "../../../api";
+import { AddressAction } from "../../../components/AddressAction";
 import { Glyph } from "../../../components/glyphs";
 import { Markdown } from "../../../components/Markdown";
 import { Button, Dialog, Empty, Icon, Menu, QueryError, type MenuItem } from "../../../components/ui";
 import { optimistic } from "../../../lib/cache";
 import { useAction, useQuery } from "../../../lib/hooks";
+import { prIntents } from "../../../lib/intent";
 import { ago, baseName, prTone } from "../../../lib/model";
 import type { Finding, Severity } from "../../../rrw/types";
 import type { SessionChanges, WorkItem } from "../../../types";
@@ -59,6 +61,8 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const runs = (checks.data ?? []).filter((c) => c.work_item_id === pr.id);
   const said = (activity.data ?? []).filter((a) => a.work_item_id === pr.id && TALK.has(a.kind) && a.body.trim());
   const state = pr.upstream_state ?? "open";
+  // Requested changes with no comment row to act on are addressed from the pull request's line.
+  const reviewOpen = prIntents(pr).includes("address_review") && !said.some((a) => a.intent === "address_review");
   const tone = prTone(pr);
   const d = details.data;
 
@@ -148,6 +152,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
           </span>
         )}
         {pr.review_decision && REVIEW[pr.review_decision] && <span>{REVIEW[pr.review_decision]}</span>}
+        {state === "open" && reviewOpen && <AddressAction itemId={pr.id} intent="address_review" />}
       </p>
 
       {pr.repo && pr.number !== null && (
@@ -196,6 +201,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
               ) : (
                 <span className="prx-name">{c.name}</span>
               )}
+              {c.failed && state === "open" && <AddressAction itemId={pr.id} intent="fix_checks" />}
             </li>
           ))}
         </ul>
@@ -243,7 +249,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
       {said.length > 0 && (
         <ul className="prx-list" aria-label="Review">
           {said.map((a) => (
-            <li key={a.id} className="prx-say" data-open={a.needs_attention || undefined}>
+            <li key={a.id} className="prx-say" data-open={!!a.intent || undefined}>
               <p className="prx-who">
                 <span className="prx-author">{a.author ?? "Reviewer"}</span>
                 {a.path && (
@@ -253,6 +259,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
                   </span>
                 )}
                 <span className="prx-when">{ago(a.occurred_at)}</span>
+                {a.intent && <AddressAction itemId={pr.id} intent={a.intent} />}
               </p>
               <Markdown className="prx-body" source={a.body} />
             </li>
