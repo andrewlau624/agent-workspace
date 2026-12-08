@@ -490,6 +490,9 @@ impl AgentAdapter for ClaudeAdapter {
         if !opts.attachments.is_empty() {
             fields.insert("attachments".into(), attachments_json(&opts.attachments));
         }
+        if let Some(context) = &opts.context {
+            fields.insert("context".into(), json!(context));
+        }
         // Agent profile options (`profiles::ProfileService::apply`).
         if let Some(append) = opts.append_system_prompt {
             fields.insert("appendSystemPrompt".into(), json!(append));
@@ -570,13 +573,14 @@ mod tests {
     async fn drives_a_session_and_translates_events() {
         let (adapter, mut peer, root) = adapter_with_fake();
         let mut events = adapter.subscribe();
-        let opts = StartOpts { model: Some("haiku".into()), permission_mode: Some(crate::types::PermissionMode::AcceptEdits), tools: Some(vec![]), additional_dirs: vec!["/work/other".into()], env: [("COCKPIT_WORK_ITEM_URL".to_owned(), "https://x/1".to_owned())].into(), ..Default::default() };
+        let opts = StartOpts { model: Some("haiku".into()), permission_mode: Some(crate::types::PermissionMode::AcceptEdits), tools: Some(vec![]), additional_dirs: vec!["/work/other".into()], env: [("COCKPIT_WORK_ITEM_URL".to_owned(), "https://x/1".to_owned())].into(), context: Some("This session belongs to my project \"X\".".into()), ..Default::default() };
         let id = adapter.start(root.path(), "hi", opts).await.unwrap();
         assert_eq!(id, "sess-1");
         let start = peer.requests.recv().await.unwrap();
         assert_eq!(start["params"]["permissionMode"], "acceptEdits");
         assert_eq!(start["params"]["tools"], json!([]));
         assert_eq!(start["params"]["origin"], "app");
+        assert_eq!(start["params"]["context"], "This session belongs to my project \"X\".");
         assert_eq!((&start["params"]["additionalDirectories"], &start["params"]["env"]), (&json!(["/work/other"]), &json!({"COCKPIT_WORK_ITEM_URL": "https://x/1"})));
 
         peer.emit(json!({"type": "ready", "sessionId": ""}));

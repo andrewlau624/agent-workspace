@@ -143,8 +143,12 @@ fn scan_summary(path: &Path, len: u64) -> Result<Scan> {
         }
         if let Some(m) = parse_record(record, "") {
             let said = m.text();
-            if scan.first_prompt.is_none() && m.role == Role::User && !said.trim().is_empty() && !said.trim_start().starts_with('<') {
-                scan.first_prompt = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
+            if scan.first_prompt.is_none() && m.role == Role::User {
+                // What the user typed, without blocks the harness or the app added (a project's brief comes after it).
+                let typed: Vec<&str> = m.blocks.iter().filter_map(|b| if let Block::Text { text } = b { Some(text.as_str()) } else { None }).filter(|t| !t.trim().is_empty() && !t.trim_start().starts_with('<')).collect();
+                if !typed.is_empty() {
+                    scan.first_prompt = Some(truncate(&typed.join(" ").split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
+                }
             }
             if m.role == Role::Assistant && !said.trim().is_empty() {
                 scan.last_reply = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), LAST_REPLY_CHARS));
@@ -1006,6 +1010,11 @@ mod tests {
         assert_eq!(all[0].title.as_deref(), Some("Fix login"));
         assert_eq!(all[1].title.as_deref(), Some("fix the login bug"));
         assert_eq!(first_prompt(&project.join("new.jsonl")).unwrap().as_deref(), Some("fix the login bug"));
+        // A project's brief rides with the first prompt as a `<system-reminder>` block: the session is named by what was typed.
+        let briefed = r#"{"type":"user","uuid":"u9","sessionId":"s9","cwd":"/work/app","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"which pull request is this?"},{"type":"text","text":"<system-reminder>\nThis session belongs to my project \"Zebra\".\n</system-reminder>"}]}}"#;
+        let briefed_path = root.path().join("briefed.jsonl");
+        std::fs::write(&briefed_path, format!("{briefed}\n")).unwrap();
+        assert_eq!(first_prompt(&briefed_path).unwrap().as_deref(), Some("which pull request is this?"));
         assert_eq!((all[0].cwd.as_deref(), all[0].branch.as_deref()), (Some("/work/app"), Some("main")));
         assert_eq!(list_sessions(root.path(), Some(Path::new("/work/app"))).unwrap().len(), 2);
         assert!(list_sessions(root.path(), Some(Path::new("/elsewhere"))).unwrap().is_empty());

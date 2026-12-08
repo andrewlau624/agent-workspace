@@ -87,6 +87,8 @@ interface Live {
   holdQueue: boolean;
   /** Subagents and background tasks that started and have not ended, by task id (as `task_started` sent them). */
   tasks: Map<string, Json>;
+  /** `StartParams.context` not yet sent: it goes with the first message, even one typed after an opening without a prompt. */
+  context?: string;
 }
 
 /** An image or PDF sent along with a message. */
@@ -138,6 +140,8 @@ interface StartParams {
   deniedMcpServers?: string[];
   /** Nothing under the session's folders can be written: Bash runs in the OS sandbox with writes there denied. */
   readOnly?: boolean;
+  /** What the session is about (its project's issues, pull requests, sources, artifacts, worktrees): sent with the first message. */
+  context?: string;
 }
 
 /** A live session with no activity for this long is closed (its CLI process exits); `send` resumes it. */
@@ -269,19 +273,23 @@ function parseAttachments(value: unknown): Attachment[] {
  * The uuid is set here so it is known before the transcript echoes it: it is the id `rewindFiles`
  * takes, and the uuid of the prompt's record in the transcript file.
  */
-function userMessage(text: string, attachments: Attachment[] = []): SDKUserMessage & { uuid: string } {
+function userMessage(text: string, attachments: Attachment[] = [], context?: string): SDKUserMessage & { uuid: string } {
   const blocks = attachments.map((a) =>
     a.mediaType === "application/pdf"
       ? { type: "document", source: { type: "base64", media_type: a.mediaType, data: a.data }, ...(a.name ? { title: a.name } : {}) }
       : { type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } },
   );
-  const content = blocks.length > 0 ? [...blocks, ...(text.length > 0 ? [{ type: "text", text }] : [])] : text;
+  // After the typed text, so the session is still named by what the user asked; the app shows it as a quiet "Context" step.
+  const after = context ? [{ type: "text", text: `<system-reminder>\n${context}\n</system-reminder>` }] : [];
+  const typed = text.length > 0 ? [{ type: "text", text }] : [];
+  const content = blocks.length > 0 || after.length > 0 ? [...blocks, ...typed, ...after] : text;
   return { type: "user", uuid: randomUUID(), message: { role: "user", content }, parent_tool_use_id: null } as SDKUserMessage & { uuid: string };
 }
 
 /** Starts a turn with this message. Returns the message's uuid. */
 function pushUser(session: Live, text: string, attachments: Attachment[]): string {
-  const message = userMessage(text, attachments);
+  const message = userMessage(text, attachments, session.context);
+  session.context = undefined;
   session.busy = true;
   setState(session, "working");
   session.push(message);
@@ -527,6 +535,7 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     queue: [],
     holdQueue: false,
     tasks: new Map(),
+    ...(params.context ? { context: params.context } : {}),
   };
   live.set(sessionId, session);
   void pump(session);

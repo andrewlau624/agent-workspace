@@ -430,7 +430,11 @@ impl AgentAdapter for OpenCodeAdapter {
         if let Some(model) = &opts.model {
             self.inner.client.set_model(&id, model).await?;
         }
-        self.inner.client.prompt(&id, prompt).await?;
+        let prompt = match &opts.context {
+            Some(context) => format!("{context}\n\n{prompt}"),
+            None => prompt.to_owned(),
+        };
+        self.inner.client.prompt(&id, &prompt).await?;
         Ok(id)
     }
 

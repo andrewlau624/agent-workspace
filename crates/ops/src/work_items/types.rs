@@ -185,6 +185,15 @@ pub struct SessionPlace {
     pub warning: Option<String>,
 }
 
+/// What a session of a project is told about it when it starts, whichever way it was started.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionBrief {
+    /// The project's issues and pull requests, its other sources and artifacts, and where the session runs.
+    pub text: String,
+    /// `COCKPIT_WORK_ITEM_ID`, and `COCKPIT_WORK_ITEM_URL` when the project has one.
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
 /// What `work_item_start` did, or found already done.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StartedWork {

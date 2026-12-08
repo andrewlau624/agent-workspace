@@ -4,4 +4,4 @@ pub mod store;
 pub mod types;
 
 pub use service::{Cleanup, SessionStarter, StartRequest, WorkItemService};
-pub use types::{ActivityItem, Check, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, StartedWork, WorkItem, WorkItemKind, WorkItemStatus};
+pub use types::{ActivityItem, Check, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, StartedWork, WorkItem, WorkItemKind, WorkItemStatus};

@@ -314,6 +314,11 @@ pub struct StartOpts {
     /// Claude Code: text appended to its own system prompt (`systemPrompt: { preset, append }`). Set from an agent profile.
     #[serde(default)]
     pub append_system_prompt: Option<String>,
+    /// What the session is about (its project's issues, pull requests, sources, artifacts, worktrees),
+    /// given to the agent with the first message. Claude Code: a `<system-reminder>` block after the
+    /// typed text, kept in the transcript so a resumed session still has it. OpenCode: leads the prompt.
+    #[serde(default)]
+    pub context: Option<String>,
     /// Claude Code: the SDK's `effort` for the session.
     #[serde(default)]
     pub effort: Option<crate::inspect::types::Effort>,

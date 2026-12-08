@@ -113,7 +113,8 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
     const files = m.blocks.filter(attached).length;
     m.blocks.forEach((b, j) => {
       const key = `${m.id ?? `n${i}`}:${j}`;
-      if (attached(b) && (m.blocks.some((o) => o.type === "text" && !attached(o)) || m.blocks.findIndex(attached) !== j)) return;
+      // Shown on the prompt's bubble when there is one; context the app added (a project's brief) is not a prompt.
+      if (attached(b) && (m.blocks.some((o) => o.type === "text" && !attached(o) && !INJECTED.test(o.text.trimStart())) || m.blocks.findIndex(attached) !== j)) return;
       if (b.type === "text") {
         const text = b.text.trimStart();
         // A slash command the user (or "Start") sent reads as what was typed.

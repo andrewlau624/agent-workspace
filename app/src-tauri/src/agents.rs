@@ -13,6 +13,7 @@ use cockpit_agents::AgentService;
 use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use cockpit_core::Db;
+use cockpit_ops::work_items::SessionPlace;
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -173,9 +174,11 @@ pub(crate) fn session_dir(cwd: Option<&str>) -> anyhow::Result<PathBuf> {
     dir.canonicalize().with_context(|| format!("{} is not a folder on this Mac", dir.display()))
 }
 
-fn workspace_place(db: &Db, workspace_id: &str) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+/// The worktree a session was asked to run in: its folder, repo and branch (ops owns the table, read only here).
+fn workspace_place(db: &Db, workspace_id: &str) -> anyhow::Result<SessionPlace> {
     use rusqlite::OptionalExtension;
-    Ok(db.conn()?.query_row("SELECT repo, branch FROM workspaces WHERE id = ?1", [workspace_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    let found = db.conn()?.query_row("SELECT path, repo, branch FROM workspaces WHERE id = ?1", [workspace_id], |r| Ok(SessionPlace { cwd: r.get(0)?, workspace_id: Some(workspace_id.to_owned()), repo: r.get(1)?, branch: r.get(2)?, ..Default::default() })).optional()?;
+    found.with_context(|| format!("no workspace {workspace_id}"))
 }
 
 fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
@@ -185,21 +188,40 @@ fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
 #[tauri::command]
 pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
     let mut request = request;
+    let workspace = match &request.workspace_id {
+        Some(workspace) => Some(shape(workspace_place(&db, workspace))?),
+        None => None,
+    };
+    // A worktree named without a folder: the session runs in it.
+    if request.cwd.is_none() {
+        request.cwd = workspace.as_ref().and_then(|w| w.cwd.clone());
+    }
     // A project's session with no folder named starts where the project works.
-    if let (Some(item), None, None) = (request.work_item_id.clone(), &request.cwd, &request.workspace_id) {
-        let place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
-        request.cwd = place.cwd;
-        request.workspace_id = place.workspace_id;
-        request.additional_dirs.extend(place.additional_dirs);
+    let mut place = workspace.unwrap_or_default();
+    if let (Some(item), None) = (request.work_item_id.clone(), &request.cwd) {
+        place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
+        if let Some(warning) = &place.warning {
+            eprintln!("cockpit: project worktrees not all set up: {warning}");
+        }
+        request.cwd = place.cwd.clone();
+        request.workspace_id = place.workspace_id.clone();
+        request.additional_dirs.extend(place.additional_dirs.clone());
     }
     let dir = shape(session_dir(request.cwd.as_deref()))?;
-    // A session on a work item's worktree carries the workspace's repo and branch (ops owns the table, read only here).
-    let place: Option<(Option<String>, Option<String>)> = match &request.workspace_id {
-        Some(workspace) => shape(workspace_place(&db, workspace))?,
+    // The session is told what its project is about: tickets, pull requests, sources, artifacts, and where it runs.
+    let brief = match &request.work_item_id {
+        Some(item) => {
+            for refused in crate::ops::project_link_mentioned(db.inner().clone(), item.clone(), request.prompt.clone()).await? {
+                eprintln!("cockpit: link in the first prompt not added to the project: {refused}");
+            }
+            let here = SessionPlace { cwd: request.cwd.is_some().then(|| dir.to_string_lossy().into_owned()), additional_dirs: request.additional_dirs.clone(), ..place.clone() };
+            Some(crate::ops::project_brief_for_session(db.inner().clone(), item.clone(), here).await?)
+        }
         None => None,
     };
     let opening_only = request.prompt.trim().is_empty() && request.attachments.is_empty();
-    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, connectors_off: request.connectors_off, policy_project: request.work_item_id.clone(), ..Default::default() };
+    let (context, env) = brief.map(|b| (Some(b.text), b.env)).unwrap_or_default();
+    let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, connectors_off: request.connectors_off, policy_project: request.work_item_id.clone(), context, env, ..Default::default() };
     let id = shape(cockpit_agents::profiles::start(&agents, &db, request.profile_id.as_deref(), request.harness, &dir, &request.prompt, opts).await)?;
     let sessions = SessionService::new(&db);
     if opening_only {
@@ -207,17 +229,9 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
         let cwd = dir.to_string_lossy();
         shape(sessions.seen(&SessionSeen { id: &id, harness: request.harness, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(&cwd), transcript_path: None }))?;
     }
-    if let Some(item) = &request.work_item_id {
-        shape(sessions.set_field(&id, "work_item_id", Some(item)))?;
-    }
-    if let Some(workspace) = &request.workspace_id {
-        shape(sessions.set_field(&id, "workspace_id", Some(workspace)))?;
-    }
-    if let Some((repo, branch)) = place {
-        for (column, value) in [("repo", repo), ("branch", branch)] {
-            if value.is_some() {
-                shape(sessions.set_field(&id, column, value.as_deref()))?;
-            }
+    for (column, value) in [("work_item_id", &request.work_item_id), ("workspace_id", &request.workspace_id), ("repo", &place.repo), ("branch", &place.branch)] {
+        if let Some(value) = value {
+            shape(sessions.set_field(&id, column, Some(value)))?;
         }
     }
     shape(session_row(&db, &id))

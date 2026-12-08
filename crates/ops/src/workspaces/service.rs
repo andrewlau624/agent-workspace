@@ -191,19 +191,25 @@ impl<'a> WorkspaceService<'a> {
         let dir_name = repo_root.file_name().context("repo has no directory name")?;
         let path = self.root.join(dir_name).join(branch.replace('/', "-"));
         ensure!(!path.exists(), "{} already exists", path.display());
-        std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
+        let parent = path.parent().expect("worktree path has a parent");
+        std::fs::create_dir_all(parent)?;
         let path_str = path.to_string_lossy().into_owned();
         let remote_ref = format!("origin/{branch}");
-        if git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
-            git(&repo_root, &["worktree", "add", &path_str, &branch])?;
+        let added = if git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+            git(&repo_root, &["worktree", "add", &path_str, &branch]).map(drop)
         } else if git_succeeds(&repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{remote_ref}")]) {
-            git(&repo_root, &["worktree", "add", "--track", "-b", &branch, &path_str, &remote_ref])?;
+            git(&repo_root, &["worktree", "add", "--track", "-b", &branch, &path_str, &remote_ref]).map(drop)
         } else {
             let base = match &req.base {
-                Some(b) => b.clone(),
-                None => detect_base(&repo_root)?,
+                Some(b) => Ok(b.clone()),
+                None => detect_base(&repo_root),
             };
-            git(&repo_root, &["worktree", "add", "--no-track", "-b", &branch, &path_str, &base]).with_context(|| format!("create branch {branch} from {base}"))?;
+            base.and_then(|base| git(&repo_root, &["worktree", "add", "--no-track", "-b", &branch, &path_str, &base]).map(drop).with_context(|| format!("create branch {branch} from {base}")))
+        };
+        if let Err(e) = added {
+            // The repo's folder was made for this worktree: an empty one is not left behind.
+            remove_if_empty(parent)?;
+            return Err(e);
         }
         provision(&repo_root, &path)?;
         let workspace = Workspace {
@@ -247,10 +253,23 @@ impl<'a> WorkspaceService<'a> {
             let (_, common) = main_checkout(&path)?;
             // Our own check passed (or was overridden); --force lets git drop the provisioned untracked files.
             exec::run_ok(Command::new("git").arg("--git-dir").arg(&common).args(["worktree", "remove", "--force"]).arg(&path))?;
+            // The repo's folder under the worktree root goes with its last worktree.
+            let root = std::fs::canonicalize(&self.root)?;
+            if let Some(parent) = path.parent().filter(|p| *p != root && p.starts_with(&root)) {
+                remove_if_empty(parent)?;
+            }
         }
         self.store.delete(&workspace.id)?;
         Ok(workspace)
     }
+}
+
+/// Removes `dir` when nothing is in it.
+fn remove_if_empty(dir: &Path) -> Result<()> {
+    if dir.is_dir() && std::fs::read_dir(dir)?.next().is_none() {
+        std::fs::remove_dir(dir).with_context(|| format!("remove {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -322,7 +341,14 @@ pub(crate) mod tests {
         assert!(path.exists());
         svc.remove(path.to_str().unwrap(), true).unwrap();
         assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists(), "the repo's folder goes with its last worktree");
+        assert!(dir.path().join("worktrees").exists(), "the root stays");
         assert!(svc.list(None).unwrap().is_empty());
+
+        // A worktree git cannot make leaves no empty folder behind.
+        add_item(&db, "w2", "Bad base", Some(8));
+        assert!(svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w2".into()), base: Some("no-such-branch".into()), ..Default::default() }).is_err());
+        assert!(!dir.path().join("worktrees/repo").exists());
         assert!(repo.join("node_modules/pkg").exists(), "the shared node_modules must survive");
     }
 

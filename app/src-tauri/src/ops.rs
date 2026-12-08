@@ -10,7 +10,7 @@ use cockpit_core::types::Harness;
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
-use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
+use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -641,6 +641,16 @@ pub async fn project_place(db: State<'_, Db>, work_item_id: String) -> CmdResult
 /// For `session_start`: the project's place, with missing worktrees created.
 pub(crate) async fn project_place_for_session(db: Db, work_item_id: String) -> CmdResult<SessionPlace> {
     blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, true)).await
+}
+
+/// For `session_start`: the issues and pull requests the first prompt links to join the project.
+pub(crate) async fn project_link_mentioned(db: Db, work_item_id: String, prompt: String) -> CmdResult<Vec<String>> {
+    blocking(move || WorkItemService::new(&db).link_mentioned(&work_item_id, &prompt)).await
+}
+
+/// For `session_start`: what the session is told about its project, given where it runs.
+pub(crate) async fn project_brief_for_session(db: Db, work_item_id: String, place: SessionPlace) -> CmdResult<SessionBrief> {
+    blocking(move || WorkItemService::new(&db).session_brief(&work_item_id, &place)).await
 }
 
 /// Starts the session `work_item_start` asks for in this app's agent host.
