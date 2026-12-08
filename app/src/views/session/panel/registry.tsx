@@ -9,6 +9,10 @@ import { Artifacts } from "../Artifacts";
 import { Inspector } from "../Inspector";
 import { Changes } from "./Changes";
 import { PullRequest } from "./PullRequest";
+import { Glyph } from "../../../components/glyphs";
+import { Segmented } from "../../../components/ui";
+import { prTone } from "../../../lib/model";
+import { shownPr } from "../../../lib/sessionPrs";
 
 // xterm is fetched the first time a terminal tab opens.
 const Terminals = lazy(() => import("../Terminals").then((m) => ({ default: m.Terminals })));
@@ -21,7 +25,11 @@ export interface PanelContext {
   inspection: SessionInspection | undefined;
   unshaped: number;
   changes: SessionChanges | null;
-  pr?: WorkItem;
+  /** The session's pull requests, its own folder's first. */
+  prs: readonly WorkItem[];
+  /** The one the PR tab shows (its id); null: the first. */
+  prFocus: string | null;
+  onPrFocus: (id: string) => void;
   live: Live;
   kids: ChildSession[];
   /** The subagent open in the Agents tab (its key), or null for the list. */
@@ -55,12 +63,30 @@ export const PANEL_TABS: PanelTabDef[] = [
   {
     id: "pr",
     label: "Pull request",
-    shown: (c) => !!c.pr,
-    Body: ({ ctx }) => (
-      <div className="panel-body" role="tabpanel">
-        {ctx.pr && <PullRequest pr={ctx.pr} projectId={ctx.session.work_item_id ?? ctx.pr.parent_id ?? ctx.pr.id} sessionId={ctx.session.id} changes={ctx.changes} />}
-      </div>
-    ),
+    shown: (c) => c.prs.length > 0,
+    Body: ({ ctx }) => {
+      const pr = shownPr(ctx.prs, ctx.prFocus);
+      return (
+        <div className="panel-body" role="tabpanel">
+          {ctx.prs.length > 1 && pr && (
+            <Segmented
+              label="Pull request"
+              value={pr.id}
+              onChange={ctx.onPrFocus}
+              options={ctx.prs.map((p) => ({
+                value: p.id,
+                label: (
+                  <span title={`${p.repo ?? ""} #${p.number ?? ""} ${p.title}`}>
+                    <Glyph kind="pr" tone={prTone(p)} />#{p.number}
+                  </span>
+                ),
+              }))}
+            />
+          )}
+          {pr && <PullRequest key={pr.id} pr={pr} projectId={ctx.session.work_item_id ?? pr.parent_id ?? pr.id} sessionId={ctx.session.id} changes={ctx.changes} />}
+        </div>
+      );
+    },
   },
   {
     id: "agents",

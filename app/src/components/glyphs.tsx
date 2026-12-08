@@ -3,7 +3,8 @@
 // colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, idle.
 import type { ReactNode } from "react";
 import type { IconSize } from "./ui";
-import { onBranch, prTone, sessionPr, type Mark, type PrTone } from "../lib/model";
+import type { Mark, PrTone } from "../lib/model";
+import { prsTone } from "../lib/sessionPrs";
 import type { Session, WorkItem } from "../types";
 
 export type GlyphKind =
@@ -97,14 +98,16 @@ export interface RowGlyph {
   kind: GlyphKind;
   tone?: PrTone;
 }
-/** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, idle. */
-export function sessionGlyph(s: Session, blocked: boolean, items: WorkItem[]): RowGlyph {
+/** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, idle.
+ *  `prs`: its pull requests (`session_pull_requests`); several are marked with the one that wants the user most.
+ *  On a branch with none of them: the "branch" mark. */
+export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkItem[]): RowGlyph {
   if (blocked || s.state === "waiting") return { kind: "needs" };
   if (s.state === "failed") return { kind: "failed" };
   if (s.state === "working") return { kind: "working" };
-  const pr = sessionPr(s, items);
-  if (pr) return { kind: "pr", tone: prTone(pr) };
-  if (onBranch(s)) return { kind: "branch" };
+  const tone = prsTone(prs);
+  if (tone) return { kind: "pr", tone };
+  if (s.branch) return { kind: "branch" };
   return { kind: s.changed_since_seen ? "unread" : "idle" };
 }
 /** The glyph of a rolled-up mark (a project, a rail icon). */

@@ -315,6 +315,11 @@ export interface Place {
   workspace_id: string | null; // the app's worktree row, when it has one
   is_cwd: boolean; // the session's own folder (never for a project's places)
 }
+/** The pull requests of one session, by id, own folder's first (cockpit_ops::places::SessionPullRequests). */
+export interface SessionPullRequests {
+  session_id: string;
+  pull_request_ids: string[];
+}
 export interface StartedWork {
   work_item: WorkItem;
   session_id: string;

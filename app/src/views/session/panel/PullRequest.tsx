@@ -20,12 +20,14 @@ const RISK: Record<string, string> = { low: "Low risk", medium: "Medium risk", h
 /** The "src/invoices/cursor.ts: " a check item may start with: the item says what to check, not where. */
 const CHECK_PATH = /^`?[\w.@/-]+\.\w+(?::\d+)?`?:\s+/;
 
-/** The pull request on the session's branch: its state, what it changes, its checks, what reviewers said,
+/** One of the session's pull requests: its state, what it changes, its checks, what reviewers said,
  *  the analysis, and the review findings (with the actions that dismiss, send or post them). */
 export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkItem; projectId: string; sessionId: string | null; changes: SessionChanges | null }) {
   const app = useApp();
-  const checks = useQuery(() => api.workItemChecks(projectId), [projectId, pr.updated_at]);
-  const activity = useQuery(() => api.projectActivity(projectId, 100), [projectId, pr.updated_at]);
+  // Its checks and activity are kept under the project it belongs to, which need not be the session's.
+  const holder = pr.parent_id ?? pr.id;
+  const checks = useQuery(() => api.workItemChecks(holder), [holder, pr.updated_at]);
+  const activity = useQuery(() => api.projectActivity(holder, 100), [holder, pr.updated_at]);
   const details = useQuery(
     () => (pr.repo && pr.number !== null ? api.prDetails(pr.repo, pr.number) : Promise.resolve(null)),
     [pr.repo, pr.number, pr.updated_at],

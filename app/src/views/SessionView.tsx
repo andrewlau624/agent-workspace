@@ -3,12 +3,13 @@ import { createPortal } from "react-dom";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
-import { Empty, Icon, IconButton, InlineEdit } from "../components/ui";
+import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
-import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
+import { prTone, routeHash, sessionTitle } from "../lib/model";
+import { prChip } from "../lib/sessionPrs";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
-import type { Session, SessionInspection } from "../types";
+import type { Session, SessionInspection, WorkItem } from "../types";
 import { SessionMenu } from "../components/SessionMenu";
 import { useTerminalAsked } from "../lib/terminalAsk";
 import { renameTab, useTabstripSlot } from "./project/ProjectView";
@@ -18,6 +19,8 @@ import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl }
 import { Transcript } from "./session/Transcript";
 import { Counts } from "./session/Work";
 import { MIN_COLUMN, useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
+
+const NO_PRS: WorkItem[] = [];
 
 export const SESSION_SHORTCUTS = [
   { keys: "↵", label: "Send the message (queued while a turn runs)" },
@@ -93,14 +96,18 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const [agentFocus, setAgentFocus] = useState<string | null>(null);
   const openAgent = (key: string | null) => (setAgentFocus(key), show("agents"));
   const hasAgents = (kids.data?.length ?? 0) > 0 || Object.keys(live.tasks).length > 0 || live.messages.some((m) => m.blocks.some((b) => b.type === "tool_call" && b.name === "Agent"));
-  // The pull request on the session's branch.
-  const pr = sessionPr(session, app.items);
+  // Its pull requests (the ones on its places' branches, and its project's), and the one the PR tab shows.
+  const prsQuery = useQuery(() => api.sessionPullRequests(session.id), [session.id], `session-prs:${session.id}`);
+  const prs = prsQuery.data ?? NO_PRS;
+  const chip = prChip(prs);
+  const [prFocus, setPrFocus] = useState<string | null>(null);
+  const openPr = (id: string) => (setPrFocus(id), show("pr"));
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });
   const mode = useModeControl({ sessionId: session.id, inspection });
   const blocked = app.openInbox.some((i) => i.session_id === session.id);
-  const glyph = sessionGlyph(session, blocked, app.items);
+  const glyph = sessionGlyph(session, blocked, prs);
   const title = sessionTitle(session, app.prompts);
   // In a project, the controls go to the tab strip; only the session on screen puts them there.
   const strip = useTabstripSlot();
@@ -153,10 +160,23 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             )}
           </span>
           <span className="crumb-chips">
-            {pr && (
-              <button type="button" className="crumb-chip" title={pr.title} aria-label={`Pull request ${pr.number}`} data-top="pr" onClick={() => toggle("pr")}>
-                <Glyph kind="pr" tone={prTone(pr)} />#{pr.number}
+            {chip?.kind === "one" && (
+              <button type="button" className="crumb-chip" title={chip.pr.title} aria-label={`Pull request ${chip.pr.number}`} data-top="pr" onClick={() => (setPrFocus(chip.pr.id), toggle("pr"))}>
+                <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
               </button>
+            )}
+            {chip?.kind === "many" && (
+              <Menu
+                label={`${chip.prs.length} pull requests`}
+                align="end"
+                trigger={
+                  <span className="crumb-chip" data-top="pr">
+                    <Glyph kind="pr" tone={chip.tone} />
+                    {chip.prs.length}
+                  </span>
+                }
+                items={chip.prs.map((p) => ({ label: `#${p.number} ${p.title}`, title: p.repo ?? undefined, checked: ws.open && ws.tab === "pr" && p.id === prFocus, onSelect: () => openPr(p.id) }))}
+              />
             )}
           </span>
           <span className="crumb-end">
@@ -207,9 +227,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </header>
         )}
 
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} onOpenAgent={openAgent} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
+        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} onOpenPr={openPr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
-      {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, pr, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, prs, prFocus, onPrFocus: setPrFocus, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
     </div>
   );
 }

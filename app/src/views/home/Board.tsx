@@ -12,7 +12,7 @@ import { prefetchSession } from "../../components/shell/Kept";
 import { InlineEdit } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useQuery } from "../../lib/hooks";
-import { ago, prTone, routeHash, sessionPr, sessionRoute, sessionTitle } from "../../lib/model";
+import { ago, prTone, routeHash, sessionRoute, sessionTitle } from "../../lib/model";
 import type { Session, WorkItem } from "../../types";
 
 const SHOWN = 5;
@@ -43,7 +43,7 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
         <InlineEdit value={title} label="Name" editing onSave={(next) => (setRenaming(false), app.renameSession(session, next))} onCancel={() => setRenaming(false)} />
       </div>
     );
-  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.items)} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
+  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
 function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
   const [all, setAll] = useState(false);
@@ -98,7 +98,8 @@ export function HomeBoard() {
   const projects = app.items.filter((i) => i.source === "manual" && i.status === "open" && !i.parent_id);
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
   const prHref = (pr: WorkItem) => {
-    const s = app.sessions.find((x) => sessionPr(x, app.items)?.id === pr.id);
+    // The session whose own folder is on its branch, else any session it is one of.
+    const s = app.sessions.find((x) => app.sessionPrs(x.id)[0]?.id === pr.id) ?? app.sessions.find((x) => app.sessionPrs(x.id).some((p) => p.id === pr.id));
     return routeHash(s ? sessionRoute(s) : { view: "item", id: pr.parent_id ?? pr.id, tab: `p:${pr.id}` });
   };
   const markAll = () => {

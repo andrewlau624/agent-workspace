@@ -7,7 +7,7 @@ use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::types::StartOpts;
 use cockpit_core::types::Harness;
-use cockpit_ops::places::{Place, PlaceService};
+use cockpit_ops::places::{Place, PlaceService, SessionPullRequests};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
@@ -653,6 +653,20 @@ pub async fn project_places(db: State<'_, Db>, work_item_id: String) -> CmdResul
 pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
     let db = db.inner().clone();
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_session(&session_id)).await
+}
+
+/// The session's pull requests: the ones on the branches of its places, and its project's.
+#[tauri::command]
+pub async fn session_pull_requests(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<WorkItem>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests(&session_id)).await
+}
+
+/// `session_pull_requests` of many sessions at once, by id: what lists of sessions mark their rows with.
+#[tauri::command]
+pub async fn sessions_pull_requests(db: State<'_, Db>, session_ids: Vec<String>) -> CmdResult<Vec<SessionPullRequests>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests_by_session(&session_ids)).await
 }
 
 /// For `session_start`: the project's place, with missing worktrees created.

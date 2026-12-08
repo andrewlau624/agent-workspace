@@ -1,14 +1,15 @@
 use super::store::{PlaceStore, SessionFolder};
-use super::types::Place;
+use super::types::{Place, SessionPullRequests};
 use crate::exec;
 use crate::work_items::store::WorkItemStore;
-use crate::work_items::ResourceKind;
+use crate::work_items::{ResourceKind, WorkItem, WorkItemKind};
 use crate::workspaces::store::WorkspaceStore;
 use crate::workspaces::WorkspaceService;
 use anyhow::{Context, Result};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,6 +21,17 @@ pub struct PlaceService<'a> {
     db: &'a Db,
     /// Where the app makes a folder for a session started without one (`cockpit_core::paths::scratch()`).
     scratch: PathBuf,
+    /// What git said, for the life of this service (one command), so the places of many sessions of
+    /// the same repos cost one `git` run per folder and per repo.
+    git: RefCell<GitAnswers>,
+}
+
+#[derive(Default)]
+struct GitAnswers {
+    /// Folder → its repo's shared git dir (`None`: not in a git checkout).
+    common_dirs: HashMap<PathBuf, Option<PathBuf>>,
+    /// Shared git dir → the repo's worktrees.
+    worktrees: HashMap<PathBuf, Vec<Worktree>>,
 }
 
 /// A folder the app knows, with the workspace row it came from.
@@ -29,6 +41,7 @@ struct Seed {
 }
 
 /// One entry of `git worktree list --porcelain`.
+#[derive(Clone)]
 struct Worktree {
     path: PathBuf,
     branch: Option<String>,
@@ -43,7 +56,35 @@ struct Repo {
 
 impl<'a> PlaceService<'a> {
     pub fn new(db: &'a Db, scratch: PathBuf) -> Self {
-        Self { db, scratch }
+        Self { db, scratch, git: RefCell::default() }
+    }
+
+    /// The session's pull requests: every tracked one whose head is the branch checked out in one of
+    /// its places (`for_session`: its folders, its project's, its child sessions'), and the ones its
+    /// project holds. Matched on (repo, branch) as GitHub records the head; a place whose repo is not
+    /// a GitHub `owner/name` has none. The one on the session's own folder first, then the most recently updated.
+    pub fn pull_requests(&self, session_id: &str) -> Result<Vec<WorkItem>> {
+        let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
+        let store = WorkItemStore { db: self.db };
+        let mut own: Vec<WorkItem> = vec![];
+        let mut rest: Vec<WorkItem> = vec![];
+        for place in self.for_session(session_id)? {
+            let (Some(repo), Some(branch)) = (&place.repo, &place.branch) else { continue };
+            let found = store.pull_requests_from(repo, branch)?;
+            if place.is_cwd { own.extend(found) } else { rest.extend(found) }
+        }
+        if let Some(item) = &session.work_item_id {
+            rest.extend(store.members(&store.project_of(item)?)?.into_iter().filter(|m| m.kind == Some(WorkItemKind::Pr)));
+        }
+        own.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        rest.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        let mut seen = HashSet::new();
+        Ok(own.into_iter().chain(rest).filter(|pr| seen.insert(pr.id.clone())).collect())
+    }
+
+    /// `pull_requests` of each session, by id: what a list of sessions marks each row with.
+    pub fn pull_requests_by_session(&self, session_ids: &[String]) -> Result<Vec<SessionPullRequests>> {
+        session_ids.iter().map(|id| Ok(SessionPullRequests { session_id: id.clone(), pull_request_ids: self.pull_requests(id)?.into_iter().map(|pr| pr.id).collect() })).collect()
     }
 
     /// Where the session can open a terminal: its own folder first, then the rest.
@@ -156,14 +197,14 @@ impl<'a> PlaceService<'a> {
         };
         for seed in seeds {
             let path = PathBuf::from(&seed.path);
-            let Some(common_dir) = common_dir(&path)? else {
+            let Some(common_dir) = self.common_dir(&path)? else {
                 add(&path, None, seed.workspace_id)?;
                 continue;
             };
             let at = match repos.iter().position(|r| r.common_dir == common_dir) {
                 Some(at) => at,
                 None => {
-                    let worktrees = worktree_list(&path)?;
+                    let worktrees = self.worktree_list(&common_dir, &path)?;
                     let main = worktrees.first().map(|w| w.path.clone()).unwrap_or_else(|| path.clone());
                     repos.push(Repo { common_dir, label: WorkspaceService::repo_label(&main), worktrees });
                     let repo = repos.last().expect("just pushed");
@@ -177,6 +218,24 @@ impl<'a> PlaceService<'a> {
         }
         places.sort_by_key(|p| !p.is_cwd);
         Ok(places)
+    }
+
+    fn common_dir(&self, path: &Path) -> Result<Option<PathBuf>> {
+        if let Some(known) = self.git.borrow().common_dirs.get(path) {
+            return Ok(known.clone());
+        }
+        let found = common_dir(path)?;
+        self.git.borrow_mut().common_dirs.insert(path.to_owned(), found.clone());
+        Ok(found)
+    }
+
+    fn worktree_list(&self, common_dir: &Path, path: &Path) -> Result<Vec<Worktree>> {
+        if let Some(known) = self.git.borrow().worktrees.get(common_dir) {
+            return Ok(known.clone());
+        }
+        let found = worktree_list(path)?;
+        self.git.borrow_mut().worktrees.insert(common_dir.to_owned(), found.clone());
+        Ok(found)
     }
 }
 
@@ -329,6 +388,57 @@ mod tests {
         let loose = svc.for_session("loose").unwrap();
         assert_eq!(loose.iter().map(|p| (p.path.clone(), p.is_cwd)).collect::<Vec<_>>(), vec![(real(&scratch), true)]);
         assert!(svc.for_session("missing").is_err());
+    }
+
+    /// A tracked pull request of `repo` whose head is `head_repo`'s `head_ref`.
+    fn pr(db: &Db, id: &str, repo: &str, head_repo: &str, head_ref: &str, updated_at: &str) {
+        let number: i64 = id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap();
+        db.conn().unwrap().execute(
+            "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, head_ref, head_repo) VALUES (?1, 'github', 'pr', ?1, ?2, ?3, ?4, 'open', 'open', ?5, ?5, ?6, ?7)",
+            rusqlite::params![id, format!("https://github.com/{repo}/pull/{number}"), repo, number, updated_at, head_ref, head_repo],
+        ).unwrap();
+    }
+
+    #[test]
+    fn a_sessions_pull_requests_are_the_ones_on_its_places_branches_and_its_projects() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/app.git"]);
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        git(&repo, &["worktree", "add", "-q", "-b", "feat/a", a.to_str().unwrap()]);
+        git(&repo, &["worktree", "add", "-q", "-b", "feat/b", b.to_str().unwrap()]);
+        // The session works in `a`; a subagent pushed `b` from its own worktree.
+        session(&db, "s", &a);
+        pr(&db, "pr1", "o/app", "o/app", "feat/a", "2026-01-01T00:00:00Z");
+        pr(&db, "pr2", "o/app", "O/App", "feat/b", "2026-01-03T00:00:00Z");
+        // Not the session's: a fork's branch of the same name, an archived one, one on a branch nobody checked out.
+        pr(&db, "pr3", "o/app", "ann/app", "feat/b", "2026-01-05T00:00:00Z");
+        pr(&db, "pr5", "o/app", "o/app", "feat/b", "2026-01-06T00:00:00Z");
+        db.conn().unwrap().execute("UPDATE work_items SET archived_at = '2026-01-07T00:00:00Z' WHERE id = 'pr5'", []).unwrap();
+        pr(&db, "pr6", "o/app", "o/app", "elsewhere", "2026-01-08T00:00:00Z");
+        // A pull request in another repo, linked to the project.
+        pr(&db, "pr4", "o/other", "o/other", "fix", "2026-01-04T00:00:00Z");
+
+        let svc = PlaceService::new(&db, dir.path().join("scratch"));
+        let ids = |prs: Vec<WorkItem>| prs.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        // Its own folder's first even though it is older; then by last update.
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr2"]);
+
+        let project = WorkItemService::new(&db).create("App").unwrap();
+        SessionService::new(&db).set_work_item("s", Some(&project.id)).unwrap();
+        WorkItemStore { db: &db }.attach(&project.id, "pr4", "https://github.com/o/other/pull/4").unwrap();
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr4", "pr2"]);
+
+        // A session outside any repo and project has none.
+        let loose = dir.path().join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        session(&db, "loose", &loose);
+        let by_session = svc.pull_requests_by_session(&["s".into(), "loose".into()]).unwrap();
+        assert_eq!(by_session, vec![
+            SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into(), "pr2".into()] },
+            SessionPullRequests { session_id: "loose".into(), pull_request_ids: vec![] },
+        ]);
+        assert!(svc.pull_requests("missing").is_err());
     }
 
     #[test]

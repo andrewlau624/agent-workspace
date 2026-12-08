@@ -18,6 +18,7 @@ import { sidecarNotReady } from "./lib/errors";
 import { GHOST, isGhost, seed } from "./lib/starting";
 import { KeptSessions } from "./components/shell/Kept";
 import { tokenPx } from "./lib/tokens";
+import { prsBySession } from "./lib/sessionPrs";
 
 export interface StartOptions {
   prompt: string;
@@ -73,6 +74,8 @@ export interface AppState extends Toaster {
   /** Each of these shows its result at once and takes it back, with a toast, if the backend refuses. */
   renameSession: (session: Session, title: string) => void;
   updateProject: (item: WorkItem, patch: ProjectPatch) => void;
+  /** A session's pull requests (`session_pull_requests`), its own folder's first: what its row is marked with. */
+  sessionPrs: (sessionId: string) => readonly WorkItem[];
   deleteProject: (item: WorkItem) => void;
   /** A loose chat becomes a project of the same name, with the chat in it. */
   promote: (session: Session) => void;
@@ -251,6 +254,11 @@ export function App() {
   const items = useQuery(() => api.workItemsList(), [], "items");
   const prompts = useQuery(() => api.sessionPrompts(), [], "prompts");
 
+  // Every listed session's pull requests in one call: rows of sessions are marked with them.
+  const sessionIds = (sessions.data ?? EMPTY).map((s: Session) => s.id).join(" ");
+  const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [sessionIds], "sessions-prs");
+  const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
+  useEffect(() => void (prLists.error && fail(`Could not find the sessions' pull requests: ${prLists.error}`)), [prLists.error, fail]);
   const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error;
   const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload());
   // Only a session blocked on the user waits for them: that is the inbox, its count, and "Needs you".
@@ -423,6 +431,7 @@ export function App() {
     paneOpen: narrow ? peek : sideOpen,
     rail,
     renameSession,
+    sessionPrs: (id) => prsOf.get(id) ?? EMPTY,
     updateProject,
     deleteProject,
     promote,

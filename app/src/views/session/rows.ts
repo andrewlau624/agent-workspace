@@ -1,7 +1,7 @@
 // Turns the stored messages into what the column shows: your message, one folded line for the work of a turn,
 // and the answer. A tool result arrives in a later message than its call and is shown inside the call.
 import { baseName } from "../../lib/model";
-import type { DiffHunk, Message, ToolDetail } from "../../types";
+import type { DiffHunk, Message, ToolDetail, WorkItem } from "../../types";
 import type { Notice } from "./live";
 
 export type Step =
@@ -27,7 +27,7 @@ export type Row =
   | { key: string; kind: "text"; at: number; text: string; streaming?: boolean }
   | { key: string; kind: "quiet"; at: number; step: Extract<Step, { kind: "quiet" }> }
   | { key: string; kind: "output"; at: number; text: string }
-  | { key: string; kind: "pr"; at: number; url: string; repo: string; number: number }
+  | { key: string; kind: "pr"; at: number; pr: WorkItem }
   | { key: string; kind: "denied"; at: number; tool: string; reason: string; subagent: boolean }
   | { key: string; kind: "alert" | "info"; at: number; text: string }
   | { key: string; kind: "now" | "failed"; at: number };
@@ -37,7 +37,6 @@ const toolName = (name: string) => (name === "Task" ? "Agent" : name === "MultiE
 const SETTING = /^\/(model|effort|fast|permissions)$/;
 export const INJECTED = /^<(system-reminder|[a-z-]*hook[a-z-]*|command-[a-z-]+|local-command-[a-z-]+)>/i;
 const STDOUT = /^<local-command-stdout>([\s\S]*?)(?:<\/local-command-stdout>|$)/;
-const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 
 const str = (input: unknown, key: string): string | undefined => (input && typeof input === "object" && typeof (input as Record<string, unknown>)[key] === "string" ? ((input as Record<string, unknown>)[key] as string) : undefined);
 export const filePath = (input: unknown) => str(input, "file_path") ?? str(input, "notebook_path") ?? str(input, "path");
@@ -80,22 +79,20 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
   const outputs = new Set<string>();
   let lastPrompt: string | null = null;
   let at = 0;
-  // The turn being read: its folded line, how many answer rows trail it, and the cards it earned.
+  // The turn being read: its folded line, and how many answer rows trail it.
   let work: WorkRow | null = null;
   let tail = 0;
   let start = 0;
   let end = 0;
   let open = false;
   let quietCommand = false;
-  let cards: Row[] = [];
 
   const close = (running: boolean) => {
     if (work) {
       work.running = running;
       work.ms = running ? null : Math.max(0, end - start);
     }
-    rows.push(...cards);
-    [work, tail, cards, open] = [null, 0, [], false];
+    [work, tail, open] = [null, 0, false];
   };
   /** The folded line of this turn; answers written before more work move inside it, in order. */
   const fold = (key: string): WorkRow => {
@@ -174,15 +171,49 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
           const size = changeSize(b.detail);
           [w.add, w.del] = [w.add + size.add, w.del + size.del];
         }
-        // The agent opened or updated a pull request: a card, after what it says about it.
-        const pr = !b.is_error && /\bgh\s+pr\s+(create|edit|ready|reopen|merge)\b/.test(str(call.input, "command") ?? "") ? b.text.match(PR_URL) : null;
-        if (pr && w === work && !cards.some((c) => c.kind === "pr" && c.url === pr[0])) cards.push({ key: `pr:${key}`, kind: "pr", at, url: pr[0], repo: pr[1]!, number: Number(pr[2]) });
       }
     });
     end = at;
   });
   close(busy);
   return { rows, calls, lastPrompt, outputs };
+}
+
+/** A card for each of the session's pull requests (`session_pull_requests`) that GitHub says was opened or
+ *  changed during a turn, after what that turn says. A turn runs from its prompt to the next prompt: work a
+ *  background task did after the answer, and the agent's reply to its result, count as the turn that started
+ *  it. The last turn ends at its last message, or not yet while the session works or a task of it runs.
+ *  "Changed" is GitHub's own clock on the pull request: `created_at` (opened) and `updated_at` (pushed to,
+ *  commented on, reviewed, merged, closed; the most recent only, so an earlier turn's card moves to the
+ *  latest turn that changed it while its "opened" card stays). A pull request the app does not track has no card. */
+export function withPrCards(rows: Row[], prs: readonly WorkItem[], open: boolean): Row[] {
+  const starts = rows.flatMap((r, i) => (r.kind === "user" ? [i] : []));
+  if (starts.length === 0 || prs.length === 0) return rows;
+  // The turn whose window holds `at`, by the index of its prompt in `starts`; -1 for none.
+  const turnAt = (at: number) => {
+    if (Number.isNaN(at)) return -1;
+    for (let t = starts.length - 1; t >= 0; t -= 1) {
+      if (at < rows[starts[t]!]!.at) continue;
+      if (t < starts.length - 1 || open) return t;
+      return at <= rows[rows.length - 1]!.at ? t : -1;
+    }
+    return -1;
+  };
+  const cards = new Map<number, WorkItem[]>();
+  for (const pr of prs) {
+    for (const t of new Set([turnAt(Date.parse(pr.created_at)), turnAt(Date.parse(pr.updated_at))])) {
+      if (t >= 0) cards.set(t, [...(cards.get(t) ?? []), pr]);
+    }
+  }
+  if (cards.size === 0) return rows;
+  const out: Row[] = [];
+  starts.forEach((from, t) => {
+    if (t === 0) out.push(...rows.slice(0, from));
+    const to = starts[t + 1] ?? rows.length;
+    const turn = rows.slice(from, to);
+    out.push(...turn, ...(cards.get(t) ?? []).map((pr): Row => ({ key: `pr:${turn[0]!.key}:${pr.id}`, kind: "pr", at: turn[turn.length - 1]!.at, pr })));
+  });
+  return out;
 }
 
 /** Puts what is not a message where it happened: after the last row that is not newer than it. */
