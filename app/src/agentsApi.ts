@@ -219,6 +219,8 @@ export interface ChildSession {
   model?: string | null;
   /** Image and PDF paths sent with its first prompt. */
   images?: string[];
+  /** Who chose its model; null for children recorded before this was kept. */
+  model_choice?: ModelChoice | null;
   state: ChildState;
   workspace_id: string | null;
   worktree_path: string | null;
@@ -233,6 +235,83 @@ export interface ChildSession {
   archived: boolean;
   created_at: string;
   updated_at: string;
+}
+
+// ── routing (cockpit_agents::routing::types; serde shapes, do not drift) ──
+
+/** A plan usage window, as the Claude Agent SDK names it. */
+export type UsageWindowKind = "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "seven_day_oauth_apps" | "overage";
+export type LimitStatus = "allowed" | "allowed_warning" | "rejected";
+/** Who chose a child's model. "routed": the app moved it to the first fallback near the usage limit. */
+export type ModelSource = "agent" | "user" | "profile" | "default" | "routed";
+
+/** The latest state of one usage window; past its reset time it reads as reset (0%, no reset time). */
+export interface UsageWindow {
+  kind: UsageWindowKind;
+  /** 0…100; null when the report gave no share. */
+  used_percent: number | null;
+  /** RFC 3339. */
+  resets_at: string | null;
+  status: LimitStatus | null;
+  is_using_overage: boolean | null;
+  updated_at: string;
+}
+
+export interface ModelRef {
+  harness: Harness;
+  /** Claude Code: a model id or alias; OpenCode: providerID/modelID; Codex: a Codex model id. */
+  model: string;
+}
+
+/** What a model's recorded turns add up to. */
+export interface Measured {
+  turns: number;
+  output_tokens: number;
+  /** All that was paid per million output tokens written, input and cache included. */
+  usd_per_m_output: number | null;
+  tokens_per_second: number | null;
+  last_used: string;
+}
+
+/** What is known about a model from data. Both null: not measured yet. */
+export interface ModelFacts {
+  harness: Harness;
+  model: string;
+  measured: Measured | null;
+  /** The provider's published price (OpenCode metadata), US$ per million tokens. */
+  list_price: { input_per_m: number; output_per_m: number } | null;
+}
+
+export interface RoutingSettings {
+  /** Routing is active when a usage window is at or above this share used (1…100, default 80). */
+  prefer_fallback_at: number;
+  /** First preferred. Empty: routing is off. */
+  fallback_models: ModelRef[];
+}
+
+export interface Fallback extends ModelRef {
+  /** Its harness is installed here. */
+  installed: boolean;
+  facts: ModelFacts;
+}
+
+export interface RoutingState {
+  prefer_fallback_at: number;
+  /** A fallback is configured and installed, and some window is at or above the threshold. */
+  active: boolean;
+  trigger: UsageWindow | null;
+  /** Most used first. */
+  usage: UsageWindow[];
+  fallbacks: Fallback[];
+  /** The sentence `list_agents` gives the agent. */
+  guidance: string;
+}
+
+export interface ModelChoice {
+  source: ModelSource;
+  /** "routed": the window at or above the threshold, and how much of it was used. */
+  window?: UsageWindowKind | null;
+  used_percent?: number | null;
 }
 
 export interface ChildSettings {
@@ -299,6 +378,13 @@ export interface AgentsBackend {
   childRemoveWorktree(childId: string, force?: boolean): Promise<ChildSession>;
   childrenSettings(): Promise<ChildSettings>;
   childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>;
+
+  // ── routing (src-tauri/src/routing.rs) ──
+  routingState(): Promise<RoutingState>;
+  routingSettings(): Promise<RoutingSettings>;
+  routingSetSettings(settings: RoutingSettings): Promise<RoutingSettings>;
+  /** Every model used or priced, cheapest measured first. */
+  modelFacts(): Promise<ModelFacts[]>;
 }
 
 export const agentsReal: AgentsBackend = {
@@ -328,4 +414,8 @@ export const agentsReal: AgentsBackend = {
   childRemoveWorktree: (childId, force) => invoke("child_remove_worktree", { childId, force: force ?? null }),
   childrenSettings: () => invoke("children_settings"),
   childrenSetSettings: (settings) => invoke("children_set_settings", { settings }),
+  routingState: () => invoke("routing_state"),
+  routingSettings: () => invoke("routing_settings"),
+  routingSetSettings: (settings) => invoke("routing_set_settings", { settings }),
+  modelFacts: () => invoke("model_facts"),
 };

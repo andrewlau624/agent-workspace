@@ -8,6 +8,7 @@ import { MOCK_MODE } from "./mock/flag";
 import { CommandError } from "./lib/errors";
 import { mock } from "./mock";
 import { rrwReal, type RrwBackend } from "./rrw/api";
+import type { UsageWindow } from "./agentsApi";
 import type {
   AccountInfo,
   DbChanged,
@@ -197,7 +198,8 @@ export interface Backend {
   /** MCP servers with their tools; null when the session is not open in the app. */
   sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>;
   /** The plan's usage windows as the SDK reports them (experimental there: the shape may change; rejects when unavailable). */
-  sessionPlanUsage(sessionId: string): Promise<unknown>;
+  /** Reads the plan's usage through a live session, keeps it, and answers every window's current state. */
+  sessionPlanUsage(sessionId: string): Promise<UsageWindow[]>;
   /** Stops one subagent or background task. false: the session is not open in the app. */
   sessionStopTask(sessionId: string, taskId: string): Promise<boolean>;
   /** The end of what a background shell or Monitor wrote (the last 64 KB once it ended). Only the session's own tasks. */

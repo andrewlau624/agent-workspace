@@ -5,6 +5,7 @@ import { useActive, useQuery } from "../../lib/hooks";
 import type { Effort, ModelInfo, PermissionMode, SessionInspection } from "../../types";
 import { api } from "../../api";
 import { modelName } from "../../lib/model";
+import { factsFor, factsHint } from "../../lib/routing";
 import { bypassConfirmed, confirmBypass, CYCLE, CYCLE_EVENT, MODES, modeLabel } from "../../lib/modes";
 
 const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
@@ -49,6 +50,8 @@ export function useModelControl({ sessionId, inspection, choice, onChoice }: { s
   const app = useApp();
   const models = useQuery(() => api.modelsList(), []);
   const list: ModelInfo[] = models.data ?? [];
+  // What each model was measured at (speed, all-in cost), found by the id its name resolves to.
+  const facts = useQuery(() => api.modelFacts(), [], "model-facts").data;
   // What was just picked shows at once; the session's own report replaces it, and a refusal takes it back.
   const [picked, setPicked] = useState<{ model?: string; effort?: string }>({});
   const saidModel = inspection?.chosen_model ?? inspection?.model ?? null;
@@ -64,6 +67,7 @@ export function useModelControl({ sessionId, inspection, choice, onChoice }: { s
     ...list.map((m, n) => ({
       label: modelName(m),
       title: m.description || undefined,
+      hint: factsHint(factsFor(facts, "claude_code", m.resolved_model, m.value)),
       section: n === 0 ? "Model" : undefined,
       checked: m === current || (!current && !model && m.value === "default"),
       onSelect: () => (sessionId ? (setPicked((p) => ({ ...p, model: m.value })), void api.sessionSetModel(sessionId, m.value).then(told, undo)) : onChoice?.({ model: m.value, mode: choice?.mode ?? null })),

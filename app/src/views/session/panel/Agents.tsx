@@ -5,10 +5,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import { useApp } from "../../../App";
 import { api } from "../../../api";
 import type { ChildSession, ProfileEntry } from "../../../agentsApi";
-import { Button, Dialog, Empty, Icon, Live as LiveDot } from "../../../components/ui";
+import { Button, Chip, Dialog, Empty, Icon, Live as LiveDot } from "../../../components/ui";
 import { humanError } from "../../../lib/errors";
 import { childAtWork, HARNESS_NAME, keptWorktree } from "../../../lib/model";
 import { useQuery } from "../../../lib/hooks";
+import { choiceChip, modelLabel } from "../../../lib/routing";
 import { Markdown } from "../../../components/Markdown";
 import type { Message, Session, TaskOutput } from "../../../types";
 import type { Live, TaskRun } from "../live";
@@ -79,7 +80,13 @@ const opens = (e: AgentEntry) => e.agent || hasOutput(e);
 
 const statusWord = (e: AgentEntry) => (e.task?.status === "running" ? null : e.task?.status === "failed" ? "Failed" : e.task?.status === "stopped" ? "Stopped" : null);
 
-const childAgent = (k: ChildSession) => [k.profile_name ?? (k.harness ? HARNESS_NAME[k.harness] : "Claude Code"), k.model].filter(Boolean).join(" · ");
+const childAgent = (k: ChildSession) => [k.profile_name ?? (k.harness ? HARNESS_NAME[k.harness] : "Claude Code"), k.model && modelLabel({ harness: k.harness ?? "claude_code", model: k.model })].filter(Boolean).join(" · ");
+/** Why it runs this model, shown only when routed or picked by the agent or you. */
+const childChoice = (k: ChildSession) => {
+  const chip = choiceChip(k.model_choice);
+  const title = k.model_choice?.source === "routed" ? "Usage was near the plan's limit, so the app ran it on your first fallback model (Settings → Usage)" : k.model_choice?.source === "agent" ? "The agent chose this model" : "You chose this model";
+  return chip && <Chip title={title}>{chip}</Chip>;
+};
 const childState = (k: ChildSession) => (k.state === "started" ? (childAtWork(k) ? null : (k.session_state ?? "started")) : k.state.replace(/_/g, " "));
 
 export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: Session; live: Live; kids: ChildSession[]; focus: string | null; onFocus: (key: string | null) => void }) {
@@ -129,6 +136,7 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
               <span className="row-main">
                 <span className="row-title">
                   {childAgent(k)}
+                  {childChoice(k)}
                   <span className="agents-desc"> · {k.title ?? k.task}</span>
                 </span>
                 <span className="row-meta">{[childState(k), k.branch, keptWorktree(k) ? `Worktree kept: ${k.error}` : (k.result ?? k.error)].filter(Boolean).join(" · ") || " "}</span>

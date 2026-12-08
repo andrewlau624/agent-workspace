@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { ListPane, PaneRow } from "../components/shell/ListPane";
-import { useUsage } from "../lib/usage";
 import { Button, Empty, Icon, Menu, QueryError, Segmented, StateMark } from "../components/ui";
 import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
@@ -15,6 +14,7 @@ import type { LinkedRepo, MemoryUsage, PermissionMode } from "../types";
 import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
+import { UsageSection } from "./settings/Usage";
 
 /** How often the memory line is read while Settings is open. One syscall per process: cheap. */
 const MEMORY_EVERY_MS = 3000;
@@ -140,25 +140,6 @@ export function SettingsPane() {
         ))}
       </div>
     </ListPane>
-  );
-}
-
-const share = (v: number | null) => (v === null ? "Not reported" : `${Math.round(v * 100)}%`);
-/** The plan's usage windows, as a live session last reported them (lib/usage.ts). */
-function UsageSection() {
-  const usage = useUsage();
-  if (!usage) return <Empty>Usage shows here once a session has run</Empty>;
-  return (
-    <section className="set-section set-group" aria-label="Usage">
-      <div className="set-row">
-        <span>This week</span>
-        <span className="set-value">{share(usage.week)}</span>
-      </div>
-      <div className="set-row">
-        <span>This session window</span>
-        <span className="set-value">{share(usage.session)}</span>
-      </div>
-    </section>
   );
 }
 
@@ -312,7 +293,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
       </section>
       )}
       {section === "memory" && <MemorySection fail={app.fail} />}
-      {section === "usage" && <UsageSection />}
+      {section === "usage" && <UsageSection popup={popup} fail={app.fail} />}
       {section === "about" && <AboutSection />}
       {section === "connectors" && <ConnectorsSection />}
       {section === "repositories" && (

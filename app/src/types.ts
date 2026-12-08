@@ -2,6 +2,7 @@
 // Part 1 mirrors Rust structs that exist today (crates/core, app/src-tauri/src/types.rs).
 // Part 2 is ASSUMED: the shapes the mocks use until learn/insight/agents/ops land.
 // app/WIRING.md lists each assumed shape next to the function that returns it.
+import type { ModelChoice } from "./agentsApi";
 
 // ───────── Part 1: mirrors of Rust (do not drift) ─────────
 
@@ -220,6 +221,10 @@ export interface InboxPayload {
   tool?: string; // decision from an MCP tool: "spawn_session" asks to start a child session
   images?: string[]; // spawn_session: images sent with the child's first prompt (only Claude Code takes them)
   parent_harness?: Harness; // spawn_session: what "Like the parent" runs on
+  profile?: string | null; // spawn_session: the agent profile the child runs as
+  harness?: Harness; // spawn_session: the harness it runs on
+  model?: string | null; // spawn_session: the model it runs (null: the harness default)
+  model_choice?: ModelChoice; // spawn_session: who chose that model (routed: near the usage limit)
 }
 // cockpit_agents::types::Question
 export interface QuestionOption {
@@ -251,10 +256,11 @@ export type Reply =
 /** decision: the MCP tool hands the JSON to the agent as is. */
 export interface DecisionAnswer {
   choice: string;
-  /** spawn_session, approved: the agent the user picked on the card instead of what was asked for. */
+  /** spawn_session, approved: the agent and/or model the user picked on the card instead of what was asked for. */
   run_as?: RunAs;
 }
-export type RunAs = { profile_id: string } | { like_parent: true };
+/** Another agent (a profile, or like the parent), and/or another model on a harness. */
+export type RunAs = ({ profile_id: string } | { like_parent: true } | { profile_id?: undefined; like_parent?: undefined }) & { harness?: Harness; model?: string };
 export type InboxAnswer = Reply | DecisionAnswer;
 
 

@@ -50,6 +50,7 @@ const ICONS = {
   download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
   copy: "M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
   "arrow-up": "M12 19V5M5 12l7-7 7 7",
+  "arrow-down": "M12 5v14M19 12l-7 7-7-7",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   sidebar: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18",
   note: "M4 4h16v10l-6 6H4zM14 20v-6h6",
@@ -150,6 +151,8 @@ export interface MenuItem {
   checked?: boolean;
   /** A quiet heading above this item: the first of a set (Model, Effort). */
   section?: string;
+  /** Quiet trailing text: a model's measured speed and cost. */
+  hint?: string | null;
 }
 /** The "…" of a row, card or screen: where every secondary action lives. Renders nothing when there are no items. */
 export function Menu({ items, label = "More", icon = "more", align = "end", trigger, onOpen }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end"; /** Drawn in place of the icon: a quiet text trigger (the "New" row, the model picker). */ trigger?: ReactNode; /** Called as it opens: items that are costly to know are asked for then. */ onOpen?: () => void }) {
@@ -234,6 +237,7 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
             >
               {item.icon && <Icon name={item.icon} />}
               <span className="menu-label">{item.label}</span>
+              {item.hint && <span className="menu-hint">{item.hint}</span>}
               {item.checked && <Icon name="check" />}
             </button>,
           ])}

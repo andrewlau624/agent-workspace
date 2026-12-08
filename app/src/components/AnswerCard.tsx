@@ -5,11 +5,12 @@ import { useApp } from "../App";
 import { api } from "../api";
 import { hold, release } from "../lib/held";
 import { useQuery } from "../lib/hooks";
-import { baseName, HARNESS_NAME, sessionRoute } from "../lib/model";
+import { baseName, HARNESS_NAME, modelName, sessionRoute } from "../lib/model";
+import { choiceChip, factsFor, factsHint, modelLabel } from "../lib/routing";
 import "../styles/answer.css";
 import type { Harness, InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply, RunAs } from "../types";
 import { Markdown } from "./Markdown";
-import { Button, Icon, Menu } from "./ui";
+import { Button, Chip, Icon, Menu } from "./ui";
 
 export interface AnswerCardProps {
   item: InboxItem;
@@ -151,19 +152,26 @@ function Questions({ questions, busy, onAnswer }: { questions: Question[]; busy:
 
 const harnessName = (h: Harness) => HARNESS_NAME[h];
 
+/** Who a spawn_session child runs as: the agent picked on the card (null: as asked) and what that runs. */
+interface AgentPick {
+  value: { profile_id: string } | { like_parent: true };
+  name: string | null;
+  harness: Harness;
+  model: string | null;
+}
+
 /**
  * A spawn_session card: which agent the child runs as. "As asked" keeps the agent's choice; a profile or "Like the parent"
- * replaces it, and `onPick` gets the card's new title (said like the backend's `Runtime::describe`).
+ * replaces it.
  */
-function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: Harness; value: RunAs | null; onPick: (runAs: RunAs | null, title: string | null) => void }) {
+function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: Harness; value: AgentPick | null; onPick: (pick: AgentPick | null) => void }) {
   const profiles = useQuery(() => api.profilesList(), [], "profiles").data ?? [];
   const images = (item.payload.images ?? []).length > 0;
   // Claude Code takes images and PDFs, Codex images only, OpenCode neither (check_runtime in the agents crate).
   const pdfs = (item.payload.images ?? []).some((p: string) => p.toLowerCase().endsWith(".pdf"));
   const refused = (h: Harness) => (images && h === "opencode" ? "OpenCode children do not take images" : pdfs && h === "codex" ? "Codex children do not take PDFs" : undefined);
-  const title = (name: string | null, h: Harness, model: string | null) => `Start a child session${name ? ` (${name})` : ""} on ${harnessName(h)}${model ? ` with model ${model}` : ""}?`;
-  const picked = value && "profile_id" in value ? profiles.find((p) => p.id === value.profile_id) : undefined;
-  const label = value === null ? "As asked" : "like_parent" in value ? "Like the parent" : (picked?.name ?? "…");
+  const picked = value && "profile_id" in value.value ? value.value.profile_id : null;
+  const label = value === null ? (item.payload.profile ?? "As asked") : (value.name ?? "Like the parent");
   return (
     <div className="ask-run-as">
       <span className="ask-quiet">Run as</span>
@@ -178,16 +186,49 @@ function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: H
             </span>
           }
           items={[
-            { label: "As asked", title: item.title, checked: value === null, onSelect: () => onPick(null, null) },
-            { label: refused(parent) ? `Like the parent (${refused(parent)})` : "Like the parent", title: refused(parent) ?? harnessName(parent), disabled: !!refused(parent), checked: value !== null && "like_parent" in value, onSelect: () => onPick({ like_parent: true }, title(null, parent, null)) },
+            { label: "As asked", title: item.title, checked: value === null, onSelect: () => onPick(null) },
+            { label: refused(parent) ? `Like the parent (${refused(parent)})` : "Like the parent", title: refused(parent) ?? harnessName(parent), disabled: !!refused(parent), checked: value !== null && "like_parent" in value.value, onSelect: () => onPick({ value: { like_parent: true }, name: null, harness: parent, model: null }) },
             ...profiles.map((p, n) => {
               const why = refused(p.harness);
               const runs = [harnessName(p.harness), p.model].filter(Boolean).join(" · ");
-              return { label: why ? `${p.name} (${why})` : p.name, title: why ?? runs, section: n === 0 ? "Agent" : undefined, disabled: !!why, checked: picked?.id === p.id, onSelect: () => onPick({ profile_id: p.id }, title(p.name, p.harness, p.model)) };
+              return { label: why ? `${p.name} (${why})` : p.name, title: why ?? runs, section: n === 0 ? "Agent" : undefined, disabled: !!why, checked: picked === p.id, onSelect: () => onPick({ value: { profile_id: p.id }, name: p.name, harness: p.harness, model: p.model }) };
             }),
           ]}
         />
       </span>
+    </div>
+  );
+}
+
+/** The models of one harness, with what each was measured at (the composer's list for Claude Code). */
+function useHarnessModels(harness: Harness): { value: string; label: string; hint: string | null }[] {
+  const facts = useQuery(() => api.modelFacts(), [], "model-facts").data;
+  const listed = useQuery(() => (harness === "claude_code" ? api.modelsList() : harness === "codex" ? api.codexModels() : api.opencodeModels().then((ids) => ids.map((value) => ({ value, display_name: "", resolved_model: null as string | null })))), [harness]).data ?? [];
+  return listed
+    .filter((m) => m.value !== "default")
+    .map((m) => ({ value: m.value, label: harness === "opencode" ? modelLabel({ harness, model: m.value }) : modelName({ description: "", ...m }), hint: factsHint(factsFor(facts, harness, m.resolved_model, m.value)) }));
+}
+
+/** A spawn_session card: the model the child runs, which the user can change before approving. */
+function ModelMenu({ harness, shown, chip, value, onPick }: { harness: Harness; shown: string | null; chip: string | null; value: string | null; onPick: (model: string | null) => void }) {
+  const models = useHarnessModels(harness);
+  return (
+    <div className="ask-run-as">
+      <span className="ask-quiet">Model</span>
+      <span className="tag-menu">
+        <Menu
+          align="start"
+          label="Model"
+          trigger={
+            <span className="crumb-tag">
+              {shown ? modelLabel({ harness, model: shown }) : "Default"}
+              <Icon name="updown" size="sm" />
+            </span>
+          }
+          items={[{ label: "As asked", checked: value === null, onSelect: () => onPick(null) }, ...models.map((m, n) => ({ label: m.label, hint: m.hint, title: m.value, section: n === 0 ? harnessName(harness) : undefined, checked: value === m.value, onSelect: () => onPick(m.value) }))]}
+        />
+      </span>
+      {chip && <Chip>{chip}</Chip>}
     </div>
   );
 }
@@ -202,9 +243,15 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
   const options = item.kind === "decision" ? (item.payload.options ?? []).slice(0, 9) : [];
   // spawn_session: the agent picked on the card goes back with the approving (first) option.
   const spawn = item.kind === "decision" && item.payload.tool === "spawn_session" && options.length > 0;
-  const [runAs, setRunAs] = useState<{ value: RunAs; title: string } | null>(null);
+  const [agent, setAgent] = useState<AgentPick | null>(null);
+  const [model, setModel] = useState<string | null>(null);
   const parentHarness = item.payload.parent_harness ?? session?.harness ?? "claude_code";
-  const choose = (o: string) => answer(runAs && o === options[0] ? { choice: o, run_as: runAs.value } : { choice: o }, "Answered");
+  // What the child runs now: the picks on the card over what the agent asked for (and the app chose, when routed).
+  const harness = agent?.harness ?? item.payload.harness ?? parentHarness;
+  const shownModel = model ?? (agent ? agent.model : (item.payload.model ?? null));
+  const runAs: RunAs | null = agent || model ? { ...(agent?.value ?? {}), ...(model ? { harness, model } : {}) } : null;
+  const runAsTitle = runAs ? `Start a child session${(agent ? agent.name : item.payload.profile) ? ` (${agent ? agent.name : item.payload.profile})` : ""} on ${harnessName(harness)}${shownModel ? ` with model ${shownModel}` : ""}?` : null;
+  const choose = (o: string) => answer(runAs && o === options[0] ? { choice: o, run_as: runAs } : { choice: o }, "Answered");
   const questions = item.kind === "question" ? (item.payload.questions ?? []) : [];
   // A terminal session without a waiting hook cannot receive the answer: the item is a pointer to that terminal.
   const answerable = item.payload.answerable !== false && item.kind !== "notice";
@@ -248,14 +295,14 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
       data-ask={item.id}
       data-kind={item.kind}
       tabIndex={0}
-      aria-label={runAs?.title ?? item.title}
+      aria-label={runAsTitle ?? item.title}
       onKeyDown={(e) => {
         // Keys act only while the card itself has focus, and only as a chord: nothing is allowed by a stray letter.
         if (item.kind === "permission" && answerable && !busy && (e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), plan ? approvePlan() : allow());
       }}
     >
       <header className="ask-head">
-        <h3 className="ask-title">{runAs?.title ?? item.title}</h3>
+        <h3 className="ask-title">{runAsTitle ?? item.title}</h3>
         <Menu
           items={[
             item.kind === "permission" && answerable && !plan && suggestions.length === 0 && { label: "Allow this for the session", icon: "check", onSelect: () => allow({ session: true }) },
@@ -280,7 +327,12 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
             if (text.trim()) answer({ choice: text.trim() }, "Answered");
           }}
         >
-          {spawn && <RunAsMenu item={item} parent={parentHarness} value={runAs?.value ?? null} onPick={(value, title) => setRunAs(value && title ? { value, title } : null)} />}
+          {spawn && (
+            <div className="ask-pickers">
+              <RunAsMenu item={item} parent={parentHarness} value={agent} onPick={(pick) => (setAgent(pick), setModel(null))} />
+              <ModelMenu harness={harness} shown={shownModel} chip={agent || model ? null : choiceChip(item.payload.model_choice)} value={model} onPick={setModel} />
+            </div>
+          )}
           <div className="ask-options">
             {options.map((o) => (
               <button key={o} type="button" className="ask-option" disabled={busy} onClick={() => choose(o)}>

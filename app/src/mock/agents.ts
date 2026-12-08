@@ -10,10 +10,13 @@ import type {
   ConnectorChange,
   ConnectorList,
   GithubConnector,
+  ModelFacts,
   Profile,
   ProfileInput,
+  RoutingSettings,
   SessionLink,
   SessionProfile,
+  UsageWindow,
 } from "../agentsApi";
 import { toolsWith } from "../lib/tools";
 import type { Session, StartSessionRequest } from "../types";
@@ -26,6 +29,24 @@ interface Host {
   /** The mock's own `sessionStart`. */
   start(request: StartSessionRequest): Promise<Session>;
 }
+
+const inMinutes = (m: number) => new Date(Date.now() + m * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+/** The plan's usage windows as the backend keeps them: the 5-hour one past the routing threshold. */
+export const MOCK_USAGE = (): UsageWindow[] => [
+  { kind: "five_hour", used_percent: 86, resets_at: inMinutes(100), status: "allowed_warning", is_using_overage: false, updated_at: inMinutes(-3) },
+  { kind: "seven_day", used_percent: 31.5, resets_at: inMinutes(4 * 24 * 60), status: null, is_using_overage: null, updated_at: inMinutes(-3) },
+  { kind: "seven_day_opus", used_percent: 12, resets_at: inMinutes(4 * 24 * 60), status: null, is_using_overage: null, updated_at: inMinutes(-3) },
+];
+const measured = (tokens_per_second: number | null, usd_per_m_output: number | null, turns: number) => ({ turns, output_tokens: turns * 1800, tokens_per_second, usd_per_m_output, last_used: inMinutes(-turns * 7) });
+/** What the mock's models were measured at, cheapest measured first (as `model_facts` sorts). */
+const FACTS: ModelFacts[] = [
+  { harness: "opencode", model: "opencode-go/deepseek-v4.1-flash", measured: measured(22, 0.91, 14), list_price: { input_per_m: 0.27, output_per_m: 1.1 } },
+  { harness: "claude_code", model: "claude-haiku-5-5", measured: measured(120, 5, 61), list_price: null },
+  { harness: "claude_code", model: "claude-sonnet-5-5", measured: measured(84, 14.2, 212), list_price: null },
+  { harness: "claude_code", model: "claude-opus-5-5", measured: measured(61, 23.5, 97), list_price: null },
+  { harness: "opencode", model: "opencode-go/kimi-k3", measured: null, list_price: { input_per_m: 0.6, output_per_m: 2.5 } },
+  { harness: "opencode", model: "opencode-go/deepseek-v4-pro", measured: null, list_price: { input_per_m: 0.55, output_per_m: 2.2 } },
+];
 
 const starter = (key: string, name: string, emoji: string, color: string, description: string, prompt_append: string, more: Partial<ProfileInput> = {}): Omit<Profile, "id" | "position" | "created_at" | "updated_at"> => ({
   builtin_key: key, name, avatar: { emoji, color }, description, prompt_append, harness: "claude_code", model: null, effort: null, thinking: null, permission_mode: null,
@@ -80,8 +101,25 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
     { name: "cockpit", target: "cockpit mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
   ];
   const github: GithubConnector = { installed: true, authenticated: true, account: "you", host: "github.com", scopes: ["repo", "read:org", "workflow"], accounts: ["you"], message: "Signed in to github.com as you" };
-  let children: ChildSession[] = [];
+  // Two children of ses-retry: one the app routed to DeepSeek near the 5-hour limit, one whose model the agent named.
+  const kid = (id: string, task: string, more: Partial<ChildSession>): ChildSession => ({
+    id, parent_session_id: "ses-retry", session_id: null, task, profile_id: null, profile_name: null, state: "started", workspace_id: `ws-${id}`, worktree_path: `~/.cockpit/worktrees/ledger-api/child-${id}`, branch: `child/${id}`,
+    error: null, worktree_removed: false, session_state: "working", title: null, result: null, archived: false, created_at: host.now(), updated_at: host.now(), ...more,
+  });
+  let children: ChildSession[] = [
+    kid("c-scan", "Find every caller of listInvoices and say which pass an offset", { profile_id: "prof-scout", profile_name: "Scout", harness: "opencode", model: "opencode-go/deepseek-v4.1-flash", model_choice: { source: "routed", window: "five_hour", used_percent: 86 } }),
+    kid("c-review", "Review the keyset cursor encoding for ordering bugs", { profile_id: "prof-reviewer", profile_name: "Reviewer", harness: "claude_code", model: "opus", model_choice: { source: "agent" }, session_state: "idle", result: "No ordering bugs; one missing test for equal timestamps." }),
+  ];
   let settings: ChildSettings = { max_children: 3, require_approval: true };
+  let routing: RoutingSettings = { prefer_fallback_at: 80, fallback_models: [{ harness: "opencode", model: "opencode-go/deepseek-v4.1-flash" }] };
+  const routingState = () => {
+    const usage = MOCK_USAGE();
+    const trigger = usage.find((w) => (w.used_percent ?? 0) >= routing.prefer_fallback_at) ?? null;
+    const fallbacks = routing.fallback_models.map((m) => ({ ...m, installed: true, facts: FACTS.find((f) => f.harness === m.harness && f.model === m.model) ?? { ...m, measured: null, list_price: null } }));
+    const active = !!trigger && fallbacks.length > 0;
+    const guidance = active ? `Usage is at ${Math.round(trigger!.used_percent!)}% of the 5-hour window: prefer the fallback models below for new child sessions; they are cheaper but slower (measured 22 tok/s vs 84 tok/s), so keep latency-critical work on the current provider.` : "Stay on the current provider.";
+    return { prefer_fallback_at: routing.prefer_fallback_at, active, trigger, usage, fallbacks, guidance };
+  };
 
   const profile = (id: string): Profile => {
     const found = profiles.find((p) => p.id === id);
@@ -257,6 +295,15 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       host.changed();
       return later(joined(child));
     },
+    routingState: () => later(routingState()),
+    routingSettings: () => later(routing),
+    routingSetSettings: async (next) => {
+      if (next.prefer_fallback_at < 1 || next.prefer_fallback_at > 100) throw new Error("the routing threshold is a share used between 1 and 100%");
+      routing = { ...next, fallback_models: next.fallback_models.filter((m, i, all) => all.findIndex((o) => o.harness === m.harness && o.model === m.model) === i) };
+      host.changed();
+      return later(routing);
+    },
+    modelFacts: () => later(FACTS),
     childrenSettings: () => later(settings),
     childrenSetSettings: async (next) => {
       if (next.max_children < 1 || next.max_children > 8) throw new Error("children at once must be between 1 and 8");

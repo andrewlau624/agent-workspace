@@ -22,6 +22,7 @@ const SCREENS = [
   ["settings-appearance", "#/settings/appearance"],
   ["settings-memory", "#/settings/memory"],
   ["settings-about", "#/settings/about"],
+  ["settings-usage", "#/settings/usage"],
   ["connectors", "#/settings/connectors"],
   ["agents", "#/agents"],
   ["skills", "#/skills"],
@@ -30,7 +31,7 @@ const SCREENS = [
   ["archive", "#/done"],
 ];
 
-// States behind a click: [name, address, what to click (CSS selector, or text: a menu trigger's label)].
+// States behind a click: [name, address, what to click (CSS selector, or text: a menu trigger's label; `a >> b` clicks a, then b)].
 const STATES = [
   ["panel-open", "#/session/ses-keyset", "[data-top=panel]"],
   ["menu-more", "#/home", "[data-rail=more]"],
@@ -42,6 +43,10 @@ const STATES = [
   ["menu-agents-restore", "#/agents", "text:Restore the starters"],
   ["menu-composer-chip", "#/home", ".composer .menu-trigger"],
   ["menu-wiki", "#/item/wi-431/wiki", ".wiki-page-head .menu > .icon-btn"],
+  ["menu-fallback-add", "#/settings/usage", "[aria-label='Add a fallback model']"],
+  ["panel-agents", "#/session/ses-retry", "[data-top=panel]:not([inert] *) >> [data-panel-tab=agents]:not([inert] *)"],
+  ["menu-spawn-model", "#/session/ses-dark", ".ask [aria-label='Model']"],
+  ["menu-composer-models", "#/session/ses-keyset", "[aria-label='Session settings']"],
 ];
 
 // Run inside the page: every check over what is on screen now. `phase` names the state in each message.
@@ -277,13 +282,19 @@ async function main() {
           for (const [name, hash, what] of STATES) {
             await page.evaluate((x) => (location.hash = x), hash);
             await page.waitForTimeout(700);
-            const clicked = await page.evaluate((what) => {
-              const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim().startsWith(what.slice(5))) : document.querySelector(what);
-              const target = el?.closest("button, a") ?? el;
-              if (!target) return false;
-              target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-              return true;
-            }, what);
+            // `a >> b`: click a, then b (a panel's tab once the panel is open).
+            let clicked = false;
+            for (const step of what.split(" >> ")) {
+              clicked = await page.evaluate((what) => {
+                const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim().startsWith(what.slice(5))) : document.querySelector(what);
+                const target = el?.closest("button, a") ?? el;
+                if (!target) return false;
+                target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+                return true;
+              }, step);
+              if (!clicked) break;
+              await page.waitForTimeout(800);
+            }
             if (!clicked && side === "closed" && what.includes("side-lists")) continue;
             if (!clicked) { found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${what}` }); continue; }
             await page.waitForTimeout(500);

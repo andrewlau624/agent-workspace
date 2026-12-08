@@ -1,6 +1,7 @@
 // The plan's usage windows, as last reported by a live session. The rail's ring and Settings → Usage read this;
 // the open session feeds it (views/SessionView.tsx), so nothing is woken up just to draw a ring.
 import { useSyncExternalStore } from "react";
+import type { UsageWindow } from "../agentsApi";
 
 export interface PlanUsage {
   /** 0…1 of the five-hour window, when known. */
@@ -19,16 +20,13 @@ let current: PlanUsage | null = (() => {
   }
 })();
 
-const ratio = (v: unknown): number | null => {
-  const u = (v as { utilization?: unknown } | null)?.utilization;
-  if (typeof u !== "number" || !Number.isFinite(u)) return null;
-  // The SDK reports either a fraction or a percentage.
-  return Math.max(0, Math.min(1, u > 1 ? u / 100 : u));
-};
-/** Takes whatever `api.sessionPlanUsage` answered (its shape is experimental) and keeps what it understands. */
-export function reportUsage(raw: unknown) {
-  const r = raw as { five_hour?: unknown; seven_day?: unknown } | null;
-  const next: PlanUsage = { session: ratio(r?.five_hour), week: ratio(r?.seven_day), at: Date.now() };
+/** Takes the windows `api.sessionPlanUsage` answered (kept app-wide by the backend) and keeps the two the ring shows. */
+export function reportUsage(windows: UsageWindow[]) {
+  const share = (kind: UsageWindow["kind"]) => {
+    const used = windows.find((w) => w.kind === kind)?.used_percent;
+    return used == null ? null : Math.max(0, Math.min(1, used / 100));
+  };
+  const next: PlanUsage = { session: share("five_hour"), week: share("seven_day"), at: Date.now() };
   if (next.session === null && next.week === null) return;
   current = next;
   try {

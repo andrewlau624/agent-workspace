@@ -90,6 +90,7 @@ a { color: inherit; text-decoration: none; }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--fill); box-shadow: none; }
 .menu-item:disabled { opacity: 0.45; }
 .menu-item .icon { color: var(--ink-3); }
+.menu-hint { margin-left: auto; padding-left: var(--space-3); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .menu-section { padding: var(--space-2) var(--space-2) var(--space-1); color: var(--ink-3); font-size: var(--text-xs); }
 .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu-pop { max-width: var(--measure-xl); max-height: 60vh; overflow-y: auto; }

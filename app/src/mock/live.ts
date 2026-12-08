@@ -17,6 +17,7 @@
 //   anything else           thinking, an Edit call with a diff, then a streamed answer
 // A message sent while a turn runs is queued and delivered when the turn ends.
 import type { Backend } from "../api";
+import { MOCK_USAGE } from "./agents";
 import type { Checkpoint, CommandList, FileChange, InboxAnswer, InboxPayload, LiveEvent, Message, PermissionPayload, QueuedMessage, SendOutcome, TodoItem } from "../types";
 
 interface Host {
@@ -343,7 +344,7 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       { name: "cockpit", status: "connected", error: null, scope: "user", tools: [{ name: "publish_artifact", description: "Publish an artifact" }, { name: "notify", description: "Notify the user" }], server_info: { name: "cockpit", version: "0.1.0" } },
       { name: "context7", status: "needs-auth", error: null, scope: "user", tools: [], server_info: null },
     ],
-    sessionPlanUsage: async () => ({ five_hour: { utilization: 0.62, resets_at: Math.floor(Date.now() / 1000) + 5400 }, seven_day: { utilization: 0.31, resets_at: Math.floor(Date.now() / 1000) + 400000 } }),
+    sessionPlanUsage: async () => MOCK_USAGE(),
     sessionStopTask: async (_sid, taskId) => (shells.has(taskId) ? endShell(taskId, "stopped", "Stopped") : true),
     sessionTaskOutput: async (_sid, taskId) => {
       const t = shells.get(taskId);

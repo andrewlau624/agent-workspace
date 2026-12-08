@@ -41,3 +41,20 @@
 .conn-facts dt { color: var(--ink-3); }
 .conn-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .conn-code { font-family: var(--font-mono); }
+
+/* ───────── Usage: a meter per plan window, the fallback models and the measured model table (views/settings/Usage.tsx) ───────── */
+.usage-row { justify-content: flex-start; }
+.usage-row > :first-child { flex: none; width: var(--measure-xs); }
+.usage-meter { flex: 1; min-width: var(--measure-xs); height: var(--space-2); border-radius: var(--r-full); background: var(--fill-2); overflow: hidden; }
+.usage-meter-fill { display: block; height: 100%; border-radius: inherit; background: var(--ink-3); }
+.usage-meter[data-over] .usage-meter-fill { background: var(--needs); }
+.usage-detail { min-width: var(--measure-md); }
+.fallback-row { padding-block: var(--space-1); }
+.fallback-main { display: grid; min-width: 0; }
+.fallback-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fallback-harness { color: var(--ink-3); }
+.fallback-facts { color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.fallback-suggest .set-note { padding: 0; }
+.model-facts-head, .model-facts-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--measure-xs) var(--measure-sm) var(--measure-2xs); }
+.model-facts-head { color: var(--ink-3); font-size: var(--text-sm); }
+.model-facts-head > :not(:first-child) { text-align: right; }
