@@ -6,6 +6,7 @@ mod background;
 mod boot;
 mod cli_sync;
 mod commands;
+mod external_links;
 mod insight;
 mod inspect;
 mod learn;
@@ -30,6 +31,7 @@ pub fn run() {
     let db = Db::open_default().expect("open cockpit database");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(external_links::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(db.clone())
         .setup(move |app| {
