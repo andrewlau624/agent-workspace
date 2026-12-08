@@ -608,6 +608,8 @@ impl<'a> WorkflowService<'a> {
             json_schema: schema.map(str::to_owned),
             allowed_tools: workflow.allowed_tools(),
             disallowed_tools: workflow.disallowed_tools(),
+            additional_dirs: vec![],
+            ephemeral: false,
         };
         // Claude Code takes our session id, so the session is visible while it works.
         if workflow.agent == Harness::ClaudeCode && run.session_id.is_none() {

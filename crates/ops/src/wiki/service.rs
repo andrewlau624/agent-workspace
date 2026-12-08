@@ -801,8 +801,8 @@ mod tests {
         {
             // Read-only, cheap model, both repos readable, the note laid out as a file.
             let requests = f.runner.requests.lock().unwrap();
-            let dirs = format!("{}\n{}", api.canonicalize().unwrap().display(), web.canonicalize().unwrap().display());
-            assert!(requests.iter().all(|r| r.model.as_deref() == Some("haiku") && r.disallowed_tools.contains(&"Write".to_owned()) && r.env.contains(&("COCKPIT_ADD_DIRS".to_owned(), dirs.clone()))));
+            let dirs = vec![api.canonicalize().unwrap(), web.canonicalize().unwrap()];
+            assert!(requests.iter().all(|r| r.model.as_deref() == Some("haiku") && r.disallowed_tools.contains(&"Write".to_owned()) && r.additional_dirs == dirs));
             assert!(requests[0].prompt.contains("`note:design-decisions`: Design decisions") && requests[1..].iter().any(|r| r.prompt.contains("- api/src/api.rs") && r.prompt.contains("[[overview]]")));
             assert!(!requests[0].cwd.exists(), "the scratch folder is removed");
         }

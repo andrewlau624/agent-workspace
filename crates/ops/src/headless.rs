@@ -1,6 +1,5 @@
 //! One read-only, budgeted, headless model call for reviews, PR analysis, wiki pages and test
 //! plans. A thin request builder over the automations' `AgentRunner`; nothing is run here.
-use crate::workflows::runner::{ADD_DIRS_ENV, EPHEMERAL_ENV};
 use crate::workflows::types::PermissionMode;
 use crate::workflows::{AgentOutcome, AgentRequest, AgentRunner};
 use anyhow::{Context, Result};
@@ -32,12 +31,14 @@ pub fn request(ask: &Ask) -> AgentRequest {
         mcp_config: None,
         permission_mode: PermissionMode::DontAsk,
         timeout: ask.timeout,
-        env: vec![(EPHEMERAL_ENV.to_owned(), "1".to_owned())],
+        env: vec![],
         resume: false,
         max_cost: Some(ask.max_cost),
         json_schema: ask.schema.map(str::to_owned),
         allowed_tools: READ_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
         disallowed_tools: WRITE_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
+        additional_dirs: vec![],
+        ephemeral: true,
     }
 }
 
@@ -48,11 +49,7 @@ pub fn call(runner: &dyn AgentRunner, ask: &Ask) -> Result<AgentOutcome> {
 
 /// Like `call`, with more folders the run may read besides `ask.cwd`.
 pub fn call_in(runner: &dyn AgentRunner, ask: &Ask, dirs: &[std::path::PathBuf]) -> Result<AgentOutcome> {
-    let mut request = request(ask);
-    if !dirs.is_empty() {
-        request.env.push((ADD_DIRS_ENV.to_owned(), dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
-    }
-    run(runner, &request)
+    run(runner, &AgentRequest { additional_dirs: dirs.to_vec(), ..request(ask) })
 }
 
 /// Runs a request built by `request` (and adjusted, e.g. by `no_tools`); a failed or over-budget
