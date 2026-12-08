@@ -3,8 +3,9 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { DbChanged, Topic, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, Place } from "../types";
+import type { AttentionItem, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place } from "../types";
 import * as data from "./data";
+import { subjectKey } from "../lib/remedy";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
 import { createUpdateMock } from "../updateApi";
@@ -331,6 +332,9 @@ const asked = new Map<string, (answer: InboxAnswer) => void>();
 let mockMaxLive = 4;
 
 const agentsMock = createAgentsMock({ id, now: nowIso, changed, sessions: () => state.sessions, start: (request) => mock.sessionStart(request) });
+
+/** When each place was last looked at (`attention_seen`). */
+const attentionSeen = new Map<string, string>();
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
@@ -666,7 +670,7 @@ export const mock: Backend = {
     const ws = state.workspaces.find((w) => w.work_item_id === wid && w.kind === "worktree");
     const folders = resources.filter((r) => r.work_item_id === wid && r.kind === "folder").sort((a, b) => Number(b.is_primary) - Number(a.is_primary)).map((r) => r.value);
     const dirs = [...(ws?.path ? [ws.path] : []), ...folders];
-    return { cwd: dirs[0] ?? null, workspace_id: ws?.id ?? null, repo: ws?.repo ?? itemOf(wid).repo, branch: ws?.branch ?? null, additional_dirs: dirs.slice(1), warning: null };
+    return { cwd: dirs[0] ?? null, workspace_id: ws?.id ?? null, repo: ws?.repo ?? itemOf(wid).repo, branch: ws?.branch ?? null, additional_dirs: dirs.slice(1), warnings: [] };
   },
   // No git here: the places are the project's worktree rows and the folders its sessions (and a session's children) use.
   projectPlaces: async (wid) => delay(mockPlaces(null, state.sessions.filter((x) => x.work_item_id === wid), wid)),
@@ -686,6 +690,35 @@ export const mock: Backend = {
     const x = state.sessions.find((x) => x.id === id);
     if (x?.changed_since_seen) ((x.changed_since_seen = false), changed());
   },
+  // The feed over the mock's own state: open inbox items, failed sessions, projects whose checks fail.
+  attentionList: async () => {
+    const item = (key: string, kind: AttentionItem["kind"], subject: AttentionItem["subject"], severity: AttentionItem["severity"], title: string, reason: string, created_at: string, inbox_item_id: string | null = null): AttentionItem => {
+      const looked = attentionSeen.get(subjectKey(subject));
+      const seen_at = looked && looked >= created_at ? looked : null;
+      return { key, kind, subject, title, reason, severity, created_at, seen_at, needs_you: severity === "blocking" || seen_at === null, inbox_item_id, remedy: null };
+    };
+    const lead: Partial<Record<InboxItem["kind"], string>> = { question: "Question: ", permission: "Permission needed: ", decision: "Decision needed: " };
+    const items = [
+      ...state.inbox
+        .flatMap((x) => {
+          if (x.state !== "open" || x.kind === "learning" || x.kind === "digest") return [];
+          const waiting = x.kind === "notice" && x.session_id !== null && typeof x.payload.notification_type === "string";
+          const blocking = x.kind !== "notice" || waiting;
+          const subject: AttentionItem["subject"] = x.session_id ? { kind: "session", id: x.session_id } : x.work_item_id ? { kind: "project", id: x.work_item_id } : { kind: "app" };
+          return [item(`inbox:${x.id}`, x.kind === "notice" ? (waiting ? "waiting" : "agent_notice") : x.kind, subject, blocking ? "blocking" : "info", `${lead[x.kind] ?? ""}${x.title}`, x.body, x.created_at, x.id)];
+        }),
+      ...state.sessions.filter((x) => x.state === "failed").map((x) => item(`stop:${x.id}`, "session_stopped", { kind: "session", id: x.id }, "error", `${x.title ?? "A session"} failed`, "", x.updated_at)),
+      ...state.workItems.filter((x) => x.needs_attention && x.status === "open").map((x) => item(`checks_failed:${x.id}`, "checks_failed", { kind: "project", id: x.parent_id ?? x.id }, "error", `Checks failed: ${x.title}`, "", x.updated_at)),
+    ];
+    const rank = { blocking: 3, error: 2, warning: 1, info: 0 } as const;
+    return delay(items.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || rank[b.severity] - rank[a.severity] || b.created_at.localeCompare(a.created_at)));
+  },
+  attentionMarkSeen: async (subject) => {
+    attentionSeen.set(subjectKey(subject), nowIso());
+    if (subject.kind === "session") await mock.sessionMarkSeen(subject.id);
+    else if (subject.kind === "project") await mock.projectMarkSeen(subject.id);
+    changed();
+  },
   workItemStart: async (wid, intent) => {
     // An attached pull request starts work in the project it belongs to, on its own branch.
     const given = itemOf(wid);
@@ -694,7 +727,7 @@ export const mock: Backend = {
     const own = state.sessions.filter((x) => x.work_item_id === item.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     const existing = own.find((x) => given.head_ref && x.branch === given.head_ref) ?? own[0];
     const ws = await mock.workItemCreateWorktree({ work_item_id: item.id, repo_path: null, branch: given.head_ref });
-    const place = { cwd: ws.path, workspace_id: ws.id, repo: ws.repo, branch: ws.branch, additional_dirs: [], warning: null };
+    const place = { cwd: ws.path, workspace_id: ws.id, repo: ws.repo, branch: ws.branch, additional_dirs: [], warnings: [] };
     const prompt = chosen === "explain" ? `/explain ${item.url ?? item.title}` : chosen === "review" ? `Review ${given.url ?? given.title}` : chosen === "fix_checks" ? `Fix the failing checks on ${given.url ?? given.title}` : `Address the open review on ${given.url ?? given.title}`;
     if (existing) {
       if (intent) await mock.sessionSend(existing.id, prompt);

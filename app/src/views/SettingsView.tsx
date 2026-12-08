@@ -218,7 +218,8 @@ function AboutSection() {
   );
 }
 
-export function SettingsView({ section = "new" }: { section?: string }) {
+/** `repo`: a repository to link, named by the remedy that opened Repositories ("Link repository"). */
+export function SettingsView({ section = "new", repo }: { section?: string; repo?: string }) {
   const [look, setLook] = useState(appearance);
   const models = useQuery(() => api.modelsList(), []);
   const [start, setStart] = useState(() => ({ model: defaults.model(), mode: defaults.mode() }));
@@ -322,7 +323,15 @@ export function SettingsView({ section = "new" }: { section?: string }) {
             </button>
           </p>
         )}
-        {status.data && repos.length === 0 && <Empty>No repositories yet</Empty>}
+        {repo && status.data && !repos.some((r) => r.repo.toLowerCase() === repo.toLowerCase() && r.path) && (
+          <p className="set-note" data-testid="link-repo">
+            {repo} has no local clone linked yet. Pick the folder you cloned it into.
+            <button type="button" className="link" disabled={adding} onClick={() => void add()}>
+              Pick folder
+            </button>
+          </p>
+        )}
+        {status.data && repos.length === 0 && !repo && <Empty>No repositories yet</Empty>}
         {repos.length > 0 && <ul className="list set-group">
           {repos.map((r) => {
             const busy = syncing === r.repo;

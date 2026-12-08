@@ -23,9 +23,8 @@ export interface AnswerCardProps {
 
 /**
  * True for an item a running agent session is blocked on: a permission, a question, a decision, or the
- * harness's notice that a session is waiting for input (it carries `notification_type`). The inbox lists
- * only these, the sidebar badge counts the open ones, and only these get a macOS banner
- * (`cockpit_ops::notify`, same rule). Anything else in the table is never shown.
+ * harness's notice that a session is waiting for input (it carries `notification_type`): the ones answered on a
+ * card. The attention feed classifies them the same way (`InboxSource` in cockpit_core::attention, `blocking`).
  */
 export const blocksSession = (i: InboxItem): boolean =>
   i.kind === "permission" || i.kind === "question" || i.kind === "decision" || (i.kind === "notice" && i.session_id !== null && typeof i.payload.notification_type === "string");

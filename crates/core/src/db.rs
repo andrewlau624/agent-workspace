@@ -17,6 +17,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { version: 4, sql: include_str!("../migrations/004_projects.sql") },
     Migration { version: 5, sql: include_str!("../migrations/005_seen.sql") },
     Migration { version: 6, sql: include_str!("../migrations/006_source_state.sql") },
+    Migration { version: 8, sql: include_str!("../migrations/008_attention.sql") },
     Migration { version: 9, sql: include_str!("../migrations/009_changes.sql") },
 ];
 

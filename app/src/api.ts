@@ -1,10 +1,11 @@
 // The one data layer. Every backend call the UI makes goes through `api`.
 // `Backend` is the full contract. `real` calls Rust (app/src-tauri); `mock` (src/mock)
 // serves the same contract in memory for the browser preview (`bun run dev:mock`).
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { MOCK_MODE } from "./mock/flag";
+import { CommandError } from "./lib/errors";
 import { mock } from "./mock";
 import { rrwReal, type RrwBackend } from "./rrw/api";
 import type {
@@ -86,6 +87,9 @@ import type {
   AutomationOptions,
   AutomationProposal,
   Workspace,
+  AttentionItem,
+  Remedy,
+  Subject,
 } from "./types";
 
 type Unsubscribe = () => void;
@@ -260,6 +264,10 @@ export interface Backend {
   projectMarkSeen(workItemId: string): Promise<void>;
   /** The user opened the session: its unseen dot clears. */
   sessionMarkSeen(sessionId: string): Promise<void>;
+  /** The "needs attention" feed: what needs the user first, then by weight, newest first. */
+  attentionList(): Promise<AttentionItem[]>;
+  /** The user has this place open: its feed items are seen (a session's and a project's own unseen dot too). */
+  attentionMarkSeen(subject: Subject): Promise<void>;
   /** Picks a project up: worktrees (a pull request's on its head branch), then a session whose first prompt explains the ticket. Idempotent. */
   /** `intent` null: the project's session as it is (a new one explains, or reviews a review request). With an intent its prompt goes to the session on the pull request's branch, else the project's latest one, else a new one. */
   workItemStart(workItemId: string, intent?: WorkIntent | null): Promise<StartedWork>;
@@ -343,6 +351,14 @@ export interface Backend {
 }
 
 const DB_CHANGED = "cockpit://db-changed"; // app/src-tauri/src/types.rs
+
+/** A command rejects with its message, or with `{ message, remedy }` when the error says what to do (`CmdError`, src-tauri/src/types.rs). */
+const isCmdError = (e: unknown): e is { message: string; remedy: Remedy } => !!e && typeof e === "object" && typeof (e as { message?: unknown }).message === "string" && typeof (e as { remedy?: unknown }).remedy === "object";
+function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  return tauriInvoke<T>(cmd, args, options).catch((e: unknown) => {
+    throw isCmdError(e) ? new CommandError(e.message, e.remedy) : e;
+  });
+}
 
 /** A terminal view acknowledges output this often; the backend's window is 1 MB (`VIEW_WINDOW` in src-tauri/src/ops.rs). */
 const TERMINAL_ACK_BYTES = 128 * 1024;
@@ -494,6 +510,8 @@ const real: Backend = {
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),
+  attentionList: () => invoke("attention_list"),
+  attentionMarkSeen: (subject) => invoke("attention_mark_seen", { subject }),
   workItemStart: (workItemId, intent) => invoke("work_item_start", { workItemId, intent: intent ?? null }),
   workItemCleanup: (workItemId, force) => invoke("work_item_cleanup", { workItemId, force }),
   repoAdd: (folder) => invoke("repo_add", { folder }),

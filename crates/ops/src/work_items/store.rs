@@ -6,11 +6,11 @@ use cockpit_core::Db;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 /// The project an item is attached to, if it is a linked issue or pull request.
-const PARENT: &str = "(SELECT r.work_item_id FROM project_resources r WHERE r.kind = 'github' AND r.ref_id = w.id LIMIT 1)";
+pub(crate) const PARENT: &str = "(SELECT r.work_item_id FROM project_resources r WHERE r.kind = 'github' AND r.ref_id = w.id LIMIT 1)";
 /// The item itself and the issues and pull requests attached to it.
-const MEMBERS: &str = "(SELECT w.id UNION SELECT r.ref_id FROM project_resources r WHERE r.work_item_id = w.id AND r.kind = 'github' AND r.ref_id IS NOT NULL)";
+pub(crate) const MEMBERS: &str = "(SELECT w.id UNION SELECT r.ref_id FROM project_resources r WHERE r.work_item_id = w.id AND r.kind = 'github' AND r.ref_id IS NOT NULL)";
 /// GitHub events a person has to look at.
-const ATTENTION_KINDS: &str = "('pr_review_comment', 'issue_comment', 'pr_review', 'bot_review')";
+pub(crate) const ATTENTION_KINDS: &str = "('pr_review_comment', 'issue_comment', 'pr_review', 'bot_review')";
 /// GitHub's review decision (and a review's state) when the reviewer asked for changes.
 pub(crate) const CHANGES_REQUESTED: &str = "changes_requested";
 

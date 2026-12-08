@@ -1,4 +1,18 @@
 // One way to turn a rejected command into a line a person can read. No paths, no error chains.
+import type { Remedy } from "../types";
+
+/** A command that failed and says what to do about it (`CmdError` with a remedy, src-tauri/src/types.rs). */
+export class CommandError extends Error {
+  constructor(
+    message: string,
+    readonly remedy: Remedy,
+  ) {
+    super(message);
+  }
+}
+
+/** What the user can do about the failure, when it says. */
+export const remedyOf = (e: unknown): Remedy | null => (e instanceof CommandError ? e.remedy : null);
 
 export const message = (e: unknown): string => (e instanceof Error ? e.message : typeof e === "string" ? e : JSON.stringify(e));
 

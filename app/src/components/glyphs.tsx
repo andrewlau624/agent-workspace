@@ -104,7 +104,7 @@ export interface RowGlyph {
 export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkItem[]): RowGlyph {
   if (blocked || s.state === "waiting") return { kind: "needs" };
   if (s.state === "failed") return { kind: "failed" };
-  if (s.state === "working") return { kind: "working" };
+  if (s.state === "working" || s.state === "background") return { kind: "working" };
   const tone = prsTone(prs);
   if (tone) return { kind: "pr", tone };
   if (s.branch) return { kind: "branch" };

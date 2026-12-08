@@ -194,8 +194,8 @@ pub struct SessionPlace {
     pub branch: Option<String>,
     /// The project's other worktrees and folders, given to the agent as additional directories.
     pub additional_dirs: Vec<String>,
-    /// A repo of the project that could not be used (no clone linked, branch unknown), and why.
-    pub warning: Option<String>,
+    /// The repos of the project that could not be used (no clone linked, branch unknown), why, and what to do.
+    pub warnings: Vec<cockpit_core::remedy::Problem>,
 }
 
 /// What a session of a project is told about it when it starts, whichever way it was started.

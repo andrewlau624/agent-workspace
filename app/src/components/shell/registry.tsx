@@ -37,5 +37,5 @@ export const AREAS: Record<RailItem | "settings", Area> = {
   work: { Main: WorkMain },
   automations: { Pane: AutomationsPane, Main: ({ route }) => <AutomationsMain name={route.view === "automations" ? route.name : undefined} /> },
   more: { Main: MoreMain },
-  settings: { Pane: SettingsPane, Main: ({ route }) => <SettingsView section={route.view === "settings" ? route.section : undefined} /> },
+  settings: { Pane: SettingsPane, Main: ({ route }) => <SettingsView section={route.view === "settings" ? route.section : undefined} repo={route.view === "settings" ? route.repo : undefined} /> },
 };

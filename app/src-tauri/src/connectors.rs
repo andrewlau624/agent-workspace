@@ -42,7 +42,7 @@ pub async fn connectors_list(db: State<'_, Db>, cwd: Option<String>, scopes: Opt
     .await
 }
 
-fn cache_path() -> PathBuf {
+pub(crate) fn cache_path() -> PathBuf {
     cockpit_core::paths::home().join("connectors.json")
 }
 

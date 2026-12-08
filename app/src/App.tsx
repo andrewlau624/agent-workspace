@@ -9,12 +9,13 @@ import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
 import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
-import type { FolderChoice, Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkIntent, WorkItem } from "./types";
+import type { AttentionItem, FolderChoice, Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkIntent, WorkItem } from "./types";
 import type { Attachment } from "./liveTypes";
 import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
 import { optimistic } from "./lib/cache";
 import { sidecarNotReady } from "./lib/errors";
+import { shownSubject, subjectKey, unseenAt } from "./lib/remedy";
 import { GHOST, isGhost, seed } from "./lib/starting";
 import { KeptSessions } from "./components/shell/Kept";
 import { tokenPx } from "./lib/tokens";
@@ -45,6 +46,10 @@ export interface AppState extends Toaster {
   sessions: Session[];
   items: WorkItem[];
   openInbox: InboxItem[];
+  /** The "needs attention" feed (`attentionList`): every kind of news, what needs the user first. */
+  attention: AttentionItem[];
+  /** What of it needs the user (`needs_you`), less answers still held behind Undo: Home's "Needs you" and the rail dot. */
+  needsYou: AttentionItem[];
   entries: Entry[];
   /** What "Recent" lists: everything that is not finished. */
   recent: Entry[];
@@ -256,17 +261,19 @@ export function App() {
   const inbox = useQuery(() => api.inboxList("open"), [], "inbox", ["inbox_items"]);
   const items = useQuery(() => api.workItemsList(), [], "items", ["work_items", "github_events", "pr_checks"]);
   const prompts = useQuery(() => api.sessionPrompts(), [], "prompts", ["sessions"]);
+  const attention = useQuery(() => api.attentionList(), [], "attention");
 
   // Every listed session's pull requests in one call: rows of sessions are marked with them.
   const sessionIds = (sessions.data ?? EMPTY).map((s: Session) => s.id).join(" ");
   const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [sessionIds], "sessions-prs");
   const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
   useEffect(() => void (prLists.error && fail(`Could not find the sessions' pull requests: ${prLists.error}`)), [prLists.error, fail]);
-  const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error;
-  const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload());
+  const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error ?? attention.error;
+  const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload(), attention.reload());
   // Only a session blocked on the user waits for them: that is the inbox, its count, and "Needs you".
   const held = useHeld();
   const waiting = useMemo(() => (inbox.data ?? EMPTY).filter((i) => blocksSession(i) && !held.has(i.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)), [inbox.data, held]);
+  const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, waiting, prompts.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
   promptsRef.current = prompts.data ?? NO_PROMPTS;
@@ -305,7 +312,9 @@ export function App() {
   const paneDrag = useRef<{ x: number; width: number } | null>(null);
   const clampPane = (w: number) => Math.round(Math.min(PANE_MAX, Math.max(PANE_MIN, w)));
 
-  // Looking at something is what clears its dot: the session on screen, and the project whose page is open, while the window has the user.
+  // Looking at a place is what makes its news seen: the session on screen, a project's overview (or one of its pull requests),
+  // an automation, a settings section, Home for app-wide news, while the window has the user. Never "some tab of the project
+  // is open": a session tab of a project is that session's place, not the project's.
   const [focused, setFocused] = useState(() => document.hasFocus());
   useEffect(() => {
     const on = () => setFocused(document.hasFocus());
@@ -314,15 +323,20 @@ export function App() {
     return () => (window.removeEventListener("focus", on), window.removeEventListener("blur", on));
   }, []);
   const shownSession = route.view === "session" ? route.id : route.view === "item" && route.tab?.startsWith("s:") ? route.tab.slice(2) : null;
-  const shownItem = route.view === "item" ? route.id : null;
-  const sessionUnseen = !!shownSession && !!sessions.data?.find((s) => s.id === shownSession)?.changed_since_seen;
-  const itemUnseen = !!shownItem && !!items.data?.find((i) => i.id === shownItem)?.changed_since_seen;
+  const here = useMemo(() => shownSubject(route), [route]);
+  const hereKey = here ? subjectKey(here) : null;
+  const stale =
+    !!here &&
+    (unseenAt(attention.data ?? EMPTY, here).length > 0 ||
+      (here.kind === "session" && !!sessions.data?.find((s) => s.id === here.id)?.changed_since_seen) ||
+      (here.kind === "project" && !!items.data?.find((i) => i.id === here.id && (i.changed_since_seen || i.needs_attention))));
+  const hereRef = useRef(here);
+  hereRef.current = here;
   useEffect(() => {
-    if (focused && sessionUnseen && shownSession && !isGhost(shownSession)) void api.sessionMarkSeen(shownSession).catch(fail);
-  }, [focused, sessionUnseen, shownSession, fail]);
-  useEffect(() => {
-    if (focused && itemUnseen && shownItem) void api.projectMarkSeen(shownItem).catch(fail);
-  }, [focused, itemUnseen, shownItem, fail]);
+    const subject = hereRef.current;
+    if (!focused || !stale || !subject || ((subject.kind === "session" || subject.kind === "project") && isGhost(subject.id))) return;
+    void api.attentionMarkSeen(subject).catch(fail);
+  }, [focused, stale, hereKey, fail]);
 
   // One list of commands, reached from the menu bar (the `menu` event of src-tauri/src/menu.rs) and from the keyboard.
   // Whichever of the two hears a keystroke first runs it; the other is ignored.
@@ -416,6 +430,8 @@ export function App() {
     sessions: sessions.data ?? EMPTY,
     items: items.data ?? EMPTY,
     openInbox: waiting,
+    attention: attention.data ?? EMPTY,
+    needsYou,
     entries,
     recent,
     archive,

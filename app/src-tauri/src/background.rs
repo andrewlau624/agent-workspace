@@ -1,13 +1,15 @@
-//! The loop the app runs while it is open (there is no daemon): inbox notifications every couple of
+//! The loop the app runs while it is open (there is no daemon): attention banners and the dock badge every couple of
 //! seconds, the workflow scheduler and the GitHub poll about every 30 s, the model-backed
 //! learn/brag drains every few minutes, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
 //! everything that came due during sleep runs on the next pass.
+use cockpit_core::attention::AttentionSource;
 use cockpit_core::Db;
+use cockpit_ops::attention::FeedService;
 use cockpit_ops::notify::{NotifyService, OsascriptNotifier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const PASS: Duration = Duration::from_secs(2);
 const TICK_EVERY: Duration = Duration::from_secs(30);
@@ -54,6 +56,26 @@ impl Job {
     }
 }
 
+/// The count on the Dock icon: what needs the user in the attention feed. Set only when it changes.
+#[derive(Default)]
+struct DockBadge {
+    shown: Option<usize>,
+}
+
+impl DockBadge {
+    fn show(&mut self, app: &AppHandle, count: usize) -> tauri::Result<()> {
+        if self.shown == Some(count) {
+            return Ok(());
+        }
+        // Tried once per change: a failure is logged, not retried every pass.
+        self.shown = Some(count);
+        match app.get_webview_window("main") {
+            Some(window) => window.set_badge_count((count > 0).then_some(count as i64)),
+            None => Ok(()), // the window is gone: the app is quitting
+        }
+    }
+}
+
 pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
         let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone());
@@ -69,12 +91,23 @@ pub fn spawn(app: AppHandle, db: Db) {
             Job::new("prune", PRUNE_EVERY, FIRST_PRUNE_AFTER, move || crate::maintenance::prune(&prune_db).map(|_| ())),
         ]
     };
+    let mut badge = DockBadge::default();
     std::thread::Builder::new()
         .name("background".into())
         .spawn(move || loop {
-            // One banner per open inbox item that has not been announced; the item is then marked notified.
-            if let Err(e) = NotifyService::new(&db, &OsascriptNotifier).drain() {
+            // One banner per item of the attention feed worth one that has not been announced; then the dock's count.
+            let connectors = crate::attention::connector_health();
+            let extra: [&dyn AttentionSource; 1] = [&connectors];
+            if let Err(e) = NotifyService::new(&db, &OsascriptNotifier, &extra).drain() {
                 db.log_error("app.background.notify", &format!("{e:#}"));
+            }
+            match FeedService::new(&db, &extra).list() {
+                Ok(items) => {
+                    if let Err(e) = badge.show(&app, items.iter().filter(|i| i.needs_you).count()) {
+                        db.log_error("app.background.badge", &format!("{e:#}"));
+                    }
+                }
+                Err(e) => db.log_error("app.background.badge", &format!("{e:#}")),
             }
             for job in &mut jobs {
                 job.poll(&db);

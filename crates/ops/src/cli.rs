@@ -500,7 +500,7 @@ fn workflow_cmd_with(db: &Db, svc: &WorkflowService, config: &Config, cmd: Workf
         WorkflowCmd::Daemon { interval } => daemon(db, svc, config, interval)?,
         WorkflowCmd::Notify { title, body } => {
             let notifier = OsascriptNotifier;
-            let notify = NotifyService::new(db, &notifier);
+            let notify = NotifyService::new(db, &notifier, &[]);
             match title {
                 Some(title) => {
                     notify.send(&title, &body, None)?;
@@ -558,7 +558,7 @@ fn daemon(db: &Db, svc: &WorkflowService, config: &Config, interval: u64) -> Res
             }
             Err(e) => log("tick", e),
         }
-        if let Err(e) = NotifyService::new(db, &notifier).drain() {
+        if let Err(e) = NotifyService::new(db, &notifier, &[]).drain() {
             log("notify", e);
         }
         std::thread::sleep(std::time::Duration::from_secs(interval));

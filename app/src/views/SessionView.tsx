@@ -7,6 +7,7 @@ import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { prTone, routeHash, sessionTitle } from "../lib/model";
 import { prChip } from "../lib/sessionPrs";
+import { remedyAction } from "../lib/remedy";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection, WorkItem } from "../types";
@@ -229,9 +230,33 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </header>
         )}
 
+        <SessionProblem sessionId={session.id} />
         <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} onOpenPr={openPr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
       {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, prs, prFocus, onPrFocus: setPrFocus, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
+    </div>
+  );
+}
+
+/**
+ * The session's latest problem from the attention feed (a repo it could not be set up in, recorded when it started),
+ * with its remedy. Questions and stops are the transcript's to show; this is what has no other place in the session.
+ */
+function SessionProblem({ sessionId }: { sessionId: string }) {
+  const app = useApp();
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const problem = app.attention.find((i) => i.kind === "problem" && i.subject.kind === "session" && i.subject.id === sessionId);
+  if (!problem || dismissed === `${problem.key}@${problem.created_at}`) return null;
+  const remedy = problem.remedy ? remedyAction(problem.remedy) : null;
+  return (
+    <div className="banner" role="alert" data-testid="session-problem">
+      <span className="banner-text">{problem.reason}</span>
+      {remedy && (
+        <button type="button" className="link" onClick={remedy.run}>
+          {remedy.label}
+        </button>
+      )}
+      <IconButton icon="x" label="Dismiss" onClick={() => setDismissed(`${problem.key}@${problem.created_at}`)} />
     </div>
   );
 }

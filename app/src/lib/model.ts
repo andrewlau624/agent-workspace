@@ -15,8 +15,8 @@ export type Route =
   | { view: "agents"; id?: string }
   /** Automations, on one of them when named. */
   | { view: "automations"; name?: string }
-  /** Settings, on one section. */
-  | { view: "settings"; section?: string }
+  /** Settings, on one section. `repo`: in Repositories, the repository to link (a remedy opened it). */
+  | { view: "settings"; section?: string; repo?: string }
   | { view: "session"; id: string }
   /** A project and the tab that is open in it: "dashboard" (default), "canvas", "wiki", "new", a session ("s:<id>") or a note ("a:<id>"). */
   | { view: "item"; id: string; tab?: string };
@@ -46,7 +46,7 @@ export function parseRoute(hash: string): Route {
   if (view === "inbox") return { view: "home" };
   if (view === "agents") return id ? { view, id } : { view };
   if (view === "automations") return { view, name: id };
-  if (view === "settings") return { view, section: id };
+  if (view === "settings") return sub ? { view, section: id, repo: sub } : { view, section: id };
   if (view === "new") return { view: "home", folder: id };
   if (view === "home") return { view, folder: first === "home" && raw === "folder" ? sub : undefined, project: raw === "project" ? sub : undefined };
   if (view && PLAIN.has(view)) return { view } as Route;
@@ -58,7 +58,7 @@ export function routeHash(r: Route): string {
   if (r.view === "session") return `#/session/${enc(r.id)}`;
   if (r.view === "agents") return r.id ? `#/agents/${enc(r.id)}` : "#/agents";
   if (r.view === "automations") return r.name ? `#/automations/${enc(r.name)}` : "#/automations";
-  if (r.view === "settings") return r.section ? `#/settings/${enc(r.section)}` : "#/settings";
+  if (r.view === "settings") return r.section ? `#/settings/${enc(r.section)}${r.repo ? `/${enc(r.repo)}` : ""}` : "#/settings";
   if (r.view === "home") return r.folder ? `#/home/folder/${enc(r.folder)}` : r.project ? `#/home/project/${enc(r.project)}` : "#/home";
   return `#/${r.view}`;
 }
@@ -80,7 +80,8 @@ const MARK_ORDER: Mark[] = ["needs", "failed", "running", "unseen", "ready"];
 export function sessionMark(s: Session, blocked: boolean): Mark {
   if (blocked || s.state === "waiting") return "needs";
   if (s.state === "failed") return "failed";
-  if (s.state === "working") return "running";
+  // Work left running in the background is still running: not finished, not news yet.
+  if (s.state === "working" || s.state === "background") return "running";
   return s.changed_since_seen ? "unseen" : "ready";
 }
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";

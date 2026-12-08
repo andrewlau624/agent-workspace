@@ -1,6 +1,7 @@
-// Home's dashboard, under the message box. In order: what blocks agents (answered here), what finished while you were
-// away, what is running, the pull requests in play, the work to pick up (your issues and pull requests nobody has started,
-// review requests, your Linear issues), and the todos written in project notes.
+// Home's dashboard, under the message box. In order: what needs you (the attention feed: what blocks agents, answered
+// here, then failures and news you have not seen, each linking to its place), what finished while you were away, what is
+// running, the pull requests in play, the work to pick up (your issues and pull requests nobody has started, review
+// requests, your Linear issues), and the todos written in project notes.
 // A section with nothing in it is not drawn at all. Five rows each, then "Show all".
 import { useState, type ReactNode } from "react";
 import { useApp } from "../../App";
@@ -8,7 +9,7 @@ import { api } from "../../api";
 import { AddressAction } from "../../components/AddressAction";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Section as LayoutSection } from "../../components/layout";
-import { Glyph, sessionGlyph } from "../../components/glyphs";
+import { Glyph, sessionGlyph, type GlyphKind } from "../../components/glyphs";
 import { SessionMenu } from "../../components/SessionMenu";
 import { prefetchSession } from "../../components/shell/Kept";
 import { InlineEdit } from "../../components/ui";
@@ -16,8 +17,9 @@ import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
 import { ago, prTone, routeHash, sessionRoute, sessionTitle } from "../../lib/model";
+import { remedyAction, subjectRoute } from "../../lib/remedy";
 import type { SourceCandidate } from "../../sourcesApi";
-import type { Session, WorkItem } from "../../types";
+import type { AttentionItem, Severity, Session, WorkItem } from "../../types";
 
 const SHOWN = 5;
 const prPhrase = (pr: WorkItem) =>
@@ -85,6 +87,32 @@ function LinearStart({ issue }: { issue: SourceCandidate }) {
   );
 }
 
+const SEVERITY_GLYPH: Record<Severity, GlyphKind> = { blocking: "needs", error: "failed", warning: "unread", info: "unread" };
+
+/** One item of the feed that is not answered here: where it happened, why, and its remedy when it has one. */
+function AttentionRow({ item }: { item: AttentionItem }) {
+  const app = useApp();
+  const route = subjectRoute(item.subject, (id) => app.sessions.find((s) => s.id === id)?.work_item_id ?? null) ?? { view: "home" };
+  const remedy = item.remedy ? remedyAction(item.remedy) : null;
+  return (
+    <Row
+      href={routeHash(route)}
+      glyph={<Glyph kind={SEVERITY_GLYPH[item.severity]} />}
+      title={item.title}
+      where={item.reason || undefined}
+      end={ago(item.created_at)}
+      warm={item.subject.kind === "session" ? item.subject.id : undefined}
+      action={
+        remedy ? (
+          <button type="button" className="btn home-start" onClick={remedy.run}>
+            {remedy.label}
+          </button>
+        ) : undefined
+      }
+    />
+  );
+}
+
 interface Todo {
   note: string;
   project: string;
@@ -114,8 +142,11 @@ export function HomeBoard() {
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const sessionRow = (s: Session, end?: string) => <SessionHomeRow key={s.id} session={s} blocked={blocked.has(s.id)} where={project(s.work_item_id)} end={end} />;
 
-  const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && !blocked.has(s.id));
-  const running = app.sessions.filter((s) => s.state === "working" && !blocked.has(s.id));
+  // A session the feed already lists (it stopped, it has news) is said once, there.
+  const flagged = new Set(app.needsYou.flatMap((i) => (i.subject.kind === "session" ? [i.subject.id] : [])));
+  const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && s.state !== "background" && !blocked.has(s.id) && !flagged.has(s.id));
+  const running = app.sessions.filter((s) => (s.state === "working" || s.state === "background") && !blocked.has(s.id));
+  const answerable = new Map(app.openInbox.map((i) => [i.id, i]));
   // To pick up: the GitHub cards nobody has started (your issues and pull requests, and the ones whose review you were asked for), then your Linear issues.
   const pickup = app.entries.filter((e) => e.group === "pickup" && e.item).map((e) => e.item!);
   const waitingIds = new Set(pickup.map((i) => i.id));
@@ -146,7 +177,14 @@ export function HomeBoard() {
 
   return (
     <div className="home-board" data-home-board>
-      <Section label="Needs you" rows={app.openInbox} render={(i) => <AnswerCard key={i.id} item={i} variant="inline" />} />
+      <Section
+        label="Needs you"
+        rows={app.needsYou}
+        render={(i) => {
+          const blocker = i.inbox_item_id ? answerable.get(i.inbox_item_id) : undefined;
+          return blocker ? <AnswerCard key={i.key} item={blocker} variant="inline" /> : <AttentionRow key={i.key} item={i} />;
+        }}
+      />
       <Section
         label="Finished, unseen"
         rows={unseen}
@@ -157,7 +195,7 @@ export function HomeBoard() {
           </button>
         }
       />
-      <Section label="Running" rows={running} render={(s) => sessionRow(s, ago(s.started_at))} />
+      <Section label="Running" rows={running} render={(s) => sessionRow(s, s.state === "background" ? "In the background" : ago(s.started_at))} />
       <Section
         label="Pull requests"
         rows={prs}
