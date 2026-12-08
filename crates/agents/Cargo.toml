@@ -9,7 +9,7 @@ anyhow = "1.0.105"
 async-trait = "0.1.92"
 chrono = "0.4.45"
 clap = { version = "4.6.10", features = ["derive"] }
-cockpit-core = { version = "0.1.6", path = "../core" }
+cockpit-core = { version = "0.1.7", path = "../core" }
 dirs = "7.0.0"
 futures = "0.3.34"
 regex = "1.13.2"

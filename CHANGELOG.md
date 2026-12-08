@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.7 (2026-12-08)
+
+0.1.6 was never published (its CI found an error), so this release is the first to carry everything listed under 0.1.6, plus:
+
+### Fixed
+
+- A session whose process ended no longer shows its background tasks as still running.
+- Messages queued in a session whose process ended no longer disappear: they stay listed (and removable) while it is down, and its next turn sends them first, in order, as your own messages. Attachments queued that way cannot be kept; the agent is told to ask for them.
+- The agent bridge's start is explicit, so the CI lint passes.
+
 ## 0.1.6 (2026-12-08)
 
 ### Sessions that stop, pause or run in the background
