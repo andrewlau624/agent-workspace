@@ -50,9 +50,10 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     if let Err(e) = service.sweep_stopped() {
         db.log_error("app.agents.sweep", &format!("{e:#}"));
     }
-    // The bridge spawns onto the current tokio runtime: adapter events → session rows and inbox items,
-    // answered inbox items → replies to the waiting agent.
-    tauri::async_runtime::block_on(async { service.spawn_bridge() });
+    // The bridge spawns onto the current tokio runtime (it needs one to spawn on): adapter events →
+    // session rows and inbox items, answered inbox items → replies to the waiting agent. It runs for
+    // the life of the app, so its handle is let go (detached), not awaited.
+    tauri::async_runtime::block_on(async { drop(service.spawn_bridge()) });
     app.manage(service);
     app.manage(Follows::default());
     Ok(())
