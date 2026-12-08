@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.1.6 (2026-12-08)
+
+### Sessions that stop, pause or run in the background
+
+- Every stop is recorded with its cause (turn failed, rate limited, process lost, app quit, you interrupted) and shown in the session and its row.
+- Sessions retry on their own: at a rate limit's reset time, or with backoff after a lost process or app restart. "Resume now" does it at once.
+- On its next turn the agent is told what happened: the cause, the unfinished tool call, background tasks that died, an answer that arrived late, and messages queued meanwhile.
+- A session whose turn ended while background tasks or subagents still run shows as running everywhere, with what is running.
+- Parents hear when a child session finishes or stops; stopping a session stops its children.
+
+### What the agent knows
+
+- Every session starts through one launcher, with one saved launch record: reopen and fork keep read-only mode, removed tools, connector rules, permission mode and environment.
+- Project sessions get the project brief (tickets, pull requests, links, artifacts, worktree) on every start path, including child sessions.
+- A running session hears project news on its next turn: failed checks, changes requested, open threads, links added by other sessions.
+- A harness refuses options it cannot honour (read-only on OpenCode) instead of dropping them. New-session defaults live in the app, and a profile's choices are no longer overridden by them.
+
+### Needs you
+
+- One attention feed behind Home, the rail dot, banners and a Dock badge: blocked agents, stopped sessions, failed checks, changes requested, failed automations, sync and connector problems, and the agent's own notices.
+- News is marked seen only when its own place is opened. Errors that have a fix carry it (for example "Link repository").
+
+### Tickets, pull requests and worktrees
+
+- Start says what it is for (explain, fix checks, address review, review) and builds its prompt from the item's data; it goes to the session on the pull request's branch when there is one.
+- One Address button wherever review feedback or failing checks show, while they are unresolved.
+- "To pick up" lists your issues and pull requests, review requests and Linear issues. The ticket text shows on the project Overview.
+- A session shows every pull request it worked on (its worktrees, its subagents' and its project's), not just the one on its branch.
+- Open a terminal in any worktree a session or its subagents work in, including ones made with `git worktree add`. "No folder" in the composer now means a scratch folder.
+- Automations do not start a second agent in a worktree your session holds. Merging or archiving a project cleans up its worktrees and says which were kept.
+
+### Connectors
+
+- Switch connectors per project, per agent, in the composer and live in a session; remote connectors can be paused too. The composer checks a connector is ready before you start.
+
+### Faster and steadier
+
+- A GitHub sync with nothing new writes nothing, and views reload only when what they show changed. Busy repos no longer lose comments past the first page.
+- Agents get your login shell's PATH. Markdown table columns no longer break words.
+- Guesses from command text and fixed word lists are gone (test detection, default-branch and Linear look-alike lists); the data decides.
+
 ## 0.1.5 (2026-12-08)
 
 ### Other
