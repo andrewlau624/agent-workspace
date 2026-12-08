@@ -3,7 +3,7 @@
 // colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, idle.
 import type { ReactNode } from "react";
 import type { IconSize } from "./ui";
-import { onBranch, prTone, sessionPr, type Mark, type PrTone } from "../lib/model";
+import { atWork, onBranch, prTone, sessionPr, type Mark, type PrTone } from "../lib/model";
 import type { Session, WorkItem } from "../types";
 
 export type GlyphKind =
@@ -101,7 +101,7 @@ export interface RowGlyph {
 export function sessionGlyph(s: Session, blocked: boolean, items: WorkItem[]): RowGlyph {
   if (blocked || s.state === "waiting") return { kind: "needs" };
   if (s.state === "failed") return { kind: "failed" };
-  if (s.state === "working") return { kind: "working" };
+  if (atWork(s)) return { kind: "working" };
   const pr = sessionPr(s, items);
   if (pr) return { kind: "pr", tone: prTone(pr) };
   if (onBranch(s)) return { kind: "branch" };

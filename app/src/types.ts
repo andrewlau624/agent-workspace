@@ -8,11 +8,35 @@
 // cockpit_core::types (text_enum!, snake_case)
 export type Harness = "claude_code" | "opencode";
 export type SessionOrigin = "app" | "terminal" | "workflow";
-export type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
+/** `background`: the turn ended but subagents or background tasks it started still run (`Session.background_tasks`). */
+export type SessionState = "working" | "waiting" | "background" | "idle" | "done" | "failed";
+/** Why a session stopped on its own. `app_stopped`: the app quit or crashed while it worked. */
+export type StopCause = "user_interrupt" | "turn_failed" | "rate_limited" | "process_lost" | "app_stopped";
 export type WorkItemSource = "github" | "manual";
 export type WorkspaceKind = "worktree" | "folder" | "none";
 export type InboxKind = "question" | "permission" | "decision" | "learning" | "notice" | "digest";
 export type InboxState = "open" | "answered" | "dismissed";
+
+// cockpit_core::lifecycle::StopRecord
+export interface SessionStop {
+  cause: StopCause;
+  detail: string | null;
+  stopped_at: string;
+  /** When the app resumes it on its own; null: no retry pending. */
+  retry_at: string | null;
+  /** When the agent was told about the stop (its next turn carried the note). */
+  acknowledged_at: string | null;
+}
+
+// cockpit_core::lifecycle::RunningTask
+export interface RunningTask {
+  task_id: string;
+  description: string;
+  /** local_agent | local_bash | local_workflow | ... as Claude Code names it. */
+  task_type: string | null;
+  parent_task_id: string | null;
+  started_at: string;
+}
 
 // cockpit_core::sessions::Session
 export interface Session {
@@ -34,6 +58,10 @@ export interface Session {
   ended_at: string | null;
   /** Something changed since the user last opened it: a turn finished, failed or blocked, or an artifact arrived. */
   changed_since_seen: boolean;
+  /** How it last stopped on its own, and the retry pending; null on a session that never did. */
+  stop: SessionStop | null;
+  /** The subagents and background tasks it started that still run; non-empty while `state` is `background`. */
+  background_tasks: RunningTask[];
   /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
   parent_session_id?: string | null;
 }

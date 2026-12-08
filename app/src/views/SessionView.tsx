@@ -5,7 +5,7 @@ import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
-import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
+import { backgroundLine, prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection } from "../types";
@@ -126,9 +126,15 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   // The context ring is said only once it matters.
   const fuller = (contextUse(inspection)?.ratio ?? 0) >= 0.5;
 
+  const background = backgroundLine(session);
   const controls = (
     <>
           <span className="crumb-tags">
+            {background && (
+              <span className="crumb-tag" title={session.background_tasks.map((t) => t.description || t.task_type || t.task_id).join("\n")}>
+                {background}
+              </span>
+            )}
             {claude && <TagMenu control={model} label="Model" />}
             {fuller && (
               <ContextMenu

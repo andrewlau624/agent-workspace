@@ -119,7 +119,7 @@ export function App() {
       // The window is on the session before the backend has made it: a stand-in row and page, swapped for the real ones.
       const ghost = `${GHOST}${Date.now().toString(36)}`;
       const now = new Date().toISOString();
-      const row: Session = { id: ghost, harness: o.harness ?? "claude_code", origin: "app", state: "working", cwd: o.cwd ?? null, repo: null, branch: null, title: null, model: o.model ?? null, transcript_path: null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null, summary: null, started_at: now, updated_at: now, ended_at: null, changed_since_seen: false };
+      const row: Session = { id: ghost, harness: o.harness ?? "claude_code", origin: "app", state: "working", cwd: o.cwd ?? null, repo: null, branch: null, title: null, model: o.model ?? null, transcript_path: null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null, summary: null, started_at: now, updated_at: now, ended_at: null, changed_since_seen: false, stop: null, background_tasks: [] };
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));

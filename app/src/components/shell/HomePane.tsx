@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import { routeHash, sessionRoute, sessionTitle } from "../../lib/model";
+import { routeHash, sessionNote, sessionRoute, sessionTitle } from "../../lib/model";
 import type { LiveEvent, Session } from "../../types";
 import { Glyph, sessionGlyph } from "../glyphs";
 import { InlineEdit, Menu } from "../ui";
@@ -94,7 +94,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
       active={href === current}
       glyph={<Glyph {...glyph} />}
       title={title}
-      phrase={phrase}
+      phrase={phrase ?? sessionNote(session) ?? undefined}
       unread={session.changed_since_seen}
       child={child}
       draggable

@@ -10,7 +10,7 @@ import { Glyph, sessionGlyph } from "../../components/glyphs";
 import { prefetchSession } from "../../components/shell/Kept";
 import { optimistic } from "../../lib/cache";
 import { useQuery } from "../../lib/hooks";
-import { ago, prTone, routeHash, sessionPr, sessionRoute, sessionTitle } from "../../lib/model";
+import { ago, atWork, openStop, prTone, routeHash, sessionPr, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
 import type { Session, WorkItem } from "../../types";
 
 const SHOWN = 5;
@@ -74,8 +74,13 @@ export function HomeBoard() {
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const sessionRow = (s: Session, end?: string) => <Row key={s.id} href={routeHash(sessionRoute(s))} glyph={<Glyph {...sessionGlyph(s, blocked.has(s.id), app.items)} />} title={sessionTitle(s, app.prompts)} where={project(s.work_item_id)} end={end} warm={s.id} />;
 
-  const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && !blocked.has(s.id));
-  const running = app.sessions.filter((s) => s.state === "working" && !blocked.has(s.id));
+  // How it stopped, when it stopped on its own; else when it finished.
+  const unseenEnd = (s: Session) => {
+    const stop = openStop(s);
+    return stop ? stopLine(stop) : s.state === "failed" ? "Failed" : ago(s.updated_at);
+  };
+  const unseen = app.sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id));
+  const running = app.sessions.filter((s) => atWork(s) && !blocked.has(s.id));
   const prs = app.items.filter((i) => i.kind === "pr" && i.status === "open").sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at));
   // A ticket nobody has started: no session in it, and none in the project it hangs under.
   const started = new Set(app.sessions.map((s) => s.work_item_id));
@@ -107,7 +112,7 @@ export function HomeBoard() {
       <Section
         label="Finished, unseen"
         rows={unseen}
-        render={(s) => sessionRow(s, s.state === "failed" ? "Failed" : ago(s.updated_at))}
+        render={(s) => sessionRow(s, unseenEnd(s))}
         action={
           <button type="button" className="home-action" onClick={markAll}>
             Mark all seen
