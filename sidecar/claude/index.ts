@@ -4,10 +4,11 @@
 //   requests  (stdin):  start, send, resume, fork, interrupt, close, list, messages, reply, ping, shutdown,
 //                       models, set_model, set_permission_mode, set_effort, inspect,
 //                       commands, account, mcp_status, plan_usage, live_state, stop_task, task_output, background_tasks,
-//                       queue_list, queue_remove, queue_send_now, rewind_preview, rewind_files, rewind_conversation
+//                       queue_list, queue_remove, queue_send_now, rewind_preview, rewind_files, rewind_conversation, live_sessions
 //   responses (stdout): { jsonrpc, id, result } | { jsonrpc, id, error: { code, message } }
 //   events    (stdout): { jsonrpc, method: "event", params: { type, sessionId, ... } }
 //     type = message | state | permission_requested | question_asked | request_cancelled | finished
+//            | closed (a session's process is about to go away: why, and what it held; see lifecycle.ts)
 //            | init (what the session loaded) | usage (per assistant response and per turn) | compacted
 //            | live (`event`: something the sidecar shaped itself: streamed text, a turn's result, the queue;
 //              see stream.ts) | sdk (`sdkType`, `payload`: every other SDK message, as the SDK sent it)
@@ -37,9 +38,7 @@ import { createInterface } from "node:readline";
 import { StreamState } from "./stream.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
-
-type Json = Record<string, unknown>;
-type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
+import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 
 /** What the Rust side sends in `reply`. */
 type Reply =
@@ -65,12 +64,10 @@ interface Pending {
   resolve: (result: PermissionResult) => void;
 }
 
-interface Live {
-  sessionId: string;
+interface Live extends Tracked<Queued> {
   query: Query;
   push: (message: SDKUserMessage) => void;
   end: () => void;
-  state: SessionState;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** When the session last became idle (or was opened): the one idle longest is hibernated first. */
   idleSince: number;
@@ -79,15 +76,7 @@ interface Live {
   /** The model of the latest main-thread response. */
   lastModel?: string;
   stream: StreamState;
-  /** A message was pushed and its turn's `result` has not arrived. */
-  busy: boolean;
-  /** Messages sent with `queue: true` while a turn ran: delivered one per turn end, oldest first. */
-  queue: Queued[];
-  /** The turn was interrupted: its end does not deliver the next queued message. */
-  holdQueue: boolean;
-  /** Subagents and background tasks that started and have not ended, by task id (as `task_started` sent them). */
-  tasks: Map<string, Json>;
-  /** `StartParams.context` not yet sent: it goes with the first message, even one typed after an opening without a prompt. */
+  /** Next-turn context not yet sent (`StartParams.context`, `send`'s `context`): it goes with the next message pushed. */
   context?: string;
 }
 
@@ -290,7 +279,7 @@ function userMessage(text: string, attachments: Attachment[] = [], context?: str
 function pushUser(session: Live, text: string, attachments: Attachment[]): string {
   const message = userMessage(text, attachments, session.context);
   session.context = undefined;
-  session.busy = true;
+  startTurn(session);
   setState(session, "working");
   session.push(message);
   return message.uuid;
@@ -300,19 +289,19 @@ function emitQueue(session: Live): void {
   emitLive(session.sessionId, { kind: "queue_changed", items: queueItems(session), held: session.holdQueue });
 }
 
-function queueItems(session: Live): Json[] {
-  return session.queue.map((q) => ({ id: q.id, text: q.text, attachments: q.attachments.length, queued_at: q.queuedAt }));
+/** Adds next-turn context (the Rust side's `next_turn` note) to what goes with the next message. */
+function addContext(session: Live, context: unknown): void {
+  if (typeof context !== "string" || context.trim().length === 0) return;
+  session.context = session.context ? `${session.context}\n\n${context}` : context;
 }
 
-/** A turn ended: the oldest queued message becomes the next turn. */
-function deliverQueued(session: Live): void {
-  if (session.holdQueue) {
-    session.holdQueue = false;
+/** A turn ended: the oldest queued message becomes the next turn, unless the turn failed or was interrupted (held). */
+function deliverQueued(session: Live, ok: boolean): void {
+  const next = nextAfterTurn(session, ok);
+  if (!next) {
     if (session.queue.length > 0) emitQueue(session);
     return;
   }
-  const next = session.queue.shift();
-  if (!next) return;
   const uuid = pushUser(session, next.text, next.attachments);
   emitQueue(session);
   emitLive(session.sessionId, { kind: "queue_delivered", id: next.id, uuid, text: next.text });
@@ -324,23 +313,36 @@ function setState(session: Live, state: SessionState): void {
   emit("state", session.sessionId, { state });
   if (session.idleTimer) clearTimeout(session.idleTimer);
   session.idleTimer = undefined;
-  if (state === "idle") {
+  if (atRest(session)) {
     session.idleSince = Date.now();
     armIdleTimer(session);
   }
 }
 
+/** Nothing runs: idle, or a turn that failed. Background work is not rest. */
+function atRest(session: Live): boolean {
+  return session.state === "idle" || session.state === "failed";
+}
+
+/** The set of running tasks changed: the app is told, and a session resting on background work settles when it ends. */
+function tasksChanged(session: Live): void {
+  emitLive(session.sessionId, { kind: "tasks_running", tasks: runningTasks(session) });
+  if (session.busy || session.state === "waiting" || session.state === "failed") return;
+  setState(session, restingState(session));
+  enforceCap();
+}
+
 function armIdleTimer(session: Live): void {
   if (session.idleTimer) clearTimeout(session.idleTimer);
   session.idleTimer = undefined;
-  if (session.state !== "idle" || idleCloseMs <= 0) return;
+  if (!atRest(session) || idleCloseMs <= 0) return;
   const wait = Math.max(0, session.idleSince + idleCloseMs - Date.now());
   session.idleTimer = setTimeout(() => hibernate(session.sessionId, "idle"), wait);
 }
 
-/** Closes an idle session's process and says so; its transcript stays and `send` resumes it. */
+/** Closes an idle session's process (`closed` says so); its transcript stays and `send` resumes it. */
 function hibernate(sessionId: string, reason: "idle" | "cap"): void {
-  if (closeSession(sessionId)) emit("hibernated", sessionId, { reason });
+  closeSession(sessionId, reason);
 }
 
 /** Hibernates idle sessions, longest idle first, until at most `maxLive` are live. `keep` is the one being opened. */
@@ -349,33 +351,40 @@ function enforceCap(keep?: string): void {
     sessionId: s.sessionId,
     idleSince: s.idleSince,
     // Nothing running, nothing queued, no answer awaited, no background task that closing would kill.
-    idle: s.state === "idle" && !s.busy && s.queue.length === 0 && s.tasks.size === 0 && s.sessionId !== keep,
+    idle: atRest(s) && !s.busy && s.queue.length === 0 && runningTasks(s).length === 0 && s.sessionId !== keep,
   }));
   for (const sessionId of overCap(candidates, maxLive)) hibernate(sessionId, "cap");
 }
 
-function closeSession(sessionId: string): boolean {
+/**
+ * Closes a session's process. `closed` goes out first, with the state it was in, its queue, its running
+ * tasks and its open questions, so the app records the stop (or the rest) before the session is gone.
+ * Open questions are released without `request_cancelled`: their inbox items stay answerable and the
+ * answer reaches the session when it is resumed.
+ */
+function closeSession(sessionId: string, reason: CloseReason): boolean {
   const session = live.get(sessionId);
   if (!session) return false;
+  emit("closed", sessionId, closedEvent(session, reason, pendingOf(sessionId)));
   if (session.idleTimer) clearTimeout(session.idleTimer);
   live.delete(sessionId);
   session.stream.reset();
-  if (session.queue.length > 0) {
-    session.queue = [];
-    emitQueue(session);
-  }
-  cancelPending(sessionId, "session closed");
+  releasePending(sessionId, "session closed");
   session.end();
   session.query.close();
   return true;
 }
 
-function cancelPending(sessionId: string, reason: string): void {
+function pendingOf(sessionId: string): string[] {
+  return [...pending].filter(([, p]) => p.sessionId === sessionId).map(([requestId]) => requestId);
+}
+
+/** Ends the SDK's wait on the session's open requests without withdrawing them from the user. */
+function releasePending(sessionId: string, reason: string): void {
   for (const [requestId, p] of pending) {
     if (p.sessionId !== sessionId) continue;
     pending.delete(requestId);
     p.resolve({ behavior: "deny", message: reason });
-    emit("request_cancelled", sessionId, { requestId, reason });
   }
 }
 
@@ -535,6 +544,8 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     queue: [],
     holdQueue: false,
     tasks: new Map(),
+    background: new Map(),
+    turn: newTurnSignals(),
     ...(params.context ? { context: params.context } : {}),
   };
   live.set(sessionId, session);
@@ -553,13 +564,13 @@ async function pump(session: Live): Promise<void> {
       emit("state", sessionId, { state: "done" });
     }
   } catch (error) {
-    const wasLive = live.get(sessionId) === session;
+    // The Claude Code process died under a session nobody closed: the app records the stop from `closed`.
+    if (live.get(sessionId) !== session) return;
+    emit("closed", sessionId, closedEvent(session, "process_exit", pendingOf(sessionId), String((error as Error)?.message ?? error)));
     live.delete(sessionId);
-    cancelPending(sessionId, "session failed");
-    if (wasLive) {
-      emit("finished", sessionId, { ok: false, result: null, error: String((error as Error)?.message ?? error) });
-      emit("state", sessionId, { state: "failed" });
-    }
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.stream.reset();
+    releasePending(sessionId, "session failed");
   }
 }
 
@@ -579,6 +590,7 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         if (!parent && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
         session.stream.onFinalBlock(message.message.id, uuid, parent);
         // Why a response failed (authentication_failed, billing_error, rate_limit, overloaded, ...).
+        noteSignal(session, raw);
         if (message.error) emitLive(sessionId, { kind: "assistant_error", error: message.error, message_id: message.message.id, text: contentText(message.message.content), parent_tool_use_id: parent });
         // What a slash command printed (`/context`, `/cost`): a synthetic message marked with its source.
         if (typeof raw.local_command_source === "string") emitLive(sessionId, { kind: "local_command_output", content: contentText(message.message.content), uuid });
@@ -621,8 +633,10 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         fast_mode_state: result.fast_mode_state ?? null,
         local_command: result.local_command ?? null,
       });
-      // State first, so `finished` is the last event of a turn.
-      setState(session, "idle");
+      // State first, so `finished` is the last event of a turn. A failed turn stays failed until the next one;
+      // a turn whose subagents or background tasks still run rests in `background`.
+      // An interrupted turn is the user's stop, not a failure.
+      setState(session, ok || session.turn.interrupted ? restingState(session) : "failed");
       // What fills the context window now and how big the window is, as `/context` counts them
       // (the `contextWindow` in the result's `modelUsage` is the model's maximum, not this session's
       // window). Answered from local numbers; skipped if Claude Code does not answer at once.
@@ -643,10 +657,12 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         ok,
         result: message.subtype === "success" ? message.result : null,
         error: ok ? null : message.subtype === "success" ? message.result : (message.errors ?? []).join("; ") || message.subtype,
+        // How it failed, from typed fields: the Rust side classifies the stop from this.
+        failure: ok ? null : turnFailure(result, session),
         costUsd: message.total_cost_usd ?? null,
         numTurns: message.num_turns ?? null,
       });
-      if (live.get(sessionId) === session) deliverQueued(session);
+      if (live.get(sessionId) === session) deliverQueued(session, ok);
       // After the turn's last event: a session that was busy when the cap was reached may be idle now.
       enforceCap();
       return;
@@ -676,20 +692,21 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         const meta = message.compact_metadata;
         emit("compacted", sessionId, { trigger: meta.trigger, preTokens: meta.pre_tokens, postTokens: meta.post_tokens ?? null, durationMs: meta.duration_ms ?? null });
       } else if (message.subtype === "session_state_changed") {
-        const map = { idle: "idle", running: "working", requires_action: "waiting" } as const;
-        setState(session, map[message.state]);
+        // At rest: where the turn left it (failed stays failed until the next turn; background while tasks run).
+        if (message.state === "idle") {
+          if (session.state !== "failed") setState(session, restingState(session));
+        } else setState(session, message.state === "running" ? "working" : "waiting");
       } else {
         const raw = message as unknown as Json;
-        const taskId = typeof raw.task_id === "string" ? raw.task_id : undefined;
         if (message.subtype === "status" && message.permissionMode && session.init) session.init.permissionMode = message.permissionMode;
-        if (message.subtype === "task_started" && taskId) session.tasks.set(taskId, raw);
-        if (message.subtype === "task_notification" && taskId) session.tasks.delete(taskId);
-        if (message.subtype === "task_updated" && taskId && ["completed", "failed", "killed"].includes(String((raw.patch as Json | undefined)?.status))) session.tasks.delete(taskId);
+        const changed = trackTask(session, raw);
         emitSdk(sessionId, raw);
+        if (changed) tasksChanged(session);
       }
       return;
     default:
       // Everything else goes on as it is, including message types this SDK version does not declare.
+      noteSignal(session, message as unknown as Json);
       emitSdk(sessionId, message as unknown as Json);
       return;
   }
@@ -882,6 +899,9 @@ async function handle(method: string, params: Json): Promise<unknown> {
     }
     case "is_live":
       return { live: live.has(requireString(params, "sessionId")) };
+    case "live_sessions":
+      // Every hosted session's state and running tasks: what an app that fell behind on events reads again.
+      return { sessions: [...live.values()].map((s) => ({ sessionId: s.sessionId, state: s.state, tasks: runningTasks(s) })) };
     case "start": {
       const start = params as unknown as StartParams;
       requireString(params, "cwd");
@@ -903,8 +923,10 @@ async function handle(method: string, params: Json): Promise<unknown> {
       let session = live.get(sessionId);
       if (!session) {
         // Not live (never opened by this process, or closed when idle): resume it first.
-        session = open(sessionId, { ...(params as unknown as StartParams), cwd: requireString(params, "cwd") }, true);
+        session = open(sessionId, { ...(params as unknown as StartParams), cwd: requireString(params, "cwd"), context: undefined }, true);
       }
+      // What the app has to tell the agent goes with this message (or with the queued one, when it starts).
+      addContext(session, params.context);
       const attachments = parseAttachments(params.attachments);
       // `queue: true` (the composer): a message sent while a turn runs waits for the turn to end.
       // Without it the message goes to Claude Code at once, which reads it at its next step.
@@ -1016,7 +1038,7 @@ async function handle(method: string, params: Json): Promise<unknown> {
       requireString(params, "resumeSessionAt");
       const current = live.get(sessionId);
       if (current && (current.busy || current.state === "waiting")) throw new Error("the conversation can be rewound once this turn has ended");
-      closeSession(sessionId);
+      closeSession(sessionId, "rewind");
       open(sessionId, params as unknown as StartParams, true);
       return { sessionId };
     }
@@ -1042,7 +1064,7 @@ async function handle(method: string, params: Json): Promise<unknown> {
         // process is closed here: the next message reopens the session (same id) in the stored mode.
         if (mode !== "bypassPermissions") throw error;
         if (session.state === "working" || session.state === "waiting") throw new Error("Bypass can be turned on once this turn has ended");
-        closeSession(session.sessionId);
+        closeSession(session.sessionId, "bypass");
         return { applied: false };
       }
     }
@@ -1068,12 +1090,13 @@ async function handle(method: string, params: Json): Promise<unknown> {
       if (!session) return { interrupted: false };
       // What was queued stays queued: the interrupted turn's end does not start the next message.
       if (session.busy && session.queue.length > 0) session.holdQueue = true;
+      if (session.busy) session.turn.interrupted = true;
       const answer = await session.query.interrupt();
       session.stream.reset();
       return { interrupted: true, stillQueued: answer?.still_queued ?? [] };
     }
     case "close":
-      return { closed: closeSession(requireString(params, "sessionId")) };
+      return { closed: closeSession(requireString(params, "sessionId"), "close") };
     case "list": {
       const sessions = await listSessions({
         ...(typeof params.dir === "string" ? { dir: params.dir } : {}),
@@ -1108,8 +1131,9 @@ async function handle(method: string, params: Json): Promise<unknown> {
 }
 
 function shutdown(): void {
-  for (const sessionId of [...live.keys()]) closeSession(sessionId);
-  process.exit(0);
+  for (const sessionId of [...live.keys()]) closeSession(sessionId, "shutdown");
+  // Exit once the `closed` events are written: the app records the stops from them.
+  process.stdout.write("", () => process.exit(0));
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

@@ -368,6 +368,13 @@ pub enum LiveEvent {
         #[serde(default)]
         duration_ms: Option<u64>,
     },
+    /// The subagents and background tasks of the session that still run, nested ones included (the
+    /// sidecar's own level list, sent whenever it changes). The session is `background` while any run
+    /// after its turn ended.
+    TasksRunning {
+        #[serde(default)]
+        tasks: Vec<cockpit_core::lifecycle::RunningTask>,
+    },
     /// The tasks running in the background now (the whole list each time).
     BackgroundTasksChanged {
         #[serde(default)]

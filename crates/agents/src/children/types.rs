@@ -67,7 +67,11 @@ pub struct ChildSession {
     pub session_state: Option<SessionState>,
     pub title: Option<String>,
     /// The child's last message (`sessions.summary`): its result once `session_state` is idle or done.
+    /// `None` while its session is failed: a failed child's result is its `stop`.
     pub result: Option<String>,
+    /// How the child's session last stopped on its own (cause, detail, retry), if it did.
+    #[serde(default)]
+    pub stop: Option<cockpit_core::lifecycle::StopRecord>,
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,

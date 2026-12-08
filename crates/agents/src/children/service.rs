@@ -3,6 +3,7 @@ use super::types::*;
 use crate::profiles::store::{setting, set_setting};
 use crate::profiles::ProfileService;
 use anyhow::{Context, Result};
+use cockpit_core::lifecycle::StopRecord;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
@@ -19,11 +20,17 @@ const SELECT: &str = "SELECT c.id, c.parent_session_id, c.session_id, c.task, c.
     COALESCE(sp.profile_name, (SELECT name FROM agent_profiles p WHERE p.id = c.profile_id)),
     c.state, c.workspace_id, c.worktree_path, c.branch, c.error, c.worktree_removed_at IS NOT NULL,
     s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at,
-    COALESCE(c.harness, s.harness, ap.harness), COALESCE(c.model, s.model, ap.model), c.images
+    COALESCE(c.harness, s.harness, ap.harness), COALESCE(c.model, s.model, ap.model), c.images,
+    s.stop_cause, s.stop_detail, s.stopped_at, s.retry_at, s.stop_acknowledged_at
   FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id
   LEFT JOIN agent_profiles ap ON ap.id = c.profile_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
+    let stop = match (r.get(21)?, r.get::<_, Option<String>>(23)?) {
+        (Some(cause), Some(stopped_at)) => Some(StopRecord { cause, detail: r.get(22)?, stopped_at, retry_at: r.get(24)?, acknowledged_at: r.get(25)? }),
+        _ => None,
+    };
+    let session_state: Option<SessionState> = r.get(12)?;
     Ok(ChildSession {
         id: r.get(0)?,
         parent_session_id: r.get(1)?,
@@ -40,9 +47,11 @@ fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
         branch: r.get(9)?,
         error: r.get(10)?,
         worktree_removed: r.get(11)?,
-        session_state: r.get(12)?,
+        session_state,
         title: r.get(13)?,
-        result: r.get(14)?,
+        // The last message of a session that failed is from before the failure, not its result.
+        result: if session_state == Some(SessionState::Failed) { None } else { r.get(14)? },
+        stop,
         archived: r.get::<_, Option<bool>>(15)?.unwrap_or(false),
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
@@ -137,12 +146,12 @@ impl<'a> ChildService<'a> {
         self.settings()
     }
 
-    /// Children of `parent` that hold a slot: asked for or being started, or started and still at work.
+    /// Children of `parent` that hold a slot: asked for or being started, or started and still at work (background work included).
     pub fn running(&self, parent: &str) -> Result<u32> {
         Ok(self.db.conn()?.query_row(
             "SELECT COUNT(*) FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id
-             WHERE c.parent_session_id = ?1 AND (c.state IN (?2, ?3, ?4) OR (c.state = ?5 AND s.state IN (?6, ?7) AND s.archived_at IS NULL))",
-            params![parent, ChildState::AwaitingApproval, ChildState::Queued, ChildState::Starting, ChildState::Started, SessionState::Working, SessionState::Waiting],
+             WHERE c.parent_session_id = ?1 AND (c.state IN (?2, ?3, ?4) OR (c.state = ?5 AND s.state IN (?6, ?7, ?8) AND s.archived_at IS NULL))",
+            params![parent, ChildState::AwaitingApproval, ChildState::Queued, ChildState::Starting, ChildState::Started, SessionState::Working, SessionState::Waiting, SessionState::Background],
             |r| r.get(0),
         )?)
     }
@@ -258,6 +267,24 @@ impl<'a> ChildService<'a> {
         self.get(id)
     }
 
+    /// Children left `Starting` since before `cutoff` (RFC3339): whoever was starting them stopped
+    /// (the app quit or crashed mid-start). They are failed, so they free their slot. Returns them.
+    pub fn reclaim_stale(&self, cutoff: &str) -> Result<Vec<ChildSession>> {
+        let ids: Vec<String> = {
+            let conn = self.db.conn()?;
+            let mut stmt = conn.prepare("SELECT id FROM child_sessions WHERE state = ?1 AND updated_at < ?2 ORDER BY rowid")?;
+            let rows = stmt.query_map(params![ChildState::Starting, cutoff], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut reclaimed = Vec::new();
+        for id in ids {
+            if self.set_state(&id, ChildState::Starting, ChildState::Failed, Some("Agent Workspace stopped while this child session was being started"))? {
+                reclaimed.push(self.get(&id)?);
+            }
+        }
+        Ok(reclaimed)
+    }
+
     pub fn failed(&self, id: &str, error: &str) -> Result<ChildSession> {
         self.db.conn()?.execute("UPDATE child_sessions SET state = ?2, error = ?3, updated_at = ?4 WHERE id = ?1", params![id, ChildState::Failed, error, cockpit_core::now()])?;
         self.get(id)
@@ -367,6 +394,21 @@ pub(crate) mod tests {
         assert!(svc.set_settings(ChildSettings { max_children: 0, require_approval: true, default_profile: None }).is_err());
         assert_eq!(svc.set_settings(ChildSettings { max_children: 5, require_approval: false, default_profile: None }).unwrap(), ChildSettings { max_children: 5, require_approval: false, default_profile: None });
         svc.request(&new("task 5"), None).unwrap();
+    }
+
+    #[test]
+    fn a_child_whose_start_was_abandoned_is_failed_and_frees_its_slot() {
+        let (_dir, db) = db();
+        let svc = ChildService::new(&db);
+        session(&db, "parent", SessionState::Working, Some("/repo"));
+        let child = svc.request(&new("x"), None).unwrap();
+        svc.claim(None).unwrap().unwrap();
+        assert_eq!(svc.running("parent").unwrap(), 1);
+        assert!(svc.reclaim_stale("2000-01-01T00:00:00Z").unwrap().is_empty(), "a start under way is left alone");
+        let reclaimed = svc.reclaim_stale("2999-01-01T00:00:00Z").unwrap();
+        assert_eq!((reclaimed.len(), reclaimed[0].id.as_str(), reclaimed[0].state), (1, child.id.as_str(), ChildState::Failed));
+        assert!(reclaimed[0].error.as_deref().unwrap().contains("being started"));
+        assert_eq!(svc.running("parent").unwrap(), 0);
     }
 
     #[test]

@@ -44,10 +44,12 @@ const PROMPT_HISTORY_LIMIT: usize = 100;
 /// Runs this crate's migrations, starts the adapters and the event bridge. Called once from `lib.rs` setup.
 pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     cockpit_agents::init(db)?;
-    let service: Agents = Arc::new(AgentService::discover(db.clone())?);
-    // A session left waiting on an answer that arrived after its process ended waits on nothing.
-    if let Err(e) = service.settle_waits() {
-        db.log_error("app.agents.settle-waits", &format!("{e:#}"));
+    // Every session's next turn is told what changed in its project (checks, reviews, links).
+    let service: Agents = Arc::new(AgentService::discover(db.clone())?.with_session_notes(Arc::new(cockpit_ops::work_items::ProjectNotes::new(db.clone()))));
+    // Sessions the last run left at work lost their process when it stopped: recorded as stopped
+    // (`app_stopped`), and resumed by the retry pass (`background.rs`).
+    if let Err(e) = service.sweep_stopped() {
+        db.log_error("app.agents.sweep", &format!("{e:#}"));
     }
     // The bridge spawns onto the current tokio runtime: adapter events → session rows and inbox items,
     // answered inbox items → replies to the waiting agent.
@@ -422,4 +424,16 @@ pub async fn session_fork(db: State<'_, Db>, agents: State<'_, Agents>, session_
 #[tauri::command]
 pub async fn session_interrupt(agents: State<'_, Agents>, session_id: String) -> CmdResult<()> {
     shape(agents.interrupt(&session_id).await)
+}
+
+/// "Resume now" on a session whose retry is pending: resumed at once, with the note on what stopped it.
+#[tauri::command]
+pub async fn session_retry_now(agents: State<'_, Agents>, session_id: String) -> CmdResult<Session> {
+    shape(agents.retry_now(&session_id).await)
+}
+
+/// One retry pass (`background.rs`): resumes the sessions whose retry is due.
+pub fn retry_due(app: &tauri::AppHandle) -> anyhow::Result<()> {
+    let service = app.state::<Agents>().inner().clone();
+    tauri::async_runtime::block_on(async move { service.retry_due().await }).map(drop)
 }

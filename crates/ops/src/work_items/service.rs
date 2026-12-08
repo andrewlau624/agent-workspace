@@ -218,7 +218,10 @@ impl<'a> WorkItemService<'a> {
                 ensure!(owner == item.id || owner == project, "{url} already belongs to project {owner}; it stays there");
             }
         }
-        self.add_resource(&project, kind, value, label, false)
+        let resource = self.add_resource(&project, kind, value, label, false)?;
+        // Who linked it: the other sessions of the project are told on their next turn, this one is not.
+        self.db.conn()?.execute("UPDATE project_resources SET linked_by_session = ?2 WHERE id = ?1", rusqlite::params![resource.id, session_id])?;
+        Ok(resource)
     }
 
     /// Records what a source's service says about it: its title (the label) and its state.

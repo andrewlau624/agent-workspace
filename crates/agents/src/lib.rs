@@ -7,6 +7,7 @@ pub mod claude;
 pub mod cli;
 pub mod compose;
 pub mod inspect;
+pub mod lifecycle;
 pub mod live;
 pub mod mcp;
 pub mod opencode;

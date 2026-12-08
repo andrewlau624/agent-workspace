@@ -9,12 +9,14 @@ use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::service::scope_of;
 use crate::scheduler::types::DueReason;
 use crate::scheduler::SchedulerService;
-use crate::work_items::WorkItemService;
+use crate::work_items::{ProjectNotes, WorkItemService};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
 use cockpit_core::inbox::{InboxItem, InboxService, NewInboxItem};
+use cockpit_core::lifecycle::{Retry, SessionLifecycle, Stop};
+use cockpit_core::next_turn::{NextTurnService, TurnFacts};
 use cockpit_core::sessions::{SessionSeen, SessionService};
-use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
+use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState, StopCause};
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -221,10 +223,11 @@ impl<'a> WorkflowService<'a> {
         self.store().of_work_item(work_item_id, limit)
     }
 
-    /// Fails runs whose driving process died (crash, reboot, sleep kill) and frees their locks.
-    /// Parked runs have no process and are left alone.
+    /// Fails runs whose driving process died (crash, reboot, sleep kill), frees their locks, and
+    /// stops their sessions as lost. Parked runs have no process and are left alone.
     pub fn recover_stale(&self) -> Result<usize> {
         let store = self.store();
+        let sessions = SessionService::new(self.db);
         let mut recovered = 0;
         for mut run in store.list(None, Some(RunStatus::Running), 1000)? {
             if run.pid.is_some_and(pid_alive) {
@@ -235,6 +238,11 @@ impl<'a> WorkflowService<'a> {
             run.finished_at = Some(cockpit_core::now());
             store.update(&run)?;
             self.scheduler().unlock(&run.workflow, &run.id)?;
+            if let Some(session) = run.session_id.as_deref().map(|id| sessions.get(id)).transpose()?.flatten() {
+                // The run is failed and an automation retries on its own schedule, so the session is not retried.
+                let detail = Some("cockpit stopped while this workflow run was in progress".to_owned());
+                SessionLifecycle::new(self.db).stop(&session.id, &Stop { cause: StopCause::ProcessLost, detail, retry: Retry::Never })?;
+            }
             recovered += 1;
         }
         Ok(recovered)
@@ -464,6 +472,8 @@ impl<'a> WorkflowService<'a> {
             _ => SessionState::Done,
         })?;
         match run.status {
+            // The account's limit says nothing about the automation's health.
+            RunStatus::Failed if run.rate_limited => {}
             RunStatus::Failed => {
                 let streak = scheduler.record_result(&workflow.name, true)?;
                 let paused = scheduler.state(&workflow.name)?.is_some_and(|s| s.paused_reason.is_some());
@@ -485,10 +495,17 @@ impl<'a> WorkflowService<'a> {
         Ok(run)
     }
 
+    /// Puts the run's session in `state`. A failed run stops it through the session lifecycle, so
+    /// the user and the agent's next turn learn why; the automation retries on its own, never the session.
     fn close_session(&self, run: &WorkflowRun, state: SessionState) -> Result<()> {
         let sessions = SessionService::new(self.db);
         if let Some(session) = run.session_id.as_deref().map(|id| sessions.get(id)).transpose()?.flatten() {
-            sessions.seen(&SessionSeen { id: &session.id, harness: session.harness, origin: session.origin, state, cwd: None, transcript_path: None })?;
+            if state == SessionState::Failed {
+                let cause = if run.rate_limited { StopCause::RateLimited } else { StopCause::TurnFailed };
+                SessionLifecycle::new(self.db).stop(&session.id, &Stop { cause, detail: run.error.clone(), retry: Retry::Never })?;
+            } else {
+                sessions.seen(&SessionSeen { id: &session.id, harness: session.harness, origin: session.origin, state, cwd: None, transcript_path: None })?;
+            }
         }
         Ok(())
     }
@@ -644,6 +661,7 @@ impl<'a> WorkflowService<'a> {
     /// command, and publishing.
     fn after_agent(&self, workflow: &Workflow, run: &mut WorkflowRun, place: &Place, outcome: AgentOutcome, may_retry: bool) -> Result<()> {
         run.output_tail = exec::tail(outcome.output.trim(), OUTPUT_TAIL_CHARS);
+        run.rate_limited = outcome.rate_limited;
         if outcome.budget_exceeded {
             (run.status, run.outcome) = (RunStatus::Failed, Some(RunOutcome::Blocked));
             run.error = Some(format!("Stopped at its budget: ${:.2} of ${:.2} spent", run.cost_usd, workflow.max_cost));
@@ -788,8 +806,17 @@ impl<'a> WorkflowService<'a> {
                     self.db.conn()?.query_row("SELECT repo, number FROM work_items WHERE id = ?1", [&run.scope_key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or((None, None))
                 };
                 let place = Place { cwd: cwd.clone(), workspace_id: None, work_item_id: run.work_item_id.clone(), repo, number };
-                let prompt = format!("The user answered your question \"{}\":\n\n{answer}\n\nContinue the task from where you stopped. The rules from the start of this session still apply. Finish with the structured outcome.", item.title);
+                let mut prompt = format!("The user answered your question \"{}\":\n\n{answer}\n\nContinue the task from where you stopped. The rules from the start of this session still apply. Finish with the structured outcome.", item.title);
+                // What else happened since its last turn, told the way an app session is told.
+                let next_turn = NextTurnService::new(self.db);
+                let note = next_turn.compose(&session, &TurnFacts::default(), Some(&ProjectNotes::new(self.db.clone())))?;
+                if let Some(note) = &note {
+                    prompt = format!("{prompt}\n\n<system-reminder>\n{}\n</system-reminder>", note.text);
+                }
                 let outcome = self.agent_call(&workflow, &mut run, &place, &prompt, &session, true)?;
+                if let Some(note) = note.filter(|_| outcome.success) {
+                    next_turn.commit(&session, &note)?;
+                }
                 self.after_agent(&workflow, &mut run, &place, outcome, true)
             }
         })();
@@ -953,6 +980,10 @@ mod tests {
 
         let reported = svc.run(&flaky, DueReason::Manual, &[]).unwrap();
         assert_eq!((reported.status, reported.error.as_deref(), reported.output_tail.as_str()), (RunStatus::Failed, Some("model refused"), "half done"));
+        // The session stops as a failed turn, with the run's error, and is left for the automation to retry.
+        let session = SessionService::new(&db).get(reported.session_id.as_deref().unwrap()).unwrap().unwrap();
+        let stop = session.stop.unwrap();
+        assert_eq!((session.state, stop.cause, stop.detail.as_deref(), stop.retry_at), (SessionState::Failed, StopCause::TurnFailed, Some("model refused"), None));
         let crashed = svc.run(&flaky, DueReason::Manual, &[]).unwrap();
         assert_eq!((crashed.status, crashed.error.as_deref()), (RunStatus::Failed, Some("claude not found")));
         let shell = svc.run(&svc.load("sh-fail").unwrap(), DueReason::Manual, &[]).unwrap();
@@ -1067,7 +1098,12 @@ mod tests {
         assert!(svc.due(&now).unwrap().0.is_empty(), "an unanswered question starts nothing");
         assert_eq!(svc.resume(&parked.id).unwrap_err().to_string(), "\"Rename the token or keep it?\" has not been answered yet");
 
-        // Answering resumes the same run in the same session, with the answer as the prompt.
+        // Answering resumes the same run in the same session, with the answer as the prompt, and with
+        // what else happened since its last turn: a note for it and its project's news.
+        let notes = NextTurnService::new(&db);
+        notes.add(&session, cockpit_core::next_turn::NoteKind::Notice, "The base branch was renamed to trunk.").unwrap();
+        let later = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, completed_at) VALUES ('pr1', 'test', 'completed', 'failure', 1, ?1)", [&later]).unwrap();
         InboxService::new(&db).answer(&question.id, &json!({ "choice": "rename", "note": "use --border-subtle" })).unwrap();
         let (jobs, _) = svc.due(&now).unwrap();
         assert_eq!(jobs, [Job::Resume { run_id: parked.id.clone(), workflow: "fb".into(), scope: "pr1".into() }]);
@@ -1077,6 +1113,9 @@ mod tests {
         assert!((resumed.cost_usd - 0.45).abs() < 1e-9 && resumed.finished_at.is_some());
         let request = runner.requests.lock().unwrap().last().unwrap().clone();
         assert!(request.resume && request.session_id == session && request.prompt.contains("rename") && request.prompt.contains("Note from the user: use --border-subtle"));
+        let reminder = request.prompt.split_once("\n\n<system-reminder>\n").unwrap().1;
+        assert!(reminder.contains("The base branch was renamed to trunk.") && reminder.contains("- o/n#1: check test failed (failure)") && reminder.ends_with("</system-reminder>"), "{reminder}");
+        assert!(notes.pending(&session).unwrap().is_empty(), "the note went out with the resumed turn");
         assert!(svc.due(&now).unwrap().0.is_empty());
 
         // The next review round on the same pull request continues that conversation; the other one has its own.
@@ -1098,6 +1137,33 @@ mod tests {
         let closed = svc.runs(Some("fb"), 1).unwrap().remove(0);
         assert_eq!((closed.status, closed.summary.as_deref()), (RunStatus::Succeeded, Some("Not answered")));
         assert_eq!(SchedulerService::new(&db).state("fb").unwrap().unwrap().consecutive_failures, 0);
+    }
+
+    #[test]
+    fn a_rate_limit_fails_the_run_without_counting_toward_the_pause() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "ci", "trigger: manual\ncheckin: never\nprompt: go\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        let ci = svc.load("ci").unwrap();
+        let state = || SchedulerService::new(&db).state("ci").unwrap().unwrap();
+        let limited = || Ok(AgentOutcome { success: false, error: Some("claude reported an error (success): limit".into()), rate_limited: true, ..Default::default() });
+        for _ in 0..4 {
+            *runner.outcomes.lock().unwrap() = vec![limited()];
+            let run = svc.run(&ci, DueReason::Manual, &[]).unwrap();
+            assert_eq!(run.status, RunStatus::Failed);
+            let session = SessionService::new(&db).get(run.session_id.as_deref().unwrap()).unwrap().unwrap();
+            let stop = session.stop.unwrap();
+            assert_eq!((session.state, stop.cause, stop.detail.as_deref(), stop.retry_at), (SessionState::Failed, StopCause::RateLimited, Some("claude reported an error (success): limit"), None));
+        }
+        assert_eq!((state().consecutive_failures, state().paused_reason), (0, None), "the account's limit is not the automation failing");
+        assert!(InboxService::new(&db).list(Some(InboxState::Open), Some(InboxKind::Notice)).unwrap().is_empty());
+        // Any other failure still counts.
+        *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
+        let failed = svc.run(&ci, DueReason::Manual, &[]).unwrap();
+        assert_eq!((failed.rate_limited, state().consecutive_failures), (false, 1));
+        assert_eq!(SessionService::new(&db).get(failed.session_id.as_deref().unwrap()).unwrap().unwrap().stop.unwrap().cause, StopCause::TurnFailed);
     }
 
     #[test]
@@ -1382,12 +1448,18 @@ mod tests {
         let wf = svc.load("solo").unwrap();
         let scheduler = SchedulerService::new(&db);
         // A run left behind by a process that no longer exists.
-        let dead = WorkflowRun { id: "dead".into(), pid: Some(u32::MAX / 2), ..WorkflowRun::new("solo", DueReason::Manual, "") };
+        let dead = WorkflowRun { id: "dead".into(), pid: Some(u32::MAX / 2), session_id: Some("lost".into()), ..WorkflowRun::new("solo", DueReason::Manual, "") };
+        let sessions = SessionService::new(&db);
+        sessions.seen(&SessionSeen { id: "lost", harness: Harness::ClaudeCode, origin: SessionOrigin::Workflow, state: SessionState::Working, cwd: None, transcript_path: None }).unwrap();
         RunStore { db: &db }.insert(&dead).unwrap();
         assert!(scheduler.try_lock("solo", "", "dead", false).unwrap());
         assert!(svc.run(&wf, DueReason::Manual, &[]).unwrap_err().to_string().contains("already running"));
         assert_eq!(svc.recover_stale().unwrap(), 1);
         assert_eq!(RunStore { db: &db }.get("dead").unwrap().unwrap().status, RunStatus::Failed);
+        // Its session stopped with the process, and is not retried: the automation runs again on its own.
+        let lost = sessions.get("lost").unwrap().unwrap();
+        let stop = lost.stop.unwrap();
+        assert_eq!((lost.state, stop.cause, stop.detail.as_deref(), stop.retry_at), (SessionState::Failed, StopCause::ProcessLost, Some("cockpit stopped while this workflow run was in progress"), None));
         assert_eq!(svc.run(&wf, DueReason::Manual, &[]).unwrap().output_tail, "hi");
     }
 

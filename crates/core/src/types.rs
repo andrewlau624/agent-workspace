@@ -30,7 +30,14 @@ text_enum!(
     /// Where a session was started.
     SessionOrigin { App, Terminal, Workflow }
 );
-text_enum!(SessionState { Working, Waiting, Idle, Done, Failed });
+text_enum!(
+    /// `Background`: the turn ended but subagents or background tasks it started still run (`sessions.background_tasks`).
+    SessionState { Working, Waiting, Background, Idle, Done, Failed }
+);
+text_enum!(
+    /// Why a session stopped on its own (`cockpit_core::lifecycle`). `AppStopped`: the app quit or crashed while it worked.
+    StopCause { UserInterrupt, TurnFailed, RateLimited, ProcessLost, AppStopped }
+);
 text_enum!(WorkItemSource { Github, Manual });
 text_enum!(WorkspaceKind { Worktree, Folder, None });
 text_enum!(InboxKind { Question, Permission, Decision, Learning, Notice, Digest });

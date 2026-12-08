@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 
 /// What a session that is reopened needs besides its id and cwd, as sidecar `StartParams` fields
@@ -99,10 +100,14 @@ impl ClaudeAdapter {
     }
 
     /// Sends a message with its attachments. With `queue`, a message sent while a turn runs waits
-    /// in the sidecar's queue until the turn ends; without it Claude Code gets it at once.
-    pub async fn send_message(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool) -> Result<SendOutcome> {
+    /// in the sidecar's queue until the turn ends; without it Claude Code gets it at once. `context`
+    /// (the next-turn note) goes with the message as a `<system-reminder>` block after the text.
+    pub async fn send_message(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool, context: Option<&str>) -> Result<SendOutcome> {
         let mut params = self.send_params(id)?;
         params["text"] = json!(text);
+        if let Some(context) = context {
+            params["context"] = json!(context);
+        }
         if !attachments.is_empty() {
             params["attachments"] = attachments_json(attachments);
         }
@@ -252,10 +257,16 @@ impl ClaudeAdapter {
         answer.get("live").and_then(Value::as_u64).map(|n| n as u32)
     }
 
-    /// Stops the sidecar. Its sessions stay as they are on disk (resumable); they are not failed.
+    /// The sessions the sidecar hosts now.
+    pub fn live_sessions(&self) -> Vec<SessionId> {
+        self.live.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Stops the sidecar. Its sessions stay on disk (resumable); the caller records their stop first
+    /// (`AgentService::shutdown`), since the sidecar's own `closed` events may not be read before the app exits.
     pub async fn shutdown(&self) {
-        self.live.lock().unwrap().clear();
         self.sidecar.shutdown().await;
+        self.live.lock().unwrap().clear();
     }
 }
 
@@ -288,11 +299,20 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
         // Shaped by the sidecar (streamed text, a turn's result, the queue), and every other SDK message as it came.
         "live" => vec![AgentEvent::Live { session_id, event: live::from_sidecar(raw.get("event").unwrap_or(&Value::Null)) }],
         "sdk" => live::from_sdk(&text("sdkType").unwrap_or_default(), raw.get("payload").unwrap_or(&Value::Null)).map(|event| AgentEvent::Live { session_id, event }).into_iter().collect(),
-        // The sidecar closed an idle session's process (idle timeout or the cap on live sessions).
-        // The session itself is unchanged: it stays idle and `send` resumes it.
-        "hibernated" => {
+        // The sidecar closed the session's process; `send` resumes it. Whether that stopped anything
+        // is the lifecycle's to decide from the reason and the state it was in.
+        "closed" => {
             live.lock().unwrap().remove(&session_id);
-            Vec::new()
+            let Some(reason) = text("reason").and_then(|r| r.parse().ok()) else { return Vec::new() };
+            vec![AgentEvent::Closed {
+                session_id,
+                harness,
+                reason,
+                state: text("state").and_then(|s| s.parse().ok()),
+                error: text("error"),
+                queue: raw.get("queue").cloned().and_then(|q| serde_json::from_value(q).ok()).unwrap_or_default(),
+                tasks: raw.get("tasks").cloned().and_then(|t| serde_json::from_value(t).ok()).unwrap_or_default(),
+            }]
         }
         "state" => {
             let Some(state) = text("state").and_then(|s| s.parse::<SessionState>().ok()) else { return Vec::new() };
@@ -337,6 +357,7 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             ok: raw.get("ok").and_then(Value::as_bool).unwrap_or(false),
             result: text("result"),
             error: text("error"),
+            failure: raw.get("failure").filter(|f| !f.is_null()).cloned().and_then(|f| serde_json::from_value(f).ok()),
         }],
         "usage" => {
             let usage = raw.get("usage").unwrap_or(&Value::Null);
@@ -366,20 +387,52 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             post_tokens: raw.get("postTokens").and_then(Value::as_u64),
         }],
         SIDECAR_EXITED => {
-            // Every session the dead process was hosting is over as far as the app can tell.
+            // Every session the dead process was hosting lost its process; the lifecycle decides from
+            // each session's row whether work was lost.
             let orphaned: Vec<SessionId> = live.lock().unwrap().drain().collect();
             orphaned
                 .into_iter()
-                .flat_map(|session_id| {
-                    [
-                        AgentEvent::Finished { session_id: session_id.clone(), harness, ok: false, result: None, error: Some("the Claude sidecar exited".into()) },
-                        AgentEvent::StateChanged { session_id, harness, state: SessionState::Failed },
-                    ]
-                })
+                .map(|session_id| AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::SidecarExit, state: None, error: None, queue: Vec::new(), tasks: Vec::new() })
                 .collect()
         }
         _ => Vec::new(),
     }
+}
+
+/// After lost events: the state and running tasks of every session the sidecar hosts, and a `Lost`
+/// close for each one this side thought live that it no longer hosts.
+async fn resync(sidecar: &Sidecar, live: &Mutex<HashSet<SessionId>>) -> Vec<AgentEvent> {
+    let hosted = match sidecar.request_if_running("live_sessions", json!({})).await {
+        Ok(Some(answer)) => answer.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default(),
+        // No sidecar: its exit event says what happened to its sessions.
+        Ok(None) => return Vec::new(),
+        // Nothing better is known; the next event of each session sets it right.
+        Err(_) => return Vec::new(),
+    };
+    resync_events(&hosted, live)
+}
+
+pub(crate) fn resync_events(hosted: &[Value], live: &Mutex<HashSet<SessionId>>) -> Vec<AgentEvent> {
+    let harness = Harness::ClaudeCode;
+    let mut events = Vec::new();
+    let mut ids = HashSet::new();
+    for session in hosted {
+        let Some(session_id) = session.get("sessionId").and_then(Value::as_str).map(str::to_owned) else { continue };
+        ids.insert(session_id.clone());
+        if let Some(state) = session.get("state").and_then(Value::as_str).and_then(|s| s.parse::<SessionState>().ok()) {
+            events.push(AgentEvent::StateChanged { session_id: session_id.clone(), harness, state });
+        }
+        let tasks = session.get("tasks").cloned().and_then(|t| serde_json::from_value(t).ok()).unwrap_or_default();
+        events.push(AgentEvent::Live { session_id, event: LiveEvent::TasksRunning { tasks } });
+    }
+    let mut known = live.lock().unwrap();
+    let gone: Vec<SessionId> = known.iter().filter(|id| !ids.contains(*id)).cloned().collect();
+    for session_id in gone {
+        known.remove(&session_id);
+        events.push(AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new() });
+    }
+    known.extend(ids);
+    events
 }
 
 fn attachments_json(attachments: &[Attachment]) -> Value {
@@ -453,11 +506,20 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn subscribe(&self) -> BoxStream<'static, AgentEvent> {
-        let live = self.live.clone();
+        let (live, sidecar) = (self.live.clone(), self.sidecar.clone());
         BroadcastStream::new(self.sidecar.subscribe())
-            // A lagged receiver lost events; the UI catches up through `messages`.
-            .filter_map(|raw| async move { raw.ok() })
-            .flat_map(move |raw| futures::stream::iter(translate(&raw, &live)))
+            .then(move |raw| {
+                let (live, sidecar) = (live.clone(), sidecar.clone());
+                async move {
+                    match raw {
+                        Ok(raw) => translate(&raw, &live),
+                        // This receiver fell behind and lost events (the UI catches up on messages through
+                        // `messages`): what they said about each session's state is read again instead.
+                        Err(BroadcastStreamRecvError::Lagged(_)) => resync(&sidecar, &live).await,
+                    }
+                }
+            })
+            .flat_map(futures::stream::iter)
             .boxed()
     }
 
@@ -522,7 +584,7 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     async fn send(&self, id: &SessionId, text: &str) -> Result<()> {
-        self.send_message(id, text, &[], false).await.map(|_| ())
+        self.send_message(id, text, &[], false, None).await.map(|_| ())
     }
 
     async fn resume(&self, id: &SessionId) -> Result<()> {
@@ -629,13 +691,27 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_sidecar_fails_its_live_sessions() {
+    fn a_dead_sidecar_closes_its_live_sessions() {
         let live = Mutex::new(HashSet::from(["s1".to_string()]));
         let events = translate(&json!({"type": SIDECAR_EXITED, "sessionId": ""}), &live);
-        assert!(matches!(&events[0], AgentEvent::Finished { ok: false, session_id, .. } if session_id == "s1"));
-        assert!(matches!(&events[1], AgentEvent::StateChanged { state: SessionState::Failed, .. }));
+        assert!(matches!(&events[..], [AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::SidecarExit, state: None, .. }] if session_id == "s1"));
         assert!(live.lock().unwrap().is_empty());
         assert!(translate(&json!({"type": "something_new", "sessionId": "s1"}), &live).is_empty());
+    }
+
+    #[test]
+    fn a_failed_turn_and_a_closed_process_carry_their_typed_detail() {
+        let live = Mutex::new(HashSet::from(["s1".to_string()]));
+        let finished = translate(&json!({"type": "finished", "sessionId": "s1", "ok": false, "result": null, "error": "rate limited",
+            "failure": {"subtype": "error_during_execution", "terminalReason": "api_error", "apiErrorStatus": 429, "assistantError": "rate_limit", "rateLimited": true, "rateLimitResetsAt": 1796742000u64, "interrupted": false}}), &live);
+        let [AgentEvent::Finished { failure: Some(f), .. }] = finished.as_slice() else { panic!("{finished:?}") };
+        assert_eq!((f.api_error_status, f.assistant_error(), f.rate_limit_resets_at), (Some(429), Some(crate::lifecycle::AssistantError::RateLimit), Some(1796742000)));
+        let closed = translate(&json!({"type": "closed", "sessionId": "s1", "reason": "shutdown", "state": "background", "busy": false, "error": null,
+            "queue": [{"id": "q1", "text": "also lint", "attachments": 0, "queued_at": "t"}],
+            "tasks": [{"task_id": "b1", "description": "make ci-local", "task_type": "local_bash", "parent_task_id": null, "started_at": "2026-12-08T10:00:00Z"}], "pending": []}), &live);
+        let [AgentEvent::Closed { reason, state, queue, tasks, .. }] = closed.as_slice() else { panic!("{closed:?}") };
+        assert_eq!((*reason, *state, queue.len(), tasks[0].description.as_str()), (crate::lifecycle::CloseReason::Shutdown, Some(SessionState::Background), 1, "make ci-local"));
+        assert!(live.lock().unwrap().is_empty(), "a closed session is no longer live here");
     }
 
     #[test]
@@ -673,9 +749,21 @@ mod tests {
     }
 
     #[test]
-    fn a_hibernated_session_is_no_longer_live_and_changes_no_state() {
+    fn after_lost_events_the_hosted_states_are_read_again_and_vanished_sessions_closed() {
+        let live = Mutex::new(HashSet::from(["s1".to_string(), "gone".to_string()]));
+        let hosted = [json!({"sessionId": "s1", "state": "background", "tasks": [{"task_id": "b1", "description": "make ci-local", "task_type": "local_bash", "parent_task_id": null, "started_at": "t"}]})];
+        let events = resync_events(&hosted, &live);
+        assert!(matches!(&events[0], AgentEvent::StateChanged { session_id, state: SessionState::Background, .. } if session_id == "s1"));
+        assert!(matches!(&events[1], AgentEvent::Live { event: LiveEvent::TasksRunning { tasks }, .. } if tasks.len() == 1));
+        assert!(matches!(&events[2], AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::Lost, .. } if session_id == "gone"));
+        assert_eq!(*live.lock().unwrap(), HashSet::from(["s1".to_string()]));
+    }
+
+    #[test]
+    fn a_hibernated_session_is_no_longer_live() {
         let live = Mutex::new(HashSet::from(["s1".to_string(), "s2".to_string()]));
-        assert!(translate(&json!({"type": "hibernated", "sessionId": "s1", "reason": "cap"}), &live).is_empty());
+        let events = translate(&json!({"type": "closed", "sessionId": "s1", "reason": "cap", "state": "idle", "queue": [], "tasks": [], "pending": []}), &live);
+        assert!(matches!(&events[..], [AgentEvent::Closed { reason: crate::lifecycle::CloseReason::Cap, .. }]));
         assert_eq!(*live.lock().unwrap(), HashSet::from(["s2".to_string()]));
     }
 

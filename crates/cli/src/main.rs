@@ -77,8 +77,12 @@ fn hook(harness: Harness) -> Result<()> {
     }
     if let Some(state) = state_for(&event.name) {
         let origin = std::env::var("COCKPIT_ORIGIN").ok().and_then(|o| o.parse().ok()).unwrap_or(SessionOrigin::Terminal);
+        let sessions = SessionService::new(&db);
+        // The app reports the state of the sessions it hosts itself, from the SDK (a turn that ends with
+        // background work running, a failed turn): a hook only records one it has no row for yet.
+        let hosted = origin == SessionOrigin::App && matches!(sessions.get(&event.session_id), Ok(Some(_)));
         let seen = SessionSeen { id: &event.session_id, harness, origin, state, cwd: event.cwd.as_deref(), transcript_path: event.transcript_path.as_deref() };
-        if let Err(e) = SessionService::new(&db).seen(&seen) {
+        if let Err(e) = if hosted { Ok(()) } else { sessions.seen(&seen) } {
             db.log_error("hook.session", &format!("{e:#}"));
         }
     }

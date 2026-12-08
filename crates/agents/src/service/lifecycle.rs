@@ -1,0 +1,404 @@
+//! The parts of `AgentService` that act on a session's lifecycle: recording what the harness says
+//! about stops, sending every message with the session's next-turn note, resuming due retries,
+//! sweeping at start what the last run left at work, and telling parents about their children.
+use super::AgentService;
+use crate::children::service::ChildService;
+use crate::lifecycle::{close_stop, turn_stop, CloseReason, TurnFailure};
+use crate::live::QueuedMessage;
+use crate::types::{Attachment, Block, SendOutcome};
+use anyhow::{Context, Result};
+use cockpit_core::lifecycle::{RunningTask, SessionLifecycle, Stop, StopRecord};
+use cockpit_core::next_turn::{NextTurnService, NoteKind, QueuedText, TurnFacts};
+use cockpit_core::sessions::{Session, SessionService};
+use cockpit_core::types::{Harness, SessionOrigin, SessionState};
+use std::collections::VecDeque;
+
+/// The text of the automatic turn that resumes a stopped session; the next-turn note says what happened.
+pub const RESUME_TEXT: &str = "Continue where you left off.";
+/// The text of the turn that brings a parent its children's news (the note carries the news).
+const CHILD_NEWS_TEXT: &str = "News about your child sessions (see the note).";
+/// How much of a transcript's end is read for the last tool call that did not return.
+const UNFINISHED_TOOL_TAIL: u64 = 256 * 1024;
+/// A child left `Starting` this long was being started by a process that is gone.
+const STALE_START_MINUTES: i64 = 10;
+/// How much of a child's last message its parent is told.
+const CHILD_RESULT_CHARS: usize = 1500;
+
+impl AgentService {
+    /// A turn that did not succeed: the stop it is, recorded on the session.
+    pub(super) fn record_turn_failure(&self, session_id: &str, failure: Option<&TurnFailure>, error: Option<&str>) -> Result<Option<StopRecord>> {
+        SessionLifecycle::new(&self.db).stop(session_id, &turn_stop(failure, error))
+    }
+
+    /// The harness closed a session's process: what it held is kept (`held`: its queue and running
+    /// tasks as it reported them; `None` when it said nothing, and what was mirrored from its events
+    /// stays), its open requests can no longer be answered by reply (an answer now reaches it on
+    /// resume), and when work was going on the stop is recorded.
+    pub(super) fn record_close(&self, session_id: &str, reason: CloseReason, state: Option<SessionState>, error: Option<&str>, held: Option<(&[QueuedMessage], &[RunningTask])>) -> Result<Option<StopRecord>> {
+        self.pending.lock().unwrap().retain(|_, p| p.session_id != session_id);
+        let Some(row) = SessionService::new(&self.db).get(session_id)? else { return Ok(None) };
+        if let Some((queue, tasks)) = held {
+            self.mirror_queue(session_id, queue)?;
+            SessionLifecycle::new(&self.db).set_tasks(session_id, tasks)?;
+        }
+        let Some(stop) = close_stop(reason, state.or(Some(row.state)), error) else { return Ok(None) };
+        SessionLifecycle::new(&self.db).stop(session_id, &stop)
+    }
+
+    /// Keeps the sidecar's queue in the database, so it outlives the process.
+    pub(super) fn mirror_queue(&self, session_id: &str, items: &[QueuedMessage]) -> Result<()> {
+        let items: Vec<QueuedText> = items.iter().map(|q| QueuedText { id: q.id.clone(), text: q.text.clone(), attachments: q.attachments, queued_at: q.queued_at.clone() }).collect();
+        NextTurnService::new(&self.db).set_queue(session_id, &items)
+    }
+
+    /// The last tool call of the session's transcript that has no result: what a stop may have cut short.
+    fn unfinished_tool(&self, id: &str) -> Option<String> {
+        let claude = self.claude.as_ref()?;
+        let messages = claude.tail_messages(id, UNFINISHED_TOOL_TAIL).ok()?;
+        let blocks: Vec<&Block> = messages.iter().flat_map(|m| m.blocks.iter()).collect();
+        let answered: std::collections::HashSet<&str> = blocks.iter().filter_map(|b| if let Block::ToolResult { tool_call_id, .. } = b { Some(tool_call_id.as_str()) } else { None }).collect();
+        blocks.iter().rev().find_map(|b| match b {
+            Block::ToolCall { id, name, input_summary, .. } if !answered.contains(id.as_str()) => Some(if input_summary.is_empty() { name.clone() } else { format!("{name}: {input_summary}") }),
+            _ => None,
+        })
+    }
+
+    /// Sends a message with the session's next-turn note (`cockpit_core::next_turn`): every message
+    /// to a session goes through here. The note is settled only once the harness took the message.
+    pub(super) async fn send_turn(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool) -> Result<SendOutcome> {
+        let harness = self.harness_of(id)?;
+        let turn = match SessionService::new(&self.db).get(id)? {
+            Some(session) => {
+                let live = self.claude.as_ref().is_some_and(|c| c.is_live(id));
+                let unfinished_tool = session.stop.as_ref().filter(|s| s.acknowledged_at.is_none()).and_then(|_| self.unfinished_tool(id));
+                NextTurnService::new(&self.db).compose(id, &TurnFacts { live, unfinished_tool }, self.notes.as_deref())?
+            }
+            // Never recorded here (a session first seen by this send): nothing to tell it.
+            None => None,
+        };
+        let context = turn.as_ref().map(|t| t.text.as_str());
+        let outcome = match harness {
+            Harness::ClaudeCode => self.claude.as_ref().context("no Claude Code adapter")?.send_message(id, text, attachments, queue, context).await?,
+            harness => {
+                anyhow::ensure!(attachments.is_empty(), "attachments are not supported for {harness} sessions");
+                // No context channel: the note rides in the message, after the text, the same way.
+                let text = match context {
+                    Some(context) => format!("{text}\n\n<system-reminder>\n{context}\n</system-reminder>"),
+                    None => text.to_owned(),
+                };
+                self.adapter(harness)?.send(&id.to_owned(), &text).await?;
+                SendOutcome::default()
+            }
+        };
+        if let Some(turn) = &turn {
+            NextTurnService::new(&self.db).commit(id, turn)?;
+        }
+        Ok(outcome)
+    }
+
+    /// The automatic turn that continues a stopped session, with the note on what happened.
+    pub async fn resume_turn(&self, id: &str) -> Result<()> {
+        self.ensure_not_in_terminal(id)?;
+        if let Some(dir) = self.opencode_cwd(id)? {
+            self.attach_opencode_mcp(id, &dir, super::cockpit_mcp_servers(), false).await;
+        }
+        self.send_turn(id, RESUME_TEXT, &[], false).await.map(drop)
+    }
+
+    /// Resumes every session whose retry is due (wall clock, so a retry that came due during sleep
+    /// runs on the next pass). A resume that cannot even be sent is a failed turn, backed off.
+    /// Also fails children whose start was abandoned. Returns the sessions resumed.
+    pub async fn retry_due(&self) -> Result<Vec<String>> {
+        self.reclaim_stale_children().await?;
+        let lifecycle = SessionLifecycle::new(&self.db);
+        let now = chrono::Utc::now();
+        let mut resumed = Vec::new();
+        for id in lifecycle.due(now)? {
+            if !lifecycle.claim_retry(&id, now)? {
+                continue;
+            }
+            match self.resume_turn(&id).await {
+                Ok(()) => resumed.push(id),
+                Err(e) => {
+                    self.db.log_error("agents.retry", &format!("{id}: {e:#}"));
+                    lifecycle.stop(&id, &Stop { cause: cockpit_core::types::StopCause::TurnFailed, detail: Some(format!("could not resume: {e:#}")), retry: cockpit_core::lifecycle::Retry::Backoff })?;
+                }
+            }
+        }
+        Ok(resumed)
+    }
+
+    /// The user's "Resume now" on a session with a retry pending: the retry is taken and the session resumed.
+    pub async fn retry_now(&self, id: &str) -> Result<Session> {
+        let session = SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))?;
+        anyhow::ensure!(session.stop.as_ref().is_some_and(|s| s.retry_at.is_some()), "session {id} has no retry pending");
+        SessionLifecycle::new(&self.db).cancel_retry(id)?;
+        self.resume_turn(id).await?;
+        SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))
+    }
+
+    /// At start, before anything is hosted: every session this app drives (Claude Code, started
+    /// here) that the database still has at work lost its process when the app last stopped. Each
+    /// goes through the stop transition (`app_stopped`); those that were working resume on the next
+    /// retry pass, those waiting on the user resume when the answer comes. Returns how many.
+    pub fn sweep_stopped(&self) -> Result<usize> {
+        let lifecycle = SessionLifecycle::new(&self.db);
+        let mut stopped = 0;
+        for session in lifecycle.active(Harness::ClaudeCode, SessionOrigin::App)? {
+            if self.claude.as_ref().is_some_and(|c| c.is_live(&session.id)) {
+                continue;
+            }
+            let stop = close_stop(CloseReason::Shutdown, Some(session.state), None).context("an active session's shutdown is a stop")?;
+            stopped += usize::from(lifecycle.stop(&session.id, &stop)?.is_some());
+        }
+        Ok(stopped)
+    }
+
+    /// Fails children whose start was abandoned, and tells their parents.
+    async fn reclaim_stale_children(&self) -> Result<()> {
+        let cutoff = cockpit_core::lifecycle::rfc3339(chrono::Utc::now() - chrono::Duration::minutes(STALE_START_MINUTES));
+        for child in ChildService::new(&self.db).reclaim_stale(&cutoff)? {
+            let line = format!("Child session for the task \"{}\" could not be started: {}.", first_line(&child.task), child.error.as_deref().unwrap_or("its start was abandoned"));
+            self.tell_parent(&child.parent_session_id, &line).await?;
+        }
+        Ok(())
+    }
+
+    /// Stops a session's turn and the turns of every child (and grandchild) it started that is at work.
+    pub async fn interrupt_tree(&self, id: &str) -> Result<Vec<String>> {
+        let children = ChildService::new(&self.db);
+        let mut stopped = Vec::new();
+        let mut todo = VecDeque::from([id.to_owned()]);
+        while let Some(current) = todo.pop_front() {
+            match self.adapter(self.harness_of(&current)?)?.interrupt(&current).await {
+                Ok(()) => stopped.push(current.clone()),
+                Err(e) if current == id => return Err(e),
+                // One child that cannot be reached does not keep the others running.
+                Err(e) => self.db.log_error("agents.interrupt_tree", &format!("{current}: {e:#}")),
+            }
+            for child in children.list(&current)? {
+                if let (Some(child_id), Some(SessionState::Working | SessionState::Waiting | SessionState::Background)) = (child.session_id, child.session_state) {
+                    todo.push_back(child_id);
+                }
+            }
+        }
+        Ok(stopped)
+    }
+
+    /// After an event was applied: a child that finished its turn or stopped tells its parent.
+    pub(super) async fn follow_up(&self, event: &crate::types::AgentEvent, stop: Option<&StopRecord>) -> Result<()> {
+        use crate::types::AgentEvent;
+        let line = match (event, stop) {
+            (AgentEvent::Finished { ok: true, result, .. }, _) => result.as_deref().map(|r| format!("finished its turn. Its last message:\n{}", crate::claude::transcript::truncate(r.trim(), CHILD_RESULT_CHARS))),
+            (AgentEvent::Finished { .. } | AgentEvent::Closed { .. }, Some(stop)) => {
+                let detail = stop.detail.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
+                let retry = stop.retry_at.as_deref().map(|at| format!(" It will be retried at {at}.")).unwrap_or_default();
+                Some(format!("stopped ({}){detail}.{retry}", stop.cause))
+            }
+            _ => None,
+        };
+        let Some(line) = line else { return Ok(()) };
+        let session_id = event.session_id();
+        let Some(child) = ChildService::new(&self.db).of_session(session_id)? else { return Ok(()) };
+        let title = child.title.clone().unwrap_or_else(|| first_line(&child.task));
+        self.tell_parent(&child.parent_session_id, &format!("Child session \"{title}\" ({session_id}) {line}")).await
+    }
+
+    /// Adds a note for the parent and delivers it now when the parent can take a message: queued
+    /// behind a running turn, or as a turn of its own when it rests. A parent that stopped or ended
+    /// gets it with its next turn.
+    async fn tell_parent(&self, parent: &str, line: &str) -> Result<()> {
+        NextTurnService::new(&self.db).add(parent, NoteKind::Child, line)?;
+        let Some(session) = SessionService::new(&self.db).get(parent)? else { return Ok(()) };
+        let reachable = session.harness == Harness::ClaudeCode && matches!(session.state, SessionState::Working | SessionState::Waiting | SessionState::Background | SessionState::Idle);
+        if !reachable || self.ensure_not_in_terminal(parent).is_err() {
+            return Ok(());
+        }
+        self.send_turn(parent, CHILD_NEWS_TEXT, &[], true).await.map(drop)
+    }
+}
+
+fn first_line(text: &str) -> String {
+    crate::claude::transcript::truncate(text.lines().next().unwrap_or_default().trim(), 80)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{service, wait_for};
+    use super::*;
+    use crate::claude::sidecar::testing::FakePeer;
+    use crate::claude::sidecar::SIDECAR_EXITED;
+    use crate::types::StartOpts;
+    use cockpit_core::inbox::{InboxService, NewInboxItem};
+    use cockpit_core::sessions::SessionSeen;
+    use cockpit_core::types::{InboxKind, InboxState, StopCause};
+    use serde_json::{json, Value};
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// A transcript for `id` recorded in `/work/app`, so the sidecar can reopen it.
+    fn transcript(root: &Path, id: &str) {
+        let project = root.join("projects").join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = [
+            json!({"type": "user", "cwd": "/work/app", "message": {"content": "run the checks"}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "make ci-local"}}]}}),
+        ];
+        std::fs::write(project.join(format!("{id}.jsonl")), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    }
+
+    fn row(db: &cockpit_core::Db, id: &str) -> Session {
+        SessionService::new(db).get(id).unwrap().unwrap()
+    }
+
+    fn put(db: &cockpit_core::Db, id: &str, origin: SessionOrigin, state: SessionState) {
+        SessionService::new(db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin, state, cwd: Some("/work/app"), transcript_path: None }).unwrap();
+    }
+
+    /// The next request of `method` the fake sidecar received.
+    async fn next(peer: &mut FakePeer, method: &str) -> Value {
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(5), peer.requests.recv()).await.expect("a request in time").unwrap();
+            if request["method"] == method {
+                return request["params"].clone();
+            }
+        }
+    }
+
+    fn task(id: &str, description: &str, parent: Option<&str>) -> Value {
+        json!({"task_id": id, "description": description, "task_type": "local_bash", "parent_task_id": parent, "started_at": "2026-12-08T10:00:00Z"})
+    }
+
+    #[tokio::test]
+    async fn every_stop_the_sidecar_reports_is_recorded_with_its_cause_and_told_on_the_next_turn() {
+        let (service, mut peer, dir, db) = service();
+        let _bridge = service.spawn_bridge();
+        let id = service.start(Harness::ClaudeCode, dir.path(), "run the checks", StartOpts::default()).await.unwrap();
+        transcript(dir.path(), &id);
+        let cause = |db: &cockpit_core::Db| row(db, &id).stop.map(|s| s.cause);
+        let working = |peer: &FakePeer| peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
+
+        // A rate limit: failed, retried when it resets.
+        peer.emit(json!({"type": "finished", "sessionId": id, "ok": false, "result": null, "error": "You've hit your limit",
+            "failure": {"subtype": "error_during_execution", "rateLimited": true, "rateLimitResetsAt": 1796742000u64, "apiErrorStatus": 429}}));
+        wait_for(|| (cause(&db) == Some(StopCause::RateLimited)).then_some(())).await;
+        let limited = row(&db, &id);
+        assert_eq!((limited.state, limited.stop.unwrap().retry_at.as_deref()), (SessionState::Failed, Some("2026-12-08T15:00:00Z")));
+
+        // The user's interrupt.
+        working(&peer);
+        peer.emit(json!({"type": "finished", "sessionId": id, "ok": false, "result": null, "error": "error_during_execution", "failure": {"interrupted": true}}));
+        wait_for(|| (cause(&db) == Some(StopCause::UserInterrupt)).then_some(())).await;
+        assert_eq!(row(&db, &id).stop.unwrap().retry_at, None);
+
+        // The turn ends with a shell a subagent started still running: background, with the task kept, and no news yet.
+        working(&peer);
+        wait_for(|| (row(&db, &id).state == SessionState::Working).then_some(())).await;
+        SessionService::new(&db).mark_seen(&id).unwrap();
+        peer.emit(json!({"type": "live", "sessionId": id, "event": {"kind": "tasks_running", "tasks": [task("b7", "make ci-local", Some("a1"))]}}));
+        peer.emit(json!({"type": "live", "sessionId": id, "event": {"kind": "queue_changed", "items": [{"id": "q1", "text": "also fix the lint", "attachments": 0, "queued_at": "2026-12-08T10:05:00Z"}], "held": false}}));
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "background"}));
+        let resting = wait_for(|| Some(row(&db, &id)).filter(|s| s.state == SessionState::Background && !s.background_tasks.is_empty())).await;
+        assert_eq!((resting.background_tasks[0].description.as_str(), resting.background_tasks[0].parent_task_id.as_deref(), resting.changed_since_seen), ("make ci-local", Some("a1"), false));
+
+        // The process dies with it running: a stop that lists it, and the queue outlives the process.
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "process_exit", "state": "background", "busy": false, "error": "Claude Code process exited with code 1",
+            "queue": [{"id": "q1", "text": "also fix the lint", "attachments": 0, "queued_at": "2026-12-08T10:05:00Z"}], "tasks": [task("b7", "make ci-local", Some("a1"))], "pending": []}));
+        wait_for(|| (cause(&db) == Some(StopCause::ProcessLost)).then_some(())).await;
+        let lost = row(&db, &id);
+        assert!(lost.background_tasks.is_empty() && lost.stop.as_ref().unwrap().retry_at.is_some() && !service.claude.as_ref().unwrap().is_live(&id));
+
+        // The next message carries what happened: the cause, the tool call cut short, the task that died, the queued message.
+        service.send(&id, "go on").await.unwrap();
+        let sent = next(&mut peer, "send").await;
+        let note = sent["context"].as_str().unwrap();
+        for part in ["the Claude Code process running you ended unexpectedly (Claude Code process exited with code 1)", "may not have finished: Bash: make ci-local", "- make ci-local [local_bash]", "1. also fix the lint"] {
+            assert!(note.contains(part), "missing {part:?} in:\n{note}");
+        }
+        assert_eq!(sent["text"], "go on");
+        assert!(row(&db, &id).stop.unwrap().acknowledged_at.is_some(), "told once");
+
+        // Hibernated at rest is no stop; the app quitting mid-turn is, and resumes on the next pass.
+        working(&peer);
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "idle", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "shutdown", "state": "working", "queue": [], "tasks": [], "pending": []}));
+        wait_for(|| (cause(&db) == Some(StopCause::AppStopped)).then_some(())).await;
+        assert_eq!(row(&db, &id).state, SessionState::Idle);
+
+        // The sidecar itself dies under a working session.
+        service.send(&id, "again").await.unwrap();
+        working(&peer);
+        wait_for(|| (row(&db, &id).state == SessionState::Working).then_some(())).await;
+        peer.emit(json!({"type": SIDECAR_EXITED, "sessionId": ""}));
+        wait_for(|| (cause(&db) == Some(StopCause::ProcessLost)).then_some(())).await;
+        assert_eq!(row(&db, &id).stop.unwrap().detail.as_deref(), Some("the Claude sidecar exited"));
+    }
+
+    #[tokio::test]
+    async fn the_start_sweep_stops_what_the_app_left_at_work_and_a_late_answer_resumes_it() {
+        let (service, mut peer, dir, db) = service();
+        for id in ["asking", "working", "terminal", "resting"] {
+            transcript(dir.path(), id);
+        }
+        put(&db, "asking", SessionOrigin::App, SessionState::Waiting);
+        put(&db, "working", SessionOrigin::App, SessionState::Background);
+        put(&db, "terminal", SessionOrigin::Terminal, SessionState::Working);
+        put(&db, "resting", SessionOrigin::App, SessionState::Idle);
+        let inbox = InboxService::new(&db);
+        let question = inbox
+            .create(NewInboxItem { kind: InboxKind::Question, session_id: Some("asking".into()), work_item_id: None, title: "Which db?".into(), body: String::new(), payload: json!({"source": crate::service::ADAPTER_SOURCE, "request_id": "r1"}) })
+            .unwrap();
+
+        assert_eq!(service.sweep_stopped().unwrap(), 2);
+        let (asking, working) = (row(&db, "asking").stop.unwrap(), row(&db, "working").stop.unwrap());
+        assert_eq!((asking.cause, asking.retry_at.is_some(), working.cause, working.retry_at.is_some()), (StopCause::AppStopped, false, StopCause::AppStopped, true), "the one asking waits for its answer");
+        assert!(row(&db, "terminal").stop.is_none() && row(&db, "resting").stop.is_none(), "not this app's, or at rest");
+        assert_eq!(inbox.get(&question).unwrap().unwrap().state, InboxState::Open, "the question stays answerable");
+
+        // The retry pass resumes the one that was working, with the note.
+        assert_eq!(service.retry_due().await.unwrap(), ["working"]);
+        let resumed = next(&mut peer, "send").await;
+        assert_eq!((resumed["sessionId"].as_str(), resumed["text"].as_str()), (Some("working"), Some(RESUME_TEXT)));
+        assert!(resumed["context"].as_str().unwrap().contains("Agent Workspace quit while you were working"));
+        assert!(service.retry_due().await.unwrap().is_empty(), "claimed once");
+
+        // The answer comes after the process that asked is gone: it goes with the turn that resumes the session.
+        service.answer_inbox_with_note(&question, &json!({"type": "answers", "answers": {"Which db?": "SQLite"}}), Some("use WAL mode")).await.unwrap();
+        let answered = next(&mut peer, "send").await;
+        let note = answered["context"].as_str().unwrap();
+        assert_eq!(answered["sessionId"], "asking");
+        assert!(note.contains("The user answered: Which db? → SQLite. Their note: use WAL mode") && note.contains("quit while you were working"), "{note}");
+        assert_eq!(inbox.get(&question).unwrap().unwrap().state, InboxState::Answered);
+        assert!(service.retry_now("resting").await.unwrap_err().to_string().contains("no retry pending"));
+    }
+
+    #[tokio::test]
+    async fn a_parent_hears_when_its_child_finishes_or_stops_and_stopping_it_stops_the_child() {
+        let (service, mut peer, dir, db) = service();
+        let _bridge = service.spawn_bridge();
+        transcript(dir.path(), "parent");
+        put(&db, "parent", SessionOrigin::App, SessionState::Idle);
+        put(&db, "child-1", SessionOrigin::App, SessionState::Working);
+        let children = ChildService::new(&db);
+        let child = children.request(&crate::children::types::NewChild { parent_session_id: "parent".into(), task: "review the diff".into(), ..Default::default() }, None).unwrap();
+        children.claim(Some(&child.id)).unwrap().unwrap();
+        children.started(&child.id, "child-1", &crate::children::types::ChildWorktree { workspace_id: "ws".into(), path: "/wt".into(), branch: "child/x".into() }).unwrap();
+
+        peer.emit(json!({"type": "finished", "sessionId": "child-1", "ok": true, "result": "Two issues found."}));
+        let told = next(&mut peer, "send").await;
+        assert_eq!((told["sessionId"].as_str(), told["queue"].as_bool()), (Some("parent"), Some(true)));
+        assert!(told["context"].as_str().unwrap().contains("Child session \"review the diff\" (child-1) finished its turn. Its last message:\nTwo issues found."), "{told}");
+
+        peer.emit(json!({"type": "state", "sessionId": "child-1", "state": "working"}));
+        peer.emit(json!({"type": "closed", "sessionId": "child-1", "reason": "process_exit", "state": "working", "error": "exit 1", "queue": [], "tasks": [], "pending": []}));
+        let told = next(&mut peer, "send").await;
+        assert!(told["context"].as_str().unwrap().contains("(child-1) stopped (process_lost): exit 1."), "{told}");
+        let listed = children.list("parent").unwrap();
+        assert_eq!((listed[0].result.as_deref(), listed[0].stop.as_ref().map(|s| s.cause)), (None, Some(StopCause::ProcessLost)), "a failed child's result is its stop, not its last message");
+
+        // Stopping the parent stops the child that is at work.
+        put(&db, "child-1", SessionOrigin::App, SessionState::Working);
+        assert_eq!(service.interrupt_tree("parent").await.unwrap(), ["parent", "child-1"]);
+        assert_eq!((next(&mut peer, "interrupt").await["sessionId"].as_str(), next(&mut peer, "interrupt").await["sessionId"].as_str()), (Some("parent"), Some("child-1")));
+    }
+}
