@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import type { ChildSession } from "../agentsApi";
 import { sessionGlyph } from "../components/glyphs";
 import type { Session } from "../types";
-import { rowTasks } from "../views/session/live";
+import { rowTasks, settleTasks } from "../views/session/live";
 import { atWork, childAtWork, homeSplit, inTurn, sessionMark } from "./model";
 
 const session = (over: Partial<Session>): Session =>
@@ -64,5 +64,18 @@ describe("the branch mark comes from git's default branch, not the branch's name
     const onMain = session({ branch: "main" });
     expect(sessionGlyph(onMain, false, [], null).kind).toBe("idle");
     expect(sessionGlyph(session({ branch: "feat/x" }), false, [], "feat/x").kind).toBe("branch");
+  });
+});
+
+describe("a task cannot outlive its session's process", () => {
+  const running = { task_id: "t1", tool_use_id: null, description: "make ci-local", subagent_type: null, usage: null, summary: null, last_tool: null, status: "running" as const, started: 0, messages: [], task_type: "local_bash", background: true, output_file: null, parent_task_id: null };
+  test("the stream left a task running and the session stopped: the task shows as stopped", () => {
+    const settled = settleTasks({ tasks: { t1: running }, busy: false }, session({ state: "idle" }));
+    expect(settled.tasks.t1!.status).toBe("stopped");
+    expect(settleTasks({ tasks: { t1: running }, busy: false }, session({ state: "failed" })).tasks.t1!.status).toBe("stopped");
+  });
+  test("while the session is at work, or the stream says a turn runs, it stays running", () => {
+    expect(settleTasks({ tasks: { t1: running }, busy: false }, background).tasks.t1!.status).toBe("running");
+    expect(settleTasks({ tasks: { t1: running }, busy: true }, session({ state: "idle" })).tasks.t1!.status).toBe("running");
   });
 });

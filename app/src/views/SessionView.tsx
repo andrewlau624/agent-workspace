@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useApp } from "../App";
 import { api } from "../api";
@@ -15,7 +15,7 @@ import { SessionMenu } from "../components/SessionMenu";
 import { useTerminalAsked } from "../lib/terminalAsk";
 import { renameTab, useTabstripSlot } from "./project/ProjectView";
 import { ContextMenu, contextUse } from "./session/Inspector";
-import { useLive } from "./session/live";
+import { settleTasks, useLive } from "./session/live";
 import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl } from "./session/ModelMenu";
 import { Transcript } from "./session/Transcript";
 import { SessionConnectorsChip } from "./settings/ConnectorPicker";
@@ -59,7 +59,9 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   });
 
   const session = app.sessions.find((s) => s.id === sessionId);
-  const live = useLive(sessionId);
+  // Tasks the stream left running are stopped once the session is no longer at work (`settleTasks`).
+  const streamed = useLive(sessionId);
+  const live = useMemo(() => settleTasks(streamed, session), [streamed, session]);
   const base = useInspection(sessionId);
   // The mode the session itself reports, whoever changed it (you, a plan approval, the agent).
   const inspection = base && live.mode ? { ...base, live: true, permission_mode: live.mode } : base;

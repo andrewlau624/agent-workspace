@@ -249,6 +249,19 @@ const TAIL_BYTES = 16 * 1024 * 1024;
  */
 export const HELD = 1000;
 
+/**
+ * A task can run only while its session is at work. When the session is not (its process ended: the app quit, it
+ * crashed, it was stopped), no "task ended" event ever comes, so a task the stream left running is settled as stopped
+ * here, once, for every view that reads `live.tasks`. `live.busy` counts as at work: the stream knows a turn started
+ * before the session's row does.
+ */
+export function settleTasks<L extends Pick<Live, "tasks" | "busy">>(live: L, session: Session | undefined): L {
+  if (!session || atWork(session) || live.busy) return live;
+  const running = Object.entries(live.tasks).filter(([, t]) => t.status === "running");
+  if (running.length === 0) return live;
+  return { ...live, tasks: { ...live.tasks, ...Object.fromEntries(running.map(([k, t]) => [k, { ...t, status: "stopped" as const }])) } };
+}
+
 export function useLive(sessionId: string): Live {
   const [messages, setMessages] = useState<Message[]>([]);
   const [data, dispatch] = useReducer(reduce, EMPTY);
