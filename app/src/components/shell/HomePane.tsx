@@ -77,7 +77,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
   const [renaming, setRenaming] = useState(false);
   const title = sessionTitle(session, app.prompts);
   const href = routeHash(sessionRoute(session));
-  const glyph = sessionGlyph(session, blocked, app.sessionPrs(session.id));
+  const glyph = sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id));
   if (renaming)
     return (
       <span className="pane-row pane-edit" data-child={child || undefined}>

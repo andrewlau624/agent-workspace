@@ -84,6 +84,8 @@ export interface AppState extends Toaster {
   updateProject: (item: WorkItem, patch: ProjectPatch) => void;
   /** A session's pull requests (`session_pull_requests`), its own folder's first: what its row is marked with. */
   sessionPrs: (sessionId: string) => readonly WorkItem[];
+  /** The session's branch when git says it is not its repo's default branch; null otherwise. */
+  sessionFeatureBranch: (sessionId: string) => string | null;
   deleteProject: (item: WorkItem) => void;
   /** A loose chat becomes a project of the same name, with the chat in it. */
   promote: (session: Session) => void;
@@ -267,6 +269,7 @@ export function App() {
   const sessionIds = (sessions.data ?? EMPTY).map((s: Session) => s.id).join(" ");
   const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [sessionIds], "sessions-prs");
   const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
+  const featureBranchOf = useMemo(() => new Map((prLists.data ?? EMPTY).map((l) => [l.session_id, l.feature_branch])), [prLists.data]);
   useEffect(() => void (prLists.error && fail(`Could not find the sessions' pull requests: ${prLists.error}`)), [prLists.error, fail]);
   const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error ?? attention.error;
   const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload(), attention.reload());
@@ -451,6 +454,7 @@ export function App() {
     rail,
     renameSession,
     sessionPrs: (id) => prsOf.get(id) ?? EMPTY,
+    sessionFeatureBranch: (id) => featureBranchOf.get(id) ?? null,
     updateProject,
     deleteProject,
     promote,

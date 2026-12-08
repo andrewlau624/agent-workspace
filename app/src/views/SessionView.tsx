@@ -109,7 +109,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const model = useModelControl({ sessionId: session.id, inspection });
   const mode = useModeControl({ sessionId: session.id, inspection });
   const blocked = app.openInbox.some((i) => i.session_id === session.id);
-  const glyph = sessionGlyph(session, blocked, prs);
+  const glyph = sessionGlyph(session, blocked, prs, app.sessionFeatureBranch(session.id));
   const title = sessionTitle(session, app.prompts);
   // In a project, the controls go to the tab strip; only the session on screen puts them there.
   const strip = useTabstripSlot();

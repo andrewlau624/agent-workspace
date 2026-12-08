@@ -49,7 +49,7 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
         <InlineEdit value={title} label="Name" editing onSave={(next) => (setRenaming(false), app.renameSession(session, next))} onCancel={() => setRenaming(false)} />
       </div>
     );
-  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
+  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
 function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
   const [all, setAll] = useState(false);

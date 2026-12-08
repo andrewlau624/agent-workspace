@@ -23,4 +23,8 @@ pub struct Place {
 pub struct SessionPullRequests {
     pub session_id: String,
     pub pull_request_ids: Vec<String>,
+    /// The branch checked out in the session's own folder when it is not its repo's default branch
+    /// (git's `origin/HEAD`). `None` on the default branch, outside git, on a detached HEAD, or when
+    /// the repo has no `origin/HEAD` to compare with.
+    pub feature_branch: Option<String>,
 }

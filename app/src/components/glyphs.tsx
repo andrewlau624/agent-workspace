@@ -101,13 +101,14 @@ export interface RowGlyph {
 /** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, idle.
  *  `prs`: its pull requests (`session_pull_requests`); several are marked with the one that wants the user most.
  *  On a branch with none of them: the "branch" mark. */
-export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkItem[]): RowGlyph {
+/** `featureBranch`: the session's branch when git says it is not the repo's default (`SessionPullRequests.feature_branch`). */
+export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkItem[], featureBranch: string | null = null): RowGlyph {
   if (blocked || s.state === "waiting") return { kind: "needs" };
   if (s.state === "failed") return { kind: "failed" };
   if (atWork(s)) return { kind: "working" };
   const tone = prsTone(prs);
   if (tone) return { kind: "pr", tone };
-  if (s.branch) return { kind: "branch" };
+  if (featureBranch) return { kind: "branch" };
   return { kind: s.changed_since_seen ? "unread" : "idle" };
 }
 /** The glyph of a rolled-up mark (a project, a rail icon). */

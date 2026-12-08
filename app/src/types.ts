@@ -402,6 +402,8 @@ export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review";
 export interface SessionPullRequests {
   session_id: string;
   pull_request_ids: string[];
+  /** The branch of the session's own folder when git says it is not the repo's default branch (`origin/HEAD`). */
+  feature_branch: string | null;
 }
 export interface StartedWork {
   work_item: WorkItem;

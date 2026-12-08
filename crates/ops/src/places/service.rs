@@ -32,6 +32,8 @@ struct GitAnswers {
     common_dirs: HashMap<PathBuf, Option<PathBuf>>,
     /// Shared git dir → the repo's worktrees.
     worktrees: HashMap<PathBuf, Vec<Worktree>>,
+    /// Shared git dir → its default branch (`origin/HEAD`), `None` when the repo has none.
+    default_branches: HashMap<PathBuf, Option<String>>,
 }
 
 /// A folder the app knows, with the workspace row it came from.
@@ -84,7 +86,18 @@ impl<'a> PlaceService<'a> {
 
     /// `pull_requests` of each session, by id: what a list of sessions marks each row with.
     pub fn pull_requests_by_session(&self, session_ids: &[String]) -> Result<Vec<SessionPullRequests>> {
-        session_ids.iter().map(|id| Ok(SessionPullRequests { session_id: id.clone(), pull_request_ids: self.pull_requests(id)?.into_iter().map(|pr| pr.id).collect() })).collect()
+        session_ids.iter().map(|id| Ok(SessionPullRequests { session_id: id.clone(), pull_request_ids: self.pull_requests(id)?.into_iter().map(|pr| pr.id).collect(), feature_branch: self.feature_branch(id)? })).collect()
+    }
+
+    /// The branch of the session's own folder, when git says it is not the repo's default branch.
+    pub fn feature_branch(&self, session_id: &str) -> Result<Option<String>> {
+        let Some(own) = self.for_session(session_id)?.into_iter().find(|p| p.is_cwd) else { return Ok(None) };
+        let Some(branch) = own.branch else { return Ok(None) };
+        let Some(common_dir) = self.common_dir(Path::new(&own.path))? else { return Ok(None) };
+        Ok(match self.default_branch(&common_dir)? {
+            Some(default) if default != branch => Some(branch),
+            _ => None,
+        })
     }
 
     /// Where the session can open a terminal: its own folder first, then the rest.
@@ -229,6 +242,15 @@ impl<'a> PlaceService<'a> {
         Ok(found)
     }
 
+    fn default_branch(&self, common_dir: &Path) -> Result<Option<String>> {
+        if let Some(known) = self.git.borrow().default_branches.get(common_dir) {
+            return Ok(known.clone());
+        }
+        let found = default_branch(common_dir)?;
+        self.git.borrow_mut().default_branches.insert(common_dir.to_owned(), found.clone());
+        Ok(found)
+    }
+
     fn worktree_list(&self, common_dir: &Path, path: &Path) -> Result<Vec<Worktree>> {
         if let Some(known) = self.git.borrow().worktrees.get(common_dir) {
             return Ok(known.clone());
@@ -273,6 +295,16 @@ fn common_dir(path: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// The repo's worktrees as git lists them, the main one first. Bare entries and ones whose folder is gone are left out.
+/// The branch `origin/HEAD` points at (`main` for `origin/main`); `None` when the repo has no such ref.
+fn default_branch(common_dir: &Path) -> Result<Option<String>> {
+    let out = exec::run(Command::new("git").arg("--git-dir").arg(common_dir).args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]), None)?;
+    if !out.success() {
+        return Ok(None);
+    }
+    let head = out.stdout.trim();
+    Ok(Some(head.strip_prefix("origin/").unwrap_or(head).to_owned()))
+}
+
 fn worktree_list(path: &Path) -> Result<Vec<Worktree>> {
     let out = exec::run_ok(Command::new("git").arg("-C").arg(path).args(["worktree", "list", "--porcelain"]))?;
     let mut worktrees = vec![];
@@ -434,11 +466,20 @@ mod tests {
         std::fs::create_dir_all(&loose).unwrap();
         session(&db, "loose", &loose);
         let by_session = svc.pull_requests_by_session(&["s".into(), "loose".into()]).unwrap();
+        // No `origin/HEAD` yet: nothing to compare the branch with, so no feature branch is claimed.
         assert_eq!(by_session, vec![
-            SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into(), "pr2".into()] },
-            SessionPullRequests { session_id: "loose".into(), pull_request_ids: vec![] },
+            SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into(), "pr2".into()], feature_branch: None },
+            SessionPullRequests { session_id: "loose".into(), pull_request_ids: vec![], feature_branch: None },
         ]);
         assert!(svc.pull_requests("missing").is_err());
+
+        // Once git knows the default branch: `feat/a` is a feature branch, the main checkout on it is not.
+        let main_branch = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["branch", "--show-current"]).output().unwrap().stdout).unwrap().trim().to_owned();
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", &format!("refs/remotes/origin/{main_branch}")]);
+        session(&db, "on-main", &repo);
+        let fresh = PlaceService::new(&db, dir.path().join("scratch"));
+        assert_eq!(fresh.feature_branch("s").unwrap().as_deref(), Some("feat/a"));
+        assert_eq!(fresh.feature_branch("on-main").unwrap(), None, "the repo's default branch is not a feature branch");
     }
 
     #[test]

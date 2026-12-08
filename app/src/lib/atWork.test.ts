@@ -58,3 +58,11 @@ test("no view compares a session's state with \"working\" outside lib/model.ts",
     .flatMap((file) => readFileSync(join(ROOT, file), "utf8").split("\n").flatMap((line, i) => (COMPARES_WORKING.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])));
   expect(found).toEqual([]);
 });
+
+describe("the branch mark comes from git's default branch, not the branch's name", () => {
+  test("a session on its repo's default branch has no branch mark; one on another branch does", () => {
+    const onMain = session({ branch: "main" });
+    expect(sessionGlyph(onMain, false, [], null).kind).toBe("idle");
+    expect(sessionGlyph(session({ branch: "feat/x" }), false, [], "feat/x").kind).toBe("branch");
+  });
+});

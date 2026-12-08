@@ -693,7 +693,7 @@ export const mock: Backend = {
     return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
   },
   sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
-  sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id) }))),
+  sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {
     Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });

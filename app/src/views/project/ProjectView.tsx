@@ -104,7 +104,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
     const id = key.slice(2);
     if (key.startsWith("s:")) {
       const s = sessions.find((x) => x.id === id);
-      return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.sessionPrs(s.id)), session: s } : key === tab ? { title: "New chat", icon: "chat" } : null;
+      return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.sessionPrs(s.id), app.sessionFeatureBranch(s.id)), session: s } : key === tab ? { title: "New chat", icon: "chat" } : null;
     }
     if (key.startsWith("p:")) {
       // A pull request no session owns (a ticket's, or someone else's to review) opens as a tab of its own.
