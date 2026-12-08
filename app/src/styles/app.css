@@ -238,8 +238,10 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .md pre { padding: var(--space-3) var(--space-4); border-radius: var(--r-md); background: var(--fill); font: var(--w-regular) var(--text-sm) / var(--lh-body) var(--font-mono); overflow-x: auto; }
 .md pre code { padding: 0; background: none; font-size: inherit; }
 .md blockquote { padding-left: var(--space-4); box-shadow: inset var(--space-0) 0 0 var(--fill-2); color: var(--ink-2); }
-.md table { border-collapse: collapse; font-size: var(--text-sm); }
-.md th, .md td { padding: var(--space-1) var(--space-3) var(--space-1) 0; border-bottom: var(--hair) solid var(--rule); text-align: left; }
+/* A table wider than its column scrolls sideways. Cells break a word only when it cannot fit at all (`break-word`,
+   unlike the `.md` default `anywhere`, leaves each column at least as wide as its longest word). */
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: var(--text-sm); }
+.md th, .md td { padding: var(--space-1) var(--space-3) var(--space-1) 0; border-bottom: var(--hair) solid var(--rule); text-align: left; overflow-wrap: break-word; }
 .md th { font-weight: var(--w-medium); color: var(--ink-2); }
 .diagram { overflow-x: auto; min-height: var(--measure-xs); }
 .diagram svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
