@@ -35,6 +35,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { StreamState } from "./stream.ts";
+import { type ModelTotals, turnModels } from "./measure.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
 import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
@@ -76,6 +77,8 @@ interface Live extends Tracked<Queued> {
   init?: Json;
   /** The model of the latest main-thread response. */
   lastModel?: string;
+  /** The `modelUsage` of the latest result: the next turn's share is the difference (measure.ts). */
+  modelUsageSeen?: Record<string, ModelTotals>;
   stream: StreamState;
   /** Next-turn context not yet sent (`StartParams.context`, `send`'s `context`): it goes with the next message pushed. */
   context?: string;
@@ -532,8 +535,13 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
       // (the `contextWindow` in the result's `modelUsage` is the model's maximum, not this session's
       // window). Answered from local numbers; skipped if Claude Code does not answer at once.
       const context = live.get(sessionId) === session ? (await settle(session.query.getContextUsage({ detail: "summary" }), TURN_CONTEXT_TIMEOUT_MS)).value : undefined;
+      // Each model's share of this turn, for its measured cost and speed.
+      const modelUsage = (message.modelUsage ?? {}) as unknown as Record<string, ModelTotals>;
+      const models = turnModels(session.modelUsageSeen ?? {}, modelUsage, session.stream.takeGenerated());
+      session.modelUsageSeen = modelUsage;
       // Before `finished`, which stays the last event of a turn. `costUsd` is the session's total so far.
       emit("usage", sessionId, {
+        models: models as unknown as Json[],
         kind: "turn",
         model: session.lastModel ?? null,
         usage: (message.usage ?? null) as Json | null,

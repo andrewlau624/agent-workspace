@@ -8,6 +8,11 @@
 //   stream_end   the response ended (stop reason, output tokens)
 //
 // Payload keys are snake_case: the Rust side decodes them straight into `LiveEvent`.
+//
+// Each response is also timed, from `message_start` to `message_stop`, for the model's measured
+// speed (`takeGenerated`, see measure.ts).
+import type { Generated } from "./measure.ts";
+
 type Json = Record<string, unknown>;
 
 export interface StreamBlock {
@@ -24,6 +29,9 @@ interface Response {
   index: number;
   stopReason: string | null;
   outputTokens: number | null;
+  model: string | null;
+  /** When its `message_start` arrived (ms). */
+  startedAt: number;
 }
 
 export class StreamState {
@@ -34,12 +42,16 @@ export class StreamState {
   /** Everything streamed of blocks that are not final yet, for a view that opens in the middle of a turn. */
   private open = new Map<string, StreamBlock>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Responses finished since the last `takeGenerated`, timed. */
+  private generated: Generated[] = [];
   private emit: (event: Json) => void;
   private flushMs: number;
+  private now: () => number;
 
-  constructor(emit: (event: Json) => void, flushMs: number) {
+  constructor(emit: (event: Json) => void, flushMs: number, now: () => number = Date.now) {
     this.emit = emit;
     this.flushMs = flushMs;
+    this.now = now;
   }
 
   /** One raw stream event of the thread `parent` (`null`: the main thread). */
@@ -49,7 +61,8 @@ export class StreamState {
     switch (event.type) {
       case "message_start": {
         const message = (event.message ?? {}) as Json;
-        this.responses.set(thread, { messageId: String(message.id ?? ""), index: 0, stopReason: null, outputTokens: null });
+        const model = typeof message.model === "string" ? message.model : null;
+        this.responses.set(thread, { messageId: String(message.id ?? ""), index: 0, stopReason: null, outputTokens: null, model, startedAt: this.now() });
         return;
       }
       case "content_block_start": {
@@ -103,6 +116,7 @@ export class StreamState {
         if (!response) return;
         this.flush();
         this.responses.delete(thread);
+        if (response.model && response.outputTokens !== null) this.generated.push({ model: response.model, outputTokens: response.outputTokens, ms: this.now() - response.startedAt });
         this.emit({ kind: "stream_end", message_id: response.messageId, stop_reason: response.stopReason, output_tokens: response.outputTokens, parent_tool_use_id: parent });
         return;
       }
@@ -136,6 +150,13 @@ export class StreamState {
     this.flush();
     this.responses.clear();
     this.open.clear();
+  }
+
+  /** The responses timed since the last call (the turn's), and forgets them. */
+  takeGenerated(): Generated[] {
+    const taken = this.generated;
+    this.generated = [];
+    return taken;
   }
 
   /** The unfinished blocks with all their text so far. */
