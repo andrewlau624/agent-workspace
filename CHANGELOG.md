@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.8 (2026-12-08)
+
+### Agents and presets
+
+- Eleven starter agents, each for one kind of job, on the cheapest model that does it: General, Scout, Planner, Builder, Debugger, Verifier, Reviewer, Explainer, Writer, Quick and Second opinion. Existing installs gain the new ones once; ones you deleted stay deleted, ones you never edited get the new text.
+- Codex as a third runtime next to Claude Code and OpenCode: start screen, agent editor and child sessions.
+- Every session can hand work to your agents as subagents, each with its own model, effort, prompt and tool limits.
+
+### Choosing the agent and model, near the usage limit
+
+- An agent starting a child session chooses both the agent and the model. It sees each agent's measured speed and cost, your current usage per window, and the rule you set.
+- Settings → Usage: a meter per usage window, "switch child sessions to cheaper models at 80%" (adjustable), and an ordered list of fallback models (for example DeepSeek through OpenCode). Off until you pick a fallback.
+- When usage is at the threshold and the agent names no model, a child session runs on your first installed fallback. The agent is told it is cheaper but slower, from measured numbers, so it keeps latency-critical work on the current provider.
+- Speed and cost are measured from your own runs (and OpenCode's list prices for models not used yet); nothing is guessed from model names. The composer's model menu shows them.
+- Child rows and the approval card show which agent and model a child runs on and why (chosen by the agent, by you, or routed at N%); you can change the model on the card before approving.
+
 ## 0.1.7 (2026-12-08)
 
 0.1.6 was never published (its CI found an error), so this release is the first to carry everything listed under 0.1.6, plus:
