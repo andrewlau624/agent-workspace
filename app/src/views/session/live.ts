@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "../../api";
 import { humanError } from "../../lib/errors";
+import { toolCapability } from "../../lib/tools";
 import { applyStream, type StreamedBlock } from "../../liveTypes";
 import type { LiveEvent, LiveState, Message, PermissionMode, QueuedMessage, SlashCommand, TaskUsage, TodoItem } from "../../types";
 
@@ -204,8 +205,6 @@ function reduce(d: Data, a: Action): Data {
   }
 }
 
-const CHECKLIST_TOOLS = /^(TodoWrite|TaskCreate|TaskUpdate)$/;
-
 export interface Live extends Data {
   messages: Message[];
   /** Stream keys by the id of the stored message that replaced a streamed block: the row keeps its key, so nothing is redrawn. */
@@ -286,7 +285,7 @@ export function useLive(sessionId: string): Live {
       }
       setMessages(list);
       dispatch({ type: "stored", stored: seen });
-      if (fresh.some((m) => m.blocks.some((b) => (b.type === "tool_call" && CHECKLIST_TOOLS.test(b.name)) || (b.type === "tool_result" && (b.detail?.kind === "todos" || b.detail?.kind === "task_change"))))) todos();
+      if (fresh.some((m) => m.blocks.some((b) => (b.type === "tool_call" && toolCapability(b.name) === "tracks") || (b.type === "tool_result" && (b.detail?.kind === "todos" || b.detail?.kind === "task_change"))))) todos();
     };
     const off = api.transcriptFollow(sessionId, onBatch, whole ? undefined : { bytes: TAIL_BYTES, onSkipped: (bytes) => live && setEarlier(bytes) });
     // The stream reports nothing when it cannot start. If it stays silent, ask once (the end of the

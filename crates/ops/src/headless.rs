@@ -4,14 +4,12 @@ use crate::workflows::runner::{ADD_DIRS_ENV, EPHEMERAL_ENV};
 use crate::workflows::types::PermissionMode;
 use crate::workflows::{AgentOutcome, AgentRequest, AgentRunner};
 use anyhow::{Context, Result};
+use cockpit_core::tools::{self, BEYOND_READS, READ_ONLY};
 use cockpit_core::types::Harness;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::time::Duration;
 
-/// Tools a read-only run may use. With `dontAsk` everything else is refused without a prompt.
-pub const READ_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
-const WRITE_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"];
 
 pub struct Ask<'a> {
     pub prompt: String,
@@ -36,8 +34,9 @@ pub fn request(ask: &Ask) -> AgentRequest {
         resume: false,
         max_cost: Some(ask.max_cost),
         json_schema: ask.schema.map(str::to_owned),
-        allowed_tools: READ_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
-        disallowed_tools: WRITE_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
+        // A read-only run: with `dontAsk` everything not allowed is refused without a prompt.
+        allowed_tools: tools::names(READ_ONLY),
+        disallowed_tools: tools::names(BEYOND_READS),
     }
 }
 
@@ -72,7 +71,7 @@ pub fn run(runner: &dyn AgentRunner, request: &AgentRequest) -> Result<AgentOutc
 /// cheap call quick (a model given read tools may explore for minutes first).
 pub fn no_tools(mut request: AgentRequest) -> AgentRequest {
     request.allowed_tools.clear();
-    request.disallowed_tools.extend(READ_TOOLS.iter().map(|t| (*t).to_owned()));
+    request.disallowed_tools.extend(tools::names(READ_ONLY));
     request
 }
 

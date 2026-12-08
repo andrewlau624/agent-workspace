@@ -6,11 +6,12 @@ use super::linear::Linear;
 use super::types::{LinksReport, LinearIssue, ProjectIdentity, SourceCandidate};
 use crate::headless::{self, Ask};
 use crate::reviews::{Gh, ReviewService};
-use crate::work_items::store::{is_linear_identifier, parse_github_url, parse_linear_url, WorkItemStore};
+use crate::work_items::store::{github_item, WorkItemStore};
 use crate::work_items::{ProjectResource, ResourceKind, WorkItemKind, WorkItemService};
 use crate::workflows::AgentRunner;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::artifacts::{ArtifactKind, ArtifactOrigin, ArtifactService, NewArtifact};
+use cockpit_core::refs::{self, is_linear_identifier, Ref};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
@@ -82,7 +83,7 @@ impl<'a> ProjectSources<'a> {
                 for (what, kind) in [("prs", "pr"), ("issues", "issue")] {
                     for v in self.gh.search_open(what, CANDIDATES)? {
                         let (Some(url), Some(number)) = (v["url"].as_str(), v["number"].as_i64()) else { continue };
-                        let repo = v["repository"]["nameWithOwner"].as_str().map(str::to_owned).or_else(|| parse_github_url(url).map(|p| p.0));
+                        let repo = v["repository"]["nameWithOwner"].as_str().map(str::to_owned).or_else(|| github_item(url).map(|p| p.0));
                         out.push(SourceCandidate {
                             service: "github".into(),
                             kind: kind.into(),
@@ -112,10 +113,10 @@ impl<'a> ProjectSources<'a> {
     pub fn add(&self, project_id: &str, url: &str, title: Option<&str>, state: Option<&str>) -> Result<ProjectResource> {
         let url = url.trim();
         let items = self.items();
-        if parse_github_url(url).is_some() {
+        if github_item(url).is_some() {
             return items.add_resource(project_id, ResourceKind::Github, url, title, false);
         }
-        if let Some((identifier, _)) = parse_linear_url(url) {
+        if let Some(Ref::Linear { identifier, .. }) = refs::parse(url) {
             let added = items.add_resource(project_id, ResourceKind::Linear, url, title, false)?;
             // Read before (in the list of open issues, or resolved once): its title and state at once, no model call.
             let known = if title.is_none() { self.cached_issue(&identifier)? } else { None };
@@ -141,7 +142,7 @@ impl<'a> ProjectSources<'a> {
         if resource.kind != ResourceKind::Linear {
             return Ok(resource);
         }
-        let (identifier, _) = parse_linear_url(&resource.value).context("a Linear source holds a Linear URL")?;
+        let Some(Ref::Linear { identifier, .. }) = refs::parse(&resource.value) else { bail!("a Linear source holds a Linear URL, not `{}`", resource.value) };
         let found = self.in_scratch(|dir| self.linear().issues(dir, std::slice::from_ref(&identifier)))?;
         match found.into_iter().find(|i| i.identifier == identifier) {
             Some(issue) => items.set_resource_detail(project_id, resource_id, Some(&issue.title), issue.state.as_deref()),
@@ -245,7 +246,7 @@ impl<'a> ProjectSources<'a> {
         }
         let store = WorkItemStore { db: self.db };
         for (url, title, state) in found {
-            let Some((repo, number, _, canonical)) = parse_github_url(&url) else { continue };
+            let Some((repo, number, _, canonical)) = github_item(&url) else { continue };
             if linked(&items)?.contains(&canonical) || project.url.as_deref() == Some(canonical.as_str()) {
                 continue;
             }
@@ -278,7 +279,10 @@ impl<'a> ProjectSources<'a> {
         let mut branch_names: Vec<String> = sessions.iter().filter_map(|s| s.branch.clone()).collect();
         branch_names.extend(branches.iter().map(|(_, b)| b.clone()));
         branch_names.extend(items.resources(project_id)?.into_iter().filter_map(|r| r.item.and_then(|i| i.head_ref)));
-        let have: Vec<String> = items.resources(project_id)?.into_iter().filter(|r| r.kind == ResourceKind::Linear).filter_map(|r| parse_linear_url(&r.value).map(|p| p.0)).collect();
+        let have: Vec<String> = items.resources(project_id)?.into_iter().filter(|r| r.kind == ResourceKind::Linear).filter_map(|r| match refs::parse(&r.value) {
+            Some(Ref::Linear { identifier, .. }) => Some(identifier),
+            _ => None,
+        }).collect();
         let wanted: Vec<String> = linear_identifiers(&text, &branch_names).into_iter().filter(|id| !have.contains(id)).take(MAX_IDENTIFIERS).collect();
         if !wanted.is_empty() {
             match self.in_scratch(|dir| self.linear().issues(dir, &wanted)) {

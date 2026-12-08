@@ -1,5 +1,7 @@
-# Tests and type checks on every push and pull request to main. ui-check (Playwright screenshots of
-# every screen) is not run here: it needs a browser and takes minutes; run it locally before UI changes.
+# Tests, type checks, lint and the UI check on every push and pull request to main. The crates that do
+# not embed the app run on Linux (cheaper and faster); the app crate, clippy over the whole workspace
+# and ui-check (WebKit, like the app's window) run on macOS. release.yml calls this workflow before it
+# builds, so a tag never ships a commit whose checks fail.
 name: CI
 
 on:
@@ -7,14 +9,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  rust:
-    runs-on: macos-latest
+  crates:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,12 +25,38 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Sidecar dependencies (some agents tests read the SDK's types)
         run: cd sidecar/claude && bun install --frozen-lockfile
+      - run: cargo test --locked -p cockpit-core -p cockpit-learn -p cockpit-insight -p cockpit-agents -p cockpit-ops -p cockpit
+
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
       - name: Frontend (the app crate embeds app/dist)
         run: cd app && bun install --frozen-lockfile && bun run build
-      - run: cargo test --workspace --locked
+      - name: Frontend unit tests
+        run: cd app && bun test src
+      - run: cargo test --locked -p cockpit-app
+      # Not a gate yet (no -D warnings): the count is the baseline to drive down, shown in the run summary.
+      - name: Clippy (warning count)
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --locked --message-format=short 2>&1 | tee "$RUNNER_TEMP/clippy.txt"
+          count="$(sort -u "$RUNNER_TEMP/clippy.txt" | grep -c ': warning: ' || true)"
+          echo "clippy warnings: $count"
+          echo "### clippy warnings: $count" >> "$GITHUB_STEP_SUMMARY"
+      - name: UI check (WebKit screenshots of every screen in the mock backend)
+        run: |
+          cd app
+          bunx playwright-core install webkit
+          bun run ui-check
 
   sidecar:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

@@ -6,14 +6,13 @@ use crate::inspect::types::Effort;
 use crate::service::AgentService;
 use crate::types::{SessionId, StartOpts};
 use anyhow::{Context, Result};
+use cockpit_core::tools::{self, Capability};
 use cockpit_core::types::Harness;
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::path::Path;
 
 const SEEDED: &str = "profiles.seeded";
-/// The tools that change files; a read-only profile takes them away.
-pub const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 /// The cockpit's own MCP server: never switched off by a profile's server list.
 const COCKPIT_SERVER: &str = "cockpit";
 
@@ -39,7 +38,8 @@ fn starter(name: &str, emoji: &str, color: &str, description: &str, prompt_appen
 
 /// The starters a new install gets. The user may edit or delete any of them.
 pub fn builtins() -> Vec<(&'static str, ProfileInput)> {
-    let read_only = || EDIT_TOOLS.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    // A read-only profile takes away the tools that change files.
+    let read_only = || tools::names(&[Capability::Edits]);
     vec![
         ("general", starter("General", "🧭", "slate", "Claude Code as it comes: your settings, every tool and connector.", "")),
         (
@@ -221,7 +221,7 @@ impl<'a> ProfileService<'a> {
         }
         let mut disallowed = p.disallowed_tools.clone();
         if p.read_only {
-            disallowed.extend(EDIT_TOOLS.iter().map(|t| (*t).to_owned()));
+            disallowed.extend(tools::names(&[Capability::Edits]));
         }
         if let Some(enabled) = &p.mcp_servers {
             // "Only these servers" is expressed as every other known server's tools removed.
@@ -339,7 +339,7 @@ mod tests {
         let names: Vec<String> = svc.list().unwrap().into_iter().map(|e| e.profile.input.name).collect();
         assert_eq!(names, ["General", "Reviewer", "Explainer", "Quick"]);
         let reviewer = svc.find("reviewer").unwrap();
-        assert_eq!((reviewer.builtin_key.as_deref(), reviewer.input.disallowed_tools.len()), (Some("reviewer"), 3));
+        assert_eq!((reviewer.builtin_key.as_deref(), reviewer.input.disallowed_tools.len()), (Some("reviewer"), 4));
         svc.delete(&reviewer.id).unwrap();
         svc.seed().unwrap();
         assert_eq!(svc.list().unwrap().len(), 3);

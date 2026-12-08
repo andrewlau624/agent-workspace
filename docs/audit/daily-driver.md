@@ -25,6 +25,8 @@ session, Automations, Settings ▸ Connectors.
 - J1 PR ticket → session with sources: no way to attach the PR or issue to a project; Overview has no sources at all;
   the only route is pasting the URL into a prompt. Steps ≥6 (New › folder › project › paste › send, then nothing links
   back). **blocker** (no connected sources).
+  Status (checked on main 8d1f9f1): fixed. A project's Sources (`app/src/views/project/Sources.tsx`, "Add a source")
+  attaches the PR or issue; Round 5 J5/J7 walk it.
 - J2 catch up: Home leads with the composer, then a full rendered plan document inside the "Review the plan" ask fills
   the screen; finished-unseen is below the fold. **major**. Work shows empty "Running" and "Done" lanes. **major**
   (empty destinations). Work's unlabeled number column ("6", "2", "3") and raw transcript excerpts with backticks.
@@ -40,7 +42,11 @@ session, Automations, Settings ▸ Connectors.
   twice with two "+" buttons; the run row ends in a cost "$0.21". **major**.
 - J9 find something old: Search exists; re-walk next round.
 - J10 generate: no Generate entry anywhere. **blocker** (feature missing).
+  Status (checked on main 8d1f9f1): fixed. Generate menu on the project page (`app/src/views/project/Generate.tsx`,
+  ui-check state `menu-generate`); Round 5 J10.
 - J11 memory and connectors: Connectors page stuck on "Checking connectors…" (empty list). **blocker**.
+  Status (checked on main 8d1f9f1): fixed. Connectors lists (ui-check screen `connectors`); Round 5 J11 walks
+  Settings → Memory in 3 steps.
 - Look: stage title left edges 0 / 262 / 414 (above); Work title touches the stage edge; "+ New" stacks its icon over
   its label; Canvas opens at 36% with unreadable nodes and no source nodes. **major**.
 

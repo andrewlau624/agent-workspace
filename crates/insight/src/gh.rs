@@ -1,6 +1,7 @@
 //! GitHub access through the user's `gh` login, behind a trait so tests use a fake.
 //! Read-only: search, view and list calls only.
 use anyhow::{bail, Context, Result};
+use cockpit_core::refs::{self, Ref};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::process::Command;
@@ -120,15 +121,6 @@ fn search_prs(extra: &[&str]) -> Result<Vec<Value>> {
     Ok(gh(&args)?.as_array().cloned().unwrap_or_default())
 }
 
-/// `owner/name` and number from a PR URL.
-pub fn parse_pr_url(url: &str) -> Option<(String, u64)> {
-    let rest = url.strip_prefix("https://github.com/")?;
-    let mut parts = rest.split('/');
-    let (owner, name, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    (kind == "pull").then_some(())?;
-    Some((format!("{owner}/{name}"), number.parse().ok()?))
-}
-
 impl GitHub for GhCli {
     fn login(&self) -> Result<String> {
         Ok(s(&gh(&["api", "user"])?, "login"))
@@ -204,7 +196,7 @@ impl GitHub for GhCli {
     }
 
     fn pr_outcome(&self, url: &str) -> Result<PrOutcome> {
-        let (repo, number) = parse_pr_url(url).with_context(|| format!("not a GitHub PR URL: {url}"))?;
+        let Some(Ref::GithubPr { repo, number }) = refs::parse(url) else { bail!("not a GitHub PR URL: {url}") };
         let v = gh(&["pr", "view", url, "--json", "state,title,statusCheckRollup,reviews"])?;
         let title = s(&v, "title");
         let state: PrState = s(&v, "state").to_lowercase().parse().context("unknown PR state")?;
@@ -230,7 +222,7 @@ impl GitHub for GhCli {
         let reverted = if state == PrState::Merged {
             let query = format!("Revert \"{}\" in:title", title.replace('"', ""));
             let hits = gh(&["pr", "list", "--repo", &repo, "--state", "all", "--search", &query, "--json", "number,title", "-L", "5"])?;
-            hits.as_array().is_some_and(|a| a.iter().any(|h| h.get("number").and_then(Value::as_u64) != Some(number) && s(h, "title").starts_with("Revert")))
+            hits.as_array().is_some_and(|a| a.iter().any(|h| h.get("number").and_then(Value::as_i64) != Some(number) && s(h, "title").starts_with("Revert")))
         } else {
             false
         };
@@ -291,12 +283,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_search_rows_and_urls() {
+    fn parses_search_rows() {
         let row = serde_json::json!({"closedAt":"0001-01-01T00:00:00Z","createdAt":"2026-12-02T09:45:49Z","number":41,
             "repository":{"name":"r","nameWithOwner":"o/r"},"state":"open","title":"t","url":"https://github.com/o/r/pull/41"});
         let pr = pr_from_search(&row).unwrap();
         assert_eq!((pr.repo.as_str(), pr.number, pr.state, pr.closed_at), ("o/r", 41, PrState::Open, None));
-        assert_eq!(parse_pr_url("https://github.com/o/r/pull/41"), Some(("o/r".into(), 41)));
-        assert_eq!(parse_pr_url("https://github.com/o/r/issues/41"), None);
     }
 }

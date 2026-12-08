@@ -43,8 +43,6 @@ fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches_without_look
     let text = vec!["Fixes ENG-12 and OPS-7; uses UTF-8 and SHA-256, see eng-99 later. ENG-12 again.".to_owned()];
     let branches = vec!["andrew/eng-40-login".to_owned(), "feature-3-x".to_owned(), "main".to_owned(), "ab-1".to_owned()];
     assert_eq!(linear_identifiers(&text, &branches), ["ENG-12", "OPS-7", "ENG-40", "AB-1"]);
-    assert_eq!(parse_linear_url("https://linear.app/acme/issue/eng-12/fix-login?x=1"), Some(("ENG-12".into(), "https://linear.app/acme/issue/ENG-12".into())));
-    assert!(parse_linear_url("https://linear.app/acme/project/eng-12").is_none() && parse_linear_url("https://example.com/issue/ENG-1").is_none());
 }
 
 #[test]

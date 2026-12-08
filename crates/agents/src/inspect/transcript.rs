@@ -4,6 +4,7 @@
 use super::types::{Compaction, HookRun, LoadedFile, ModelUsage, NameCount, SkillInvocation, SubagentRun, TokenCounts, ToolCount, ToolFailure, TurnUsage};
 use crate::claude::transcript::truncate;
 use anyhow::{Context, Result};
+use cockpit_core::tools::{Builtin, Tool};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom};
@@ -163,11 +164,6 @@ pub(crate) fn token_counts(usage: &Value) -> Option<TokenCounts> {
     Some(top)
 }
 
-/// `mcp__server__tool` → `server`.
-fn mcp_server_of(tool: &str) -> Option<&str> {
-    let rest = tool.strip_prefix("mcp__")?;
-    rest.split_once("__").map(|(server, _)| server)
-}
 
 /// The key a server's display name has in tool names: every char outside `[A-Za-z0-9_-]` is `_`.
 pub(crate) fn mcp_key(display: &str) -> String {
@@ -238,11 +234,11 @@ impl Scan {
                     let input = block.get("input").unwrap_or(&Value::Null);
                     self.facts.message_bytes += text_bytes(input);
                     self.tools.entry(name.clone()).or_default().0 += 1;
-                    if let Some(server) = mcp_server_of(&name) {
-                        self.facts.mcp.entry(server.to_owned()).or_default();
-                    }
-                    match name.as_str() {
-                        "Agent" | "Task" => self.facts.subagents.push(SubagentRun {
+                    match Tool::parse(&name) {
+                        Tool::Mcp { server, .. } => {
+                            self.facts.mcp.entry(server).or_default();
+                        }
+                        Tool::Builtin(Builtin::Agent) => self.facts.subagents.push(SubagentRun {
                             tool_use_id: id.clone(),
                             agent_type: text(input, "subagent_type"),
                             description: text(input, "description"),
@@ -251,7 +247,7 @@ impl Scan {
                             responses: None,
                             model: None,
                         }),
-                        "Skill" => {
+                        Tool::Builtin(Builtin::Skill) => {
                             if let Some(skill) = text(input, "skill").or_else(|| text(input, "command")) {
                                 self.facts.skills_invoked.push(SkillInvocation { name: skill, at: at.clone(), via: "tool".into() });
                             }
@@ -401,8 +397,8 @@ impl Scan {
             }
             "deferred_tools_delta" => {
                 for tool in names("addedNames") {
-                    if let Some(server) = mcp_server_of(&tool) {
-                        self.facts.mcp.entry(server.to_owned()).or_default().tools += 1;
+                    if let Tool::Mcp { server, .. } = Tool::parse(&tool) {
+                        self.facts.mcp.entry(server).or_default().tools += 1;
                     }
                 }
                 for (key, status) in [("failedMcpServers", "failed"), ("pendingMcpServers", "pending"), ("needsAuthMcpServers", "needs-auth")] {

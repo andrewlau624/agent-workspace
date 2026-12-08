@@ -27,6 +27,8 @@ mod live;
 /// `payload.source` of inbox items created from adapter events.
 pub const ADAPTER_SOURCE: &str = "adapter";
 const ANSWER_POLL: Duration = Duration::from_millis(400);
+/// `errors` origin for a session started or reopened without the cockpit MCP server.
+const COCKPIT_MCP_ORIGIN: &str = "agents.cockpit_mcp";
 
 /// A permission/question an adapter is holding open, keyed by its inbox item.
 #[derive(Debug, Clone)]
@@ -51,13 +53,12 @@ pub struct AgentService {
 }
 
 /// The `mcpServers` entry that gives a session the cockpit tools (`publish_artifact`, `notify`,
-/// `request_decision`, `learn`), bound to this cockpit home: `$COCKPIT_BIN`, else this process when
-/// it is the `cockpit` CLI, else a `cockpit` next to this executable (the app's bundled CLI).
-/// `None` when no binary is found; sessions then only have the server if it is registered user-wide.
-pub fn cockpit_mcp_servers() -> Option<Value> {
-    let exe = std::env::current_exe().ok();
-    let bin = std::env::var_os("COCKPIT_BIN").map(std::path::PathBuf::from).or_else(|| exe.clone().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit"))).or_else(|| exe.and_then(|p| Some(p.parent()?.join("cockpit"))).filter(|p| p.is_file()))?;
-    Some(json!({ "cockpit": { "command": bin.to_string_lossy(), "args": ["mcp"], "env": { "COCKPIT_HOME": cockpit_core::paths::home().to_string_lossy() } } }))
+/// `request_decision`, `learn`), bound to this cockpit home. The binary is `cockpit_core::env::cockpit_bin`;
+/// when there is none this is an error, which callers log (an `errors` row the attention feed shows)
+/// before starting the session without the server.
+pub fn cockpit_mcp_servers() -> Result<Value> {
+    let bin = cockpit_core::env::cockpit_bin()?;
+    Ok(json!({ "cockpit": { "command": bin.to_string_lossy(), "args": ["mcp"], "env": { "COCKPIT_HOME": cockpit_core::paths::home().to_string_lossy() } } }))
 }
 
 /// Makes the cockpit server find its session by working directory instead of a fixed id: an
@@ -156,8 +157,9 @@ impl AgentService {
         let reopen_db = db.clone();
         let claude = ClaudeAdapter::discover().with_sessions(db.clone()).with_reopen_params(Arc::new(move |id| {
             let mut params = serde_json::Map::new();
-            if let Some(servers) = cockpit_mcp_servers() {
-                params.insert("mcpServers".into(), servers);
+            match cockpit_mcp_servers() {
+                Ok(servers) => drop(params.insert("mcpServers".into(), servers)),
+                Err(e) => reopen_db.log_error(COCKPIT_MCP_ORIGIN, &format!("{id}: {e:#}")),
             }
             match reopen_settings(&reopen_db, id) {
                 Ok(stored) => params.extend(stored),
@@ -328,7 +330,7 @@ impl AgentService {
         let model = opts.model.clone();
         let permission_mode = opts.permission_mode;
         if opts.mcp_servers.is_none() {
-            opts.mcp_servers = cockpit_mcp_servers();
+            opts.mcp_servers = self.cockpit_servers("a new session");
         }
         if harness == Harness::Opencode {
             if let Some(servers) = opts.mcp_servers.as_mut().filter(|s| s.get("cockpit").is_some()) {
@@ -355,6 +357,11 @@ impl AgentService {
     /// Gives an OpenCode session (in `dir`) `servers` (the cockpit server) again: its folder loses it when the
     /// OpenCode server restarts or the last session there is archived. Without `replace` a connected
     /// one is kept. Best effort: a failure is logged, never in the way of the message.
+    /// `cockpit_mcp_servers`, with a missing binary logged for `session` instead of passed on.
+    fn cockpit_servers(&self, session: &str) -> Option<Value> {
+        cockpit_mcp_servers().map_err(|e| self.db.log_error(COCKPIT_MCP_ORIGIN, &format!("{session}: {e:#}"))).ok()
+    }
+
     async fn attach_opencode_mcp(&self, id: &str, dir: &Path, servers: Option<Value>, replace: bool) {
         let attach = async {
             let Some(mut servers) = servers else { return Ok(()) };
@@ -526,7 +533,7 @@ impl AgentService {
     pub async fn send(&self, id: &str, text: &str) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
         if let Some(dir) = self.opencode_cwd(id)? {
-            self.attach_opencode_mcp(id, &dir, cockpit_mcp_servers(), false).await;
+            self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
         self.adapter(self.harness_of(id)?)?.send(&id.to_owned(), text).await
     }
@@ -534,7 +541,7 @@ impl AgentService {
     pub async fn resume(&self, id: &str) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
         if let Some(dir) = self.opencode_cwd(id)? {
-            self.attach_opencode_mcp(id, &dir, cockpit_mcp_servers(), false).await;
+            self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
         self.adapter(self.harness_of(id)?)?.resume(&id.to_owned()).await
     }
@@ -544,7 +551,7 @@ impl AgentService {
         // The fork works in the same folder as its source, so the folder's server now serves two
         // sessions and has to find its caller by folder.
         if let Some(dir) = self.opencode_cwd(id)? {
-            self.attach_opencode_mcp(&fork, &dir, cockpit_mcp_servers(), true).await;
+            self.attach_opencode_mcp(&fork, &dir, self.cockpit_servers(&fork), true).await;
         }
         Ok(fork)
     }

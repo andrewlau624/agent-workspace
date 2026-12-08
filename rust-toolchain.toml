@@ -1,0 +1,5 @@
+# The toolchain every checkout, script and CI job builds with. Agents and the app's login-shell PATH
+# find cargo through rustup, which reads this file.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

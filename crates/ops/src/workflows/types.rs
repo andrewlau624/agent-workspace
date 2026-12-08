@@ -1,5 +1,6 @@
 use crate::scheduler::types::{parse_duration, DueReason, Missed, Schedule, Trigger};
 use anyhow::{bail, ensure, Context, Result};
+use cockpit_core::tools::{self, Capability, READ_ONLY};
 use cockpit_core::types::Harness;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -59,10 +60,8 @@ pub const PARK_SECONDS: i64 = 3 * 86_400;
 
 /// Tools no automation run gets: publishing is the app's step, and merging is the user's.
 pub const NEVER_TOOLS: &[&str] = &["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh pr ready:*)"];
-/// What a read-only run may always use.
-pub const READ_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
-/// Tools a run that may not edit loses on top of those.
-pub const EDIT_TOOLS: &[&str] = &["Edit", "Write", "NotebookEdit", "Bash(git commit:*)"];
+/// A run that may not edit loses the editing tools and committing too.
+const NO_COMMIT: &str = "Bash(git commit:*)";
 
 /// What every agent step must return (`claude -p --json-schema`; the reply's `structured_output`).
 pub const OUTCOME_SCHEMA: &str = r#"{"type":"object","properties":{"outcome":{"type":"string","enum":["done","blocked","needs_decision","nothing_to_do"]},"summary":{"type":"string","description":"One line: what you did, or why you could not."}},"required":["outcome","summary"]}"#;
@@ -294,19 +293,23 @@ impl Workflow {
 
     /// `--allowedTools` for this workflow's agent runs: its `allow` list, plus the read tools.
     pub fn allowed_tools(&self) -> Vec<String> {
-        let mut tools = self.allow.clone();
-        for tool in READ_TOOLS {
-            if !tools.iter().any(|t| t == tool) {
-                tools.push((*tool).to_owned());
+        let mut allowed = self.allow.clone();
+        for tool in tools::names(READ_ONLY) {
+            if !allowed.contains(&tool) {
+                allowed.push(tool);
             }
         }
-        tools
+        allowed
     }
 
     /// `--disallowedTools` for this workflow's agent runs.
     pub fn disallowed_tools(&self) -> Vec<String> {
-        let edit: &[&str] = if self.edits { &[] } else { EDIT_TOOLS };
-        NEVER_TOOLS.iter().chain(edit).map(|t| (*t).to_owned()).collect()
+        let mut out: Vec<String> = NEVER_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+        if !self.edits {
+            out.extend(tools::names(&[Capability::Edits]));
+            out.push(NO_COMMIT.to_owned());
+        }
+        out
     }
 }
 

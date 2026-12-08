@@ -1,5 +1,5 @@
 use super::publish::{self, GhPrHost, PrHost, PrRequest};
-use super::runner::{cockpit_bin, mcp_config, MCP_SERVER};
+use super::runner::{mcp_config, MCP_SERVER};
 use super::store::RunStore;
 use super::types::{placeholders, AgentOutcome, AgentRequest, AgentRunner, Checkin, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode, EVENT_VARS, GLOBAL_VARS, OUTCOME_SCHEMA, PARK_SECONDS};
 use crate::config::{expand_tilde, Config};
@@ -13,6 +13,7 @@ use crate::work_items::WorkItemService;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
 use cockpit_core::inbox::{InboxItem, InboxService, NewInboxItem};
+use cockpit_core::refs::{self, Ref};
 use cockpit_core::sessions::{SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
 use cockpit_core::Db;
@@ -128,7 +129,7 @@ pub fn context(workflow: &Workflow, event: Option<&GithubEvent>, vars: &[(String
     if let Some(e) = event {
         let item_url = e.payload["item_url"].as_str().or(e.url.as_deref()).unwrap_or_default();
         let item = json!({ "url": item_url, "number": e.number, "title": e.title, "branch": e.payload["head_ref"] });
-        ctx[if item_url.contains("/pull/") { "pr" } else { "issue" }] = item;
+        ctx[if matches!(refs::parse(item_url), Some(Ref::GithubPr { .. })) { "pr" } else { "issue" }] = item;
         ctx["repo"] = json!(e.repo);
         ctx["event"] = json!({ "kind": e.kind, "author": e.author, "body": e.body, "url": e.url });
         ctx["check"] = json!({ "name": e.payload["check_name"], "conclusion": e.payload["conclusion"] });
@@ -162,8 +163,10 @@ pub fn render(template: &str, ctx: &Value) -> Result<String> {
 
 impl<'a> WorkflowService<'a> {
     /// `dir` holds the `*.yaml` files (`cockpit_core::paths::workflows_dir()`).
+    /// The `cockpit` binary comes from `cockpit_core::env::cockpit_bin`; an agent step run without
+    /// one logs that it has no cockpit tools.
     pub fn new(db: &'a Db, dir: PathBuf, config: Config, runner: &'a dyn AgentRunner) -> Self {
-        Self { db, dir, config, runner, cockpit: cockpit_bin(), pr_host: &GhPrHost }
+        Self { db, dir, config, runner, cockpit: cockpit_core::env::cockpit_bin().ok(), pr_host: &GhPrHost }
     }
 
     /// Overrides the `cockpit` binary used for the MCP server and for `cockpit ...` in shell steps
@@ -552,6 +555,9 @@ impl<'a> WorkflowService<'a> {
             (Step::Review { model, validator, comment }, _) => self.review(workflow, run, &place, model, validator, *comment),
             (Step::Agent { .. }, Some(prompt)) => {
                 ensure!(self.cockpit.is_some() || matches!(workflow.checkin, Checkin::Never | Checkin::OnDecision | Checkin::BeforePush), "checkin: {} needs the cockpit MCP server, but no `cockpit` binary was found; set COCKPIT_BIN or put cockpit on PATH", workflow.checkin);
+                if self.cockpit.is_none() {
+                    self.db.log_error("workflows.cockpit_bin", &format!("{} run {}: no `cockpit` binary was found, so this agent step runs without the cockpit tools (notify, request_decision); set COCKPIT_BIN or put cockpit on PATH", workflow.name, run.id));
+                }
                 // One conversation per (automation, issue or pull request): later runs continue it.
                 let memory = self.store().memory(&workflow.name, &run.scope_key)?;
                 let known = memory.session_id.filter(|_| !run.scope_key.is_empty() && workflow.agent == Harness::ClaudeCode);
@@ -924,7 +930,7 @@ mod tests {
         assert_eq!((request.permission_mode, request.max_cost, request.resume), (crate::workflows::types::PermissionMode::DontAsk, Some(0.4), false));
         assert!(request.json_schema.as_deref().unwrap().contains("needs_decision"));
         assert!(request.disallowed_tools.contains(&"Edit".to_owned()) && request.disallowed_tools.contains(&"Bash(git push:*)".to_owned()));
-        assert_eq!(request.allowed_tools, ["Bash(gh pr view:*)", "Read", "Grep", "Glob"]);
+        assert_eq!(request.allowed_tools, ["Bash(gh pr view:*)", "Read", "NotebookRead", "Grep", "Glob", "LS"]);
         assert_eq!((request.cwd, request.model.as_deref()), (folder, Some("haiku")));
         assert!(request.env.contains(&("COCKPIT_ORIGIN".into(), "workflow".into())));
         let mcp: Value = serde_json::from_str(request.mcp_config.as_deref().unwrap()).unwrap();

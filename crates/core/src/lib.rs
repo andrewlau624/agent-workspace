@@ -6,12 +6,15 @@ pub mod artifacts;
 pub mod canvas;
 pub mod changes;
 pub mod db;
+pub mod env;
 pub mod hook;
 pub mod inbox;
 pub mod nav;
 pub mod paths;
+pub mod refs;
 pub mod search;
 pub mod sessions;
+pub mod tools;
 pub mod types;
 
 pub use db::Db;

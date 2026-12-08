@@ -27,13 +27,9 @@ pub struct CliEvaluator {
     pub claude_bin: String,
 }
 
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
-}
-
 impl Evaluator for CliEvaluator {
     fn validate_skill(&self, skill_dir: &Path) -> Result<Validation> {
-        let Some(bin) = on_path("skills-ref") else {
+        let Some(bin) = cockpit_core::env::find_program(&["skills-ref"], &[]) else {
             return Ok(Validation { ran: false, ok: true, output: "skills-ref is not on PATH; SKILL.md was not validated".to_owned() });
         };
         let out = Command::new(bin).arg("validate").arg(skill_dir).output().context("run skills-ref validate")?;

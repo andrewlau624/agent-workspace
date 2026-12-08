@@ -5,6 +5,7 @@
 //! request after it dies. When it dies, in-flight requests fail and a `sidecar_exited` event is
 //! broadcast so the adapter can mark its sessions failed.
 use anyhow::{anyhow, bail, Context, Result};
+use cockpit_core::env::find_program;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -77,21 +78,13 @@ fn runtime() -> Result<(PathBuf, Vec<String>)> {
         let is_node = program.file_name().is_some_and(|n| n.to_string_lossy().starts_with("node"));
         return Ok((program, if is_node { vec!["--experimental-strip-types".into()] } else { Vec::new() }));
     }
-    if let Some(bun) = which("bun") {
+    if let Some(bun) = find_program(&["bun"], &[]) {
         return Ok((bun, Vec::new()));
     }
-    if let Some(node) = which("node") {
+    if let Some(node) = find_program(&["node"], &[]) {
         return Ok((node, vec!["--experimental-strip-types".into()]));
     }
     bail!("neither bun nor node is on PATH; install one or set COCKPIT_SIDECAR_RUNTIME")
-}
-
-/// PATH lookup, plus the usual install locations: a GUI app's PATH does not include the shell's.
-pub(crate) fn which(name: &str) -> Option<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let path_dirs = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
-    let extra = [PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".bun/bin"), home.join(".local/bin")];
-    path_dirs.into_iter().chain(extra).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
 /// A JSON-RPC peer over any byte stream. Tests drive it over an in-memory pipe.

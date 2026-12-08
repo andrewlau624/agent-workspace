@@ -73,7 +73,7 @@ pub fn scan_diff(diff: &str) -> Vec<SecretHit> {
 /// remote has yet. gitleaks when it is installed, else the built-in patterns.
 pub fn scan_outgoing(cwd: &Path) -> Result<Scan> {
     git(cwd, &["add", "-A"])?;
-    if let Some(gitleaks) = exec::find_program(&["gitleaks"], &[]) {
+    if let Some(gitleaks) = cockpit_core::env::find_program(&["gitleaks"], &[]) {
         // gitleaks 8: `protect --staged` scans the index; exit 1 means leaks. Not run on this Mac
         // (gitleaks is not installed here): flags are from its README.
         let report = std::env::temp_dir().join(format!("cockpit-gitleaks-{}.json", cockpit_core::new_id()));

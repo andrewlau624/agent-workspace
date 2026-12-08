@@ -26,15 +26,9 @@ pub struct CliWorktrees {
 }
 
 impl CliWorktrees {
-    /// `$COCKPIT_BIN`, else this process when it is the `cockpit` CLI, else a `cockpit` next to this executable.
+    /// The `cockpit` binary by `cockpit_core::env::cockpit_bin`.
     pub fn discover() -> Result<Self> {
-        let exe = std::env::current_exe().ok();
-        let cockpit = std::env::var_os("COCKPIT_BIN")
-            .map(PathBuf::from)
-            .or_else(|| exe.clone().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit")))
-            .or_else(|| exe.and_then(|p| Some(p.parent()?.join("cockpit"))).filter(|p| p.is_file()))
-            .context("no `cockpit` binary found to make the worktree with; set COCKPIT_BIN")?;
-        Ok(CliWorktrees { cockpit })
+        Ok(CliWorktrees { cockpit: cockpit_core::env::cockpit_bin().context("make the worktree")? })
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -295,7 +289,7 @@ mod tests {
         let start = peer.requests.recv().await.unwrap();
         assert_eq!(start["params"]["cwd"].as_str(), first.worktree_path.as_deref());
         assert!(start["params"]["prompt"].as_str().unwrap().starts_with("Review the login change\n\n(You are a child session"));
-        assert_eq!(start["params"]["disallowedTools"], json!(["Edit", "Write", "NotebookEdit"]));
+        assert_eq!(start["params"]["disallowedTools"], json!(["Edit", "MultiEdit", "Write", "NotebookEdit"]));
         assert!(start["params"]["appendSystemPrompt"].as_str().unwrap().contains("reviewing"));
         let row: (Option<String>, Option<String>, Option<String>) = db.conn().unwrap().query_row("SELECT parent_session_id, workspace_id, branch FROM sessions WHERE id = 'child-1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(row, (Some("parent".into()), first.workspace_id.clone(), Some(branch)));

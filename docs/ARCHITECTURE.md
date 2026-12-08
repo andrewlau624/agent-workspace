@@ -18,12 +18,16 @@ skills/          SKILL.md files this project ships (learn, explain, ...), instal
 ```
 
 Feature crates depend on `cockpit-core` only, never on each other. They share data through the
-one SQLite database (`~/.cockpit/cockpit.db`, `$COCKPIT_HOME` overrides the directory). A crate may
-read another crate's tables with SQL when it needs to (e.g. learn reads telemetry); it never writes them.
+one SQLite database (`~/.cockpit/cockpit.db`, `$COCKPIT_HOME` overrides the directory). A crate never writes
+another crate's tables, and new code does not read them with SQL either: it calls the owning crate's service
+(through `cockpit_core` or the app, which depends on every crate). Existing cross-crate reads (e.g. learn
+reading telemetry, the app reading core's `artifacts` table) are debt, not a pattern to copy.
 
 ## Rules
 
 - Entrypoints (CLI subcommands, Tauri commands, hook handlers) are thin: parse → call a `*Service` → print/shape.
+  Known exception on main: `session_start` (`app/src-tauri/src/agents.rs`) resolves the session's folder and
+  project brief itself before calling `cockpit_agents::profiles::start`.
 - Business logic in `service.rs` (`XService`), persistence in `store.rs`, types in `types.rs`, one folder per module.
 - Enums, not magic strings. Use `cockpit_core::text_enum!` for anything stored in SQLite or sent to the UI.
 - Typed structs at every boundary (serde). Fail loudly on unexpected state (`anyhow::bail!`/`ensure!`), except
@@ -52,6 +56,7 @@ read another crate's tables with SQL when it needs to (e.g. learn reads telemetr
   SessionStart. /learn treats it as the store for short behavioural rules: route there through its CLI.
 - `~/.claude/settings.json` already sends Claude Code OpenTelemetry to a local gateway on :17322. Do not change
   the OTel env. Telemetry here comes from hooks and transcripts instead.
-- Claude Code auto memory is already disabled. `~/.claude/skills/learn` is currently a symlink to gstack's skill.
+- Claude Code auto memory is already disabled. `scripts/install.sh` links `~/.claude/skills/learn` to this repo's
+  `skills/learn` (an existing one is moved to `~/.cockpit/backup`).
 - Do not edit `~/.claude/settings.json`, `~/.claude/CLAUDE.md` or anything under `~/.claude` yourself. Provide an
   installer (`cockpit ... install --dry-run` style or a documented snippet); the lead applies it.

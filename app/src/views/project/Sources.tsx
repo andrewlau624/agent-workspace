@@ -7,6 +7,7 @@ import { BrandMark } from "../../components/BrandMark";
 import { Button, Dialog, Empty, Icon, Menu, QueryError, Segmented } from "../../components/ui";
 import { humanError } from "../../lib/errors";
 import { useQuery } from "../../lib/hooks";
+import { parseRef } from "../../lib/refs";
 import type { SourceCandidate } from "../../sourcesApi";
 import type { LinkedItem, ProjectResource } from "../../types";
 
@@ -41,13 +42,18 @@ function hostBrand(h: string): string {
   if (h.endsWith("google.com") && parts.length > 2) return `google${parts[0]}`;
   return parts.length >= 2 ? parts[parts.length - 2]! : h;
 }
-const linearId = (url: string) => url.match(/\/issue\/([A-Z][A-Z0-9]*-\d+)/i)?.[1]?.toUpperCase() ?? null;
+/** `ENG-123` of a Linear issue URL. */
+const linearId = (url: string) => {
+  const ref = parseRef(url);
+  return ref?.kind === "linear" ? ref.identifier : null;
+};
 
 /** Name, short id and state of one source, as its row shows them. */
 export function describeSource(r: ProjectResource): { mark: string; title: string; id: string | null; state: string | null } {
   if (r.kind === "github") {
     const it = r.item;
-    const title = r.label ?? it?.title ?? r.value.replace(/^https:\/\/github\.com\//, "");
+    const ref = parseRef(r.value);
+    const title = r.label ?? it?.title ?? (ref?.kind === "github_pr" || ref?.kind === "github_issue" ? `${ref.repo} #${ref.number}` : r.value);
     const id = it?.number ? `#${it.number}` : null;
     const state = it ? (it.kind === "pr" ? prText(it) : it.upstream_state === "closed" ? "Closed" : "Open") : null;
     return { mark: "github", title, id, state };
@@ -57,7 +63,7 @@ export function describeSource(r: ProjectResource): { mark: string; title: strin
     return { mark: "linear", title: r.label ?? id ?? r.value, id: r.label ? id : null, state: r.state ?? null };
   }
   const h = host(r.value);
-  const lin = h === "linear.app" ? linearId(r.value) : null;
+  const lin = linearId(r.value);
   if (lin) return { mark: "linear", title: r.label ?? lin, id: r.label ? lin : null, state: r.state ?? null };
   return { mark: hostBrand(h), title: r.label ?? h, id: null, state: null };
 }

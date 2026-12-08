@@ -48,8 +48,8 @@ impl OpenCodeConfig {
 /// The OpenCode CLI: `opencode` on PATH, else the installer's `~/.opencode/bin/opencode{,2}`.
 /// (`/Applications/OpenCode.app` is the Electron desktop app; it bundles no CLI.)
 pub fn find_binary() -> Option<PathBuf> {
-    let bin = dirs::home_dir().unwrap_or_default().join(".opencode/bin");
-    crate::claude::sidecar::which("opencode").or_else(|| ["opencode", "opencode2"].iter().map(|n| bin.join(n)).find(|p| p.is_file()))
+    let installer = dirs::home_dir().map(|h| h.join(".opencode/bin")).into_iter().collect::<Vec<_>>();
+    cockpit_core::env::find_program(&["opencode", "opencode2"], &installer)
 }
 
 /// The `provider/model` ids OpenCode can run (`opencode models`, which needs its background server up).

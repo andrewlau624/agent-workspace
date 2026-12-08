@@ -15,6 +15,7 @@ import type {
   SessionLink,
   SessionProfile,
 } from "../agentsApi";
+import { toolsWith } from "../lib/tools";
 import type { Session, StartSessionRequest } from "../types";
 
 interface Host {
@@ -31,7 +32,7 @@ const starter = (key: string, name: string, emoji: string, color: string, descri
   allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", read_only: false, ...more,
 });
 
-const EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"];
+const EDIT_TOOLS = toolsWith(["edits"]);
 const STARTERS = [
   starter("general", "General", "🧭", "slate", "Claude Code as it comes: your settings, every tool and connector.", ""),
   starter("reviewer", "Reviewer", "🔎", "amber", "Reads a change and reports what is wrong with it. Cannot edit files.", "You are reviewing, not building.", { effort: "high", disallowed_tools: EDIT_TOOLS }),
