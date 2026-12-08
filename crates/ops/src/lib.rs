@@ -1,4 +1,5 @@
 //! Workspaces/worktrees, work items, terminals, GitHub polling, scheduler, workflows, notifications.
+pub mod attention;
 pub mod catchup;
 pub mod cli;
 pub mod config;
@@ -49,6 +50,7 @@ pub(crate) fn test_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("cockpit.db")).unwrap();
     init(&db).unwrap();
+    db.conn().unwrap().execute_batch(cockpit_core::attention::STOP_RECORD_FIXTURE).unwrap();
     (dir, db)
 }
 

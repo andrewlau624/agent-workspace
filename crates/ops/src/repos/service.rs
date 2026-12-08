@@ -3,13 +3,14 @@ use crate::config::{expand_tilde, Config};
 use crate::exec;
 use crate::workspaces::service::repo_slug;
 use anyhow::{ensure, Context, Result};
+use cockpit_core::remedy::{Actionable, Remedy};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `kv` key holding the state of the last whole sync: `{ at, login, error }`.
+/// `kv` key holding the state of the last whole sync: `{ at, login, error, failing_since }`.
 const SYNC_STATE: &str = "github.sync";
 
 pub struct RepoService<'a> {
@@ -94,7 +95,7 @@ impl<'a> RepoService<'a> {
 
     /// The clone to cut a worktree from, or an error that says how to get one.
     pub fn require_path(&self, repo: &str) -> Result<PathBuf> {
-        let path = self.path(repo)?.with_context(|| format!("repository {repo} has no local folder yet: add its clone under Repositories (repo_add) and try again"))?;
+        let path = self.path(repo)?.ok_or_else(|| Actionable { message: format!("repository {repo} has no local folder yet: link its clone under Settings → Repositories and try again"), remedy: Remedy::LinkRepository { repo: repo.to_owned() } })?;
         ensure!(path.is_dir(), "the folder of repository {repo} ({}) no longer exists: add its clone again under Repositories", path.display());
         Ok(path)
     }
@@ -111,7 +112,9 @@ impl<'a> RepoService<'a> {
     /// Records how the sync as a whole went (`error`: it could not run at all).
     pub fn record_run(&self, at: &str, login: Option<&str>, error: Option<&str>) -> Result<()> {
         let previous = self.status_state()?;
-        let state = json!({ "at": at, "login": login.map(str::to_owned).or(previous.0), "error": error });
+        // While it keeps failing, it is the same failure: it started at the first failed run.
+        let failing_since = error.map(|_| self.sync_failure().map(|f| f.map_or_else(|| at.to_owned(), |(_, since)| since))).transpose()?;
+        let state = json!({ "at": at, "login": login.map(str::to_owned).or(previous.0), "error": error, "failing_since": failing_since });
         self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![SYNC_STATE, state.to_string()])?;
         Ok(())
     }
@@ -122,6 +125,14 @@ impl<'a> RepoService<'a> {
         let state: serde_json::Value = raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let text = |k: &str| state[k].as_str().map(str::to_owned);
         Ok((text("login"), text("at"), text("error")))
+    }
+
+    /// The failure that stops the whole sync, and since when it has been failing; `None` while it works.
+    pub fn sync_failure(&self) -> Result<Option<(String, String)>> {
+        let raw: Option<String> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [SYNC_STATE], |r| r.get(0)).optional()?;
+        let state: serde_json::Value = raw.map(|v| serde_json::from_str(&v)).transpose().context("the GitHub sync state is not JSON")?.unwrap_or_default();
+        let text = |k: &str| state[k].as_str().map(str::to_owned);
+        Ok(text("error").map(|error| (error, text("failing_since").or_else(|| text("at")).unwrap_or_default())))
     }
 
     pub fn status(&self) -> Result<GithubStatus> {
@@ -189,7 +200,7 @@ mod tests {
         let names: Vec<(String, Option<String>)> = svc.list().unwrap().into_iter().map(|r| (r.repo, r.path)).collect();
         assert_eq!(names, [("acme/api".to_owned(), Some("/clones/api".to_owned())), ("acme/web".to_owned(), linked.path.clone())], "a folder linked here wins over the file");
         assert!(format!("{:#}", svc.require_path("acme/api").unwrap_err()).contains("no longer exists"));
-        assert!(format!("{:#}", svc.require_path("acme/none").unwrap_err()).contains("repo_add"));
+        assert_eq!(cockpit_core::remedy::remedy_of(&svc.require_path("acme/none").unwrap_err()), Some(Remedy::LinkRepository { repo: "acme/none".into() }));
 
         // Sync results are kept per repo and for the run as a whole.
         svc.record_sync("acme/api", "2026-03-01T00:00:00Z", Some("GitHub answered 404")).unwrap();

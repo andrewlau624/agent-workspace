@@ -7,6 +7,7 @@ use crate::workspaces::types::WorkItemRef;
 use crate::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::artifacts::ArtifactService;
+use cockpit_core::remedy::Problem;
 use cockpit_core::sessions::{SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState, WorkItemSource};
 use cockpit_core::Db;
@@ -294,7 +295,7 @@ impl<'a> WorkItemService<'a> {
     /// The repos the project works in, the one its sessions start in first: its own issue or pull
     /// request's repo, the repos of attached pull requests (each on its head branch) and issues,
     /// then the repositories added to it (on the project's branch).
-    fn repo_plans(&self, config: &Config, project: &WorkItem) -> Result<(Vec<RepoPlan>, Vec<String>)> {
+    fn repo_plans(&self, config: &Config, project: &WorkItem) -> Result<(Vec<RepoPlan>, Vec<Problem>)> {
         let repos = RepoService::new(self.db);
         repos.import_config(config)?;
         let mut plans: Vec<(String, RepoPlan)> = vec![];
@@ -310,14 +311,14 @@ impl<'a> WorkItemService<'a> {
             let clone = match repos.require_path(repo) {
                 Ok(clone) => clone,
                 Err(e) => {
-                    problems.push(format!("{e:#}"));
+                    problems.push(Problem::from_error(&e));
                     continue;
                 }
             };
             let plan = match member.kind {
                 Some(WorkItemKind::Pr) => {
                     let Some(head) = member.head_ref.clone().filter(|h| !h.is_empty()) else {
-                        problems.push(format!("the head branch of pull request {repo}#{} is not known yet; sync GitHub and try again", member.number.unwrap_or_default()));
+                        problems.push(Problem::plain(format!("the head branch of pull request {repo}#{} is not known yet; sync GitHub and try again", member.number.unwrap_or_default())));
                         continue;
                     };
                     let fork = db_text(self.db, "SELECT head_repo FROM work_items WHERE id = ?1", &member.id)?.is_some_and(|head_repo| !head_repo.is_empty() && !head_repo.eq_ignore_ascii_case(repo));
@@ -332,7 +333,7 @@ impl<'a> WorkItemService<'a> {
         for resource in self.store.resources(&project.id)?.into_iter().filter(|r| r.kind == ResourceKind::Repo) {
             let clone = PathBuf::from(&resource.value);
             if !clone.is_dir() {
-                problems.push(format!("the repository folder {} no longer exists", clone.display()));
+                problems.push(Problem::plain(format!("the repository folder {} no longer exists", clone.display())));
                 continue;
             }
             let label = WorkspaceService::repo_label(&clone);
@@ -355,7 +356,9 @@ impl<'a> WorkItemService<'a> {
     pub fn ensure_worktrees(&self, config: &Config, id: &str) -> Result<Vec<Workspace>> {
         let project = self.require(&self.store.project_of(id)?)?;
         let (plans, problems) = self.repo_plans(config, &project)?;
-        ensure!(problems.is_empty(), "{}", problems.join("; "));
+        if !problems.is_empty() {
+            return Err(Problem::into_error(&problems));
+        }
         let workspaces = WorkspaceService::new(self.db, config.worktree_root());
         plans
             .into_iter()
@@ -393,21 +396,21 @@ impl<'a> WorkItemService<'a> {
     /// Where a new session of the project runs: the primary repo's worktree with the other
     /// worktrees and folders as additional directories, else the primary folder, else nowhere in
     /// particular. With `create`, missing worktrees are made first; a repo that cannot be used is
-    /// reported in `warning` and left out.
+    /// reported in `warnings` and left out.
     pub fn place(&self, config: &Config, id: &str, create: bool) -> Result<SessionPlace> {
         let project = self.require(&self.store.project_of(id)?)?;
         let workspaces = WorkspaceService::new(self.db, config.worktree_root());
-        let mut warning = None;
+        let mut warnings = vec![];
         let mut worktrees: Vec<Workspace> = vec![];
         let (plans, problems) = self.repo_plans(config, &project)?;
         // The order the project's repos come in: the one sessions start in first.
         let order: Vec<String> = plans.iter().map(|p| WorkspaceService::repo_label(&p.clone)).collect();
         if create {
-            warning = (!problems.is_empty()).then(|| problems.join("; "));
+            warnings = problems;
             for plan in plans {
                 match workspaces.create(&CreateWorktree { repo_path: plan.clone, work_item_id: Some(project.id.clone()), branch: plan.branch, base: None, fetch: plan.fetch, fetch_pull: plan.fetch_pull }) {
                     Ok(workspace) => worktrees.push(workspace),
-                    Err(e) => warning = Some(format!("{}{e:#}", warning.map(|w| format!("{w}; ")).unwrap_or_default())),
+                    Err(e) => warnings.push(Problem::from_error(&e)),
                 }
             }
         }
@@ -434,7 +437,7 @@ impl<'a> WorkItemService<'a> {
             branch: first.and_then(|w| w.branch.clone()),
             cwd,
             additional_dirs: dirs,
-            warning,
+            warnings,
         })
     }
 
@@ -504,7 +507,8 @@ impl<'a> WorkItemService<'a> {
         for dir in &place.additional_dirs {
             lines.push(format!("You may also work in {dir}."));
         }
-        if let Some(warning) = &place.warning {
+        if !place.warnings.is_empty() {
+            let warning = place.warnings.iter().map(|w| w.message.as_str()).collect::<Vec<_>>().join("; ");
             lines.push(format!("Setting up the project's worktrees failed: {warning}. Tell me before working around it."));
         }
         lines.push("When you create or find something that belongs to this project (a pull request, an issue or ticket, a document, a link, including ones my messages point to), add it with the cockpit `link_to_project` tool.".to_owned());
@@ -861,8 +865,9 @@ pub(crate) mod tests {
         tracked(&db, "i12", "issue", "acme/web", 12, "Slow list endpoint", None);
 
         // No clone linked yet: nothing is started, and the error says what to do.
-        let refused = format!("{:#}", svc.start(&config, "pr7", &starter).unwrap_err());
-        assert!(refused.contains("acme/web") && refused.contains("repo_add"), "{refused}");
+        let refused = svc.start(&config, "pr7", &starter).unwrap_err();
+        assert!(format!("{refused:#}").contains("acme/web"), "{refused:#}");
+        assert_eq!(cockpit_core::remedy::remedy_of(&refused), Some(cockpit_core::remedy::Remedy::LinkRepository { repo: "acme/web".into() }));
         assert!(starter.0.borrow().is_empty());
 
         let web = github_clone(dir.path(), "acme/web", &["feat/keyset"]);
@@ -924,7 +929,7 @@ pub(crate) mod tests {
 
         // No clone of acme/web is linked: no worktree, so the session is in a scratch folder and is told so, and why.
         let place = svc.place(&config_in(dir.path()), &project.id, true).unwrap();
-        assert!(place.cwd.is_none() && place.warning.as_deref().is_some_and(|w| w.contains("acme/web")), "{place:?}");
+        assert!(place.cwd.is_none() && place.warnings.iter().any(|w| w.message.contains("acme/web") && w.remedy == Some(cockpit_core::remedy::Remedy::LinkRepository { repo: "acme/web".into() })), "{place:?}");
         let brief = svc.session_brief(&project.id, &place).unwrap();
         let text = &brief.text;
         for expected in [
