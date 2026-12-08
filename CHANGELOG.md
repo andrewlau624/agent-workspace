@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (2026-12-08)
+
+0.1.8 was never published (its UI check found a cut-off menu label), so this release is the first to carry everything listed under 0.1.8, plus:
+
+### Fixed
+
+- Menus are as wide as what they list, so a model name is no longer cut off next to its speed and cost.
+
 ## 0.1.8 (2026-12-08)
 
 ### Agents and presets
