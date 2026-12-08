@@ -125,7 +125,7 @@ impl<'a> BragService<'a> {
     /// `Stop` / `SessionEnd`: queue a summary. The model runs later, in `process`.
     pub fn on_hook(&self, e: &HookEvent) -> Result<()> {
         if matches!(e.name.as_str(), "Stop" | "SessionEnd") {
-            store::enqueue_job(&self.db.conn()?, &e.session_id, e.transcript_path.as_deref(), e.cwd.as_deref())?;
+            store::enqueue_job(&*self.db.conn()?, &e.session_id, e.transcript_path.as_deref(), e.cwd.as_deref())?;
         }
         Ok(())
     }
@@ -134,7 +134,7 @@ impl<'a> BragService<'a> {
     pub fn enqueue_transcript(&self, path: &Path) -> Result<String> {
         anyhow::ensure!(path.is_file(), "no transcript at {}", path.display());
         let session_id = path.file_stem().context("transcript path has no file name")?.to_string_lossy().into_owned();
-        store::enqueue_job(&self.db.conn()?, &session_id, Some(&path.to_string_lossy()), None)?;
+        store::enqueue_job(&*self.db.conn()?, &session_id, Some(&path.to_string_lossy()), None)?;
         Ok(session_id)
     }
 
@@ -324,7 +324,7 @@ impl<'a> BragService<'a> {
     }
 
     pub fn list(&self, status: Option<BragStatus>, from: Option<&str>, to: Option<&str>) -> Result<Vec<BragEntry>> {
-        store::list(&self.db.conn()?, status, from, to)
+        store::list(&*self.db.conn()?, status, from, to)
     }
 
     /// Sets the status of entries given by id or unique id prefix. All ids are checked first.
@@ -354,14 +354,14 @@ impl<'a> BragService<'a> {
     /// nothing asks for approval: the Brag tab shows it and `brag digest --week` prints it.
     pub fn digest_week(&self, today: NaiveDate) -> Result<WeekDigest> {
         let (from, to) = export::period_range(Period::Week, today);
-        let entries = store::list(&self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
+        let entries = store::list(&*self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
         Ok(WeekDigest { from: from.to_string(), to: to.to_string(), entries })
     }
 
     /// The brag document for the period containing `anchor`. Hidden entries are left out.
     pub fn export(&self, period: Period, format: ExportFormat, anchor: NaiveDate, today: NaiveDate) -> Result<String> {
         let (from, to) = export::period_range(period, anchor);
-        let entries = store::list(&self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
+        let entries = store::list(&*self.db.conn()?, Some(BragStatus::Approved), Some(&from.to_string()), Some(&to.to_string()))?;
         match format {
             ExportFormat::Md => Ok(export::render_md(period, from, to, &entries, today)),
         }

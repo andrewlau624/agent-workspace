@@ -58,6 +58,8 @@ pub struct FakeGithub {
     routes: RefCell<HashMap<String, (String, Option<u32>)>>,
     /// Every request made: path and the ETag it carried.
     pub calls: RefCell<Vec<(String, Option<String>)>>,
+    /// How many GraphQL queries were made.
+    pub graphql_calls: RefCell<usize>,
 }
 
 impl FakeGithub {
@@ -96,6 +98,7 @@ impl GithubApi for FakeGithub {
     }
 
     fn graphql(&self, _query: &str, vars: &[(&str, String)]) -> Result<serde_json::Value> {
+        *self.graphql_calls.borrow_mut() += 1;
         let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str()).unwrap_or_default();
         let key = format!("graphql:{}/{}#{}", var("owner"), var("name"), var("number"));
         match self.routes.borrow().get(&key) {

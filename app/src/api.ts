@@ -9,6 +9,7 @@ import { mock } from "./mock";
 import { rrwReal, type RrwBackend } from "./rrw/api";
 import type {
   AccountInfo,
+  DbChanged,
   Attachment,
   Checkpoint,
   CommandList,
@@ -110,8 +111,8 @@ export interface Backend {
   /** Resolves to the new edge's id. */
   canvasConnect(fromNode: string, toNode: string): Promise<string>;
   canvasDisconnect(edgeId: string): Promise<void>;
-  /** Fires when the database changed (any process). */
-  onChange(callback: () => void): Unsubscribe;
+  /** Fires when the database changed (any process), with the tables that did. */
+  onChange(callback: (change: DbChanged) => void): Unsubscribe;
   /** The native folder picker. `null` when the user cancels. */
   pickFolder(): Promise<string | null>;
   /** The native file picker. `null` when the user cancels. */
@@ -362,7 +363,7 @@ const real: Backend = {
   canvasConnect: (fromNode, toNode) => invoke("canvas_connect", { fromNode, toNode }),
   canvasDisconnect: (edgeId) => invoke("canvas_disconnect", { edgeId }),
   onChange: (callback) => {
-    const pending = listen(DB_CHANGED, () => callback());
+    const pending = listen<DbChanged>(DB_CHANGED, (e) => callback(e.payload));
     return () => void pending.then((off) => off());
   },
   pickFolder: () => openDialog({ directory: true, multiple: false, title: "Open a folder for the new session" }),

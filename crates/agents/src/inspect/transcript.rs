@@ -6,8 +6,9 @@ use crate::claude::transcript::truncate;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// Bookkeeping records that start a line with `{"type":"<kind>"` and are read; every other such
 /// record (API request logs, file history, queue operations: most of a transcript's bytes) is
@@ -27,7 +28,7 @@ pub struct McpSeen {
 }
 
 /// Everything the inspector takes from one transcript.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptFacts {
     pub model: Option<String>,
     pub claude_code_version: Option<String>,
@@ -71,13 +72,14 @@ pub struct TranscriptFacts {
     pub records: usize,
 }
 
+#[derive(Clone)]
 struct Response {
     turn: Option<usize>,
     model: Option<String>,
     tokens: TokenCounts,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scan {
     facts: TranscriptFacts,
     /// message id → its usage; a response is written once per content block with the same usage.
@@ -511,60 +513,228 @@ fn push_unique(list: &mut Vec<String>, item: &str) {
     }
 }
 
-/// Reads transcript lines. A line that is not JSON, or a record of an unknown kind, is skipped.
-pub fn scan(lines: impl BufRead) -> TranscriptFacts {
-    let mut scan = Scan::default();
-    for line in lines.lines().map_while(|l| l.ok()) {
-        scan.line(&line);
-    }
-    scan.finish()
+/// Folds lines into a scan state.
+trait Lines: Clone + Default {
+    fn line(&mut self, line: &str);
 }
 
-/// Reads a session's transcript and, for the subagents it spawned, their own transcripts beside it
-/// (`<session>/subagents/agent-<id>.{jsonl,meta.json}`).
-pub fn read(path: &Path) -> Result<TranscriptFacts> {
-    let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut facts = scan(BufReader::new(file));
-    let subagents = path.with_extension("").join("subagents");
-    for entry in std::fs::read_dir(subagents).into_iter().flatten().flatten() {
-        let meta_path = entry.path();
-        let Some(stem) = meta_path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".meta.json")).map(str::to_owned) else { continue };
-        let Some(meta) = std::fs::read_to_string(&meta_path).ok().and_then(|m| serde_json::from_str::<Value>(&m).ok()) else { continue };
-        let Some(run) = text(&meta, "toolUseId").and_then(|id| facts.subagents.iter_mut().find(|s| s.tool_use_id == id)) else { continue };
-        run.agent_type = run.agent_type.take().or_else(|| text(&meta, "agentType"));
-        run.description = run.description.take().or_else(|| text(&meta, "description"));
-        if let Ok(own) = std::fs::File::open(meta_path.with_file_name(format!("{stem}.jsonl"))) {
-            let own = subagent_usage(BufReader::new(own));
-            run.tokens = Some(own.0);
-            run.responses = Some(own.1);
-            run.model = own.2;
+impl Lines for Scan {
+    fn line(&mut self, line: &str) {
+        Scan::line(self, line)
+    }
+}
+
+/// A file read up to `offset`, the way `claude::transcript::follow` tails one: only whole lines are consumed, and
+/// a file that is another one (device and inode) or shorter than what was read is read again from the start.
+#[derive(Clone, Default)]
+struct Tail<S> {
+    file: Option<(u64, u64)>,
+    offset: u64,
+    /// A line that was not UTF-8: `BufRead::lines` stops there, so the scan does too.
+    stopped: bool,
+    state: S,
+}
+
+impl<S: Lines> Tail<S> {
+    /// Folds the whole lines appended since the last call into the state and returns the state with the line still
+    /// being written (no newline yet) folded into a copy, which is what a read from the start would give now.
+    fn advance(&mut self, path: &Path) -> Result<S> {
+        let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let meta = file.metadata().with_context(|| format!("stat {}", path.display()))?;
+        let identity = Some((meta.dev(), meta.ino()));
+        if self.file != identity || meta.len() < self.offset {
+            *self = Tail { file: identity, ..Tail::default() };
+        }
+        let mut bytes = Vec::new();
+        if !self.stopped {
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_to_end(&mut bytes).with_context(|| format!("read {}", path.display()))?;
+        }
+        let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        self.offset += whole as u64;
+        if whole > 0 {
+            for line in bytes[..whole - 1].split(|b| *b == b'\n') {
+                if !self.feed(line) {
+                    break;
+                }
+            }
+        }
+        let mut now = self.state.clone();
+        if !self.stopped && whole < bytes.len() {
+            if let Ok(rest) = std::str::from_utf8(&bytes[whole..]) {
+                now.line(rest.strip_suffix('\r').unwrap_or(rest));
+            }
+        }
+        Ok(now)
+    }
+
+    fn feed(&mut self, line: &[u8]) -> bool {
+        match std::str::from_utf8(line) {
+            Ok(line) => {
+                self.state.line(line.strip_suffix('\r').unwrap_or(line));
+                true
+            }
+            Err(_) => {
+                self.stopped = true;
+                false
+            }
         }
     }
-    Ok(facts)
+}
+
+/// A session's transcript and its subagents' transcripts as read so far: a later `read` parses only what was
+/// appended since. `inspect_follow` keeps one per follower; a fresh one reads everything.
+#[derive(Default)]
+pub struct Reader {
+    main: Option<(PathBuf, Tail<Scan>)>,
+    subagents: HashMap<PathBuf, Tail<SubagentScan>>,
+}
+
+impl Reader {
+    /// Reads a session's transcript and, for the subagents it spawned, their own transcripts beside it
+    /// (`<session>/subagents/agent-<id>.{jsonl,meta.json}`): from the start the first time, then what was appended.
+    pub fn read(&mut self, path: &Path) -> Result<TranscriptFacts> {
+        if self.main.as_ref().map(|(known, _)| known.as_path()) != Some(path) {
+            *self = Reader { main: Some((path.to_path_buf(), Tail::default())), subagents: HashMap::new() };
+        }
+        let (_, main) = self.main.as_mut().expect("set above");
+        let mut facts = main.advance(path)?.finish();
+        let subagents = path.with_extension("").join("subagents");
+        for entry in std::fs::read_dir(subagents).into_iter().flatten().flatten() {
+            let meta_path = entry.path();
+            let Some(stem) = meta_path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".meta.json")).map(str::to_owned) else { continue };
+            let Some(meta) = std::fs::read_to_string(&meta_path).ok().and_then(|m| serde_json::from_str::<Value>(&m).ok()) else { continue };
+            let Some(run) = text(&meta, "toolUseId").and_then(|id| facts.subagents.iter_mut().find(|s| s.tool_use_id == id)) else { continue };
+            run.agent_type = run.agent_type.take().or_else(|| text(&meta, "agentType"));
+            run.description = run.description.take().or_else(|| text(&meta, "description"));
+            let own = meta_path.with_file_name(format!("{stem}.jsonl"));
+            if !own.is_file() {
+                self.subagents.remove(&own);
+                continue;
+            }
+            let usage = self.subagents.entry(own.clone()).or_default().advance(&own)?;
+            run.tokens = Some(usage.totals());
+            run.responses = Some(usage.seen.len());
+            run.model = usage.model;
+        }
+        Ok(facts)
+    }
 }
 
 /// Token totals, response count and model of a subagent's transcript (every record there is a sidechain record).
-fn subagent_usage(lines: impl BufRead) -> (TokenCounts, usize, Option<String>) {
-    let mut seen: HashMap<String, TokenCounts> = HashMap::new();
-    let mut model = None;
-    for line in lines.lines().map_while(|l| l.ok()) {
-        if !line.contains("\"usage\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(message) = record.get("message") else { continue };
-        let (Some(id), Some(tokens)) = (text(message, "id"), message.get("usage").and_then(token_counts)) else { continue };
-        model = text(message, "model").filter(|m| m != "<synthetic>").or(model);
-        seen.insert(id, tokens);
+#[derive(Clone, Default)]
+struct SubagentScan {
+    seen: HashMap<String, TokenCounts>,
+    model: Option<String>,
+}
+
+impl SubagentScan {
+    fn totals(&self) -> TokenCounts {
+        let mut totals = TokenCounts::default();
+        self.seen.values().for_each(|t| totals.add(t));
+        totals
     }
-    let mut totals = TokenCounts::default();
-    seen.values().for_each(|t| totals.add(t));
-    (totals, seen.len(), model)
+}
+
+impl Lines for SubagentScan {
+    fn line(&mut self, line: &str) {
+        if !line.contains("\"usage\"") {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else { return };
+        let Some(message) = record.get("message") else { return };
+        let (Some(id), Some(tokens)) = (text(message, "id"), message.get("usage").and_then(token_counts)) else { return };
+        self.model = text(message, "model").filter(|m| m != "<synthetic>").or(self.model.take());
+        self.seen.insert(id, tokens);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::as_typed;
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// What reading every line of the files from the start gives, the way the inspector read before it kept state.
+    fn full(path: &Path) -> TranscriptFacts {
+        Reader::default().read(path).unwrap()
+    }
+
+    fn append(path: &Path, text: &str) {
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    /// Records lead with another field: a line starting `{"type":"…` is bookkeeping (see `KEPT_BOOKKEEPING`).
+    fn assistant(id: &str, tool: Option<(&str, &str)>, input: u64) -> String {
+        let content = match tool {
+            Some((tool_id, name)) => format!(r#"[{{"type":"tool_use","id":"{tool_id}","name":"{name}","input":{{"subagent_type":"Explore","description":"look"}}}}]"#),
+            None => r#"[{"type":"text","text":"ok"}]"#.to_owned(),
+        };
+        format!(r#"{{"timestamp":"2026-12-08T10:00:00Z","type":"assistant","message":{{"id":"{id}","model":"claude-opus","usage":{{"input_tokens":{input},"output_tokens":5}},"content":{content}}}}}"#) + "\n"
+    }
+
+    fn prompt(text: &str) -> String {
+        format!(r#"{{"timestamp":"2026-12-08T10:00:00Z","type":"user","message":{{"role":"user","content":"{text}"}}}}"#) + "\n"
+    }
+
+    #[test]
+    fn a_kept_reader_gives_what_a_full_read_gives_after_every_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let subagents = dir.path().join("s1").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let mut kept = Reader::default();
+
+        append(&path, &(prompt("first") + &assistant("m1", None, 10)));
+        assert_eq!(kept.read(&path).unwrap(), full(&path));
+
+        // A subagent starts: its tool call in the main file, its own transcript and meta beside it.
+        append(&path, &(prompt("second") + &assistant("m2", Some(("tu1", "Agent")), 20)));
+        std::fs::write(subagents.join("agent-a.meta.json"), r#"{"toolUseId":"tu1","agentType":"Explore"}"#).unwrap();
+        append(&subagents.join("agent-a.jsonl"), &assistant("sa1", None, 7));
+        assert_eq!(kept.read(&path).unwrap(), full(&path));
+
+        // Both files grow; the main one ends in a line still being written.
+        append(&subagents.join("agent-a.jsonl"), &assistant("sa2", None, 8));
+        let last = assistant("m3", None, 30);
+        let (head, rest) = last.split_at(40);
+        append(&path, &(assistant("m2", None, 20) + head));
+        let partial = kept.read(&path).unwrap();
+        assert_eq!(partial, full(&path));
+        let read_to = kept.main.as_ref().map(|(_, tail)| tail.offset).unwrap();
+        assert_eq!(read_to, std::fs::metadata(&path).unwrap().len() - head.len() as u64, "kept state up to the last whole line, not reread");
+        append(&path, rest);
+        let grown = kept.read(&path).unwrap();
+        assert_eq!(grown, full(&path));
+        assert_eq!((grown.responses, grown.totals.input_tokens), (3, 60));
+        assert_eq!(grown.subagents[0].tokens.as_ref().map(|t| t.input_tokens), Some(15));
+
+        // And equals a plain line-by-line scan of the main file.
+        let mut scan = Scan::default();
+        BufReader::new(std::fs::File::open(&path).unwrap()).lines().map_while(|l| l.ok()).for_each(|l| scan.line(&l));
+        assert_eq!(grown.turns, scan.finish().turns);
+    }
+
+    #[test]
+    fn a_shorter_or_replaced_transcript_is_read_again_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let mut kept = Reader::default();
+        append(&path, &(prompt("one") + &assistant("m1", None, 10) + &prompt("two") + &assistant("m2", None, 10)));
+        assert_eq!(kept.read(&path).unwrap().responses, 2);
+
+        std::fs::write(&path, prompt("rewritten") + &assistant("n1", None, 3)).unwrap();
+        let again = kept.read(&path).unwrap();
+        assert_eq!(again, full(&path));
+        assert_eq!((again.responses, again.turns.len()), (1, 1));
+
+        // Same length or longer but another file (replaced by rename): its identity changed, so it is read whole.
+        let other = dir.path().join("other.jsonl");
+        std::fs::write(&other, prompt("swapped") + &assistant("x1", None, 4) + &assistant("x2", None, 4)).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let swapped = kept.read(&path).unwrap();
+        assert_eq!(swapped, full(&path));
+        assert_eq!(swapped.turns[0].prompt, "swapped");
+    }
 
     #[test]
     fn a_slash_command_turn_is_named_as_typed() {

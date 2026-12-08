@@ -5,7 +5,7 @@ use super::store;
 use super::transcript::{self, mcp_key, TranscriptFacts};
 use super::types::*;
 use crate::claude::adapter::init_info;
-use crate::claude::transcript::find_transcript;
+use crate::claude::transcript::locate_transcript;
 use crate::types::{InitInfo, PermissionMode};
 use anyhow::{bail, Result};
 use cockpit_core::sessions::SessionService;
@@ -38,18 +38,23 @@ impl<'a> InspectService<'a> {
     }
 
     pub fn inspect(&self, session_id: &str, live: LiveData) -> Result<SessionInspection> {
+        self.inspect_with(session_id, live, &mut transcript::Reader::default())
+    }
+
+    /// `inspect`, reading the transcript through `reader`: a reader kept between calls parses only what was appended.
+    pub fn inspect_with(&self, session_id: &str, live: LiveData, reader: &mut transcript::Reader) -> Result<SessionInspection> {
         let row = SessionService::new(self.db).get(session_id)?;
         if let Some(Harness::Opencode) = row.as_ref().map(|r| r.harness) {
             bail!("the session inspector reads Claude Code sessions; it is not supported for OpenCode sessions");
         }
-        let path = find_transcript(self.projects_root, session_id)?;
+        let path = locate_transcript(self.db, self.projects_root, session_id)?;
         let is_live = matches!(live, LiveData::Live(_));
         if row.is_none() && path.is_none() && !is_live {
             bail!("no session {session_id}: no row, no Claude Code transcript, and it is not open here");
         }
         let mut unavailable = Vec::new();
         let facts = match &path {
-            Some(path) => transcript::read(path)?,
+            Some(path) => reader.read(path)?,
             None => {
                 unavailable.push(Unavailable::new("transcript", "the session has no transcript file yet (nothing was sent to it)"));
                 TranscriptFacts::default()

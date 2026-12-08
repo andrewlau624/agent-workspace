@@ -25,7 +25,7 @@ impl WorkspaceStore<'_> {
 
     pub fn list(&self, work_item_id: Option<&str>) -> Result<Vec<Workspace>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM workspaces WHERE (?1 IS NULL OR work_item_id = ?1) ORDER BY created_at, id"))?;
+        let mut stmt = conn.prepare_cached(&format!("SELECT {COLS} FROM workspaces WHERE (?1 IS NULL OR work_item_id = ?1) ORDER BY created_at, id"))?;
         let rows = stmt.query_map(params![work_item_id], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

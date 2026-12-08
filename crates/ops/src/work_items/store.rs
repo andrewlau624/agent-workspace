@@ -106,7 +106,7 @@ impl WorkItemStore<'_> {
     pub fn list(&self, archived: bool) -> Result<Vec<WorkItem>> {
         let conn = self.db.conn()?;
         let filter = if archived { "IS NOT NULL" } else { "IS NULL" };
-        let mut stmt = conn.prepare(&format!("{} WHERE w.archived_at {filter} ORDER BY w.pinned_at IS NULL, COALESCE(w.archived_at, w.updated_at) DESC, w.id", select()))?;
+        let mut stmt = conn.prepare_cached(&format!("{} WHERE w.archived_at {filter} ORDER BY w.pinned_at IS NULL, COALESCE(w.archived_at, w.updated_at) DESC, w.id", select()))?;
         let rows = stmt.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

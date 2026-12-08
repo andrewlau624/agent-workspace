@@ -16,6 +16,11 @@ pub const FAILED_CONCLUSIONS: &[&str] = &["failure", "timed_out", "action_requir
 /// How long a pull request's review-thread state is trusted before GraphQL is asked again,
 /// unless something new arrived on the pull request in the meantime.
 const REVIEW_STATE_TTL_SECS: i64 = 120;
+/// Page size of every list request (`per_page`): a full page means there may be more.
+const PER_PAGE: usize = 100;
+/// How far before the last successful sync comment pages are still followed, for clock skew between this
+/// machine and GitHub (the comments themselves are deduplicated by key).
+const COMMENT_OVERLAP_SECS: i64 = 600;
 const REVIEW_STATE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision reviewThreads(first:100){nodes{isResolved}}}}}";
 
 pub struct GithubService<'a> {
@@ -129,13 +134,17 @@ impl<'a> GithubService<'a> {
         let body = match (response.status, cached) {
             (304, Some(row)) => {
                 self.report.borrow_mut().not_modified += 1;
+                // The body is the one cached: it is not written again.
+                self.store.cache_not_modified(path, response.etag.as_deref(), response.poll_interval, &rfc3339(now))?;
                 row.body
             }
-            (200, _) => response.body,
+            (200, _) => {
+                self.store.cache_put(path, &CacheRow { etag: response.etag, body: response.body.clone(), poll_interval: response.poll_interval, fetched_at: rfc3339(now) })?;
+                response.body
+            }
             (304, None) => bail!("GitHub answered 304 for {path} but nothing is cached"),
             (status, _) => bail!("GitHub answered {status} for {path}: {}", response.body.chars().take(300).collect::<String>()),
         };
-        self.store.cache_put(path, &CacheRow { etag: response.etag, body: body.clone(), poll_interval: response.poll_interval, fetched_at: rfc3339(now) })?;
         serde_json::from_str(&body).with_context(|| format!("GitHub body for {path} is not JSON"))
     }
 
@@ -144,6 +153,22 @@ impl<'a> GithubService<'a> {
             Value::Array(items) => Ok(items),
             other => bail!("expected a JSON array from {path}, got {}", other.to_string().chars().take(120).collect::<String>()),
         }
+    }
+
+    /// A list sorted newest first by `created_at`, followed page by page while a full page still reaches back to
+    /// `cutoff`. Page 1 keeps its plain path, so in the usual pass it is the only request and answers 304.
+    fn list_back_to(&self, path: &str, cutoff: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
+        let mut all = self.list(path, now)?;
+        let mut page = 1;
+        let mut last_len = all.len();
+        // Both sides are `YYYY-MM-DDTHH:MM:SSZ`, so text order is time order.
+        while last_len == PER_PAGE && all.last().is_some_and(|v| text(v, &["created_at"]).as_str() >= cutoff) {
+            page += 1;
+            let more = self.list(&format!("{path}&page={page}"), now)?;
+            last_len = more.len();
+            all.extend(more);
+        }
+        Ok(all)
     }
 
     pub fn login(&self, now: DateTime<Utc>) -> Result<String> {
@@ -163,7 +188,8 @@ impl<'a> GithubService<'a> {
     /// Syncs every linked repo (see `RepoService`); a repo that fails is reported and the others
     /// go on. Only open issues and pull requests are imported: the user's own, the ones assigned
     /// to them, and pull requests waiting for their review. One that is already tracked keeps
-    /// being followed until it closes or merges. Only the first page of each list is read.
+    /// being followed until it closes or merges. Comment lists are followed back to the last successful sync; the
+    /// issue and pull request lists read their first page (the 100 most recently updated).
     pub fn sync(&self, now: DateTime<Utc>) -> Result<SyncReport> {
         *self.report.borrow_mut() = SyncReport::default();
         let repos = RepoService::new(self.db);
@@ -182,7 +208,7 @@ impl<'a> GithubService<'a> {
         };
         for repo in linked {
             self.touched.borrow_mut().clear();
-            match self.sync_repo(&repo.repo, &login, now) {
+            match self.sync_repo(&repo.repo, &login, repo.last_ok_at.as_deref(), now) {
                 Ok(()) => {
                     repos.record_sync(&repo.repo, &at, None)?;
                     self.report.borrow_mut().repos += 1;
@@ -255,9 +281,12 @@ impl<'a> GithubService<'a> {
         Ok(())
     }
 
-    fn sync_repo(&self, repo: &str, login: &str, now: DateTime<Utc>) -> Result<()> {
+    fn sync_repo(&self, repo: &str, login: &str, last_ok_at: Option<&str>, now: DateTime<Utc>) -> Result<()> {
         let since = self.store.first_synced_at(repo, &rfc3339(now))?;
         let ctx = RepoCtx { login, since: &since };
+        // Comments older than this were read by an earlier pass (or are history).
+        let overlap = last_ok_at.and_then(|t| t.parse::<DateTime<Utc>>().ok()).map(|t| rfc3339(t - Duration::seconds(COMMENT_OVERLAP_SECS)));
+        let comment_cutoff = overlap.filter(|t| t.as_str() > since.as_str()).unwrap_or_else(|| since.clone());
         let mut items: HashMap<i64, Item> = HashMap::new();
         for (param, role) in [("creator", WorkItemRole::Author), ("assignee", WorkItemRole::Assignee)] {
             for issue in self.list(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
@@ -328,7 +357,16 @@ impl<'a> GithubService<'a> {
             };
             // The latest verdict of each reviewer, for when GraphQL cannot say.
             let mut verdicts: HashMap<String, String> = HashMap::new();
-            if mine {
+            // A review moves the pull request's `updated_at`; when neither it nor the head moved since the reviews were
+            // last read, they are not asked for again and the verdict read then stands.
+            let marker_key = format!("reviews-read:{repo}#{number}");
+            let seen = format!("{} {head_sha} {mine}", text(pr, &["updated_at"]));
+            let marker = self.store.cache_get(&marker_key)?.map(|row| serde_json::from_str::<Value>(&row.body)).transpose().with_context(|| format!("bad {marker_key}"))?;
+            let unchanged = marker.as_ref().filter(|m| m["seen"].as_str() == Some(seen.as_str()));
+            let mut stored_fallback = None;
+            if let Some(m) = unchanged {
+                stored_fallback = Some(m["fallback"].as_str().map(str::to_owned));
+            } else if mine {
                 for review in self.list(&format!("repos/{repo}/pulls/{number}/reviews?per_page=100"), now)? {
                     let (state, body, author) = (text(&review, &["state"]), text(&review, &["body"]), text(&review, &["user", "login"]));
                     match state.as_str() {
@@ -390,16 +428,21 @@ impl<'a> GithubService<'a> {
             }
             self.store.replace_checks(&item.work_item_id, &rows)?;
             let fallback = match () {
+                _ if stored_fallback.is_some() => stored_fallback.flatten(),
                 _ if verdicts.values().any(|v| v == "changes_requested") => Some("changes_requested".to_owned()),
                 _ if verdicts.values().any(|v| v == "approved") => Some("approved".to_owned()),
                 _ => None,
             };
+            if unchanged.is_none() {
+                let body = json!({ "seen": seen, "fallback": fallback }).to_string();
+                self.store.cache_put(&marker_key, &CacheRow { etag: None, body, poll_interval: None, fetched_at: rfc3339(now) })?;
+            }
             item_review.push((*number, fallback));
         }
 
         let comment_lists = [("pulls", "pull_request_url", "review_comment"), ("issues", "issue_url", "issue_comment")];
         for (collection, parent_field, key_prefix) in comment_lists {
-            for comment in self.list(&format!("repos/{repo}/{collection}/comments?sort=created&direction=desc&per_page=100"), now)? {
+            for comment in self.list_back_to(&format!("repos/{repo}/{collection}/comments?sort=created&direction=desc&per_page={PER_PAGE}"), &comment_cutoff, now)? {
                 let Some(number) = trailing_number(&text(&comment, &[parent_field])) else { continue };
                 let Some(item) = items.get(&number).filter(|i| i.role != Some(WorkItemRole::Review)) else { continue };
                 let author = text(&comment, &["user", "login"]);
@@ -462,7 +505,8 @@ impl<'a> GithubService<'a> {
                 let unresolved = pr["reviewThreads"]["nodes"].as_array().map_or(0, |nodes| nodes.iter().filter(|n| n["isResolved"] == false).count() as i64);
                 let decision = pr["reviewDecision"].as_str().map(str::to_lowercase);
                 let body = json!({ "decision": decision, "unresolved": unresolved }).to_string();
-                let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: None, fetched_at: rfc3339(now) });
+                // The poll interval marks `fetched_at` as the freshness this row is trusted by, so it is kept current.
+                let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) });
                 Some((decision, unresolved))
             }
             Err(_) => cached.and_then(|row| parse(&row.body)),
@@ -562,6 +606,15 @@ mod tests {
         ]));
     }
 
+    /// The pull request list as set, with `number`'s `updated_at` moved.
+    fn api_pulls_with_updated(api: &FakeGithub, number: i64, updated_at: &str) -> Value {
+        let mut pulls: Value = serde_json::from_str(&api.get(PULLS, None).unwrap().body).unwrap();
+        for pr in pulls.as_array_mut().unwrap().iter_mut().filter(|p| p["number"] == number) {
+            pr["updated_at"] = json!(updated_at);
+        }
+        pulls
+    }
+
     #[test]
     fn a_pull_request_from_a_child_sessions_worktree_belongs_to_its_project() {
         let (_dir, db) = test_db();
@@ -606,7 +659,8 @@ mod tests {
         assert_eq!(items.pull_requests(&by(3).id).unwrap().iter().map(|p| p.number).collect::<Vec<_>>(), [Some(5)]);
 
         let second = svc.sync(at("2026-02-01T00:01:00Z")).unwrap();
-        assert_eq!(second.requests, first.requests);
+        assert_eq!(second.requests, first.requests - 1, "the reviews of #5 are not asked for again: neither its updated_at nor its head moved");
+        assert!(!api.calls.borrow().iter().skip(first.requests).any(|(path, _)| path.contains("/reviews")));
         assert_eq!(second.not_modified, second.requests, "every repeat request must be a 304");
         assert_eq!((second.new_events, second.work_items), (0, 3));
         assert!(api.calls.borrow().iter().skip(first.requests).all(|(_, etag)| etag.is_some()));
@@ -727,6 +781,8 @@ mod tests {
             { "id": 21, "state": "COMMENTED", "body": "", "user": { "login": "ann" }, "html_url": "u21", "submitted_at": "2026-03-01T03:00:00Z" },
             { "id": 22, "state": "COMMENTED", "body": "Confidence: 3/5", "user": { "login": "greptile-apps[bot]" }, "html_url": "u22", "submitted_at": "2026-03-01T03:00:00Z" }
         ]));
+        // Reviews move the pull request's `updated_at`, which is what tells the sync to read them again.
+        api.set(PULLS, api_pulls_with_updated(&api, 5, "2026-03-01T03:00:00Z"));
         api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [
             { "id": 30, "name": "test", "status": "completed", "conclusion": "failure", "html_url": "u30", "started_at": "2026-03-01T03:50:00Z", "completed_at": "2026-03-01T04:00:00Z", "app": { "slug": "github-actions" } },
             { "id": 31, "name": "lint", "status": "completed", "conclusion": "success", "html_url": "u31", "started_at": "2026-03-01T03:50:00Z", "completed_at": "2026-03-01T04:00:00Z", "app": { "slug": "github-actions" } },
@@ -817,6 +873,107 @@ mod tests {
         anonymous.github.login = None;
         assert!(GithubService::new(&db, &NoAuth, &anonymous).sync(at("2026-03-01T00:02:00Z")).is_err());
         assert!(RepoService::new(&db).status().unwrap().last_error.is_some_and(|e| e.contains("gh auth login")));
+    }
+
+    /// A repo with two open pull requests (one the user's, one to review), an issue, comments, reviews and checks.
+    fn busy_fixture(api: &FakeGithub) {
+        seed(api);
+        api.set(REVIEW_COMMENTS, json!([{ "id": 1, "pull_request_url": "https://api.github.com/repos/o/n/pulls/5", "user": { "login": "ann" }, "body": "rename this", "html_url": "u1", "created_at": "2026-03-01T01:00:00Z" }]));
+        api.set(ISSUE_COMMENTS, json!([{ "id": 10, "issue_url": "https://api.github.com/repos/o/n/issues/3", "user": { "login": "ann" }, "body": "still broken", "html_url": "u10", "created_at": "2026-03-01T02:00:00Z" }]));
+        api.set("repos/o/n/pulls/5/reviews?per_page=100", json!([{ "id": 20, "state": "CHANGES_REQUESTED", "body": "see comments", "user": { "login": "ann" }, "html_url": "u20", "submitted_at": "2026-03-01T03:00:00Z" }]));
+        let checks = json!({ "check_runs": [
+            { "id": 30, "name": "test", "status": "completed", "conclusion": "failure", "html_url": "u30", "started_at": "2026-03-01T03:50:00Z", "completed_at": "2026-03-01T04:00:00Z", "app": { "slug": "github-actions" } },
+            { "id": 31, "name": "lint", "status": "completed", "conclusion": "success", "html_url": "u31", "started_at": "2026-03-01T03:50:00Z", "completed_at": "2026-03-01T04:00:00Z", "app": { "slug": "github-actions" } }
+        ] });
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", checks.clone());
+        api.set("repos/o/n/commits/def/check-runs?per_page=100", checks);
+        api.set_pull_request_graph("o/n", 5, json!({ "reviewDecision": "CHANGES_REQUESTED", "reviewThreads": { "nodes": [{ "isResolved": false }] } }));
+        api.set_pull_request_graph("o/n", 9, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+    }
+
+    /// Row writes (trigger-counted), changed topics and API requests of one sync pass.
+    fn measure(db: &Db, api: &FakeGithub, svc: &GithubService, now: &str) -> (i64, Vec<String>, usize, usize) {
+        let before = cockpit_core::changes::versions(&db.conn().unwrap()).unwrap();
+        let (calls, graphql) = (api.calls.borrow().len(), *api.graphql_calls.borrow());
+        let report = svc.sync(at(now)).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let after = cockpit_core::changes::versions(&db.conn().unwrap()).unwrap();
+        let (rest, graphql) = (api.calls.borrow().len() - calls, *api.graphql_calls.borrow() - graphql);
+        (cockpit_core::changes::total(&after) - cockpit_core::changes::total(&before), cockpit_core::changes::changed(&before, &after), rest, graphql)
+    }
+
+    #[test]
+    fn measure_one_sync_pass() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        busy_fixture(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        let first = measure(&db, &api, &svc, "2026-03-01T00:00:00Z");
+        let unchanged = measure(&db, &api, &svc, "2026-03-01T00:00:30Z");
+        let later = measure(&db, &api, &svc, "2026-03-01T00:05:00Z");
+        eprintln!("first pass: {first:?}\nunchanged pass (30s later): {unchanged:?}\nunchanged pass (5 min later): {later:?}");
+        assert_eq!((unchanged.0, unchanged.1.clone()), (0, vec![]), "nothing changed upstream: no row is written, so no view is told to reload");
+        assert_eq!(unchanged.3, 0, "review state is trusted for two minutes");
+        // Later, only bookkeeping moves: the review state's freshness and the minute-resolution "synced at" times.
+        assert_eq!(later.1, ["github_cache", "github_repos", "kv"]);
+
+        // Something does change (a new comment on #3): the topics it lands in move, nothing else.
+        api.set(ISSUE_COMMENTS, json!([
+            { "id": 11, "issue_url": "https://api.github.com/repos/o/n/issues/3", "user": { "login": "bob" }, "body": "me too", "html_url": "u11", "created_at": "2026-03-01T00:05:10Z" },
+            { "id": 10, "issue_url": "https://api.github.com/repos/o/n/issues/3", "user": { "login": "ann" }, "body": "still broken", "html_url": "u10", "created_at": "2026-03-01T02:00:00Z" }
+        ]));
+        let news = measure(&db, &api, &svc, "2026-03-01T00:05:30Z");
+        assert_eq!(news.1, ["github_cache", "github_events"]);
+    }
+
+    #[test]
+    fn comment_pages_are_followed_back_to_the_last_sync() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-03-01T00:00:00Z")).unwrap();
+
+        // 150 new comments on #3 since: the oldest 50 are on page 2.
+        let comment = |id: i64| json!({ "id": id, "issue_url": "https://api.github.com/repos/o/n/issues/3", "user": { "login": "ann" }, "body": format!("c{id}"), "html_url": "u", "created_at": format!("2026-03-01T01:{:02}:{:02}Z", id / 60, id % 60) });
+        let newest_first: Vec<Value> = (1..=150).rev().map(comment).collect();
+        api.set(ISSUE_COMMENTS, json!(newest_first[..100]));
+        api.set(&format!("{ISSUE_COMMENTS}&page=2"), json!(newest_first[100..]));
+        let report = svc.sync(at("2026-03-01T02:00:00Z")).unwrap();
+        assert_eq!(report.new_events, 150, "the comment on page 2 is seen");
+        assert!(svc.events(Some(GithubEventKind::IssueComment), 200).unwrap().iter().any(|e| e.body == "c1"));
+
+        // The next pass: page 1 now reaches back past the last sync, so page 2 is not asked for.
+        let before = api.calls.borrow().len();
+        svc.sync(at("2026-03-01T02:30:00Z")).unwrap();
+        assert!(!api.calls.borrow().iter().skip(before).any(|(path, _)| path.ends_with("&page=2")));
+        assert!(api.calls.borrow().iter().skip(before).any(|(path, _)| path == ISSUE_COMMENTS));
+    }
+
+    #[test]
+    fn reviews_are_read_again_once_the_pull_request_moves() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-03-01T00:00:00Z")).unwrap();
+        let reviews = "repos/o/n/pulls/5/reviews?per_page=100";
+        let asked = |from: usize| api.calls.borrow().iter().skip(from).filter(|(p, _)| p == reviews).count();
+        let before = api.calls.borrow().len();
+        svc.sync(at("2026-03-01T00:01:00Z")).unwrap();
+        assert_eq!(asked(before), 0);
+
+        api.set(reviews, json!([{ "id": 20, "state": "APPROVED", "body": "ship it", "user": { "login": "ann" }, "html_url": "u20", "submitted_at": "2026-03-01T00:01:30Z" }]));
+        api.set(PULLS, api_pulls_with_updated(&api, 5, "2026-03-01T00:01:30Z"));
+        let before = api.calls.borrow().len();
+        assert_eq!(svc.sync(at("2026-03-01T00:02:00Z")).unwrap().new_events, 1);
+        assert_eq!(asked(before), 1);
+        let decision = |svc: &GithubService| WorkItemService::new(svc.db).list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap().review_decision;
+        assert_eq!(decision(&svc).as_deref(), Some("approved"));
+        // Not asked again, and the verdict read then still stands (GraphQL is not answering here).
+        let before = api.calls.borrow().len();
+        svc.sync(at("2026-03-01T00:03:00Z")).unwrap();
+        assert_eq!((asked(before), decision(&svc).as_deref()), (0, Some("approved")));
     }
 
     #[test]

@@ -75,7 +75,7 @@ impl<'a> InboxService<'a> {
     /// Oldest first, so the longest-waiting item is on top.
     pub fn list(&self, state: Option<InboxState>, kind: Option<InboxKind>) -> Result<Vec<InboxItem>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT {COLS} FROM inbox_items WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR kind = ?2) ORDER BY created_at, id"
         ))?;
         let rows = stmt.query_map(params![state, kind], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;

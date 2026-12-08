@@ -37,8 +37,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
 
   const project = app.items.find((i) => i.id === projectId) ?? null;
   // The project's places (its worktrees, folders and repos, every worktree git lists for them), and where its sessions start.
-  const placesQuery = useQuery(() => (projectId ? api.projectPlaces(projectId) : Promise.resolve([])), [projectId]);
-  const startsAt = useQuery(() => (projectId ? api.projectPlace(projectId) : Promise.resolve(null)), [projectId]);
+  const placesQuery = useQuery(() => (projectId ? api.projectPlaces(projectId) : Promise.resolve([])), [projectId], undefined, ["workspaces", "work_items", "project_resources", "sessions"]);
+  const startsAt = useQuery(() => (projectId ? api.projectPlace(projectId) : Promise.resolve(null)), [projectId], undefined, ["workspaces", "work_items", "project_resources"]);
   const failed = placesQuery.error ?? startsAt.error;
   useEffect(() => {
     if (failed) app.fail(failed);

@@ -246,10 +246,10 @@ export function App() {
   }, [start, go, fail]);
   const stateRef = useRef<AppState | null>(null);
 
-  const sessions = useQuery(() => api.sessionsList(), [], "sessions");
-  const inbox = useQuery(() => api.inboxList("open"), [], "inbox");
-  const items = useQuery(() => api.workItemsList(), [], "items");
-  const prompts = useQuery(() => api.sessionPrompts(), [], "prompts");
+  const sessions = useQuery(() => api.sessionsList(), [], "sessions", ["sessions", "work_items"]);
+  const inbox = useQuery(() => api.inboxList("open"), [], "inbox", ["inbox_items"]);
+  const items = useQuery(() => api.workItemsList(), [], "items", ["work_items", "github_events", "pr_checks"]);
+  const prompts = useQuery(() => api.sessionPrompts(), [], "prompts", ["sessions"]);
 
   const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error;
   const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload());
