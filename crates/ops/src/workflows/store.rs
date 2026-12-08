@@ -19,6 +19,7 @@ fn from_row(r: &Row) -> rusqlite::Result<WorkflowRun> {
         started_at: r.get(10)?, finished_at: r.get(11)?, scope_key: r.get(12)?, work_item_id: r.get(13)?, outcome: r.get(14)?, summary: r.get(15)?, cost_usd: r.get(16)?, turns: r.get(17)?,
         inbox_item_id: r.get(18)?, stage: r.get(19)?,
         published: published.map(|p| serde_json::from_str(&p).map_err(|e| json_err(20, e))).transpose()?,
+        rate_limited: false,
     })
 }
 

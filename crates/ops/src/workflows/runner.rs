@@ -83,20 +83,7 @@ impl CliAgentRunner {
             let detail = if out.stderr.trim().is_empty() { exec::tail(&out.stdout, 500) } else { exec::tail(&out.stderr, 500) };
             return Ok(fail(out.stdout.clone(), format!("claude exited {:?} without a JSON result: {}", out.code, detail.trim())));
         };
-        let failed = reply["is_error"].as_bool().unwrap_or(false) || !out.success();
-        let subtype = reply["subtype"].as_str().unwrap_or("unknown");
-        let output = reply["result"].as_str().unwrap_or_default().to_owned();
-        let detail = reply["errors"].as_array().map(|e| e.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")).filter(|d| !d.is_empty()).unwrap_or_else(|| exec::tail(&output, 500));
-        Ok(AgentOutcome {
-            success: !failed,
-            session_id: reply["session_id"].as_str().map(str::to_owned).or_else(|| Some(req.session_id.clone())),
-            error: failed.then(|| format!("claude reported an error ({subtype}): {detail}")),
-            output,
-            cost_usd: reply["total_cost_usd"].as_f64().unwrap_or(0.0),
-            turns: reply["num_turns"].as_u64().unwrap_or(0) as u32,
-            structured: reply.get("structured_output").filter(|v| v.is_object()).cloned(),
-            budget_exceeded: subtype == "error_max_budget_usd",
-        })
+        Ok(claude_outcome(&reply, out.success(), &req.session_id))
     }
 
     /// `opencode run` flags were read from `opencode2 run --help` (v0.0.0-beta-19425); the JSON
@@ -123,6 +110,26 @@ impl CliAgentRunner {
             _ => None,
         };
         Ok(AgentOutcome { success: error.is_none(), session_id, output: out.stdout, error, ..Default::default() })
+    }
+}
+
+/// What `claude -p --output-format json` answered (`reply`, the SDK's result message), as an outcome.
+fn claude_outcome(reply: &serde_json::Value, exited_ok: bool, session_id: &str) -> AgentOutcome {
+    let failed = reply["is_error"].as_bool().unwrap_or(false) || !exited_ok;
+    let subtype = reply["subtype"].as_str().unwrap_or("unknown");
+    let output = reply["result"].as_str().unwrap_or_default().to_owned();
+    let detail = reply["errors"].as_array().map(|e| e.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")).filter(|d| !d.is_empty()).unwrap_or_else(|| exec::tail(&output, 500));
+    AgentOutcome {
+        success: !failed,
+        session_id: reply["session_id"].as_str().map(str::to_owned).or_else(|| Some(session_id.to_owned())),
+        error: failed.then(|| format!("claude reported an error ({subtype}): {detail}")),
+        output,
+        cost_usd: reply["total_cost_usd"].as_f64().unwrap_or(0.0),
+        turns: reply["num_turns"].as_u64().unwrap_or(0) as u32,
+        structured: reply.get("structured_output").filter(|v| v.is_object()).cloned(),
+        budget_exceeded: subtype == "error_max_budget_usd",
+        // The HTTP status of the API error that ended the run (`SDKResultMessage.api_error_status`).
+        rate_limited: failed && reply["api_error_status"].as_u64() == Some(429),
     }
 }
 
@@ -164,5 +171,21 @@ impl AgentRunner for FakeAgentRunner {
             Some(Ok(outcome)) => Ok(AgentOutcome { session_id: outcome.session_id.clone().or_else(|| Some(req.session_id.clone())), ..outcome }),
             Some(Err(message)) => anyhow::bail!(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_429_from_the_api_is_a_rate_limit_and_other_failures_are_not() {
+        let limited = claude_outcome(&json!({ "type": "result", "subtype": "success", "is_error": true, "api_error_status": 429, "result": "", "session_id": "s1", "num_turns": 1 }), true, "s0");
+        assert_eq!((limited.success, limited.rate_limited, limited.session_id.as_deref()), (false, true, Some("s1")));
+        let overloaded = claude_outcome(&json!({ "subtype": "success", "is_error": true, "api_error_status": 529 }), true, "s0");
+        assert_eq!((overloaded.success, overloaded.rate_limited), (false, false));
+        let done = claude_outcome(&json!({ "subtype": "success", "is_error": false, "api_error_status": null, "result": "ok", "total_cost_usd": 0.5 }), true, "s0");
+        assert_eq!((done.success, done.rate_limited, done.session_id.as_deref(), done.cost_usd), (true, false, Some("s0"), 0.5));
     }
 }

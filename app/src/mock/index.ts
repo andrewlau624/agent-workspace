@@ -475,7 +475,7 @@ export const mock: Backend = {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
       title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false,
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [],
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
@@ -486,7 +486,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, parent_session_id: sid,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], parent_session_id: sid,
     };
     state.sessions.unshift(ses);
     data.forkOf[ses.id] = sid;
@@ -508,6 +508,13 @@ export const mock: Backend = {
     const ses = state.sessions.find((x) => x.id === sid);
     if (ses) Object.assign(ses, { state: "idle", updated_at: nowIso() });
     changed();
+  },
+  sessionRetryNow: async (sid) => {
+    const ses = sessionOf(sid);
+    if (!ses.stop?.retry_at) throw new Error("No retry is pending for this session");
+    Object.assign(ses, { state: "working", updated_at: nowIso(), stop: { ...ses.stop, retry_at: null, acknowledged_at: nowIso() } });
+    changed();
+    return structuredClone(ses);
   },
   sessionPromote: async (req) => {
     const item = req.work_item_id ? itemOf(req.work_item_id) : newItem(req.title);

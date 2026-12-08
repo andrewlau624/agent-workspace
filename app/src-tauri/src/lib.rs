@@ -101,6 +101,7 @@ pub fn run() {
             agents::session_resume,
             agents::session_fork,
             agents::session_interrupt,
+            agents::session_retry_now,
             agents::session_prompts,
             agents::session_owner,
             agents::session_live_follow,

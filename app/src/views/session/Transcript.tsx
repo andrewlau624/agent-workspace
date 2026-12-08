@@ -6,12 +6,13 @@ import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
 import { Button, Icon, IconButton, Menu } from "../../components/ui";
+import { optimistic } from "../../lib/cache";
 import { humanError, sidecarNotReady } from "../../lib/errors";
-import { HARNESS_LABEL, prTone } from "../../lib/model";
+import { HARNESS_LABEL, openStop, prTone, retryLine, STOP_LABEL } from "../../lib/model";
 import { useActive } from "../../lib/hooks";
 import { takeSeed } from "../../lib/starting";
 import type { PermissionMode } from "../../types";
-import type { Checkpoint, RewindPreview, Session, SessionInspection, WorkItem } from "../../types";
+import type { Checkpoint, RewindPreview, Session, SessionInspection, SessionStop, WorkItem } from "../../types";
 import { Composer, useDraft, type Attached } from "./Composer";
 import type { Live } from "./live";
 import { buildRows, tokens, took, withNotices, withPrCards, type Row, type Step } from "./rows";
@@ -20,6 +21,8 @@ import { taskKind } from "./panel/Agents";
 
 const MARK = new URL("../../../src-tauri/icons/128x128.png", import.meta.url).href;
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** "Rate limited · The 5-hour usage limit is reached · 14:02": how the session stopped on its own, and when. */
+const stopText = (stop: SessionStop) => [STOP_LABEL[stop.cause], stop.detail && humanError(stop.detail), clock(Date.parse(stop.stopped_at))].filter(Boolean).join(" · ");
 
 /** Who is speaking, before the first block of each assistant turn: the app's mark, the agent's name, the time. */
 const TurnHead = memo(function TurnHead({ name, at }: { name: string; at: number }) {
@@ -196,7 +199,13 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
   }, [users, pending]);
 
   const working = session.state === "working" || live.busy || (pending !== null && !sendError);
-  const failure = !working ? (live.failure ?? (session.state === "failed" ? ((session as { last_error?: string | null }).last_error ? humanError((session as { last_error?: string | null }).last_error) : "The last turn failed") : null)) : null;
+  // The stored stop record says how it stopped, after a reload too; the live failure covers the moment before the row catches up.
+  const stopped = working ? null : openStop(session);
+  const failure = working ? null : stopped ? stopText(stopped) : (live.failure ?? (session.state === "failed" ? "The last turn failed" : null));
+  const retrying = stopped && retryLine(stopped);
+  // The row says it runs again at once; the returned row replaces it until the list is read again.
+  const resumeNow = () =>
+    void optimistic<Session[], Session>("sessions", (list) => list.map((x) => (x.id === session.id ? { ...x, state: "working" } : x)), api.sessionRetryNow(session.id), (row) => (list) => list.map((x) => (x.id === row.id ? row : x))).catch(app.fail);
   const hasRunning = Object.values(live.tasks).some((t) => t.status === "running");
   const built = useMemo(() => buildRows(messages, live.aliases, working), [messages, live.aliases, working]);
   const rowList = useMemo(() => {
@@ -440,7 +449,12 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
                   <p className="turn-failed" role="alert" data-failed>
                     <Icon name="x-circle" />
                     {failure}
-                    {built.lastPrompt && (
+                    {retrying && <span>{retrying}</span>}
+                    {retrying ? (
+                      <button type="button" className="link" onClick={resumeNow}>
+                        Resume now
+                      </button>
+                    ) : built.lastPrompt && (
                       <button type="button" className="link" onClick={() => deliver(built.lastPrompt!)}>
                         Retry
                       </button>

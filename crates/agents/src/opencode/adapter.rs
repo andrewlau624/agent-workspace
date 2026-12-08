@@ -302,7 +302,7 @@ impl Inner {
                 let ok = event.kind.ends_with("succeeded");
                 let result = self.tracker.lock().unwrap().last_text.remove(&session_id);
                 let error = (!ok).then(|| data.pointer("/error/message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| event.kind.rsplit('.').next().unwrap_or("failed").to_owned()));
-                self.emit(AgentEvent::Finished { session_id: session_id.clone(), harness: HARNESS, ok, result: if ok { result } else { None }, error });
+                self.emit(AgentEvent::Finished { session_id: session_id.clone(), harness: HARNESS, ok, result: if ok { result } else { None }, error, failure: None });
                 self.state(&session_id, SessionState::Idle);
             }
             "session.inbox.enqueued" => {
@@ -785,7 +785,7 @@ pub(crate) mod tests {
         assert_eq!((q.request_id.as_str(), q.questions[0].key.as_str(), q.questions[0].allow_custom), (format!("form:{SESSION}:frm_1").as_str(), "db", false));
         assert_eq!(q.questions[0].options[0].value, Some(json!("sqlite")));
         assert!(got.contains(&AgentEvent::RequestCancelled { session_id: SESSION.into(), request_id: format!("form:{SESSION}:frm_1") }));
-        assert!(got.contains(&AgentEvent::Finished { session_id: SESSION.into(), harness: HARNESS, ok: true, result: Some("ok".into()), error: None }));
+        assert!(got.contains(&AgentEvent::Finished { session_id: SESSION.into(), harness: HARNESS, ok: true, result: Some("ok".into()), error: None, failure: None }));
 
         // The client reconnected after the first stream closed, and resynced both times.
         tokio::time::sleep(Duration::from_millis(600)).await;

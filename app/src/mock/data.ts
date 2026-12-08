@@ -53,13 +53,13 @@ export const workspaces: Workspace[] = [
 const s = (p: Partial<Session> & Pick<Session, "id" | "state">): Session => ({
   title: null,
   harness: "claude_code", origin: "app", cwd: null, repo: null, branch: null, model: "claude-sonnet-4-5", transcript_path: null,
-  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, ...p,
+  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], ...p,
 });
 
 export const sessions: Session[] = [
   s({ id: "ses-retry", state: "waiting", title: "Fix retry queue reconnect", work_item_id: "wi-412", workspace_id: "ws-412", cwd: "~/code/ledger-api.wt/412-retry-queue", repo: "acme/ledger-api", branch: "fix/412-retry-queue", started_at: ago(96), updated_at: ago(4) }),
   s({ id: "ses-keyset", state: "waiting", title: "Keyset pagination for invoices", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(5 * H), updated_at: ago(11) }),
-  s({ id: "ses-keyset-fork", parent_session_id: "ses-keyset", state: "idle", title: "Try offset fallback for old clients", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(3 * H), updated_at: ago(70) }),
+  s({ id: "ses-keyset-fork", parent_session_id: "ses-keyset", state: "background", title: "Try offset fallback for old clients", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(3 * H), updated_at: ago(12), background_tasks: [{ task_id: "bg-ci", description: "make ci-local", task_type: "local_bash", parent_task_id: null, started_at: ago(12) }] }),
   s({ id: "ses-keyset-tests", parent_session_id: "ses-keyset", state: "done", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(4 * H), updated_at: ago(2 * H), ended_at: ago(2 * H) }),
   s({ id: "ses-dark", state: "working", title: "Dark mode tokens", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(42), updated_at: ago(0) }),
   s({ id: "ses-bench", state: "working", title: "Benchmark JSON parsers", harness: "opencode", model: "opencode-go/qwen3-coder", workspace_id: "ws-scratch", cwd: "~/code/scratch/bench", started_at: ago(18), updated_at: ago(1) }),
@@ -68,7 +68,7 @@ export const sessions: Session[] = [
   s({ id: "ses-regex", state: "idle", changed_since_seen: true, cwd: null, started_at: ago(26 * H), updated_at: ago(25 * H) }),
   s({ id: "ses-handbook", state: "idle", changed_since_seen: true, title: "On-call handbook outline", work_item_id: "wi-m1", cwd: "~/notes", started_at: ago(27 * H), updated_at: ago(26 * H) }),
   s({ id: "ses-webhooks", state: "done", title: "Drop legacy webhooks table", work_item_id: "wi-405", repo: "acme/ledger-api", branch: "chore/drop-webhooks", started_at: ago(3 * D), updated_at: ago(2 * D), ended_at: ago(2 * D), summary: "Removed the table, its model and two dead endpoints; migration verified on a staging copy." }),
-  s({ id: "ses-flaky", state: "failed", title: "Bisect flaky upload test", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(30 * H), updated_at: ago(29 * H), ended_at: ago(29 * H), summary: "Hit the usage limit after 14 of 22 bisect steps." }),
+  s({ id: "ses-flaky", state: "failed", title: "Bisect flaky upload test", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(30 * H), updated_at: ago(29 * H), ended_at: ago(29 * H), summary: "Hit the usage limit after 14 of 22 bisect steps.", stop: { cause: "rate_limited", detail: "The 5-hour usage limit is reached", stopped_at: ago(29 * H), retry_at: ago(-25), acknowledged_at: null } }),
   s({ id: "ses-deps", state: "done", title: "Weekly dependency bump", origin: "workflow", harness: "opencode", model: "opencode-go/qwen3-coder", repo: "acme/console", branch: "chore/deps-w49", started_at: ago(4 * D), updated_at: ago(4 * D), ended_at: ago(4 * D), summary: "Bumped 9 packages; CI green." }),
 ];
 

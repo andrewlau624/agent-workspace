@@ -1,6 +1,6 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, WorkItem, WorkflowTrigger } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionStop, StopCause, WorkItem, WorkflowTrigger } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
 export type RailItem = "home" | "work" | "automations" | "more";
@@ -80,10 +80,33 @@ const MARK_ORDER: Mark[] = ["needs", "failed", "running", "unseen", "ready"];
 export function sessionMark(s: Session, blocked: boolean): Mark {
   if (blocked || s.state === "waiting") return "needs";
   if (s.state === "failed") return "failed";
-  // Work left running in the background is still running: not finished, not news yet.
-  if (s.state === "working" || s.state === "background") return "running";
+  if (atWork(s)) return "running";
   return s.changed_since_seen ? "unseen" : "ready";
 }
+/** An agent is at work in it: a turn runs, or the turn ended and the subagents or background tasks it started still run. Never finished. */
+export const atWork = (s: Session) => s.state === "working" || s.state === "background";
+
+export const STOP_LABEL: Record<StopCause, string> = { user_interrupt: "Stopped", turn_failed: "The turn failed", rate_limited: "Rate limited", process_lost: "The agent process ended", app_stopped: "Stopped when the app quit" };
+/** The stop to tell the user about: one the session made on its own (not the user's interrupt) that its agent has not been told about yet. */
+export const openStop = (s: Session): SessionStop | null => (s.stop && s.stop.cause !== "user_interrupt" && !s.stop.acknowledged_at ? s.stop : null);
+const clockOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** "Rate limited · retries 15:00": the cause in words and, while one is pending, when the app resumes it. */
+export const stopLine = (stop: SessionStop) => [STOP_LABEL[stop.cause], stop.retry_at && `retries ${clockOf(stop.retry_at)}`].filter(Boolean).join(" · ");
+/** "Retrying at 15:00", or null when no retry is pending. */
+export const retryLine = (stop: SessionStop) => (stop.retry_at ? `Retrying at ${clockOf(stop.retry_at)}` : null);
+/** "Running in background: make ci-local (12m)", with "and 2 more" when several run; null when nothing does. */
+export function backgroundLine(s: Session, now = Date.now()): string | null {
+  if (s.state !== "background") return null;
+  const [first, ...rest] = [...s.background_tasks].sort((a, b) => a.started_at.localeCompare(b.started_at));
+  if (!first) return "Background work";
+  const since = ago(first.started_at, now);
+  return `Running in background: ${first.description || first.task_type || "a task"}${since === "now" ? "" : ` (${since})`}${rest.length ? ` and ${rest.length} more` : ""}`;
+}
+/** The one quiet line a session's row says about it when nothing live does: what still runs in the background, or how it stopped. */
+export const sessionNote = (s: Session, now = Date.now()): string | null => {
+  const stop = openStop(s);
+  return backgroundLine(s, now) ?? (stop ? stopLine(stop) : null);
+};
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
 
 export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";

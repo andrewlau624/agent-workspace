@@ -698,6 +698,10 @@ async fn drive(service: &Arc<AgentService>, d: Drive) -> Result<()> {
             }
             AgentEvent::StateChanged { state, .. } => println!("[state] {state}"),
             AgentEvent::Compacted { pre_tokens, post_tokens, .. } => println!("[compacted] {pre_tokens:?} -> {post_tokens:?} tokens"),
+            AgentEvent::Closed { reason, error, .. } => {
+                println!("[closed] {reason}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
+                anyhow::ensure!(!matches!(reason, crate::lifecycle::CloseReason::ProcessExit | crate::lifecycle::CloseReason::SidecarExit | crate::lifecycle::CloseReason::Shutdown), "the session's process ended ({reason})");
+            }
             AgentEvent::Finished { ok, error, .. } => {
                 println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
                 turns_left -= 1;
@@ -801,6 +805,12 @@ async fn stream_turn(service: &AgentService, id: &str, mut events: futures::stre
             AgentEvent::Finished { ok, result, error, .. } => {
                 println!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
                 break if *ok { Ok(result.clone()) } else { Err(anyhow::anyhow!("session failed: {}", error.as_deref().unwrap_or("unknown error"))) };
+            }
+            AgentEvent::Closed { reason, error, .. } => {
+                println!("[closed] {reason}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
+                if matches!(reason, crate::lifecycle::CloseReason::ProcessExit | crate::lifecycle::CloseReason::SidecarExit | crate::lifecycle::CloseReason::Shutdown) {
+                    break Err(anyhow::anyhow!("the session's process ended ({reason}){}", error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()));
+                }
             }
         }
     };

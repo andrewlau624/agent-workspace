@@ -16,7 +16,7 @@ import { InlineEdit } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, prTone, routeHash, sessionRoute, sessionTitle } from "../../lib/model";
+import { ago, atWork, openStop, prTone, routeHash, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
 import type { SourceCandidate } from "../../sourcesApi";
 import type { AttentionItem, Severity, Session, WorkItem } from "../../types";
@@ -142,10 +142,15 @@ export function HomeBoard() {
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const sessionRow = (s: Session, end?: string) => <SessionHomeRow key={s.id} session={s} blocked={blocked.has(s.id)} where={project(s.work_item_id)} end={end} />;
 
+  // How it stopped, when it stopped on its own; else when it finished.
+  const unseenEnd = (s: Session) => {
+    const stop = openStop(s);
+    return stop ? stopLine(stop) : s.state === "failed" ? "Failed" : ago(s.updated_at);
+  };
   // A session the feed already lists (it stopped, it has news) is said once, there.
   const flagged = new Set(app.needsYou.flatMap((i) => (i.subject.kind === "session" ? [i.subject.id] : [])));
-  const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && s.state !== "background" && !blocked.has(s.id) && !flagged.has(s.id));
-  const running = app.sessions.filter((s) => (s.state === "working" || s.state === "background") && !blocked.has(s.id));
+  const unseen = app.sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id) && !flagged.has(s.id));
+  const running = app.sessions.filter((s) => atWork(s) && !blocked.has(s.id));
   const answerable = new Map(app.openInbox.map((i) => [i.id, i]));
   // To pick up: the GitHub cards nobody has started (your issues and pull requests, and the ones whose review you were asked for), then your Linear issues.
   const pickup = app.entries.filter((e) => e.group === "pickup" && e.item).map((e) => e.item!);
@@ -188,7 +193,7 @@ export function HomeBoard() {
       <Section
         label="Finished, unseen"
         rows={unseen}
-        render={(s) => sessionRow(s, s.state === "failed" ? "Failed" : ago(s.updated_at))}
+        render={(s) => sessionRow(s, unseenEnd(s))}
         action={
           <button type="button" className="home-action" onClick={markAll}>
             Mark all seen

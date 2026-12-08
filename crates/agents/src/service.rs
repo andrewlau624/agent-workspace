@@ -11,6 +11,8 @@ use crate::opencode::OpenCodeAdapter;
 use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
+use cockpit_core::lifecycle::{SessionLifecycle, StopRecord};
+use cockpit_core::next_turn::{NextTurnService, NoteKind, SessionNotes};
 use cockpit_core::sessions::{Derived, Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
 use cockpit_core::Db;
@@ -22,6 +24,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod lifecycle;
 mod live;
 
 /// `payload.source` of inbox items created from adapter events.
@@ -35,6 +38,7 @@ const COCKPIT_MCP_ORIGIN: &str = "agents.cockpit_mcp";
 struct PendingRequest {
     harness: Harness,
     request_id: RequestId,
+    session_id: String,
 }
 
 pub struct AgentService {
@@ -50,6 +54,8 @@ pub struct AgentService {
     /// (`task_notification`). `task_output` reads only these files.
     task_files: Mutex<HashMap<(String, String), std::path::PathBuf>>,
     processes: Box<dyn Processes + Send + Sync>,
+    /// News about a session's project, told with its next turn (`next_turn`); the app and the CLI hand in ops' reader.
+    notes: Option<Arc<dyn SessionNotes>>,
 }
 
 /// The `mcpServers` entry that gives a session the cockpit tools (`publish_artifact`, `notify`,
@@ -146,7 +152,13 @@ impl AgentService {
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses) }
+        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None }
+    }
+
+    /// Gives every session's next turn the news about its project that `notes` reads.
+    pub fn with_session_notes(mut self, notes: Arc<dyn SessionNotes>) -> Self {
+        self.notes = Some(notes);
+        self
     }
 
     /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call) and the shared OpenCode server.
@@ -535,7 +547,7 @@ impl AgentService {
         if let Some(dir) = self.opencode_cwd(id)? {
             self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
-        self.adapter(self.harness_of(id)?)?.send(&id.to_owned(), text).await
+        self.send_turn(id, text, &[], false).await.map(drop)
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
@@ -556,8 +568,9 @@ impl AgentService {
         Ok(fork)
     }
 
+    /// Stops the session's turn, and the turns of the children it started (`interrupt_tree`).
     pub async fn interrupt(&self, id: &str) -> Result<()> {
-        self.adapter(self.harness_of(id)?)?.interrupt(&id.to_owned()).await
+        self.interrupt_tree(id).await.map(drop)
     }
 
     /// Answers a pending permission/question directly (the inbox path is `answer_inbox`).
@@ -573,7 +586,9 @@ impl AgentService {
     /// `answer_inbox`, plus an optional note to the agent, and the session as it is afterwards (so
     /// the caller can show it continuing). The note rides on the reply where the reply has room for
     /// text (a denial's message); otherwise it is sent to the session as the next message, which
-    /// the agent reads as soon as the allowed tool call has run.
+    /// the agent reads as soon as the allowed tool call has run. A question or permission whose
+    /// asking process is gone (the app quit, the process died) is answered late: the answer goes to
+    /// the session as a next-turn note, and the session is resumed with it.
     pub async fn answer_inbox_with_note(&self, item_id: &str, answer: &Value, note: Option<&str>) -> Result<Option<Session>> {
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         let inbox = InboxService::new(&self.db);
@@ -593,6 +608,8 @@ impl AgentService {
                 (Reply::Allow { .. } | Reply::Answers { .. }, Some(note)) => follow_up = Some(note.to_owned()),
                 _ => {}
             }
+        } else if item.payload["source"] == ADAPTER_SOURCE {
+            Reply::from_answer(&answer)?;
         } else if let Some(note) = note {
             // A decision an MCP tool is waiting on: the note travels inside the answer the agent reads.
             if let Some(fields) = answer.as_object_mut() {
@@ -604,45 +621,45 @@ impl AgentService {
         let sessions = SessionService::new(&self.db);
         let Some(session_id) = item.session_id else { return Ok(None) };
         if let (true, Some(note)) = (waiting, &follow_up) {
-            self.adapter(self.harness_of(&session_id)?)?.send(&session_id, note).await?;
+            self.send_turn(&session_id, note, &[], false).await?;
+        }
+        if !waiting && item.payload["source"] == ADAPTER_SOURCE {
+            NextTurnService::new(&self.db).add(&session_id, NoteKind::LateAnswer, &late_answer(&item.title, &answer, note))?;
+            // Documented fail-open: the answer is kept as a note and goes with the session's next message.
+            if let Err(e) = self.resume_turn(&session_id).await {
+                self.db.log_error("agents.late_answer", &format!("{session_id}: {e:#}"));
+            }
         }
         let Some(mut session) = sessions.get(&session_id)? else { return Ok(None) };
         // The agent got its answer and is running again; its own state event says so a moment later.
         if waiting && session.state == SessionState::Waiting {
             sessions.seen(&SessionSeen { id: &session_id, harness: session.harness, origin: session.origin, state: SessionState::Working, cwd: None, transcript_path: None })?;
             session.state = SessionState::Working;
-        } else if !waiting && self.settle_wait(&session)? {
-            // Nobody was waiting for the answer (the process that asked is gone): the session is not waiting either.
-            session.state = SessionState::Idle;
         }
         Ok(Some(session))
     }
 
-    /// A session marked waiting with no open question or permission left is waiting on nothing: it becomes idle, so
-    /// no "needs you" mark stays without something to answer. True when it changed.
-    fn settle_wait(&self, session: &Session) -> Result<bool> {
-        if session.state != SessionState::Waiting {
-            return Ok(false);
-        }
-        let open = InboxService::new(&self.db).list(Some(InboxState::Open), None)?;
-        if open.iter().any(|i| i.session_id.as_deref() == Some(session.id.as_str())) {
-            return Ok(false);
-        }
-        SessionService::new(&self.db).seen(&SessionSeen { id: &session.id, harness: session.harness, origin: session.origin, state: SessionState::Idle, cwd: None, transcript_path: None })?;
-        Ok(true)
-    }
-
-    /// Settles every session left waiting on nothing (an answer that arrived after its process ended). Returns how many.
-    pub fn settle_waits(&self) -> Result<usize> {
-        let mut settled = 0;
-        for session in SessionService::new(&self.db).list(Some(SessionState::Waiting), 10_000)? {
-            settled += usize::from(self.settle_wait(&session)?);
-        }
-        Ok(settled)
-    }
-
     /// Applies one adapter event to the database. Public so the app can drive it from its own event loop.
     pub fn apply(&self, event: &AgentEvent) -> Result<()> {
+        self.apply_event(event).map(drop)
+    }
+
+    /// `apply`, returning the stop the event recorded, if any.
+    fn apply_event(&self, event: &AgentEvent) -> Result<Option<StopRecord>> {
+        let lifecycle = SessionLifecycle::new(&self.db);
+        match event {
+            AgentEvent::Finished { session_id, ok: false, failure, error, .. } => return self.record_turn_failure(session_id, failure.as_ref(), error.as_deref()),
+            AgentEvent::Closed { session_id, reason, state, error, queue, tasks, .. } => {
+                let held = reason.reports_held().then_some((queue.as_slice(), tasks.as_slice()));
+                return self.record_close(session_id, *reason, *state, error.as_deref(), held);
+            }
+            AgentEvent::Finished { session_id, ok: true, .. } if SessionService::new(&self.db).get(session_id)?.is_some() => lifecycle.turn_succeeded(session_id)?,
+            _ => {}
+        }
+        self.apply_rest(event).map(|_| None)
+    }
+
+    fn apply_rest(&self, event: &AgentEvent) -> Result<()> {
         match event {
             AgentEvent::StateChanged { session_id, harness, state } => {
                 // `seen` never overwrites the origin of a session that already has a row.
@@ -650,6 +667,9 @@ impl AgentService {
             }
             AgentEvent::PermissionRequested(p) => self.permission_item(p),
             AgentEvent::QuestionAsked(q) => self.question_item(q),
+            // What still runs in the session, and what the user queued: both outlive the process.
+            AgentEvent::Live { session_id, event: crate::live::LiveEvent::TasksRunning { tasks } } => SessionLifecycle::new(&self.db).set_tasks(session_id, tasks),
+            AgentEvent::Live { session_id, event: crate::live::LiveEvent::QueueChanged { items, .. } } => self.mirror_queue(session_id, items),
             AgentEvent::RequestCancelled { request_id, .. } => {
                 let item = self.pending.lock().unwrap().iter().find(|(_, p)| &p.request_id == request_id).map(|(id, _)| id.clone());
                 if let Some(item_id) = item {
@@ -679,7 +699,7 @@ impl AgentService {
                 crate::connectors::live::record_init(&self.db, init);
                 Ok(())
             }
-            AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
+            AgentEvent::Finished { .. } | AgentEvent::Closed { .. } | AgentEvent::Usage(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
     }
 
@@ -701,7 +721,7 @@ impl AgentService {
                 "suggestions": p.suggestions, "agent_id": p.agent_id, "mcp_server": p.mcp_server, "default_to_no": p.default_to_no,
             }),
         })?;
-        self.pending.lock().unwrap().insert(id, PendingRequest { harness: p.harness, request_id: p.request_id.clone() });
+        self.pending.lock().unwrap().insert(id, PendingRequest { harness: p.harness, request_id: p.request_id.clone(), session_id: p.session_id.clone() });
         Ok(())
     }
 
@@ -716,7 +736,7 @@ impl AgentService {
             // The schema superset (spec Risks): normalized `questions` plus the harness's `raw` shape.
             payload: json!({ "source": ADAPTER_SOURCE, "harness": q.harness, "request_id": q.request_id, "questions": q.questions, "raw": q.raw, "answerable": true }),
         })?;
-        self.pending.lock().unwrap().insert(id, PendingRequest { harness: q.harness, request_id: q.request_id.clone() });
+        self.pending.lock().unwrap().insert(id, PendingRequest { harness: q.harness, request_id: q.request_id.clone(), session_id: q.session_id.clone() });
         Ok(())
     }
 
@@ -750,8 +770,13 @@ impl AgentService {
                 tokio::select! {
                     event = events.next() => {
                         let (Some(event), Some(service)) = (event, weak.upgrade()) else { return };
-                        if let Err(e) = service.apply(&event) {
-                            service.db.log_error("agents.bridge.apply", &format!("{e:#}"));
+                        match service.apply_event(&event) {
+                            Ok(stop) => {
+                                if let Err(e) = service.follow_up(&event, stop.as_ref()).await {
+                                    service.db.log_error("agents.bridge.follow_up", &format!("{e:#}"));
+                                }
+                            }
+                            Err(e) => service.db.log_error("agents.bridge.apply", &format!("{e:#}")),
                         }
                     }
                     _ = tick.tick() => {
@@ -768,11 +793,31 @@ impl AgentService {
         })
     }
 
+    /// Stops the sidecar. The sessions it hosts that were at work go through the stop transition
+    /// first (`app_stopped`), here rather than from the sidecar's `closed` events, which the app may
+    /// not read before it exits.
     pub async fn shutdown(&self) {
         if let Some(claude) = &self.claude {
+            for id in claude.live_sessions() {
+                if let Err(e) = self.record_close(&id, crate::lifecycle::CloseReason::Shutdown, None, None, None).map(drop) {
+                    self.db.log_error("agents.shutdown", &format!("{id}: {e:#}"));
+                }
+            }
             claude.shutdown().await;
         }
     }
+}
+
+/// What a late answer tells the agent: its question and what the user answered once it was gone.
+fn late_answer(title: &str, answer: &Value, note: Option<&str>) -> String {
+    let said = match Reply::from_answer(answer) {
+        Ok(Reply::Answers { answers }) => format!("answered: {}", answers.iter().map(|(q, a)| format!("{q} → {}", a.as_str().map(str::to_owned).unwrap_or_else(|| a.to_string()))).collect::<Vec<_>>().join("; ")),
+        Ok(Reply::Allow { .. }) => "allowed it".to_owned(),
+        Ok(Reply::Deny { message, .. }) => format!("denied it{}", message.map(|m| format!(": {m}")).unwrap_or_default()),
+        Ok(Reply::Cancel) | Err(_) => "dismissed it".to_owned(),
+    };
+    let note = note.map(|n| format!(" Their note: {n}")).unwrap_or_default();
+    format!("You asked the user \"{title}\" and stopped before the answer came. The user {said}.{note}")
 }
 
 #[cfg(test)]
@@ -780,7 +825,7 @@ mod tests {
     use super::*;
     use crate::claude::sidecar::testing::{fake_sidecar, FakePeer};
 
-    fn service() -> (Arc<AgentService>, FakePeer, tempfile::TempDir, Db) {
+    pub(super) fn service() -> (Arc<AgentService>, FakePeer, tempfile::TempDir, Db) {
         let (sidecar, peer) = fake_sidecar(|method, _| match method {
             "start" => Ok(json!({ "sessionId": "sess-1" })),
             _ => Ok(json!({ "ok": true })),
@@ -937,26 +982,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_whose_asker_is_gone_stops_waiting_once_nothing_is_open() {
-        let (service, _peer, _dir, db) = service();
-        let (inbox, sessions) = (InboxService::new(&db), SessionService::new(&db));
-        let wait = |id: &str| sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Waiting, cwd: None, transcript_path: None }).unwrap();
-        let ask = |id: &str| inbox.create(NewInboxItem { kind: InboxKind::Permission, session_id: Some(id.into()), work_item_id: None, title: "Allow Bash?".into(), body: String::new(), payload: json!({}) }).unwrap();
-        // Answered after the app restarted: no live request takes it, and the session is no longer waiting.
-        wait("s-1");
-        let item = ask("s-1");
-        let session = service.answer_inbox_with_note(&item, &json!({"type": "allow"}), None).await.unwrap().unwrap();
-        assert_eq!(session.state, SessionState::Idle);
-        assert_eq!(sessions.get("s-1").unwrap().unwrap().state, SessionState::Idle);
-        // At start: a session still asking keeps waiting; one waiting on nothing is settled.
-        wait("s-2");
-        ask("s-2");
-        wait("s-3");
-        assert_eq!(service.settle_waits().unwrap(), 1);
-        assert_eq!((sessions.get("s-2").unwrap().unwrap().state, sessions.get("s-3").unwrap().unwrap().state), (SessionState::Waiting, SessionState::Idle));
-    }
-
-    #[tokio::test]
     async fn an_answer_can_carry_a_note_and_returns_the_session_continuing() {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
@@ -1067,7 +1092,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), updates.next()).await.expect("update in time").expect("stream open")
     }
 
-    async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+    pub(super) async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
         for _ in 0..200 {
             if let Some(found) = probe() {
                 return found;

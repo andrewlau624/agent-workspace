@@ -531,8 +531,32 @@ pub enum AgentEvent {
     QuestionAsked(QuestionRequest),
     /// The harness withdrew a pending permission/question (aborted, answered elsewhere).
     RequestCancelled { session_id: SessionId, request_id: RequestId },
-    /// A turn ended. The session may stay open for another `send`.
-    Finished { session_id: SessionId, harness: Harness, ok: bool, result: Option<String>, error: Option<String> },
+    /// A turn ended. The session may stay open for another `send`. `failure`: how a turn that did not
+    /// succeed ended, from the harness's typed fields (Claude Code); `None` when it succeeded or the harness has no detail.
+    Finished {
+        session_id: SessionId,
+        harness: Harness,
+        ok: bool,
+        result: Option<String>,
+        error: Option<String>,
+        #[serde(default)]
+        failure: Option<crate::lifecycle::TurnFailure>,
+    },
+    /// The harness closed the session's process (hibernated, reopened, the app quit, the process
+    /// died). `state`: what it was doing then. `queue`/`tasks`: what it held, which outlive it here.
+    Closed {
+        session_id: SessionId,
+        harness: Harness,
+        reason: crate::lifecycle::CloseReason,
+        #[serde(default)]
+        state: Option<SessionState>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        queue: Vec<crate::live::QueuedMessage>,
+        #[serde(default)]
+        tasks: Vec<cockpit_core::lifecycle::RunningTask>,
+    },
     /// Token usage of one response, or of the turn that just ended (sent before its `Finished`).
     Usage(UsageEvent),
     /// What the session loaded: model, permission mode, tools, MCP servers, skills.
@@ -551,7 +575,8 @@ impl AgentEvent {
             | AgentEvent::RequestCancelled { session_id, .. }
             | AgentEvent::Compacted { session_id, .. }
             | AgentEvent::Live { session_id, .. }
-            | AgentEvent::Finished { session_id, .. } => session_id,
+            | AgentEvent::Finished { session_id, .. }
+            | AgentEvent::Closed { session_id, .. } => session_id,
             AgentEvent::PermissionRequested(p) => &p.session_id,
             AgentEvent::QuestionAsked(q) => &q.session_id,
             AgentEvent::Usage(u) => &u.session_id,

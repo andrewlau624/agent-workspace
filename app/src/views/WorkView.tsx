@@ -8,7 +8,7 @@ import { DRAG } from "../components/shell/HomePane";
 import { Page } from "../components/layout";
 import { Button, Empty, Icon, Menu, Segmented } from "../components/ui";
 import { useKeys, useStored } from "../lib/hooks";
-import { ago, prTone, routeHash, sessionRoute, type Entry } from "../lib/model";
+import { ago, atWork, prTone, routeHash, sessionRoute, type Entry } from "../lib/model";
 
 export const WORK_SHORTCUTS = [
   { keys: "j / k", label: "Next / previous project" },
@@ -42,7 +42,7 @@ function plain(md: string): string {
 }
 /** The tab a project opens at: the session that wants you, else the one that runs, else its overview. */
 function target(e: Entry) {
-  const s = e.sessions.find((x) => e.waiting.some((w) => w.session_id === x.id)) ?? e.sessions.find((x) => x.state === "working");
+  const s = e.sessions.find((x) => e.waiting.some((w) => w.session_id === x.id)) ?? e.sessions.find(atWork);
   return s ? sessionRoute(s) : e.route;
 }
 

@@ -398,7 +398,7 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "List the child sessions you started with spawn_session: each one's state (awaiting_approval, queued, starting, started, denied, failed), its session's state (working, waiting, idle, done, failed), its branch and worktree, and its result (its last message) once it is idle or done.")]
+    #[tool(description = "List the child sessions you started with spawn_session: each one's state (awaiting_approval, queued, starting, started, denied, failed), its session's state (working, waiting, background, idle, done, failed), its branch and worktree, its result (its last message) once it is idle or done, and its stop (cause, detail, retry time) when it stopped on its own. You are also told on your next turn when a child finishes or stops.")]
     async fn list_child_sessions(&self) -> Result<CallToolResult, McpError> {
         match self.tools.list_child_sessions() {
             Ok(out) => ok(out),

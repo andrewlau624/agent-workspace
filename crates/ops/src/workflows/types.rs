@@ -341,6 +341,11 @@ pub struct WorkflowRun {
     pub inbox_item_id: Option<String>,
     pub stage: Option<RunStage>,
     pub published: Option<Published>,
+    /// The agent call that failed the run hit the account's rate limit. Not stored: it decides how
+    /// the run's session stops (`StopCause::RateLimited`, kept on the session) and that the failure
+    /// does not count toward the automation's pause.
+    #[serde(skip)]
+    pub rate_limited: bool,
 }
 
 /// What the app's publish step pushed.
@@ -357,7 +362,7 @@ impl WorkflowRun {
         WorkflowRun {
             id: cockpit_core::new_id(), workflow: workflow.to_owned(), reason, status: RunStatus::Running, pid: Some(std::process::id()), session_id: None, event_id: None, cwd: None,
             output_tail: String::new(), error: None, started_at: cockpit_core::now(), finished_at: None, scope_key: scope_key.to_owned(), work_item_id: None, outcome: None, summary: None,
-            cost_usd: 0.0, turns: 0, inbox_item_id: None, stage: None, published: None,
+            cost_usd: 0.0, turns: 0, inbox_item_id: None, stage: None, published: None, rate_limited: false,
         }
     }
 }
@@ -397,6 +402,8 @@ pub struct AgentOutcome {
     pub structured: Option<serde_json::Value>,
     /// The call stopped because it reached `max_cost`.
     pub budget_exceeded: bool,
+    /// The call failed on the account's rate limit (the harness's API error status was 429).
+    pub rate_limited: bool,
 }
 
 /// Runs one headless agent session to completion.

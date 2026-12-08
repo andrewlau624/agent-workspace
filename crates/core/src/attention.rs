@@ -340,10 +340,6 @@ pub fn record_problem(db: &Db, origin: &str, problem: &Problem, session_id: Opti
 /// The core sources, in the order the feed reads them.
 pub const CORE_SOURCES: [&dyn AttentionSource; 3] = [&InboxSource, &StopSource, &ProblemSource];
 
-/// The lifecycle branch's stop record (core migration 007), for tests until that migration is merged here.
-#[doc(hidden)]
-pub const STOP_RECORD_FIXTURE: &str = "ALTER TABLE sessions ADD COLUMN stop_cause TEXT; ALTER TABLE sessions ADD COLUMN stop_detail TEXT; ALTER TABLE sessions ADD COLUMN stopped_at TEXT; ALTER TABLE sessions ADD COLUMN retry_at TEXT; ALTER TABLE sessions ADD COLUMN stop_acknowledged_at TEXT;";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,7 +350,6 @@ mod tests {
     fn db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
-        db.conn().unwrap().execute_batch(STOP_RECORD_FIXTURE).unwrap();
         (dir, db)
     }
 

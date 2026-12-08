@@ -77,7 +77,7 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
   const now = useNow(running);
   const stop = (taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail);
   const background = (toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).then((ok) => ok || app.notify("It had already finished"), app.fail);
-  const kidsWorking = kids.some((k) => k.state === "started" && (k.session_state === "working" || k.session_state === "waiting"));
+  const kidsWorking = kids.some((k) => k.state === "started" && (k.session_state === "working" || k.session_state === "waiting" || k.session_state === "background"));
   const [stopping, setStopping] = useState(false);
   const stopChildren = () => {
     setStopping(true);

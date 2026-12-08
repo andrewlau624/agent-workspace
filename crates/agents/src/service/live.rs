@@ -7,7 +7,6 @@ use crate::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetai
 use crate::types::{AgentEvent, Attachment, Message, PermissionMode, SendOutcome, SessionId, TodoItem};
 use anyhow::{Context, Result};
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::Harness;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -56,12 +55,8 @@ impl AgentService {
     pub async fn send_message(&self, id: &str, text: &str, attachments: &[Attachment]) -> Result<SendOutcome> {
         self.ensure_not_in_terminal(id)?;
         anyhow::ensure!(!text.trim().is_empty() || !attachments.is_empty(), "there is nothing to send");
-        if self.harness_of(id)? != Harness::ClaudeCode {
-            anyhow::ensure!(attachments.is_empty(), "attachments are not supported for OpenCode sessions");
-            self.adapter(Harness::Opencode)?.send(&id.to_owned(), text).await?;
-            return Ok(SendOutcome::default());
-        }
-        let outcome = self.claude.as_ref().context("no Claude Code adapter")?.send_message(id, text, attachments, true).await?;
+        // With the session's next-turn note; queued behind a running turn (Claude Code).
+        let outcome = self.send_turn(id, text, attachments, true).await?;
         if let Some(cwd) = SessionService::new(&self.db).get(id)?.and_then(|s| s.cwd) {
             store::add_prompt(&self.db, &cwd, Some(id), text)?;
         }
@@ -173,7 +168,8 @@ impl AgentService {
             Some(instructions) => format!("/compact {instructions}"),
             None => "/compact".to_owned(),
         };
-        self.claude_for(id, "compacting")?.send_message(id, &command, &[], true).await
+        // A slash command, not a turn of the conversation: no next-turn note goes with it.
+        self.claude_for(id, "compacting")?.send_message(id, &command, &[], true, None).await
     }
 
     /// The session's checklist as it stands: the last `TodoWrite` list or the task list.

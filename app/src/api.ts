@@ -150,6 +150,8 @@ export interface Backend {
   /** A copy of the session; with `upToMessageId` (a `Message.id`, Claude Code) the copy ends at that message. */
   sessionFork(sessionId: string, upToMessageId?: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
+  /** Resumes a session with a pending retry now (clears `stop.retry_at`, sends the automatic resume turn). */
+  sessionRetryNow(sessionId: string): Promise<Session>;
   sessionPromote(request: PromoteRequest): Promise<WorkItem>;
   /** Derived names by session id: Claude Code's own title (generated or `/rename`d), else the first prompt. `Session.title`, set by the user, wins over it. */
   sessionPrompts(): Promise<Record<string, string>>;
@@ -458,6 +460,7 @@ const real: Backend = {
   sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
   sessionFork: (sessionId, upToMessageId) => invoke("session_fork", { sessionId, upToMessageId: upToMessageId ?? null }),
   sessionInterrupt: (sessionId) => invoke("session_interrupt", { sessionId }),
+  sessionRetryNow: (sessionId) => invoke("session_retry_now", { sessionId }),
   artifactsList: (subject) => invoke("artifacts_list", { sessionId: subject.session_id ?? null, workItemId: subject.work_item_id ?? null }),
   artifactRead: (id) => invoke("artifact_read", { id }),
 

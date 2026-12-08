@@ -1,3 +1,4 @@
+use crate::lifecycle::{RunningTask, StopRecord};
 use crate::types::{Harness, SessionOrigin, SessionState};
 use crate::Db;
 use anyhow::Result;
@@ -25,6 +26,12 @@ pub struct Session {
     /// It finished, got blocked, failed or published an artifact since the user last opened it (`mark_seen`).
     #[serde(default)]
     pub changed_since_seen: bool,
+    /// How it last stopped on its own, and the retry pending (`lifecycle::SessionLifecycle::stop`).
+    #[serde(default)]
+    pub stop: Option<StopRecord>,
+    /// The subagents and background tasks it started that still run (it is `background` while any do).
+    #[serde(default)]
+    pub background_tasks: Vec<RunningTask>,
 }
 
 /// Fields known when a session is first seen. Later sightings only fill gaps.
@@ -38,14 +45,21 @@ pub struct SessionSeen<'a> {
     pub transcript_path: Option<&'a str>,
 }
 
-const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen";
+pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks";
 
-fn from_row(r: &Row) -> rusqlite::Result<Session> {
+pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
+    let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
+        (Some(cause), Some(stopped_at)) => Some(StopRecord { cause, detail: r.get(18)?, stopped_at, retry_at: r.get(20)?, acknowledged_at: r.get(21)? }),
+        _ => None,
+    };
+    let tasks: Option<String> = r.get(22)?;
+    let background_tasks = tasks.as_deref().map(serde_json::from_str).transpose().map_err(|e| rusqlite::Error::FromSqlConversionFailure(22, rusqlite::types::Type::Text, Box::new(e)))?.unwrap_or_default();
     Ok(Session {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?,
+        changed_since_seen: r.get(16)?, stop, background_tasks,
     })
 }
 
@@ -61,6 +75,7 @@ impl<'a> SessionService<'a> {
     /// Inserts the session or updates its state; never overwrites origin, and keeps known cwd/transcript.
     /// A turn that ends (finished, blocked or failed) is a change the user has not seen yet. The database stamps it
     /// (trigger `sessions_turn_ended`, migration 005), so it holds whichever binary writes the state: the app or a hook's CLI.
+    /// A session at work again has no retry pending (`lifecycle`).
     pub fn seen(&self, s: &SessionSeen) -> Result<()> {
         let now = crate::now();
         let ended = matches!(s.state, SessionState::Done | SessionState::Failed).then(|| now.clone());
@@ -69,7 +84,7 @@ impl<'a> SessionService<'a> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
                cwd = COALESCE(excluded.cwd, cwd), transcript_path = COALESCE(excluded.transcript_path, transcript_path),
-               ended_at = excluded.ended_at",
+               ended_at = excluded.ended_at, retry_at = CASE WHEN excluded.state = 'working' THEN NULL ELSE retry_at END",
             params![s.id, s.harness, s.origin, s.state, s.cwd, s.transcript_path, now, ended],
         )?;
         Ok(())
