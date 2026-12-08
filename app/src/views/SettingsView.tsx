@@ -12,6 +12,7 @@ import { defaults, MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import { checkNow, install, putOff, useUpdate } from "../lib/update";
 import type { LinkedRepo, MemoryUsage } from "../types";
+import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
 
@@ -74,6 +75,42 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
         />
       </div>
       </div>
+    </section>
+  );
+}
+
+/** What an agent's spawn_session does: which agent a child runs as, how many may run, and whether you are asked first. */
+function ChildSessionsGroup({ fail }: { fail: (e: unknown) => void }) {
+  const settings = useQuery(() => api.childrenSettings(), [], "children-settings");
+  const profiles = useQuery(() => api.profilesList(), [], "profiles");
+  const now = settings.data;
+  const put = (patch: Partial<ChildSettings>) => now && void api.childrenSetSettings({ ...now, ...patch }).then(() => settings.reload(), fail);
+  const runsAs = profiles.data?.find((p) => p.id === now?.default_profile);
+  return (
+    <section className="set-section set-group" aria-label="Child sessions">
+      <div className="set-row">
+        <span title="An agent can start child sessions in their own worktrees. When it does not name an agent or model, the child runs as this one.">Child sessions run as</span>
+        <Menu
+          label="Child sessions run as"
+          trigger={popup(now ? (runsAs ? runsAs.name : "Like their parent") : "…")}
+          items={[
+            { label: "Like their parent", checked: !now?.default_profile, onSelect: () => put({ default_profile: null }) },
+            ...(profiles.data ?? []).map((p, n) => ({ label: p.name, title: [p.harness === "opencode" ? "OpenCode" : "Claude Code", p.model].filter(Boolean).join(" · "), section: n === 0 ? "Agent" : undefined, checked: p.id === now?.default_profile, onSelect: () => put({ default_profile: p.id }) })),
+          ]}
+        />
+      </div>
+      <div className="set-row">
+        <span>Child sessions at once</span>
+        <Menu
+          label="Child sessions at once"
+          trigger={popup(now ? String(now.max_children) : "…")}
+          items={[1, 2, 3, 4, 6, 8].map((n) => ({ label: String(n), checked: now?.max_children === n, onSelect: () => put({ max_children: n }) }))}
+        />
+      </div>
+      <label className="set-row">
+        <span>Ask before starting one</span>
+        <button type="button" role="switch" className="switch" aria-checked={now?.require_approval ?? true} aria-label="Ask before starting a child session" disabled={!now} onClick={() => put({ require_approval: !now?.require_approval })} />
+      </label>
     </section>
   );
 }
@@ -251,6 +288,7 @@ export function SettingsView({ section = "new" }: { section?: string }) {
           </div>
       </section>
       )}
+      {section === "new" && <ChildSessionsGroup fail={app.fail} />}
       {section === "appearance" && (
       <section className="set-section set-group" aria-label="Appearance">
         <div className="set-row">

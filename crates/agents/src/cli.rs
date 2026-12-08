@@ -530,7 +530,7 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
         SessionsCmd::SetPermissionMode { id, mode, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_permission_mode(&id, mode).await })).await,
         SessionsCmd::SetEffort { id, effort, send } => change_setting(&service, &id, send, |s, id| Box::pin(async move { s.set_effort(&id, effort).await })).await,
         SessionsCmd::Drive { prompt, dir, resume, model, permission_mode, queue, then, attach, plan, text } => {
-            let attachments = attach.iter().map(|path| read_attachment(path)).collect::<Result<Vec<_>>>()?;
+            let attachments = attach.iter().map(|path| crate::types::read_attachment(path)).collect::<Result<Vec<_>>>()?;
             let outcome = drive(&service, Drive { prompt, dir, resume, model, permission_mode, queue, then, attachments, plan, text }).await;
             service.shutdown().await;
             outcome
@@ -614,32 +614,6 @@ struct Drive {
     attachments: Vec<crate::types::Attachment>,
     plan: String,
     text: bool,
-}
-
-fn read_attachment(path: &std::path::Path) -> Result<crate::types::Attachment> {
-    let media_type = match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("pdf") => "application/pdf",
-        _ => anyhow::bail!("{}: attach a png, jpg, gif, webp or pdf", path.display()),
-    };
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    Ok(crate::types::Attachment { media_type: media_type.into(), data: base64(&bytes), name: path.file_name().map(|n| n.to_string_lossy().into_owned()) })
-}
-
-/// Standard base64 with padding (the CLI's only use of it: `drive --attach`).
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() { ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
 }
 
 /// Runs the turns of `drive` and prints what arrives. No inbox is involved: requests are answered here.

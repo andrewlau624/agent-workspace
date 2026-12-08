@@ -33,7 +33,7 @@ interface Host {
 type LiveMethods = Pick<
   Backend,
   | "sessionSend" | "sessionLiveFollow" | "sessionLiveState" | "sessionQueue" | "sessionQueueRemove" | "sessionQueueSendNow" | "sessionCommands" | "sessionAccount"
-  | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionCheckpoints"
+  | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionSubagentMessages" | "sessionCheckpoints"
   | "sessionRewindPreview" | "sessionRewind" | "fileSuggest" | "promptHistory" | "sessionChanges"
 >;
 
@@ -307,6 +307,16 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       return { queued: false, queue_id: null, uuid: start(sid, text) };
     },
     sessionChecklist: async () => structuredClone(checklist),
+    sessionSubagentMessages: async (sid, toolUseId) => {
+      const at = (n: number) => new Date(Date.now() - (60 - n) * 1000).toISOString();
+      const grep = `${toolUseId}-grep`;
+      return [
+        { id: host.id("m"), session_id: sid, role: "user", blocks: [{ type: "text", text: "Find where sessions are listed." }], timestamp: at(0) },
+        { id: host.id("m"), session_id: sid, role: "assistant", blocks: [{ type: "text", text: "Searching the views for the session list." }, { type: "tool_call", id: grep, name: "Grep", input_summary: "SessionRow", input: { pattern: "SessionRow", path: "app/src/views" } }], timestamp: at(2) },
+        { id: host.id("m"), session_id: sid, role: "user", blocks: [{ type: "tool_result", tool_call_id: grep, text: "app/src/views/SessionsView.tsx:42:function SessionRow(", is_error: false }], timestamp: at(3) },
+        { id: host.id("m"), session_id: sid, role: "assistant", blocks: [{ type: "text", text: "Sessions are listed in app/src/views/SessionsView.tsx; each row is built by SessionRow." }], timestamp: at(5) },
+      ];
+    },
     sessionCheckpoints: async (sid) => {
       let before: string | null = null;
       const out: Checkpoint[] = [];

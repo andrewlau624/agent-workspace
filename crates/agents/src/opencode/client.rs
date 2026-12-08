@@ -52,6 +52,15 @@ pub fn find_binary() -> Option<PathBuf> {
     crate::claude::sidecar::which("opencode").or_else(|| ["opencode", "opencode2"].iter().map(|n| bin.join(n)).find(|p| p.is_file()))
 }
 
+/// The `provider/model` ids OpenCode can run (`opencode models`, which needs its background server up).
+pub async fn list_models() -> Result<Vec<String>> {
+    let bin = find_binary().context("OpenCode is not installed")?;
+    let _ = tokio::process::Command::new(&bin).args(["service", "start"]).output().await;
+    let out = tokio::process::Command::new(&bin).arg("models").output().await.context("run opencode models")?;
+    anyhow::ensure!(out.status.success(), "opencode models failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_owned).collect())
+}
+
 /// One decoded SSE event: `{id, type, data, location?}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerEvent {

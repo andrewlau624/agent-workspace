@@ -160,6 +160,22 @@ impl AgentService {
         Ok(transcript::checklist(&self.messages(id).await?))
     }
 
+    /// The thread of the subagent that the session's `Agent` tool call `tool_use_id` ran, from its
+    /// file next to the transcript: also for past turns and sessions not open here. Empty when there is none.
+    pub async fn subagent_messages(&self, id: &str, tool_use_id: &str) -> Result<Vec<Message>> {
+        let Some(claude) = &self.claude else { return Ok(Vec::new()) };
+        let recorded = SessionService::new(&self.db).get(id)?.and_then(|s| s.transcript_path).map(std::path::PathBuf::from).filter(|p| p.is_file());
+        let path = match recorded {
+            Some(path) => path,
+            None => match transcript::find_transcript(claude.projects_root(), id)? {
+                Some(path) => path,
+                None => return Ok(Vec::new()),
+            },
+        };
+        let tool_use_id = tool_use_id.to_owned();
+        tokio::task::spawn_blocking(move || transcript::read_subagent_messages(&path, &tool_use_id)).await?
+    }
+
     /// Where a Claude Code conversation was rewound to, if it was and has not been continued since.
     pub(super) fn rewound(&self, id: &str) -> Option<transcript::RewindPoint> {
         store::rewind(&self.db, id).ok().flatten()

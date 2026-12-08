@@ -2,6 +2,9 @@
 // entry here and owns the component it points to. Order is the order on screen.
 import { lazy, Suspense, type ComponentType } from "react";
 import type { Session, SessionChanges, SessionInspection, WorkItem } from "../../../types";
+import type { ChildSession } from "../../../agentsApi";
+import type { Live } from "../live";
+import { agentEntries, AgentsPanel } from "./Agents";
 import type { Place } from "../../project/ProjectView";
 import { Artifacts } from "../Artifacts";
 import { Inspector } from "../Inspector";
@@ -11,7 +14,7 @@ import { PullRequest } from "./PullRequest";
 // xterm is fetched the first time a terminal tab opens.
 const Terminals = lazy(() => import("../Terminals").then((m) => ({ default: m.Terminals })));
 
-export type PanelTab = "changes" | "pr" | "terminal" | "notes" | "inspector";
+export type PanelTab = "changes" | "pr" | "agents" | "terminal" | "notes" | "inspector";
 
 /** Everything a tab may need about the session it sits beside. */
 export interface PanelContext {
@@ -22,6 +25,11 @@ export interface PanelContext {
   unshaped: number;
   changes: SessionChanges | null;
   pr?: WorkItem;
+  live: Live;
+  kids: ChildSession[];
+  /** The subagent open in the Agents tab (its key), or null for the list. */
+  agentFocus: string | null;
+  onAgentFocus: (key: string | null) => void;
 }
 
 export interface PanelTabDef {
@@ -34,7 +42,7 @@ export interface PanelTabDef {
   Body: ComponentType<{ ctx: PanelContext }>;
 }
 
-// Changes, Pull request, Terminal, in that order. A tab is hidden until it has something to show, except
+// Changes, Pull request, Agents, Terminal, in that order. A tab is hidden until it has something to show, except
 // Terminal. Notes belong to the project (its Overview); here they and the Inspector are behind the panel's "…".
 export const PANEL_TABS: PanelTabDef[] = [
   {
@@ -56,6 +64,12 @@ export const PANEL_TABS: PanelTabDef[] = [
         {ctx.pr && <PullRequest pr={ctx.pr} projectId={ctx.session.work_item_id ?? ctx.pr.parent_id ?? ctx.pr.id} sessionId={ctx.session.id} changes={ctx.changes} />}
       </div>
     ),
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    shown: (c) => c.kids.length > 0 || Object.keys(c.live.tasks).length > 0 || agentEntries(c.live.messages, c.live.tasks).length > 0,
+    Body: ({ ctx }) => <AgentsPanel session={ctx.session} live={ctx.live} kids={ctx.kids} focus={ctx.agentFocus} onFocus={ctx.onAgentFocus} />,
   },
   {
     id: "terminal",

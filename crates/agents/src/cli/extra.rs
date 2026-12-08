@@ -275,7 +275,7 @@ pub async fn children(db: &Db, service: &Arc<AgentService>, cmd: ChildrenCmd) ->
             let worktrees: Arc<dyn Worktrees> = Arc::new(CliWorktrees::discover()?);
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
-            let child = run::spawn_now(service, db, worktrees, &NewChild { parent_session_id: parent, task: prompt, profile }).await?;
+            let child = run::spawn_now(service, db, worktrees, &NewChild { parent_session_id: parent, task: prompt, profile, ..Default::default() }).await?;
             let id = child.session_id.clone().context("the child has no session")?;
             println!("child {} session {id} worktree {}", child.id, child.worktree_path.as_deref().unwrap_or_default());
             if wait {
@@ -330,7 +330,7 @@ pub async fn children(db: &Db, service: &Arc<AgentService>, cmd: ChildrenCmd) ->
             if max.is_none() && require_approval.is_none() {
                 return json(&current);
             }
-            json(&svc.set_settings(ChildSettings { max_children: max.unwrap_or(current.max_children), require_approval: require_approval.unwrap_or(current.require_approval) })?)
+            json(&svc.set_settings(ChildSettings { max_children: max.unwrap_or(current.max_children), require_approval: require_approval.unwrap_or(current.require_approval), default_profile: current.default_profile.clone() })?)
         }
         ChildrenCmd::RemoveWorktree { id, force } => {
             let worktrees: Arc<dyn Worktrees> = Arc::new(CliWorktrees::discover()?);

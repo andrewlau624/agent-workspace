@@ -1,10 +1,11 @@
 //! The `spawn_session` and `list_child_sessions` MCP tools, without the protocol around them.
 use super::service::tests::{db, session};
-use super::types::{ChildSettings, ChildState, ChildWorktree};
+use super::types::{ChildSettings, ChildState, ChildWorktree, NewChild};
+use super::service::child_harness;
 use super::ChildService;
-use crate::mcp::server::{Tools, SPAWN_OPTIONS};
+use crate::mcp::server::{SpawnSessionParams, Tools, SPAWN_OPTIONS};
 use cockpit_core::inbox::InboxService;
-use cockpit_core::types::{InboxKind, InboxState, SessionState};
+use cockpit_core::types::{Harness, InboxKind, InboxState, SessionState};
 use cockpit_core::Db;
 use serde_json::json;
 use std::path::PathBuf;
@@ -12,6 +13,11 @@ use std::time::Duration;
 
 fn tools(db: &Db, session_id: Option<&str>) -> Tools {
     Tools::new(db.clone(), PathBuf::from("/repo"), session_id.map(str::to_owned), PathBuf::from("/nonexistent/cockpit"))
+}
+
+fn params(prompt: &str, profile: Option<&str>, harness: Option<&str>, model: Option<&str>, images: &[String]) -> SpawnSessionParams {
+    let text = |v: Option<&str>| v.map(str::to_owned);
+    SpawnSessionParams { prompt: prompt.into(), profile: text(profile), harness: text(harness), model: text(model), images: images.to_vec(), parent_images: false }
 }
 
 async fn open_card(db: &Db) -> cockpit_core::inbox::InboxItem {
@@ -44,16 +50,16 @@ async fn spawn_session_asks_first_and_starts_only_when_approved() {
     session(&db, "parent", SessionState::Working, Some("/repo"));
     let children = ChildService::new(&db);
     let nowhere = Tools::new(db.clone(), PathBuf::from("/elsewhere"), None, PathBuf::from("/nonexistent/cockpit"));
-    assert!(nowhere.spawn_session("x", None).await.is_err(), "needs a session");
+    assert!(nowhere.spawn_session(&params("x", None, None, None, &[])).await.is_err(), "needs a session");
     assert!(tools(&db, Some("parent")).list_child_sessions().unwrap().contains("no child sessions"));
 
     // Approved: the card names the profile, the child queues, and the tool reports the session once the app started it.
     let task = tokio::spawn({
         let db = db.clone();
-        async move { tools(&db, Some("parent")).spawn_session("Review the diff", Some("reviewer")).await }
+        async move { tools(&db, Some("parent")).spawn_session(&params("Review the diff", Some("reviewer"), None, None, &[])).await }
     });
     let card = open_card(&db).await;
-    assert_eq!((card.kind, card.title.as_str(), card.session_id.as_deref()), (InboxKind::Decision, "Start a child session (Reviewer)?", Some("parent")));
+    assert_eq!((card.kind, card.title.as_str(), card.session_id.as_deref()), (InboxKind::Decision, "Start a child session (Reviewer) on Claude Code?", Some("parent")));
     assert_eq!((card.payload["options"][0].as_str(), card.payload["tool"].as_str(), card.body.as_str()), (Some("Start it"), Some("spawn_session"), "Review the diff"));
     // The card is filed a moment before the request row.
     for _ in 0..200 {
@@ -74,7 +80,7 @@ async fn spawn_session_asks_first_and_starts_only_when_approved() {
     for answer in [Some(json!({ "choice": SPAWN_OPTIONS[1] })), None] {
         let task = tokio::spawn({
             let db = db.clone();
-            async move { tools(&db, Some("parent")).spawn_session("Second task", None).await }
+            async move { tools(&db, Some("parent")).spawn_session(&params("Second task", None, None, None, &[])).await }
         });
         let card = open_card(&db).await;
         match &answer {
@@ -92,28 +98,28 @@ async fn spawn_session_refuses_past_the_cap_before_asking_and_can_skip_the_card(
     let (_dir, db) = db();
     session(&db, "parent", SessionState::Working, Some("/repo"));
     let children = ChildService::new(&db);
-    children.set_settings(ChildSettings { max_children: 1, require_approval: false }).unwrap();
+    children.set_settings(ChildSettings { max_children: 1, require_approval: false, default_profile: None }).unwrap();
     // Approval off: queued at once, started by the app, no card.
     let task = tokio::spawn({
         let db = db.clone();
-        async move { tools(&db, Some("parent")).spawn_session("First", None).await }
+        async move { tools(&db, Some("parent")).spawn_session(&params("First", None, None, None, &[])).await }
     });
     start_queued(&db).await;
     assert!(task.await.unwrap().unwrap().starts_with("Started child session child-1"));
     assert!(InboxService::new(&db).list(None, None).unwrap().is_empty());
     // The one slot is taken (the child is working): refused with the limit, with or without the card.
     for require_approval in [false, true] {
-        children.set_settings(ChildSettings { max_children: 1, require_approval }).unwrap();
-        let refused = tools(&db, Some("parent")).spawn_session("Second", None).await.unwrap_err().to_string();
+        children.set_settings(ChildSettings { max_children: 1, require_approval, default_profile: None }).unwrap();
+        let refused = tools(&db, Some("parent")).spawn_session(&params("Second", None, None, None, &[])).await.unwrap_err().to_string();
         assert!(refused.contains("already has 1 child session running") && refused.contains("limit is 1"), "{refused}");
     }
     assert!(InboxService::new(&db).list(None, None).unwrap().is_empty(), "the user is not asked about a spawn that would be refused");
     // A failed start is reported as such.
     session(&db, "child-1", SessionState::Idle, None);
-    children.set_settings(ChildSettings { max_children: 1, require_approval: false }).unwrap();
+    children.set_settings(ChildSettings { max_children: 1, require_approval: false, default_profile: None }).unwrap();
     let task = tokio::spawn({
         let db = db.clone();
-        async move { tools(&db, Some("parent")).spawn_session("Third", None).await }
+        async move { tools(&db, Some("parent")).spawn_session(&params("Third", None, None, None, &[])).await }
     });
     for _ in 0..200 {
         if let Some(child) = children.claim(None).unwrap() {
@@ -123,4 +129,199 @@ async fn spawn_session_refuses_past_the_cap_before_asking_and_can_skip_the_card(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(task.await.unwrap().unwrap_err().to_string().contains("not in a git repository"));
+}
+
+#[tokio::test]
+async fn spawn_session_records_the_harness_and_model_and_shows_them_on_the_card() {
+    let (_dir, db) = db();
+    session(&db, "parent", SessionState::Working, Some("/repo"));
+    let children = ChildService::new(&db);
+    let task = tokio::spawn({
+        let db = db.clone();
+        async move { tools(&db, Some("parent")).spawn_session(&params("Port the parser", None, Some("opencode"), Some(" opencode-go/deepseek-v4.1 "), &[])).await }
+    });
+    let card = open_card(&db).await;
+    assert_eq!(card.title, "Start a child session on OpenCode with model opencode-go/deepseek-v4.1?");
+    assert_eq!((card.payload["harness"].as_str(), card.payload["model"].as_str()), (Some("opencode"), Some("opencode-go/deepseek-v4.1")));
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0] })).unwrap();
+    start_queued(&db).await;
+    task.await.unwrap().unwrap();
+    // Persisted on the row, so it survives the approval and the queue.
+    let child = &children.list("parent").unwrap()[0];
+    assert_eq!((child.harness, child.model.as_deref(), child.images.is_empty()), (Some(Harness::Opencode), Some("opencode-go/deepseek-v4.1"), true));
+    let listed: serde_json::Value = serde_json::from_str(&tools(&db, Some("parent")).list_child_sessions().unwrap()).unwrap();
+    assert_eq!((listed[0]["harness"].as_str(), listed[0]["model"].as_str()), (Some("opencode"), Some("opencode-go/deepseek-v4.1")));
+}
+
+#[test]
+fn the_harness_is_the_one_asked_for_else_the_profiles_else_the_parents() {
+    let (_dir, db) = db();
+    let profiles = crate::profiles::ProfileService::new(&db);
+    profiles.seed().unwrap();
+    let mut input = profiles.find("reviewer").unwrap().input;
+    input.name = "Cheap".into();
+    input.harness = Harness::Opencode;
+    let cheap = profiles.create(&input).unwrap();
+    assert_eq!(child_harness(&db, Some(Harness::ClaudeCode), Some(&cheap.id), Harness::Opencode).unwrap(), Harness::ClaudeCode);
+    assert_eq!(child_harness(&db, None, Some(&cheap.id), Harness::ClaudeCode).unwrap(), Harness::Opencode);
+    assert_eq!(child_harness(&db, None, None, Harness::Opencode).unwrap(), Harness::Opencode);
+}
+
+#[tokio::test]
+async fn spawn_session_checks_harness_model_and_images_before_asking() {
+    let (dir, db) = db();
+    let profiles = crate::profiles::ProfileService::new(&db);
+    profiles.seed().unwrap();
+    let mut input = profiles.find("reviewer").unwrap().input;
+    input.name = "Cheap".into();
+    input.harness = Harness::Opencode;
+    profiles.create(&input).unwrap();
+    session(&db, "parent", SessionState::Working, Some("/repo"));
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, b"png").unwrap();
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, b"hi").unwrap();
+    let (png, txt) = (png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned());
+    let missing = dir.path().join("gone.png").to_string_lossy().into_owned();
+    let t = tools(&db, Some("parent"));
+    let err = |r: anyhow::Result<String>| r.unwrap_err().to_string();
+    assert!(err(t.spawn_session(&params("x", None, Some("codex"), None, &[])).await).contains("harness must be claude_code or opencode"));
+    assert!(err(t.spawn_session(&params("x", None, Some("opencode"), Some("deepseek"), &[])).await).contains("providerID/modelID"));
+    assert!(err(t.spawn_session(&params("x", None, None, None, &["shot.png".into()])).await).contains("must be absolute"));
+    assert!(err(t.spawn_session(&params("x", None, None, None, &[missing])).await).contains("does not exist"));
+    assert!(err(t.spawn_session(&params("x", None, None, None, &[txt])).await).contains("png, jpg, gif, webp or pdf"));
+    assert!(err(t.spawn_session(&params("x", None, Some("opencode"), Some("opencode-go/m"), std::slice::from_ref(&png))).await).contains("Claude Code child"));
+    // An OpenCode profile counts too, unless the harness asked for overrides it.
+    assert!(err(t.spawn_session(&params("x", Some("Cheap"), None, None, std::slice::from_ref(&png))).await).contains("Claude Code child"));
+    assert!(InboxService::new(&db).list(None, None).unwrap().is_empty(), "the user is not asked about a spawn that would be refused");
+    assert!(ChildService::new(&db).list("parent").unwrap().is_empty());
+
+    // A good image is named on the card and kept on the row.
+    let task = tokio::spawn({
+        let (db, png) = (db.clone(), png.clone());
+        async move { tools(&db, Some("parent")).spawn_session(&params("Look", Some("Cheap"), Some("claude_code"), None, &[png])).await }
+    });
+    let card = open_card(&db).await;
+    assert_eq!(card.title, "Start a child session (Cheap) on Claude Code?");
+    assert!(card.body.ends_with(&format!("Images: {png}")), "{}", card.body);
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0] })).unwrap();
+    start_queued(&db).await;
+    task.await.unwrap().unwrap();
+    let child = &ChildService::new(&db).list("parent").unwrap()[0];
+    assert_eq!((child.harness, child.images.clone()), (Some(Harness::ClaudeCode), vec![png]));
+}
+
+#[test]
+fn list_agents_names_the_profiles_the_default_and_opencode() {
+    let (_dir, db) = db();
+    crate::profiles::ProfileService::new(&db).seed().unwrap();
+    let reviewer = crate::profiles::ProfileService::new(&db).find("reviewer").unwrap();
+    let t = tools(&db, Some("parent"));
+    let none = t.agents_json(false, None).unwrap();
+    assert_eq!((none["default_child_agent"].is_null(), none["opencode"]["installed"].as_bool(), none["opencode"]["models"].is_null()), (true, Some(false), true));
+    let names: Vec<&str> = none["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"Reviewer"), "{names:?}");
+    assert_eq!(none["profiles"][0]["harness"].as_str(), Some("claude_code"));
+    assert!(none["profiles"][0].get("description").is_some() && none["profiles"][0].get("model").is_some());
+
+    ChildService::new(&db).set_settings(ChildSettings { default_profile: Some(reviewer.id.clone()), ..ChildSettings::default() }).unwrap();
+    let all = t.agents_json(true, Some(Ok(vec!["opencode-go/deepseek-v4.1".into()]))).unwrap();
+    assert_eq!((all["default_child_agent"]["id"].as_str(), all["default_child_agent"]["name"].as_str()), (Some(reviewer.id.as_str()), Some("Reviewer")));
+    assert_eq!(all["opencode"], json!({ "installed": true, "models": ["opencode-go/deepseek-v4.1"], "models_error": null }));
+    let failed = t.agents_json(true, Some(Err("opencode models failed".into()))).unwrap();
+    assert_eq!((failed["opencode"]["models"].is_null(), failed["opencode"]["models_error"].as_str()), (true, Some("opencode models failed")));
+}
+
+#[tokio::test]
+async fn the_default_child_agent_is_used_only_when_nothing_is_named() {
+    let (_dir, db) = db();
+    let profiles = crate::profiles::ProfileService::new(&db);
+    profiles.seed().unwrap();
+    let mut input = profiles.find("reviewer").unwrap().input;
+    input.name = "Cheap".into();
+    input.harness = Harness::Opencode;
+    input.model = Some("opencode-go/deepseek-v4.1".into());
+    let cheap = profiles.create(&input).unwrap();
+    session(&db, "parent", SessionState::Working, Some("/repo"));
+    let children = ChildService::new(&db);
+    // Persisted; an unknown profile is refused; None clears it.
+    assert!(children.set_settings(ChildSettings { default_profile: Some("nobody".into()), ..ChildSettings::default() }).is_err());
+    children.set_settings(ChildSettings { default_profile: Some(cheap.id.clone()), ..ChildSettings::default() }).unwrap();
+    assert_eq!(children.settings().unwrap().default_profile.as_deref(), Some(cheap.id.as_str()));
+
+    let new = |profile: Option<&str>, harness: Option<Harness>, model: Option<&str>| NewChild { parent_session_id: "parent".into(), task: "t".into(), profile: profile.map(Into::into), harness, model: model.map(Into::into), images: vec![] };
+    let named = |r: super::service::Runtime| { let model = r.shown_model().map(str::to_owned); (r.profile.map(|p| p.input.name), r.harness, model) };
+    // Nothing named: the default, with its harness and model.
+    assert_eq!(named(children.runtime(&new(None, None, None), Harness::ClaudeCode).unwrap()), (Some("Cheap".into()), Harness::Opencode, Some("opencode-go/deepseek-v4.1".into())));
+    // A profile named wins over the default.
+    assert_eq!(named(children.runtime(&new(Some("Quick"), None, None), Harness::Opencode).unwrap()).0.as_deref(), Some("Quick"));
+    // A harness or model named: no default, the parent's harness fills in.
+    assert_eq!(named(children.runtime(&new(None, Some(Harness::ClaudeCode), None), Harness::Opencode).unwrap()), (None, Harness::ClaudeCode, None));
+    assert_eq!(named(children.runtime(&new(None, None, Some("opencode-go/glm")), Harness::Opencode).unwrap()), (None, Harness::Opencode, Some("opencode-go/glm".into())));
+    // A profile's model is not carried to another harness silently.
+    assert!(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), None), Harness::ClaudeCode).unwrap_err().to_string().contains("name a model for claude_code"));
+    assert_eq!(named(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), Some("opus")), Harness::ClaudeCode).unwrap()), (Some("Cheap".into()), Harness::ClaudeCode, Some("opus".into())));
+
+    // The card names what will actually run, and the row keeps the default profile.
+    let task = tokio::spawn({
+        let db = db.clone();
+        async move { tools(&db, Some("parent")).spawn_session(&params("Port it", None, None, None, &[])).await }
+    });
+    let card = open_card(&db).await;
+    assert_eq!(card.title, "Start a child session (Cheap) on OpenCode with model opencode-go/deepseek-v4.1?");
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[1] })).unwrap();
+    task.await.unwrap().unwrap();
+    let row = &children.list("parent").unwrap()[0];
+    assert_eq!((row.profile_id.as_deref(), row.harness, row.model.as_deref()), (Some(cheap.id.as_str()), None, None));
+}
+
+#[tokio::test]
+async fn parent_images_passes_on_what_the_user_pasted() {
+    let (dir, db) = db();
+    let transcript = dir.path().join("parent.jsonl");
+    let user = |content: serde_json::Value| json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string();
+    let image = |data: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } });
+    // "old!" then "png!" (base64): the latest message with images wins; a later text-only one does not reset it.
+    let lines = [user(json!([image("b2xkIQ=="), { "type": "text", "text": "first" }])), user(json!([image("cG5nIQ=="), { "type": "text", "text": "this one" }])), user(json!("no images here"))];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    let transcript_path = transcript.to_string_lossy().into_owned();
+    cockpit_core::sessions::SessionService::new(&db)
+        .seen(&cockpit_core::sessions::SessionSeen { id: "parent", harness: Harness::ClaudeCode, origin: cockpit_core::types::SessionOrigin::App, state: SessionState::Working, cwd: Some("/repo"), transcript_path: Some(&transcript_path) })
+        .unwrap();
+    let home = dir.path().join("home");
+    let tools_home = |db: &Db| tools(db, Some("parent")).with_home(home.clone());
+    let pasted = |harness: Option<&str>| SpawnSessionParams { parent_images: true, harness: harness.map(Into::into), model: harness.map(|_| "opencode-go/m".into()), ..params("Look at this", None, None, None, &[]) };
+
+    // OpenCode takes no images: refused, and nothing is left behind.
+    assert!(tools_home(&db).spawn_session(&pasted(Some("opencode"))).await.unwrap_err().to_string().contains("Claude Code child"));
+    assert_eq!(std::fs::read_dir(home.join("child-images")).map(|d| d.count()).unwrap_or(0), 0);
+
+    // Denied by the user: the saved images go too.
+    let task = tokio::spawn({
+        let t = tools_home(&db);
+        let p = pasted(None);
+        async move { t.spawn_session(&p).await }
+    });
+    let card = open_card(&db).await;
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[1] })).unwrap();
+    assert!(task.await.unwrap().unwrap().contains("did not approve"));
+    assert_eq!(std::fs::read_dir(home.join("child-images")).map(|d| d.count()).unwrap_or(0), 0);
+
+    let task = tokio::spawn({
+        let t = tools_home(&db);
+        async move { t.spawn_session(&pasted(None)).await }
+    });
+    let card = open_card(&db).await;
+    assert!(card.body.contains("pasted-1.png"), "{}", card.body);
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0] })).unwrap();
+    start_queued(&db).await;
+    task.await.unwrap().unwrap();
+    let child = ChildService::new(&db).list("parent").unwrap().pop().unwrap();
+    assert_eq!(child.images.len(), 1);
+    assert!(child.images[0].starts_with(&home.join("child-images").to_string_lossy().into_owned()));
+    assert_eq!(std::fs::read(&child.images[0]).unwrap(), b"png!");
+
+    // Nothing pasted: said so.
+    std::fs::write(&transcript, user(json!("just text")) + "\n").unwrap();
+    assert!(tools_home(&db).spawn_session(&pasted(None)).await.unwrap_err().to_string().contains("no images were pasted"));
 }

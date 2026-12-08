@@ -154,6 +154,8 @@ export interface Backend {
   sessionInspectFollow(sessionId: string, onUpdate: (update: InspectUpdate) => void): Unsubscribe;
   /** The models Claude Code offers this account. */
   modelsList(): Promise<ModelInfo[]>;
+  /** The provider/model ids OpenCode offers (e.g. opencode-go/deepseek-v4.1-flash). */
+  opencodeModels(): Promise<string[]>;
   /** Changes the model: now if the session is open in the app (also mid-turn), else on its next reopen. */
   sessionSetModel(sessionId: string, model: string): Promise<SettingChange>;
   sessionSetPermissionMode(sessionId: string, mode: PermissionMode): Promise<SettingChange>;
@@ -186,6 +188,8 @@ export interface Backend {
   sessionCompact(sessionId: string, instructions?: string): Promise<SendOutcome>;
   /** The checklist as it stands (the last TodoWrite list, or the task list). */
   sessionChecklist(sessionId: string): Promise<TodoItem[]>;
+  /** The thread of the subagent the `Agent` tool call `toolUseId` ran, from its saved transcript (past turns too). Empty when there is none. */
+  sessionSubagentMessages(sessionId: string, toolUseId: string): Promise<Message[]>;
   /** The prompts the session can be rewound to, oldest first. */
   sessionCheckpoints(sessionId: string): Promise<Checkpoint[]>;
   /** What the session's folder has changed against its base branch (uncommitted work and new files included), as diffs. */
@@ -389,6 +393,7 @@ const real: Backend = {
   sessionBackgroundTask: (sessionId, toolUseId) => invoke("session_background_task", { sessionId, toolUseId: toolUseId ?? null }),
   sessionCompact: (sessionId, instructions) => invoke("session_compact", { sessionId, instructions: instructions ?? null }),
   sessionChecklist: (sessionId) => invoke("session_checklist", { sessionId }),
+  sessionSubagentMessages: (sessionId, toolUseId) => invoke("session_subagent_messages", { sessionId, toolUseId }),
   sessionCheckpoints: (sessionId) => invoke("session_checkpoints", { sessionId }),
   sessionChanges: (sessionId) => invoke("session_changes", { sessionId }),
   sessionRewindPreview: (sessionId, messageId) => invoke("session_rewind_preview", { sessionId, messageId }),
@@ -407,6 +412,7 @@ const real: Backend = {
     return () => void started.finally(() => invoke("session_inspect_unfollow", { channelId: onUpdateChannel.id }));
   },
   modelsList: () => invoke("models_list"),
+  opencodeModels: () => invoke("opencode_models"),
   sessionSetModel: (sessionId, model) => invoke("session_set_model", { sessionId, model }),
   sessionSetPermissionMode: (sessionId, mode) => invoke("session_set_permission_mode", { sessionId, mode }),
   sessionSetEffort: (sessionId, effort) => invoke("session_set_effort", { sessionId, effort }),

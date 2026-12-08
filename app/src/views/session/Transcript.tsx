@@ -16,6 +16,7 @@ import { Composer, useDraft, type Attached } from "./Composer";
 import type { Live } from "./live";
 import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
+import { TASK_KIND } from "./panel/Agents";
 
 const MARK = new URL("../../../src-tauri/icons/128x128.png", import.meta.url).href;
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -55,7 +56,7 @@ const UserRow = memo(function UserRow({ row, menu }: { row: Extract<Row, { kind:
 });
 
 /** The one live line of a running turn: what it is doing now and for how long. Thinking opens to the text as it is written. */
-function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extract<Step, { kind: "call" }>>; onStopTask: (taskId: string) => void }) {
+function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = true }: { live: Live; calls: Map<string, Extract<Step, { kind: "call" }>>; onStopTask: (taskId: string) => void; onOpenAgent?: (key: string) => void; /** Claude Code only: move a running foreground call to the background. */ onBackground?: (toolUseId: string) => void; working?: boolean }) {
   const now = useNow(true);
   const [open, setOpen] = useState(false);
   const a = live.activity;
@@ -64,7 +65,9 @@ function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extra
   const thinking = [...top].reverse().find((b) => b.block === "thinking");
   const last = top[top.length - 1];
   const call = a.tool ? calls.get(a.tool.id) : undefined;
-  const label = a.retry
+  const label = !working && a.status !== "compacting"
+    ? null
+    : a.retry
     ? `Retrying ${a.retry.attempt}/${a.retry.max}${a.retry.until > now ? ` in ${Math.ceil((a.retry.until - now) / 1000)}s` : ""}`
     : a.status === "compacting"
       ? "Compacting"
@@ -79,6 +82,8 @@ function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extra
               : "Working";
   const elapsed = live.since !== null && now - live.since >= 1000 ? took(now - live.since) : null;
   const canOpen = Boolean(thinking?.text.trim());
+  // A shell command or subagent that is taking a while can be moved out of the way; the turn goes on.
+  const movable = onBackground && working && a.tool && /^(Bash|Agent|Task)$/.test(a.tool.name) && !running.some((t) => t.tool_use_id === a.tool!.id) ? a.tool.id : null;
   return (
     <div className="now" role="status" data-now>
       {label && (
@@ -95,15 +100,30 @@ function Now({ live, calls, onStopTask }: { live: Live; calls: Map<string, Extra
             </span>
           )}
           {elapsed && <span className="now-time">{elapsed}</span>}
+          {movable && (
+            <button type="button" className="link" title="Keep it running in the background and go on" onClick={() => onBackground!(movable)}>
+              Background
+            </button>
+          )}
         </div>
       )}
       {running.map((t) => (
         <div key={t.task_id} className="now-line" data-task>
           <span className="now-dot" aria-hidden="true" />
-          <span className="now-label">
-            {[t.subagent_type, t.description].filter(Boolean).join(" · ") || "Agent"}
-            {taskLine(t, now) && <span className="now-time">{taskLine(t, now)}</span>}
-          </span>
+          {onOpenAgent && (!t.task_type || t.task_type === "local_agent") ? (
+            <button type="button" className="now-label now-open" title="See what it is doing" onClick={() => onOpenAgent(t.tool_use_id ?? t.task_id)}>
+              {[t.subagent_type, t.description].filter(Boolean).join(" · ") || "Agent"}
+              <Icon name="chevron-right" size="sm" />
+            </button>
+          ) : (
+            <span className="now-label">{[TASK_KIND[t.task_type ?? ""] ?? t.subagent_type, t.description].filter(Boolean).join(" · ") || "Agent"}</span>
+          )}
+          {taskLine(t, now) && <span className="now-time">{taskLine(t, now)}</span>}
+          {onBackground && !t.background && t.tool_use_id && (
+            <button type="button" className="link" title="Keep it running in the background and go on" onClick={() => onBackground(t.tool_use_id!)}>
+              Background
+            </button>
+          )}
           <button type="button" className="link" onClick={() => onStopTask(t.task_id)}>
             Stop
           </button>
@@ -146,6 +166,8 @@ interface TranscriptProps {
   onKeep?: (text: string) => void;
   /** Opens the workspace on a tab (the inspector, a pull request, the changes). */
   onOpen: (tab: "inspector" | "pr" | "changes") => void;
+  /** Opens a subagent (Agent call id or task id) in the panel's Agents tab. */
+  onOpenAgent?: (key: string) => void;
   /** The pull request on the session's branch, if there is one: its card opens the PR tab. */
   pr?: WorkItem;
   /** The session settings button of the message box (model, effort, mode). */
@@ -157,7 +179,7 @@ interface TranscriptProps {
   agentName?: string;
 }
 
-export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, settings, effort, mode, agentName }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAgent, pr, settings, effort, mode, agentName }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -187,6 +209,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
 
   const working = session.state === "working" || live.busy || (pending !== null && !sendError);
   const failure = !working ? (live.failure ?? (session.state === "failed" ? ((session as { last_error?: string | null }).last_error ? humanError((session as { last_error?: string | null }).last_error) : "The last turn failed") : null)) : null;
+  const hasRunning = Object.values(live.tasks).some((t) => t.status === "running");
   const built = useMemo(() => buildRows(messages, live.aliases, working), [messages, live.aliases, working]);
   const rowList = useMemo(() => {
     const rows = [...withNotices(built.rows, live.notices, stored, built.outputs)];
@@ -194,10 +217,10 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
     if (pending) rows.push({ key: "pending", kind: "user", at, id: null, text: pending.text, pending: true, attachments: pending.attachments });
     // Text being written: a provisional row that the stored message takes over under the same key.
     for (const b of live.blocks) if (b.block === "text" && b.parent_tool_use_id === null && b.text.trim() && !(b.final_uuid && stored.has(b.final_uuid))) rows.push({ key: `s:${b.message_id}:${b.index}`, kind: "text", at, text: b.text, streaming: b.final_uuid === null });
-    if (working || live.activity.status === "compacting") rows.push({ key: "now", kind: "now", at });
+    if (working || live.activity.status === "compacting" || hasRunning) rows.push({ key: "now", kind: "now", at });
     else if (failure) rows.push({ key: "failed", kind: "failed", at });
     return rows;
-  }, [built, live.notices, live.blocks, live.activity.status, stored, pending, working, failure]);
+  }, [built, live.notices, live.blocks, live.activity.status, stored, pending, working, failure, hasRunning]);
   const count = rowList.length;
   // The first assistant row after each message of yours (or at the very start) opens a turn and gets its identity line.
   const turnStarts = useMemo(() => {
@@ -255,6 +278,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
       }),
     [],
   );
+  const backgroundTask = useCallback((toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).catch(app.fail), [session.id, app.fail]);
   const stopTask = useCallback((taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail), [session.id, app.fail]);
 
   const deliver = (text: string, files: Attached[] = []) => {
@@ -363,7 +387,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                 {turnStarts.has(row.key) && <TurnHead name={speaker} at={row.at} />}
                 {row.kind === "work" ? (
 
-                  <Work row={row} open={opened} onToggle={toggle} tasks={live.tasks} onStopTask={stopTask} />
+                  <Work row={row} open={opened} onToggle={toggle} tasks={live.tasks} onStopTask={stopTask} onOpenAgent={onOpenAgent} />
                 ) : row.kind === "text" ? (
                   <TextRow
                     text={row.text}
@@ -424,7 +448,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, pr, sett
                     {row.text}
                   </p>
                 ) : row.kind === "now" ? (
-                  <Now live={live} calls={built.calls} onStopTask={stopTask} />
+                  <Now live={live} calls={built.calls} onStopTask={stopTask} onOpenAgent={onOpenAgent} onBackground={session.harness === "claude_code" ? backgroundTask : undefined} working={working || live.activity.status === "compacting"} />
                 ) : (
                   <p className="turn-failed" role="alert" data-failed>
                     <Icon name="x-circle" />

@@ -7,7 +7,7 @@ use crate::service::AgentService;
 use crate::types::StartOpts;
 use anyhow::{Context, Result};
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::SessionState;
+use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -91,16 +91,17 @@ async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
         "HEAD" => git(&cwd, &["rev-parse", "HEAD"])?,
         branch => branch.to_owned(),
     };
+    let harness = super::service::child_harness(db, child.harness, child.profile_id.as_deref(), parent.harness)?;
+    // Images are read now, not when asked for, and before the worktree is made so a missing one costs nothing.
+    anyhow::ensure!(child.images.is_empty() || harness == Harness::ClaudeCode, "images can only be sent to a Claude Code child");
+    let attachments = child.images.iter().map(|p| crate::types::read_attachment(Path::new(p))).collect::<Result<Vec<_>>>()?;
+    let opts = StartOpts { model: child.model.clone(), attachments, ..StartOpts::default() };
     let branch = branch_for(&child.task, &child.id);
     let worktree = {
         let (worktrees, cwd, branch) = (worktrees.clone(), cwd.clone(), branch.clone());
         tokio::task::spawn_blocking(move || worktrees.create(&cwd, &branch, &base)).await.context("worktree task")??
     };
-    let harness = match &child.profile_id {
-        Some(id) => crate::profiles::ProfileService::new(db).get(id)?.input.harness,
-        None => parent.harness,
-    };
-    let started = crate::profiles::start(agents, db, child.profile_id.as_deref(), harness, Path::new(&worktree.path), &child_prompt(&child.task, &worktree.branch), StartOpts::default()).await;
+    let started = crate::profiles::start(agents, db, child.profile_id.as_deref(), harness, Path::new(&worktree.path), &child_prompt(&child.task, &worktree.branch), opts).await;
     let session_id = match started {
         Ok(id) => id,
         Err(e) => {
@@ -122,8 +123,29 @@ async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
     ChildService::new(db).started(&child.id, &session_id, &worktree)
 }
 
+/// Deletes the folders `spawn_session(parent_images)` saved this child's pasted images in
+/// (`<home>/child-images/<folder>/pasted-N.<ext>`). Images given by path anywhere else are the
+/// caller's and are left alone.
+fn remove_saved_images(home: &Path, child: &ChildSession) {
+    let root = home.join("child-images");
+    let folders: std::collections::BTreeSet<&Path> = child
+        .images
+        .iter()
+        .filter_map(|p| Path::new(p).parent())
+        // A plain name right under the root: `child-images/..` or the root itself never match.
+        .filter(|d| d.parent() == Some(root.as_path()) && matches!(d.components().next_back(), Some(std::path::Component::Normal(_))))
+        .collect();
+    for folder in folders {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 async fn start_or_fail(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, child: ChildSession) -> ChildSession {
-    match start_claimed(agents, db, worktrees, &child).await {
+    let result = start_claimed(agents, db, worktrees, &child).await;
+    // Started or failed, the images are done with: they were read into the start options before
+    // anything else, and a failed child is never started again.
+    remove_saved_images(&cockpit_core::paths::home(), &child);
+    match result {
         Ok(started) => started,
         Err(e) => {
             let message = format!("{e:#}");
@@ -257,7 +279,7 @@ mod tests {
         let reviewer = crate::profiles::ProfileService::new(&db).find("Reviewer").unwrap();
 
         // From the UI: started at once, with the profile applied and the nesting recorded.
-        let first = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "Review the login change".into(), profile: Some(reviewer.id.clone()) }).await.unwrap();
+        let first = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "Review the login change".into(), profile: Some(reviewer.id.clone()), ..Default::default() }).await.unwrap();
         assert_eq!((first.state, first.session_id.as_deref(), first.profile_name.as_deref()), (ChildState::Started, Some("child-1"), Some("Reviewer")));
         let branch = first.branch.clone().unwrap();
         assert!(branch.starts_with("child/review-the-login-change-"), "{branch}");
@@ -272,9 +294,9 @@ mod tests {
 
         // From the agent: queued requests are started by the drain; the cap stops the fourth.
         let children = ChildService::new(&db);
-        children.request(&NewChild { parent_session_id: "parent".into(), task: "two".into(), profile: None }, None).unwrap();
-        children.request(&NewChild { parent_session_id: "parent".into(), task: "three".into(), profile: None }, None).unwrap();
-        let fourth = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "four".into(), profile: None }).await.unwrap_err().to_string();
+        children.request(&NewChild { parent_session_id: "parent".into(), task: "two".into(), profile: None, ..Default::default() }, None).unwrap();
+        children.request(&NewChild { parent_session_id: "parent".into(), task: "three".into(), profile: None, ..Default::default() }, None).unwrap();
+        let fourth = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "four".into(), profile: None, ..Default::default() }).await.unwrap_err().to_string();
         assert!(fourth.contains("limit is 3"), "{fourth}");
         let drained = drain(&agents, &db, worktrees.clone()).await.unwrap();
         assert_eq!(drained.iter().map(|c| (c.state, c.session_id.clone().unwrap())).collect::<Vec<_>>(), [(ChildState::Started, "child-2".to_owned()), (ChildState::Started, "child-3".to_owned())]);
@@ -293,6 +315,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_starts_with_the_model_and_images_it_was_asked_for() {
+        let (sidecar, mut peer) = fake_sidecar(|method, _| match method {
+            "start" => Ok(json!({ "sessionId": "child-1" })),
+            _ => Ok(json!({ "ok": true })),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let agents = AgentService::new(db.clone(), Some(Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar))), vec![]);
+        let worktrees: Arc<dyn Worktrees> = Arc::new(FakeWorktrees { db: db.clone(), root: dir.path().join("wt"), removed: Mutex::default(), dirty: false });
+        session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
+        let image = dir.path().join("shot.png");
+        std::fs::write(&image, b"png").unwrap();
+        let new = NewChild { parent_session_id: "parent".into(), task: "look".into(), model: Some(" claude-sonnet-4-5 ".into()), images: vec![image.to_string_lossy().into_owned()], ..Default::default() };
+        let child = spawn_now(&agents, &db, worktrees, &new).await.unwrap();
+        assert_eq!((child.state, child.model.as_deref(), child.images.len()), (ChildState::Started, Some("claude-sonnet-4-5"), 1));
+        let start = peer.requests.recv().await.unwrap();
+        assert_eq!(start["params"]["model"].as_str(), Some("claude-sonnet-4-5"));
+        assert_eq!(start["params"]["attachments"].as_array().map(Vec::len), Some(1), "{start}");
+    }
+
+    #[tokio::test]
     async fn a_child_that_cannot_start_says_why_and_a_dirty_worktree_is_kept() {
         let (sidecar, _peer) = fake_sidecar(|method, _| match method {
             "start" => Ok(json!({ "sessionId": "child-1" })),
@@ -307,14 +351,14 @@ mod tests {
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         session(&db, "loose", SessionState::Working, Some(&plain.to_string_lossy()));
-        let refused = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "loose".into(), task: "x".into(), profile: None }).await.unwrap_err().to_string();
+        let refused = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "loose".into(), task: "x".into(), profile: None, ..Default::default() }).await.unwrap_err().to_string();
         assert!(refused.contains("is not in a git repository"), "{refused}");
         let listed = ChildService::new(&db).list("loose").unwrap();
         assert_eq!((listed[0].state, listed[0].error.is_some()), (ChildState::Failed, true));
         assert_eq!(ChildService::new(&db).running("loose").unwrap(), 0, "a failed start frees its slot");
 
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
-        let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None }).await.unwrap();
+        let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
         assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"));
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
@@ -322,5 +366,36 @@ mod tests {
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");
         assert!(remove_worktree(&db, worktrees, &child.id, true).await.unwrap().worktree_removed);
         assert_eq!(fake.removed.lock().unwrap().last().unwrap().1, true);
+    }
+
+    #[test]
+    fn a_childs_saved_images_are_deleted_and_nothing_outside_child_images() {
+        let (dir, db) = super::super::service::tests::db();
+        session(&db, "parent", SessionState::Working, Some("/repo"));
+        let home = dir.path().join("home");
+        let saved = home.join("child-images").join("abc");
+        let other = home.join("child-images").join("other");
+        let outside = dir.path().join("mine");
+        for d in [&saved, &other, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("pasted-1.png"), b"png!").unwrap();
+        }
+        for f in [saved.join("pasted-2.png"), home.join("child-images").join("loose.png"), home.join("child-images").join("pasted-1.png"), home.join("pasted-1.png")] {
+            std::fs::write(f, b"png!").unwrap();
+        }
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        let images = vec![
+            path(saved.join("pasted-1.png")),
+            path(saved.join("pasted-2.png")),
+            path(outside.join("pasted-1.png")),
+            path(home.join("child-images").join("loose.png")),
+            path(home.join("child-images").join("..").join("pasted-1.png")),
+            path(other.join("..").join("pasted-1.png")),
+        ];
+        let child = ChildService::new(&db).request(&NewChild { parent_session_id: "parent".into(), task: "look".into(), images, ..Default::default() }, None).unwrap();
+        remove_saved_images(&home, &child);
+        assert!(!saved.exists());
+        assert!(other.join("pasted-1.png").exists() && outside.join("pasted-1.png").exists() && home.join("child-images").join("loose.png").exists());
+        assert!(home.join("pasted-1.png").exists() && home.join("child-images").join("pasted-1.png").exists());
     }
 }

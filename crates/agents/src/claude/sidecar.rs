@@ -384,9 +384,18 @@ mod tests {
     #[test]
     fn discover_reports_a_missing_runtime_or_script_clearly() {
         // Whatever this machine has, discover either works or explains itself; it never panics.
-        match SidecarConfig::discover() {
-            Ok(config) => assert!(config.args.last().unwrap().ends_with("index.ts")),
-            Err(e) => assert!(e.to_string().contains("sidecar") || e.to_string().contains("bun"), "{e}"),
+        // Two shapes: `$COCKPIT_SIDECAR_BIN` (set when this runs under the app) is a compiled
+        // sidecar run as is; otherwise a runtime runs the script, which comes last.
+        match (SidecarConfig::discover(), std::env::var_os("COCKPIT_SIDECAR_BIN")) {
+            (Ok(config), Some(bin)) => assert_eq!((config.program, config.args), (PathBuf::from(bin), Vec::<String>::new())),
+            (Ok(config), None) => {
+                let script = config.args.last().map(PathBuf::from).expect("a script for the runtime to run");
+                assert!(script.ends_with("index.ts") && script.is_file(), "{config:?}");
+            }
+            (Err(e), bin) => {
+                assert!(bin.is_none(), "a compiled sidecar needs no lookup: {e}");
+                assert!(e.to_string().contains("sidecar") || e.to_string().contains("bun"), "{e}");
+            }
         }
     }
 }

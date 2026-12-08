@@ -198,10 +198,11 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
         Some(workspace) => shape(workspace_place(&db, workspace))?,
         None => None,
     };
+    let opening_only = request.prompt.trim().is_empty() && request.attachments.is_empty();
     let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, connectors_off: request.connectors_off, policy_project: request.work_item_id.clone(), ..Default::default() };
     let id = shape(cockpit_agents::profiles::start(&agents, &db, request.profile_id.as_deref(), request.harness, &dir, &request.prompt, opts).await)?;
     let sessions = SessionService::new(&db);
-    if request.prompt.trim().is_empty() {
+    if opening_only {
         // Opened without a first message: no turn is running, and no state event will say so.
         let cwd = dir.to_string_lossy();
         shape(sessions.seen(&SessionSeen { id: &id, harness: request.harness, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(&cwd), transcript_path: None }))?;
@@ -317,6 +318,11 @@ pub async fn session_compact(agents: State<'_, Agents>, session_id: String, inst
 #[tauri::command]
 pub async fn session_checklist(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<TodoItem>> {
     shape(agents.checklist(&session_id).await)
+}
+
+#[tauri::command]
+pub async fn session_subagent_messages(agents: State<'_, Agents>, session_id: String, tool_use_id: String) -> CmdResult<Vec<Message>> {
+    shape(agents.subagent_messages(&session_id, &tool_use_id).await)
 }
 
 #[tauri::command]

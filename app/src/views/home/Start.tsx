@@ -10,7 +10,7 @@ import type { Harness } from "../../types";
 import type { ProfileEntry } from "../../agentsApi";
 import { projectPlaces } from "../project/ProjectView";
 import { HomeBoard } from "./Board";
-import { Composer, putDraft, useDraft } from "../session/Composer";
+import { Composer, putDraft, useDraft, type Attached } from "../session/Composer";
 import { SettingsMenu, useModeControl, useModelControl, type Choice } from "../session/ModelMenu";
 
 const HARNESSES: Harness[] = ["claude_code", "opencode"];
@@ -42,6 +42,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const folder = picked === undefined ? (place?.path ?? null) : picked;
 
   const [draft, setDraft] = useDraft(`new:${projectId ?? ""}`);
+  const [attached, setAttached] = useState<Attached[]>([]);
   // "/" and "@" work before the session exists: the folder's own commands, skills and files.
   const commands = useCallback(() => api.sessionCommands({ cwd: folder ?? undefined }).then((l) => l.commands), [folder]);
   const profiles = useQuery(() => api.profilesList(), [], "profiles");
@@ -51,13 +52,15 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
 
   const send = (plan = false) => {
     const prompt = draft.trim();
-    if (!prompt) return;
+    const files = harness === "claude_code" ? attached : [];
+    if (!prompt && files.length === 0) return;
     // The window moves to the session at once; a start that fails comes back here with the message in the box.
     const key = `new:${projectId ?? ""}`;
     setDraft("");
-    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId }).then(
+    setAttached([]);
+    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
       () => {},
-      () => putDraft(key, prompt),
+      () => (putDraft(key, prompt), setAttached((now) => (now.length ? now : files))),
     );
   };
 
@@ -96,6 +99,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
           commands={folder ? commands : undefined}
           cwd={folder ?? undefined}
           onError={app.fail}
+          attachments={harness === "claude_code" ? attached : undefined}
+          onAttachments={harness === "claude_code" ? setAttached : undefined}
           focusOnMount={!embedded || focus}
           sendMenu={[{ label: "Start in plan mode", onSelect: () => send(true) }]}
           tools={

@@ -125,6 +125,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const [skills, setSkills] = useState(() => listText(entry.skills));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const models = useQuery(() => api.modelsList(), []);
+  const ocModels = useQuery(() => (draft.harness === "opencode" ? api.opencodeModels() : Promise.resolve([] as string[])), [draft.harness]);
   const [dirty, setDirty] = useState(false);
   const set = <K extends keyof ProfileInput>(key: K, value: ProfileInput[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -186,10 +187,19 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const position = list.findIndex((p) => p.id === entry.id);
   const model = models.data?.find((m) => m.value === draft.model);
   const fallback = models.data?.find((m) => m.value === "default");
-  const modelName = draft.model === null ? (fallback ? nameOfModel(fallback) : "Default model") : model ? nameOfModel(model) : draft.model;
+  const oc = draft.harness === "opencode";
+  const childDefaults = useQuery(() => api.childrenSettings(), [], "children-settings");
+  const isChildDefault = childDefaults.data?.default_profile === entry.id;
+  const setChildDefault = (on: boolean) =>
+    childDefaults.data &&
+    void api.childrenSetSettings({ ...childDefaults.data, default_profile: on ? entry.id : null }).then(() => {
+      childDefaults.reload();
+      app.notify(on ? `Child sessions now start as ${draft.name || "this agent"}` : "Child sessions start like their parent again");
+    }, app.fail);
+  const modelName = oc ? (draft.model ?? "OpenCode default") : draft.model === null ? (fallback ? nameOfModel(fallback) : "Default model") : model ? nameOfModel(model) : draft.model;
   const efforts = model?.effort_levels?.length ? model.effort_levels : EFFORTS;
 
-  const summary = [draft.harness === "opencode" ? "OpenCode" : null, modelName, draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : null, draft.permission_mode ? modeLabel(draft.permission_mode) : null].filter(Boolean).join(" · ");
+  const summary = [oc ? "OpenCode" : null, modelName, draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : null, draft.permission_mode ? modeLabel(draft.permission_mode) : null].filter(Boolean).join(" · ");
   return (
     <Page
       data-main="agents"
@@ -206,6 +216,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
           <Menu
             label="Agent actions"
             items={[
+              { label: "Use for child sessions", title: "When an agent starts a child session without naming one, it runs as this agent", checked: isChildDefault, onSelect: () => setChildDefault(!isChildDefault) },
               { label: "Duplicate", icon: "copy", onSelect: () => void duplicate() },
               { label: "Move up", icon: "up", disabled: position <= 0, onSelect: () => move(-1) },
               { label: "Move down", icon: "down", disabled: position < 0 || position >= list.length - 1, onSelect: () => move(1) },
@@ -225,29 +236,40 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
             ...(models.data ?? []).map((m: ModelInfo) => ({ label: nameOfModel(m), title: m.description, checked: m.value === draft.model, onSelect: () => (set("model", m.value), m.supports_effort || set("effort", null)) })),
           ]}
         />}
+        {draft.harness === "opencode" && <Menu
+          label="Agent model"
+          trigger={<span className="composer-chip">{draft.model ?? "OpenCode default"}</span>}
+          items={[
+            { label: "OpenCode default", checked: draft.model === null, onSelect: () => set("model", null) },
+            ...(ocModels.error ? [{ label: "Could not list OpenCode models", disabled: true, onSelect: () => {} }] : []),
+            ...(ocModels.data ?? []).map((m) => ({ label: m, checked: m === draft.model, onSelect: () => set("model", m) })),
+          ]}
+        />}
         {draft.harness === "claude_code" && <Menu
           label="Agent effort"
           trigger={<span className="composer-chip">{draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : "Default effort"}</span>}
           items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e[0]!.toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
         />}
-        <Menu
+        {!oc && <Menu
           label="Agent permission mode"
           trigger={<span className="composer-chip">{draft.permission_mode ? modeLabel(draft.permission_mode) : "Ask"}</span>}
           items={[{ label: "Default", checked: draft.permission_mode === null, onSelect: () => set("permission_mode", null) }, ...MODES.map(([value, label, title]) => ({ label, title, danger: value === "bypass_permissions", checked: draft.permission_mode === value, onSelect: () => set("permission_mode", value) }))]}
-        />
+        />}
         <Menu
           label="Harness"
           trigger={<span className="composer-chip">{draft.harness === "opencode" ? "OpenCode" : "Claude Code"}</span>}
           items={[
-            { label: "Claude Code", checked: draft.harness === "claude_code", onSelect: () => set("harness", "claude_code" as Harness) },
-            { label: "OpenCode", checked: draft.harness === "opencode", onSelect: () => set("harness", "opencode" as Harness) },
+            { label: "Claude Code", checked: draft.harness === "claude_code", onSelect: () => draft.harness !== "claude_code" && (set("harness", "claude_code" as Harness), set("model", null), set("effort", null)) },
+            { label: "OpenCode", checked: draft.harness === "opencode", onSelect: () => draft.harness !== "opencode" && (set("harness", "opencode" as Harness), set("model", null), set("effort", null)) },
           ]}
         />
       </div>
       <textarea className="input agent-text" rows={8} aria-label="Instructions" value={draft.prompt_append} placeholder="How it should work. Added to the system prompt." onChange={(e) => set("prompt_append", e.target.value)} />
+      {oc && <p className="set-note">OpenCode runs this agent with its own permission and tool settings, and asks here when it needs approval. Instructions are added to the start of its first message.</p>}
       <details className="agent-advanced">
         <summary>Advanced</summary>
         <div className="set-group">
+          {!oc && <>
           <label className="set-row">
             <span>Read-only</span>
             <button type="button" role="switch" className="switch" aria-checked={draft.read_only} aria-label="Read-only" onClick={() => set("read_only", !draft.read_only)} />
@@ -265,6 +287,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
               ]}
             />
           </div>
+          </>}
           <div className="set-row">
             <span>Starts</span>
             <Menu
@@ -273,6 +296,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
               items={FOLDERS.map(([value, label]) => ({ label, checked: draft.folder === value, onSelect: () => set("folder", value) }))}
             />
           </div>
+          {!oc && <>
           <label className="set-row">
             <span>Skills to prefer</span>
             <input className="input agent-inline" value={skills} placeholder="explain, review" onChange={(e) => (setSkills(e.target.value), setDirty(true))} />
@@ -285,6 +309,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
             <span>Removed tools</span>
             <input className="input agent-inline" value={disallowed} placeholder="Edit, Write" onChange={(e) => (setDisallowed(e.target.value), setDirty(true))} />
           </label>
+          </>}
         </div>
       </details>
       <span className="sr-only">{summary}</span>

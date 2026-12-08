@@ -28,6 +28,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 2, sql: include_str!("../migrations/002_parity.sql") },
     Migration { version: 3, sql: include_str!("../migrations/003_profiles_connectors_children.sql") },
     Migration { version: 4, sql: include_str!("../migrations/004_connector_controls.sql") },
+    Migration { version: 5, sql: include_str!("../migrations/005_child_runtime.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.

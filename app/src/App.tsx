@@ -10,6 +10,7 @@ import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
 import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
 import type { Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkItem } from "./types";
+import type { Attachment } from "./liveTypes";
 import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
 import { optimistic } from "./lib/cache";
@@ -29,6 +30,8 @@ export interface StartOptions {
   permissionMode?: PermissionMode | null;
   /** Start from an agent profile (`Profile.id`). */
   profileId?: string | null;
+  /** Images and PDFs sent with the first message (Claude Code only). */
+  attachments?: Attachment[];
 }
 
 export interface AppState extends Toaster {
@@ -120,7 +123,7 @@ export function App() {
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));
-      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, profile_id: o.profileId ?? null });
+      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
       void optimistic<Prompts, Session>("prompts", (p) => ({ ...p, [ghost]: o.prompt }), work).catch(() => {});
       return optimistic<Session[], Session>("sessions", (list) => [row, ...list], work, (session) => (list) => [session, ...list.filter((s) => s.id !== session.id)]).then(
         (session) => {

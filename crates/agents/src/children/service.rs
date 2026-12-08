@@ -4,20 +4,22 @@ use crate::profiles::store::{setting, set_setting};
 use crate::profiles::ProfileService;
 use anyhow::{Context, Result};
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::SessionState;
+use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension, Row};
 use std::collections::BTreeMap;
 
 const MAX_KEY: &str = "children.max";
 const APPROVAL_KEY: &str = "children.require_approval";
+const DEFAULT_PROFILE_KEY: &str = "children.default_profile";
 /// More than this many agent processes on one Mac is never what the user meant.
 pub const MAX_CHILDREN_LIMIT: u32 = 8;
 
 const SELECT: &str = "SELECT c.id, c.parent_session_id, c.session_id, c.task, c.profile_id,
     COALESCE(sp.profile_name, (SELECT name FROM agent_profiles p WHERE p.id = c.profile_id)),
     c.state, c.workspace_id, c.worktree_path, c.branch, c.error, c.worktree_removed_at IS NOT NULL,
-    s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at
+    s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at,
+    c.harness, c.model, c.images
   FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
@@ -28,6 +30,9 @@ fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
         task: r.get(3)?,
         profile_id: r.get(4)?,
         profile_name: r.get(5)?,
+        harness: r.get(18)?,
+        model: r.get(19)?,
+        images: r.get::<_, Option<String>>(20)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
         state: r.get(6)?,
         workspace_id: r.get(7)?,
         worktree_path: r.get(8)?,
@@ -41,6 +46,64 @@ fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
     })
+}
+
+/// The harness a child runs on: the one asked for, else its profile's (by id), else its parent's.
+pub fn child_harness(db: &Db, asked: Option<Harness>, profile_id: Option<&str>, parent: Harness) -> Result<Harness> {
+    Ok(match (asked, profile_id) {
+        (Some(harness), _) => harness,
+        (None, Some(id)) => ProfileService::new(db).get(id)?.input.harness,
+        (None, None) => parent,
+    })
+}
+
+/// What a spawn request will run as, worked out before anything is asked or recorded.
+#[derive(Debug, Clone)]
+pub struct Runtime {
+    /// The profile named, else the default child profile when nothing at all was named.
+    pub profile: Option<crate::profiles::types::Profile>,
+    pub harness: Harness,
+    /// The model asked for (trimmed); recorded on the row. The profile's model is applied at start.
+    pub model: Option<String>,
+}
+
+impl Runtime {
+    /// The model that will actually run: the one asked for, else the profile's.
+    pub fn shown_model(&self) -> Option<&str> {
+        self.model.as_deref().or_else(|| self.profile.as_ref().and_then(|p| p.input.model.as_deref()))
+    }
+
+    /// `(Reviewer) on Claude Code with model opus`, for the decision card.
+    pub fn describe(&self) -> String {
+        let name = self.profile.as_ref().map(|p| format!(" ({})", p.input.name)).unwrap_or_default();
+        let harness = if self.harness == Harness::Opencode { "OpenCode" } else { "Claude Code" };
+        let model = self.shown_model().map(|m| format!(" with model {m}")).unwrap_or_default();
+        format!("{name} on {harness}{model}")
+    }
+}
+
+/// Checks a request's harness, model and images. Images must be absolute paths of readable png,
+/// jpg, gif, webp or pdf files, and only Claude Code takes them.
+fn check_runtime(new: &NewChild, runtime: &Runtime) -> Result<()> {
+    if let (Harness::Opencode, Some(model)) = (runtime.harness, &runtime.model) {
+        anyhow::ensure!(model.split_once('/').is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()), "an OpenCode model is providerID/modelID (e.g. opencode-go/deepseek-v4.1), got {model:?}");
+    }
+    if let (Some(profile), None) = (&runtime.profile, &runtime.model) {
+        // The profile's model would be applied to a harness it was not written for.
+        if let (Some(model), true) = (&profile.input.model, profile.input.harness != runtime.harness) {
+            anyhow::bail!("profile {} uses model {model} on {}; name a model for {} too", profile.input.name, profile.input.harness, runtime.harness);
+        }
+    }
+    if !new.images.is_empty() {
+        anyhow::ensure!(runtime.harness == Harness::ClaudeCode, "images can only be sent to a Claude Code child; OpenCode children do not take attachments yet. Leave images out, or use harness claude_code");
+        for image in &new.images {
+            let path = std::path::Path::new(image);
+            anyhow::ensure!(path.is_absolute(), "image path {image:?} must be absolute");
+            anyhow::ensure!(path.is_file(), "image {image} does not exist or is not a file");
+            crate::types::read_attachment(path)?;
+        }
+    }
+    Ok(())
 }
 
 pub struct ChildService<'a> {
@@ -57,13 +120,19 @@ impl<'a> ChildService<'a> {
         Ok(ChildSettings {
             max_children: setting(self.db, MAX_KEY)?.and_then(|v| v.parse().ok()).unwrap_or(default.max_children),
             require_approval: setting(self.db, APPROVAL_KEY)?.map(|v| v != "false").unwrap_or(default.require_approval),
+            default_profile: setting(self.db, DEFAULT_PROFILE_KEY)?.filter(|v| !v.is_empty()),
         })
     }
 
     pub fn set_settings(&self, settings: ChildSettings) -> Result<ChildSettings> {
         anyhow::ensure!((1..=MAX_CHILDREN_LIMIT).contains(&settings.max_children), "children at once must be between 1 and {MAX_CHILDREN_LIMIT}");
         set_setting(self.db, MAX_KEY, &settings.max_children.to_string())?;
+        let default_profile = match settings.default_profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(id) => ProfileService::new(self.db).get(id)?.id,
+            None => String::new(),
+        };
         set_setting(self.db, APPROVAL_KEY, &settings.require_approval.to_string())?;
+        set_setting(self.db, DEFAULT_PROFILE_KEY, &default_profile)?;
         self.settings()
     }
 
@@ -84,6 +153,23 @@ impl<'a> ChildService<'a> {
         Ok(())
     }
 
+    /// What `new` will run as, checked: harness and model asked for > the profile named > the
+    /// default child profile (only when nothing was named) > the parent's harness.
+    pub fn runtime(&self, new: &NewChild, parent: Harness) -> Result<Runtime> {
+        let model = new.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned);
+        let profiles = ProfileService::new(self.db);
+        let profile = match new.profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(profile) => Some(profiles.find(profile)?),
+            // A default that was deleted since is no default.
+            None if new.harness.is_none() && model.is_none() => self.settings()?.default_profile.and_then(|id| profiles.get(&id).ok()),
+            None => None,
+        };
+        let harness = new.harness.or(profile.as_ref().map(|p| p.input.harness)).unwrap_or(parent);
+        let runtime = Runtime { profile, harness, model };
+        check_runtime(new, &runtime)?;
+        Ok(runtime)
+    }
+
     /// Records a spawn request after checking the parent, the profile and the cap. With
     /// `inbox_item` it waits for that decision card (`AwaitingApproval`); without, it is `Queued`.
     pub fn request(&self, new: &NewChild, inbox_item: Option<&str>) -> Result<ChildSession> {
@@ -91,16 +177,15 @@ impl<'a> ChildService<'a> {
         anyhow::ensure!(!task.is_empty(), "a child session needs a task prompt");
         let parent = SessionService::new(self.db).get(&new.parent_session_id)?.with_context(|| format!("no session {}", new.parent_session_id))?;
         anyhow::ensure!(parent.cwd.is_some(), "session {} has no folder, so a child cannot get a worktree of its repository", parent.id);
-        let profile_id = match new.profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            Some(profile) => Some(ProfileService::new(self.db).find(profile)?.id),
-            None => None,
-        };
+        let runtime = self.runtime(new, parent.harness)?;
+        let (profile_id, model) = (runtime.profile.map(|p| p.id), runtime.model);
         self.ensure_slot(&parent.id)?;
         let id = cockpit_core::new_id();
         let state = if inbox_item.is_some() { ChildState::AwaitingApproval } else { ChildState::Queued };
+        let images = (!new.images.is_empty()).then(|| serde_json::to_string(&new.images)).transpose()?;
         self.db.conn()?.execute(
-            "INSERT INTO child_sessions (id, parent_session_id, task, profile_id, state, inbox_item_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-            params![id, parent.id, task, profile_id, state, inbox_item, cockpit_core::now()],
+            "INSERT INTO child_sessions (id, parent_session_id, task, profile_id, state, inbox_item_id, created_at, updated_at, harness, model, images) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
+            params![id, parent.id, task, profile_id, state, inbox_item, cockpit_core::now(), new.harness, model, images],
         )?;
         self.get(&id)
     }
@@ -234,7 +319,7 @@ pub(crate) mod tests {
     }
 
     fn new(task: &str) -> NewChild {
-        NewChild { parent_session_id: "parent".into(), task: task.into(), profile: None }
+        NewChild { parent_session_id: "parent".into(), task: task.into(), ..Default::default() }
     }
 
     fn worktree(n: &str) -> ChildWorktree {
@@ -246,7 +331,7 @@ pub(crate) mod tests {
         let (_dir, db) = db();
         let svc = ChildService::new(&db);
         session(&db, "parent", SessionState::Working, Some("/repo"));
-        assert_eq!(svc.settings().unwrap(), ChildSettings { max_children: 3, require_approval: true });
+        assert_eq!(svc.settings().unwrap(), ChildSettings { max_children: 3, require_approval: true, default_profile: None });
         assert!(svc.request(&new("  "), None).is_err());
         assert!(svc.request(&NewChild { parent_session_id: "ghost".into(), ..new("x") }, None).unwrap_err().to_string().contains("no session ghost"));
         assert!(svc.request(&NewChild { profile: Some("nobody".into()), ..new("x") }, None).unwrap_err().to_string().contains("no profile named"));
@@ -266,8 +351,8 @@ pub(crate) mod tests {
         assert_eq!(svc.running("parent").unwrap(), 2);
         svc.request(&new("task 4"), None).unwrap();
         // The limit is the user's to change, within reason.
-        assert!(svc.set_settings(ChildSettings { max_children: 0, require_approval: true }).is_err());
-        assert_eq!(svc.set_settings(ChildSettings { max_children: 5, require_approval: false }).unwrap(), ChildSettings { max_children: 5, require_approval: false });
+        assert!(svc.set_settings(ChildSettings { max_children: 0, require_approval: true, default_profile: None }).is_err());
+        assert_eq!(svc.set_settings(ChildSettings { max_children: 5, require_approval: false, default_profile: None }).unwrap(), ChildSettings { max_children: 5, require_approval: false, default_profile: None });
         svc.request(&new("task 5"), None).unwrap();
     }
 
