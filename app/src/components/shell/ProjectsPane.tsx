@@ -2,7 +2,7 @@
 // archived and deleted here; the one that is open lists its sessions. Lanes by state are the Work board's, not this list's.
 import { useState } from "react";
 import { useApp } from "../../App";
-import { routeHash, sessionRoute, type Entry } from "../../lib/model";
+import { atWork, routeHash, sessionRoute, type Entry } from "../../lib/model";
 import { isGhost } from "../../lib/starting";
 import { Glyph, markGlyph } from "../glyphs";
 import { Button, Dialog, InlineEdit, Menu } from "../ui";
@@ -60,7 +60,7 @@ export function ProjectRow({ entry, current, live, blocked }: { entry: Entry; cu
           )
         }
       />
-      {open && nest([...entry.sessions].filter((x) => x.state !== "done" || routeHash(sessionRoute(x)) === current).sort((a, b) => b.updated_at.localeCompare(a.updated_at))).map(({ session }) => <SessionRow key={session.id} session={session} child current={current} blocked={blocked.has(session.id)} phrase={session.state === "working" ? live[session.id] : undefined} />)}
+      {open && nest([...entry.sessions].filter((x) => x.state !== "done" || routeHash(sessionRoute(x)) === current).sort((a, b) => b.updated_at.localeCompare(a.updated_at))).map(({ session }) => <SessionRow key={session.id} session={session} child current={current} blocked={blocked.has(session.id)} phrase={atWork(session) ? live[session.id] : undefined} />)}
       {deleting && (
         <Dialog
           title={`Delete ${item.title}?`}

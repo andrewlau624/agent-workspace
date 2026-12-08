@@ -8,7 +8,7 @@ import { TitleBar } from "./components/shell/TitleBar";
 import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
-import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
+import { atWork, buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
 import type { AttentionItem, FolderChoice, Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkIntent, WorkItem } from "./types";
 import type { Attachment } from "./liveTypes";
 import { blocksSession } from "./components/AnswerCard";
@@ -282,7 +282,7 @@ export function App() {
   const archive = useCallback(
     (entry: Parameters<AppState["archive"]>[0]) => {
       const [kind, id] = entry.item ? (["item", entry.item.id] as const) : (["session", entry.sessions![0]!.id] as const);
-      const running = (entry.sessions ?? []).filter((s) => s.state === "working");
+      const running = (entry.sessions ?? []).filter(atWork);
       // The row leaves and the window moves on at once; the backend follows. A run that had already stopped is not a reason to keep it out of the archive.
       const shown = parseRoute(location.hash);
       if (location.hash.startsWith(routeHash(entry.route)) || (shown.view === "session" && (entry.sessions ?? []).some((x) => x.id === shown.id))) go(kind === "item" ? { view: "work" } : { view: "home" });

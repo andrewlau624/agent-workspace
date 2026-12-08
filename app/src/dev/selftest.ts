@@ -11,6 +11,7 @@
 //   VITE_COCKPIT_SELFTEST_DIR   folder the test session starts in (an empty temp folder)
 //   VITE_COCKPIT_SELFTEST_FLOW  name of the workflow "Run now" is clicked on
 import { api } from "../api";
+import { atWork } from "../lib/model";
 
 const env = import.meta.env as Record<string, string | undefined>;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -678,7 +679,7 @@ Object.assign(steps, {
     click(".dash .ask .btn", "Allow");
     const cleared = await until(() => all(".dash .ask").length === 0, 10_000);
     let final = await api.sessionsGet(sid);
-    for (let n = 0; n < 240 && final && (final.state === "working" || final.state === "waiting"); n++) (await sleep(500), (final = await api.sessionsGet(sid)));
+    for (let n = 0; n < 240 && final && (atWork(final) || final.state === "waiting"); n++) (await sleep(500), (final = await api.sessionsGet(sid)));
     await go(`#/item/${encodeURIComponent(item.id)}/${encodeURIComponent(`s:${sid}`)}`);
     await sleep(1500);
     await report("d permission", { asked, card, shown, cleared, state: final?.state, tools: texts(".tool-head").map((t) => t.slice(0, 80)), lastAssistant: texts(".msg-assistant").slice(-1), toasts: texts(".toast") });

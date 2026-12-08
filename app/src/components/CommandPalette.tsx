@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useFocusTrap } from "../lib/hooks";
 import { openTarget } from "../lib/nav";
 import type { SearchHit } from "../types";
-import { baseName, entryOf, RAIL, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
+import { atWork, baseName, entryOf, RAIL, recentFolders, sessionRoute, sessionTitle, type Route } from "../lib/model";
 import { RAIL_META } from "./shell/Rail";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
@@ -110,7 +110,7 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
     const projectId = app.route.view === "item" ? app.route.id : session?.work_item_id;
     const project = projectId ? app.items.find((i) => i.id === projectId) : undefined;
     const here: Command[] = [
-      session?.state === "working" && { id: "stop", label: "Stop the run", hint: "⌘.", icon: "stop" as const, run: () => void api.sessionInterrupt(session.id).catch(app.fail) },
+      session && atWork(session) && { id: "stop", label: "Stop the run", hint: "⌘.", icon: "stop" as const, run: () => void api.sessionInterrupt(session.id).catch(app.fail) },
       session && { id: "panel", label: "Show or hide the panel", icon: "panel" as const, run: () => viewCommand("panel") },
       session && { id: "terminals", label: "Show or hide terminals", hint: "⌘J", icon: "terminal" as const, run: () => viewCommand("terminals") },
       session && { id: "notes", label: "Show or hide notes", icon: "file" as const, run: () => viewCommand("artifacts") },

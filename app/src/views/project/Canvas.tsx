@@ -12,7 +12,7 @@ import { AnswerCard } from "../../components/AnswerCard";
 import { Markdown } from "../../components/Markdown";
 import { Chip, Icon, IconButton, Live, StateMark } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
-import { baseName, sessionMark, sessionTitle } from "../../lib/model";
+import { atWork, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { CanvasEdge, CanvasNode, InboxItem, ProjectResource, Session, WorkItem } from "../../types";
 import { BrandMark } from "../../components/BrandMark";
 import { describeSource } from "./Sources";
@@ -185,7 +185,7 @@ const Box = memo(function Box({ node, source, item, session, title, selected, ta
         <span className="node-pill">
           <Icon name={node.kind === "session" ? "chat" : "file"} />
           <span className="chip-text">{title}</span>
-          {session && (session.state === "working" ? <Live /> : <StateMark mark={sessionMark(session, false)} />)}
+          {session && (atWork(session) ? <Live /> : <StateMark mark={sessionMark(session, false)} />)}
         </span>
       )}
       <div className="node-body">

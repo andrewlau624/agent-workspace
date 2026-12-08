@@ -6,7 +6,7 @@ import { useApp } from "../../../App";
 import { api } from "../../../api";
 import type { ChildSession } from "../../../agentsApi";
 import { Button, Dialog, Empty, Icon, Live as LiveDot } from "../../../components/ui";
-import { keptWorktree } from "../../../lib/model";
+import { childAtWork, keptWorktree } from "../../../lib/model";
 import { humanError } from "../../../lib/errors";
 import { Markdown } from "../../../components/Markdown";
 import type { Message, Session, TaskOutput } from "../../../types";
@@ -68,7 +68,7 @@ const opens = (e: AgentEntry) => e.agent || hasOutput(e);
 const statusWord = (e: AgentEntry) => (e.task?.status === "running" ? null : e.task?.status === "failed" ? "Failed" : e.task?.status === "stopped" ? "Stopped" : null);
 
 const childAgent = (k: ChildSession) => [k.profile_name ?? (k.harness === "opencode" ? "OpenCode" : "Claude Code"), k.model].filter(Boolean).join(" · ");
-const childState = (k: ChildSession) => (k.state === "started" ? (k.session_state === "working" ? null : (k.session_state ?? "started")) : k.state.replace(/_/g, " "));
+const childState = (k: ChildSession) => (k.state === "started" ? (childAtWork(k) ? null : (k.session_state ?? "started")) : k.state.replace(/_/g, " "));
 
 export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: Session; live: Live; kids: ChildSession[]; focus: string | null; onFocus: (key: string | null) => void }) {
   const app = useApp();
@@ -77,7 +77,7 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
   const now = useNow(running);
   const stop = (taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail);
   const background = (toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).then((ok) => ok || app.notify("It had already finished"), app.fail);
-  const kidsWorking = kids.some((k) => k.state === "started" && (k.session_state === "working" || k.session_state === "waiting" || k.session_state === "background"));
+  const kidsWorking = kids.some((k) => childAtWork(k) || (k.state === "started" && k.session_state === "waiting"));
   const [stopping, setStopping] = useState(false);
   const stopChildren = () => {
     setStopping(true);
@@ -126,7 +126,7 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
                     Remove worktree anyway
                   </button>
                 )}
-                {k.state === "started" && k.session_state === "working" && <LiveDot />}
+                {childAtWork(k) && <LiveDot />}
                 {k.session_id && <Icon name="arrow-right" size="sm" />}
               </span>
             </li>

@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "../../api";
 import { humanError } from "../../lib/errors";
+import { atWork } from "../../lib/model";
 import { toolCapability } from "../../lib/tools";
 import { applyStream, type StreamedBlock } from "../../liveTypes";
-import type { LiveEvent, LiveState, Message, PermissionMode, QueuedMessage, SlashCommand, TaskUsage, TodoItem } from "../../types";
+import type { LiveEvent, LiveState, Message, PermissionMode, QueuedMessage, Session, SlashCommand, TaskUsage, TodoItem } from "../../types";
 
 export interface TaskRun {
   task_id: string;
@@ -77,6 +78,15 @@ const task = (d: Data, key: string, patch: Partial<TaskRun>): Data => {
   const now = d.tasks[key] ?? { task_id: key, tool_use_id: null, description: "", subagent_type: null, usage: null, summary: null, last_tool: null, status: "running" as const, started: Date.now(), messages: [], task_type: null, background: false, output_file: null, parent_task_id: null };
   return { ...d, tasks: { ...d.tasks, [key]: { ...now, ...patch } } };
 };
+/** The tasks the session's row lists as still running (`Session.background_tasks`, kept by the lifecycle) that the
+ *  live stream has not named, as task runs: what a transcript opened after the turn ended shows as running. */
+export function rowTasks(session: Session, tasks: Record<string, TaskRun>): TaskRun[] {
+  if (!atWork(session)) return [];
+  const known = new Set(Object.values(tasks).map((t) => t.task_id));
+  return session.background_tasks
+    .filter((t) => !known.has(t.task_id))
+    .map((t) => ({ task_id: t.task_id, tool_use_id: null, description: t.description, subagent_type: null, usage: null, summary: null, last_tool: null, status: "running" as const, started: Date.parse(t.started_at), messages: [], task_type: t.task_type, background: true, output_file: null, parent_task_id: t.parent_task_id }));
+}
 const taskKey = (d: Data, taskId: string, toolUseId?: string | null) => Object.keys(d.tasks).find((k) => d.tasks[k]!.task_id === taskId) ?? toolUseId ?? taskId;
 
 function step(d: Data, ev: LiveEvent, stored: ReadonlySet<string>): Data {

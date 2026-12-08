@@ -8,13 +8,13 @@ import { Markdown } from "../../components/Markdown";
 import { Button, Icon, IconButton, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { humanError, sidecarNotReady } from "../../lib/errors";
-import { HARNESS_LABEL, openStop, prTone, retryLine, STOP_LABEL } from "../../lib/model";
+import { HARNESS_LABEL, inTurn, openStop, prTone, retryLine, STOP_LABEL } from "../../lib/model";
 import { useActive } from "../../lib/hooks";
 import { takeSeed } from "../../lib/starting";
 import type { PermissionMode } from "../../types";
 import type { Checkpoint, RewindPreview, Session, SessionInspection, SessionStop, WorkItem } from "../../types";
 import { Composer, useDraft, type Attached } from "./Composer";
-import type { Live } from "./live";
+import { rowTasks, type Live, type TaskRun } from "./live";
 import { buildRows, tokens, took, withNotices, withPrCards, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
 import { taskKind } from "./panel/Agents";
@@ -59,12 +59,12 @@ const UserRow = memo(function UserRow({ row, menu }: { row: Extract<Row, { kind:
 });
 
 /** The one live line of a running turn: what it is doing now and for how long. Thinking opens to the text as it is written. */
-function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = true }: { live: Live; calls: Map<string, Extract<Step, { kind: "call" }>>; onStopTask: (taskId: string) => void; onOpenAgent?: (key: string) => void; /** Claude Code only: move a running foreground call to the background. */ onBackground?: (toolUseId: string) => void; working?: boolean }) {
+function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = true, stored = [] }: { live: Live; calls: Map<string, Extract<Step, { kind: "call" }>>; onStopTask: (taskId: string) => void; onOpenAgent?: (key: string) => void; /** Claude Code only: move a running foreground call to the background. */ onBackground?: (toolUseId: string) => void; working?: boolean; /** Still running by the session's row, not yet named live (`rowTasks`). */ stored?: TaskRun[] }) {
   const now = useNow(true);
   const [open, setOpen] = useState(false);
   const a = live.activity;
   // A subagent's own shells are its business: they show inside it, not as rows of their own.
-  const running = Object.values(live.tasks).filter((t) => t.status === "running" && !t.parent_task_id);
+  const running = [...Object.values(live.tasks), ...stored].filter((t) => t.status === "running" && !t.parent_task_id);
   const top = live.blocks.filter((b) => b.parent_tool_use_id === null);
   const thinking = [...top].reverse().find((b) => b.block === "thinking");
   const last = top[top.length - 1];
@@ -198,7 +198,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
     if (pending && users > pending.users) setPending(null);
   }, [users, pending]);
 
-  const working = session.state === "working" || live.busy || (pending !== null && !sendError);
+  const working = inTurn(session) || live.busy || (pending !== null && !sendError);
   // The stored stop record says how it stopped, after a reload too; the live failure covers the moment before the row catches up.
   const stopped = working ? null : openStop(session);
   const failure = working ? null : stopped ? stopText(stopped) : (live.failure ?? (session.state === "failed" ? "The last turn failed" : null));
@@ -206,7 +206,9 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
   // The row says it runs again at once; the returned row replaces it until the list is read again.
   const resumeNow = () =>
     void optimistic<Session[], Session>("sessions", (list) => list.map((x) => (x.id === session.id ? { ...x, state: "working" } : x)), api.sessionRetryNow(session.id), (row) => (list) => list.map((x) => (x.id === row.id ? row : x))).catch(app.fail);
-  const hasRunning = Object.values(live.tasks).some((t) => t.status === "running");
+  // After a reload the live stream has not said what still runs; the session's row has (`background_tasks`).
+  const rowRunning = useMemo(() => rowTasks(session, live.tasks), [session, live.tasks]);
+  const hasRunning = Object.values(live.tasks).some((t) => t.status === "running") || rowRunning.length > 0;
   const built = useMemo(() => buildRows(messages, live.aliases, working), [messages, live.aliases, working]);
   const rowList = useMemo(() => {
     const rows = [...withNotices(withPrCards(built.rows, prs, working || hasRunning), live.notices, stored, built.outputs)];
@@ -444,7 +446,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
                     {row.text}
                   </p>
                 ) : row.kind === "now" ? (
-                  <Now live={live} calls={built.calls} onStopTask={stopTask} onOpenAgent={onOpenAgent} onBackground={session.harness === "claude_code" ? backgroundTask : undefined} working={working || live.activity.status === "compacting"} />
+                  <Now live={live} calls={built.calls} onStopTask={stopTask} onOpenAgent={onOpenAgent} onBackground={session.harness === "claude_code" ? backgroundTask : undefined} working={working || live.activity.status === "compacting"} stored={rowRunning} />
                 ) : (
                   <p className="turn-failed" role="alert" data-failed>
                     <Icon name="x-circle" />
