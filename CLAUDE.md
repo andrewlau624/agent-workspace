@@ -31,6 +31,9 @@ The repo is not rustfmt-formatted (long lines on purpose): do not run `cargo fmt
   `app/src/lib/refs.ts` in the UI. Never parse a URL by hand.
 - Tool names and capability sets (reads / edits / spawns, aliases like Task→Agent): `cockpit_core::tools`
   (`crates/core/src/tools.rs`), and `app/src/lib/tools.ts` in the UI. Never list tool names inline.
+- Model cost, speed and the plan's usage: `cockpit_agents::routing` (`ModelFactsService` measured per turn from
+  `UsageEvent::models`, `UsageWindowService` from rate-limit events and plan usage, `RoutingService` for the fallback
+  setting). Never decide by a model's name; a child's model choice goes through `ChildService::runtime`.
 - Processes the app starts (sidecar, terminals, `claude -p`, opencode) get the login shell's environment captured
   at boot (the `cockpit_core` env module); find binaries with its `find_program`, and the `cockpit` binary with its
   one resolver. A missing binary is an `errors` row, never a silent omission.

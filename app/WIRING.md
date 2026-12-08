@@ -180,7 +180,8 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 
 - `sessionInspect(sessionId: string): Promise<SessionInspection>` → `session_inspect`: context, usage per turn and total, what was loaded (memory files, skills, MCP, hooks, subagents) and tools; every section lists what it could not fill in `unavailable` with the reason.
 - `sessionInspectFollow(sessionId: string, onUpdate: (update: InspectUpdate) => void): Unsubscribe` → `session_inspect_follow` / `session_inspect_unfollow`: a snapshot now and on every change (terminal sessions too), with usage / init / compaction events of an app-driven turn in between.
-- `modelsList(): Promise<ModelInfo[]>` → `models_list`: the models to offer in a picker.
+- `modelsList(): Promise<ModelInfo[]>` → `models_list`: the models to offer in a picker. Each `value → resolved_model` is kept (`model_aliases`), so facts measured under a model id are found by the alias a profile pins.
+- `opencodeModels(): Promise<string[]>` → `opencode_models`: `opencode models --verbose`; the list prices in its metadata are kept for the model facts (see Routing).
 - `sessionSetModel(sessionId: string, model: string): Promise<SettingChange>` → `session_set_model`: `applied: "live"` when the app hosts the session (also mid-turn), else `"next_resume"`; persisted per session.
 - `sessionSetPermissionMode(sessionId: string, mode: PermissionMode): Promise<SettingChange>` → `session_set_permission_mode`: same rule; `mode` is snake_case (`accept_edits`).
 - `sessionSetEffort(sessionId: string, effort: Effort): Promise<SettingChange>` → `session_set_effort`: same rule.
@@ -330,7 +331,7 @@ Otherwise label the "always allow" choices from `suggestions[i].label`; show "as
 api.sessionCommands(target: { sessionId?: string; cwd?: string }): Promise<CommandList>   // { commands: SlashCommand[], agents: AgentInfo[], skills: string[], source }
 api.sessionAccount(sessionId?: string): Promise<AccountInfo>
 api.sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>     // null: session not open in the app
-api.sessionPlanUsage(sessionId: string): Promise<unknown>                        // SDK-experimental shape; rejects when unavailable
+api.sessionPlanUsage(sessionId: string): Promise<UsageWindow[]>                 // reads usage() through a live session, keeps it app-wide (see Routing); rejects when unavailable
 api.modelsList()                                                                  // unchanged
 { kind: "local_command_output", content /* Markdown */, uuid }
 { kind: "commands_changed", commands: SlashCommand[] }
@@ -726,6 +727,53 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
 - Mock: `childSpawn` creates a mock session in a made-up worktree path and enforces the cap with the same message;
   `sessionLinks`, `childrenList`, `childrenStop`, `childRemoveWorktree` and the settings work in memory. There is no mock of
   the agent calling `spawn_session`.
+
+- Why a child runs its model: `ChildSession.model_choice` `{ source: agent | user | profile | default | routed, window?, used_percent? }`
+  (see Routing). The Agents panel's child rows show a chip only for `routed`, `agent` and `user` (`choiceChip` in `lib/routing.ts`).
+  The decision card's payload also carries `profile`, `harness`, `model` and `model_choice`; its answer's `run_as` may name
+  another agent (`profile_id` or `like_parent`) and/or another model (`harness` + `model`, picked on the card's Model menu).
+
+### Routing (`routing.rs`, `cockpit_agents::routing`)
+
+Near the plan's usage limit, a child session that nobody chose a model for runs on the user's first fallback model
+(cheaper, usually slower, e.g. DeepSeek on OpenCode). Everything is decided from data; nothing matches model names.
+
+```ts
+routingState(): Promise<RoutingState>                                 // routing_state: usage windows, threshold, active, fallbacks + facts, guidance
+routingSettings(): Promise<RoutingSettings>                           // routing_settings
+routingSetSettings(settings: RoutingSettings): Promise<RoutingSettings>  // routing_set_settings
+modelFacts(): Promise<ModelFacts[]>                                   // model_facts: every model used or priced, cheapest measured first
+```
+
+- Model facts (`ModelFactsService`, table `model_turns`): every turn's per-model share, as the harness reports it
+  (`UsageEvent::models`). Claude Code: the sidecar diffs the result's cumulative `modelUsage` from the previous result
+  (cost and tokens; totals that went down started over) and times each streamed response from `message_start` to
+  `message_stop` (`sidecar/claude/measure.ts`, `StreamState.takeGenerated`). OpenCode: each `session.step.started`/`ended`
+  pair (model, dispatch time, `cost`, `tokens`), summed per turn. Codex: not measured (its events name no model per turn and
+  report no cost). Speed is output tokens per second over the timed responses; cost is all that was paid per million output
+  tokens (input and cache included) over the turns that reported a cost. A model never used reads its OpenCode list price
+  (`model_prices`, from `opencode models --verbose`); otherwise it is "not measured yet". Rows: Settings → Usage's model
+  table, the fallback rows, the composer's model menu (`hint`), the spawn card's Model menu, and `list_agents`.
+- Usage windows (`UsageWindowService`, table `usage_windows`): the latest state of each window (`five_hour`, `seven_day`, …:
+  `used_percent` 0…100, `resets_at`, `status`, `is_using_overage`), written by every session's `rate_limit_event`
+  (`LiveEvent::RateLimit`, in `AgentService::apply`) and every `sessionPlanUsage` read. A window past its reset time reads
+  as reset. The rail's ring still reads `lib/usage.ts`, fed by `sessionPlanUsage`'s answer.
+- Setting (`RoutingService`, `agent_settings` keys `routing.prefer_fallback_at` (default 80) and `routing.fallback_models`
+  (ordered `ModelRef`s, default empty = off)). Active when an installed fallback exists and some window is at or above
+  the threshold. `ChildService::runtime`: a model named by the agent or the user always wins; else, when active, the first
+  installed fallback that can take the request (on the harness asked for, if any; one that cannot take its images is
+  skipped); else the profile's model, else the harness default. The choice is recorded on the child (`model_source`,
+  `routed_window`, `routed_percent`) and told to the agent in `spawn_session`'s reply.
+- The agent's side: `list_agents` gives each profile's `model_facts`, `usage`, and `routing` (`prefer_fallback_at_percent`,
+  `active`, `fallback_models` with facts, `guidance`: one sentence, e.g. "Usage is at 86% of the 5-hour window (resets
+  15:40): prefer the fallback models below…", or "Stay on the current provider."). In-process subagents (the Agent tool)
+  run on Claude only: the SDK's `AgentInput.model` takes `sonnet | opus | haiku | fable`, so the guidance sends fallback work
+  through `spawn_session`; each Claude profile's subagent description ends with its model's measured facts.
+- Settings → Usage (`views/settings/Usage.tsx`): a meter per window, "Switch child sessions to cheaper models at [80%]",
+  the ordered fallback list (add from installed OpenCode/Codex models cheapest first, reorder, remove; one-click
+  suggestions while empty), and the table of models used.
+- Mock: `MOCK_USAGE` (5-hour at 86%), `FACTS`, a DeepSeek fallback, and two children of `ses-retry` (one routed, one the
+  agent's pick) in `mock/agents.ts`; the `ses-dark` spawn card names its agent and model.
 
 CLI, for checking without the app: `cockpit sessions profiles …`, `cockpit sessions connectors …`,
 `cockpit sessions children spawn|list|links|drain|settings|remove-worktree`, and `cockpit sessions start --profile <id or name>`.
