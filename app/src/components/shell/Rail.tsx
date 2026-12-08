@@ -90,7 +90,7 @@ export function Rail() {
       <div className="rail-group">
         {entry("new", "New", "plus", { onClick: () => app.newChat() })}
         {entry("search", "Search", "search", { onClick: () => app.openPalette() })}
-        {entry("home", "Home", "home", { href: "#/home", active: at === "home" && app.route.view === "home", dot: app.openInbox.length > 0 ? "needs" : undefined })}
+        {entry("home", "Home", "home", { href: "#/home", active: at === "home" && app.route.view === "home", dot: app.needsYou.some((i) => i.severity === "blocking") ? "needs" : app.needsYou.length > 0 ? "unread" : undefined })}
         {entry("work", "Work", "layout", { href: "#/work", active: app.route.view === "work" })}
         {entry("automations", "Automations", "repeat", { href: "#/automations", active: at === "automations" })}
         <Menu

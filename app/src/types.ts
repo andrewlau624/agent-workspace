@@ -8,11 +8,47 @@
 // cockpit_core::types (text_enum!, snake_case)
 export type Harness = "claude_code" | "opencode";
 export type SessionOrigin = "app" | "terminal" | "workflow";
-export type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
+/** `background`: the turn ended but work it started still runs (the lifecycle branch's state). */
+export type SessionState = "working" | "waiting" | "idle" | "done" | "failed" | "background";
 export type WorkItemSource = "github" | "manual";
 export type WorkspaceKind = "worktree" | "folder" | "none";
 export type InboxKind = "question" | "permission" | "decision" | "learning" | "notice" | "digest";
 export type InboxState = "open" | "answered" | "dismissed";
+
+// cockpit_core::remedy
+/** What the user can do about a failure (`Remedy`); `lib/remedy.ts` turns it into a button. */
+export type Remedy = { action: "link_repository"; repo: string };
+/** A failure that did not stop the work it happened in, with its remedy. */
+export interface Problem {
+  message: string;
+  remedy: Remedy | null;
+}
+
+// cockpit_core::attention
+export type AttentionKind = "question" | "permission" | "decision" | "waiting" | "agent_notice" | "session_stopped" | "checks_failed" | "changes_requested" | "open_threads" | "new_activity" | "automation_failed" | "sync_failed" | "connector_unhealthy" | "problem";
+/** `blocking`: an agent waits for the user, and keeps needing them until answered. Only `info` gets no banner. */
+export type Severity = "info" | "warning" | "error" | "blocking";
+export type SettingsSection = "repositories" | "connectors";
+/** The place an item belongs to: opening it marks the item seen. `app`: the feed itself (Home). */
+export type Subject = { kind: "session"; id: string } | { kind: "project"; id: string } | { kind: "automation"; name: string } | { kind: "settings"; section: SettingsSection } | { kind: "app" };
+/** One thing in the "needs attention" feed (`attentionList`). */
+export interface AttentionItem {
+  /** Stable for the same fact; a recurring one keeps its key and moves `created_at`. */
+  key: string;
+  kind: AttentionKind;
+  subject: Subject;
+  title: string;
+  reason: string;
+  severity: Severity;
+  created_at: string;
+  /** When its place was opened after it happened; null: not seen yet. */
+  seen_at: string | null;
+  /** Counts toward the Home dot and the Dock badge: unseen, or blocking until resolved. */
+  needs_you: boolean;
+  /** The inbox item to answer, for the inbox's kinds. */
+  inbox_item_id: string | null;
+  remedy: Remedy | null;
+}
 
 // cockpit_core::sessions::Session
 export interface Session {
@@ -300,7 +336,7 @@ export interface SessionPlace {
   repo: string | null;
   branch: string | null;
   additional_dirs: string[];
-  warning: string | null; // a repo of the project that could not be used, and why
+  warnings: Problem[]; // the repos of the project that could not be used, why, and what to do
 }
 export interface StartedWork {
   work_item: WorkItem;

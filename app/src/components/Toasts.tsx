@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { humanError } from "../lib/errors";
+import { humanError, remedyOf } from "../lib/errors";
+import { remedyAction } from "../lib/remedy";
 import { Icon } from "./ui";
 
 export interface Toast {
@@ -9,11 +10,13 @@ export interface Toast {
   action?: { label: string; run: () => void };
   /** Runs when the toast leaves without its action having been taken (an undoable action commits here). */
   onExpire?: () => void;
-  ms: number;
+  /** null: it stays until it is dismissed or its action is taken. */
+  ms: number | null;
 }
 
 export interface Toaster {
-  /** A rejected command, said in one short line. The same line is not stacked twice. */
+  /** A rejected command, said in one short line. The same line is not stacked twice. An error that says what to
+   * do about it (a remedy) carries that as its action and stays until it is taken or dismissed. */
   fail: (error: unknown) => void;
   /** A quiet confirmation, optionally with one action (Undo, Open). */
   notify: (text: string, action?: Toast["action"]) => void;
@@ -42,7 +45,10 @@ export function useToasts(): [Toast[], Toaster, (id: number, acted?: boolean) =>
     live.current = [...live.current.slice(-3), { ...t, id: ++seq }];
     setToasts(live.current);
   }, []);
-  const fail = useCallback((error: unknown) => push({ text: humanError(error), tone: "error", ms: 8000 }), [push]);
+  const fail = useCallback((error: unknown) => {
+    const remedy = remedyOf(error);
+    push(remedy ? { text: humanError(error), tone: "error", action: remedyAction(remedy), ms: null } : { text: humanError(error), tone: "error", ms: 8000 });
+  }, [push]);
   const notify = useCallback((text: string, action?: Toast["action"]) => push({ text, tone: "info", action, ms: action ? 6000 : 3000 }), [push]);
   const later = useCallback(
     (text: string, commit: () => Promise<unknown>, onUndo?: () => void) => push({ text, tone: "info", ms: UNDO_MS, action: { label: "Undo", run: () => onUndo?.() }, onExpire: () => void commit().catch((e) => (onUndo?.(), fail(e))) }),
@@ -60,6 +66,7 @@ export function useToasts(): [Toast[], Toaster, (id: number, acted?: boolean) =>
 
 function ToastRow({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number, acted?: boolean) => void }) {
   useEffect(() => {
+    if (toast.ms === null) return;
     const timer = setTimeout(() => onDismiss(toast.id), toast.ms);
     return () => clearTimeout(timer);
   }, [toast.id, toast.ms, onDismiss]);

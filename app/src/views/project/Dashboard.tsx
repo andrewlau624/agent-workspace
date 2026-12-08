@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Page } from "../../components/layout";
@@ -178,11 +178,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     await (kind === "repo" ? api.projectAddRepo(item.id, path) : api.projectResourceAdd(item.id, kind, path));
     resources.reload();
   });
-  // Opening the project is looking at it: what was "said since you last looked" stops asking for attention.
-  useEffect(() => {
-    if (item.needs_attention) void api.projectMarkSeen(item.id).catch(app.fail);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.needs_attention]);
   const removeResource = (r: ProjectResource) => {
     const back = () => setRemoved((now) => now.filter((id) => id !== r.id));
     setRemoved((now) => [...now, r.id]);

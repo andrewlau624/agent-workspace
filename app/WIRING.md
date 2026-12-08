@@ -57,11 +57,25 @@ The session is opened without a first message, so it starts idle. Not verified: 
 | decision | `options: string[]` | `{"choice":"…"}` (handed to the agent as is by the MCP tool) |
 | notice | `notification_type` (set by the harness hook when a session is waiting for input) | dismissed |
 
-The inbox, the sidebar badge and the macOS banners are only for what a running session is blocked on: `blocksSession()`
-in `views/InboxView.tsx` (permission, question, decision, or a notice with a `session_id` and `notification_type`), mirrored
-by `heading()` in `cockpit_ops::notify`. Other rows in `inbox_items` (an MCP `notify`, old digests) are never shown.
-Brag entries need no approval (the Activity page's "This week" is `bragDigestWeek`, a read), and a failed workflow run stays
-on its run row in the Workflows tab.
+Answer cards are for what a running session is blocked on: `blocksSession()` in `components/AnswerCard.tsx` (permission,
+question, decision, or a notice with a `session_id` and `notification_type`). Everything else that needs the user comes
+through the attention feed (below); an MCP `notify` is an `agent_notice` item there, as heavy as its `level`.
+Brag entries need no approval (the Activity page's "This week" is `bragDigestWeek`, a read).
+
+### Attention (`attention.rs`, `cockpit_core::attention`, `cockpit_ops::attention`)
+
+One feed of everything that needs the user, read by Home's "Needs you", the Home rail dot, the Dock badge and the banners.
+It stores no news: each item is read from the table that holds the fact (`AttentionSource`s): open inbox items (learnings
+and digests excepted), session stop records whose cause is not `user_interrupt` and that are not acknowledged (not while
+`background`), a project's failed checks / requested changes / open review threads / comments since last looked, the latest
+failed run of an automation per issue or folder, GitHub sync failures, connectors that need sign-in or fail (the cached
+`connectors_list`), and the `errors` rows of the last 7 days as `problem`s (one per origin and place, with a `remedy`).
+
+- `attentionList(): Promise<AttentionItem[]>` → `attention_list`: `{ key, kind, subject, title, reason, severity, created_at, seen_at, needs_you, inbox_item_id, remedy }`, what needs the user first, then by severity, newest first. `needs_you`: unseen, or `blocking` until answered.
+- `attentionMarkSeen(subject: Subject): Promise<void>` → `attention_mark_seen`: the user has that place open; for a session or project it also clears the row's own unseen dot. `App.tsx` calls it only for the place actually on screen (`shownSubject` in `lib/remedy.ts`): a session (also as a project's tab), a project's overview or pull request tab, an automation, Settings → Repositories / Connectors, Home (app-wide news). A session tab never marks its project seen.
+- Seen state is per place (`attention_seen`, core migration 008): an item is seen when its place was opened after it happened. Lasting conditions are dated from when they began (a sync failing since its last success), so they stay seen while they last.
+- Banners: `NotifyService::drain` (every 2 s in the app, and the CLI daemon) shows one for every unseen item that is not `info`, created after the first pass, once per unseen episode (a failure that recurs banners again only after the user looked).
+- Errors with a remedy: a command whose error carries `cockpit_core::remedy::Actionable` rejects with `{ message, remedy }` (else the plain string); `api.ts` turns it into a `CommandError`, and the toast offers the remedy (`lib/remedy.ts`) and stays until taken or dismissed. `link_repository` opens Settings → Repositories naming the repo (`#/settings/repositories/<owner/name>`). A new session's place problems are recorded on the session and shown as a banner in it with the same remedy.
 
 `answerable: false` (a terminal session with no waiting hook) shows the item without answer buttons.
 
@@ -82,7 +96,7 @@ and failures go to the `errors` table.
 
 | Job | Every | What |
 |---|---|---|
-| notify | 2 s | `NotifyService::drain` with the ops crate's `OsascriptNotifier`: one macOS banner per open inbox item a session is blocked on, not yet announced |
+| notify | 2 s | `NotifyService::drain` with the ops crate's `OsascriptNotifier`: one macOS banner per attention item worth one, not yet announced; then the Dock badge (count of `needs_you`) when it changed |
 | tick | 30 s | `ops::tick`: scheduler pass; due workflow runs start on their own threads |
 | github | 30 s | `ops::github_poll`: `GithubService::sync` (no repos configured: nothing) |
 | drain | 5 min (first after 1 min) | `learn::process`, then `insight::process` (`skills ingest`, `brag process`). These call a model. |
@@ -159,7 +173,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `WorkItem.changed_since_seen`: any GitHub event (comment, review, check result, merged / closed / reopened) on the project's issues and pull requests after the user last opened it; events older than the project are not news. Cleared by `projectMarkSeen` → `work_item_mark_seen`, like `needs_attention`'s "said since you last looked".
 - `workItemStart` names the session after the ticket.
 - The catch-up report (`cockpit catch-up`, `cockpit mark-seen`) is CLI only; the app has no command for it.
-- The dot is the `unseen` state mark (`lib/model.ts`, `.mark-unseen`), not a second one. One mark per row, first of: needs you (accent), failed, running, unseen (ink). A project shows the mark of its own news or of any of its sessions. `App.tsx` calls `sessionMarkSeen` / `projectMarkSeen` for the session and project on screen while the window is focused.
+- The dot is the `unseen` state mark (`lib/model.ts`, `.mark-unseen`), not a second one. One mark per row, first of: needs you (accent), failed, running (also `background`), unseen (ink). A project shows the mark of its own news or of any of its sessions. `App.tsx` calls `attentionMarkSeen` for the place on screen while the window is focused (see Attention).
 
 ### Inspector and model control (`inspect.rs`)
 
@@ -172,8 +186,9 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 
 ## Still stubbed, limited or not verified
 
-- Notification click-through: the banner comes from `osascript`, is attributed to Script Editor and cannot open the inbox
-  item. That needs UNUserNotificationCenter in a signed bundle behind the ops `Notifier` trait.
+- Notification click-through: the banner comes from `osascript`, is attributed to Script Editor and cannot open the item's
+  place. That needs UNUserNotificationCenter in a signed bundle behind the ops `Notifier` trait (a new dependency,
+  `objc2-user-notifications`, plus a delegate; it does not work in an unbundled `tauri dev`), so it is not built.
 - Workflows whose steps call the `cockpit` CLI (agent steps, `run: cockpit …`) need `cockpit` on PATH (`scripts/install.sh`);
   the app does not bundle the CLI.
 - Rewording a waiting learning is CLI only (`cockpit learn approve <id> --text`); the Learnings page applies it as proposed.
