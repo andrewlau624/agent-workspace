@@ -275,13 +275,24 @@ type Phase = "explore" | "implement" | "test" | "command" | "agent" | "plan" | "
 const TESTS = /\b(test|tests|pytest|jest|vitest|playwright|mocha|rspec|tsc|typecheck|lint|eslint|clippy|check|verify|build)\b/;
 function phaseOf(step: Step): Phase {
   if (step.kind !== "call") return "think";
-  if (/^(Read|NotebookRead|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch)$/.test(step.name)) return "explore";
-  if (/^(Edit|Write|NotebookEdit)$/.test(step.name)) return "implement";
-  if (/^(Bash|BashOutput|KillShell)$/.test(step.name)) return TESTS.test(str(step.input, "command") ?? "") ? "test" : "command";
-  if (step.name === "Agent") return "agent";
-  if (step.name === "Checklist" || step.name === "Plan") return "plan";
-  if (connectorCall(step.name)) return "connector";
-  return "other";
+  switch (step.capability) {
+    case "reads":
+    case "searches":
+    case "web":
+      return "explore";
+    case "edits":
+      return "implement";
+    case "runs":
+      return TESTS.test(str(step.input, "command") ?? "") ? "test" : "command";
+    case "spawns":
+      return "agent";
+    case "tracks":
+    case "plans":
+      return "plan";
+    case "skills":
+    case null:
+      return connectorCall(step.name) ? "connector" : "other";
+  }
 }
 interface Group {
   key: string;

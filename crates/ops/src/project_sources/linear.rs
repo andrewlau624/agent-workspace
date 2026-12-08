@@ -3,10 +3,11 @@
 //! budgeted `claude -p` run on the small model that may call only the connector's read tools
 //! (`list_issues`, `get_issue`) and answers in a JSON schema. Answers are cached in `kv`.
 use super::types::LinearIssue;
-use crate::headless::{self, Ask, READ_TOOLS};
-use crate::work_items::store::{is_linear_identifier, parse_linear_url};
+use crate::headless::{self, Ask};
 use crate::workflows::AgentRunner;
 use anyhow::{Context, Result};
+use cockpit_core::refs::{self, is_linear_identifier, Ref};
+use cockpit_core::tools::{self, READ_ONLY};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -103,7 +104,7 @@ impl Linear<'_> {
     fn ask(&self, prompt: &str, cwd: &Path) -> Result<Vec<LinearIssue>> {
         let mut request = headless::request(&Ask { prompt: prompt.to_owned(), cwd, model: MODEL, max_cost: MAX_COST, schema: Some(SCHEMA), timeout: TIMEOUT });
         request.allowed_tools = READ.iter().map(|t| (*t).to_owned()).collect();
-        request.disallowed_tools.extend(READ_TOOLS.iter().map(|t| (*t).to_owned()));
+        request.disallowed_tools.extend(tools::names(READ_ONLY));
         for prefix in ["mcp__claude_ai_Linear__", "mcp__linear__", "mcp__linear-server__"] {
             request.disallowed_tools.extend(WRITE.iter().map(|t| format!("{prefix}{t}")));
         }
@@ -135,7 +136,8 @@ impl Linear<'_> {
 /// A model's row made trustworthy: a real identifier, a linear.app issue URL in its canonical form, trimmed text.
 fn clean(issue: LinearIssue) -> Option<LinearIssue> {
     let identifier = issue.identifier.trim().to_ascii_uppercase();
-    let (from_url, url) = parse_linear_url(&issue.url)?;
+    let Some(Ref::Linear { workspace, identifier: from_url }) = refs::parse(&issue.url) else { return None };
+    let url = Ref::Linear { workspace, identifier: from_url.clone() }.url();
     (is_linear_identifier(&identifier) && from_url == identifier).then(|| LinearIssue {
         title: if issue.title.trim().is_empty() { identifier.clone() } else { issue.title.trim().to_owned() },
         state: issue.state.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),

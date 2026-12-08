@@ -309,7 +309,7 @@ struct CliSessionStarter;
 
 impl SessionStarter for CliSessionStarter {
     fn start(&self, request: &StartRequest) -> Result<String> {
-        let cockpit = crate::workflows::runner::cockpit_bin().context("no `cockpit` binary found to start the session with; set COCKPIT_BIN")?;
+        let cockpit = cockpit_core::env::cockpit_bin()?;
         let home = cockpit_core::paths::home();
         let cwd = match &request.cwd {
             Some(cwd) => cwd.clone(),

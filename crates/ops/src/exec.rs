@@ -78,13 +78,6 @@ pub fn run_ok(cmd: &mut Command) -> Result<String> {
     Ok(out.stdout.trim().to_owned())
 }
 
-/// The first of `names` found on PATH or in `extra_dirs`.
-pub fn find_program(names: &[&str], extra_dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs: Vec<_> = std::env::split_paths(&path).chain(extra_dirs.iter().cloned()).collect();
-    names.iter().flat_map(|n| dirs.iter().map(move |d| d.join(n))).find(|p| p.is_file())
-}
-
 /// The last `max` characters, cut on a char boundary.
 pub fn tail(text: &str, max: usize) -> String {
     let skip = text.chars().count().saturating_sub(max);

@@ -2,6 +2,7 @@
 use crate::profiles::service::mcp_tool_prefix;
 use crate::types::{Block, Message};
 use anyhow::Result;
+use cockpit_core::tools::Tool;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -58,9 +59,6 @@ pub struct SessionCalls {
 
 /// The name a connector's calls are stored under: its tool-name form without `mcp__`.
 pub fn server_key(name: &str) -> String {
-    if name == "github" {
-        return name.to_owned();
-    }
     mcp_tool_prefix(name).trim_start_matches("mcp__").to_owned()
 }
 
@@ -109,18 +107,14 @@ pub fn get_tools(db: &Db, name: &str) -> Result<Option<ConnectorTools>> {
     }))
 }
 
-/// Counts the connector calls in one message: `mcp__<server>__<tool>` tool calls, and `gh ...`
-/// run through Bash for GitHub. A tool result sets whether its call worked. Each call counts once.
+/// Counts the connector calls in one message: its MCP tool calls. A command run through Bash is a
+/// Bash call, not a connector's, whatever program it starts (so a CLI connector such as GitHub's
+/// `gh` has no counted use). A tool result sets whether its call worked. Each call counts once.
 pub fn record_message(db: &Db, message: &Message) -> Result<()> {
     for block in &message.blocks {
         match block {
-            Block::ToolCall { id, name, input, .. } => {
-                let call = match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
-                    Some((server, tool)) => Some((server.to_owned(), tool.to_owned())),
-                    None if name == "Bash" => input.get("command").and_then(Value::as_str).map(str::trim_start).filter(|c| c.starts_with("gh ")).map(|c| ("github".to_owned(), c.split_whitespace().take(3).collect::<Vec<_>>().join(" "))),
-                    None => None,
-                };
-                if let Some((server, tool)) = call {
+            Block::ToolCall { id, name, .. } => {
+                if let Tool::Mcp { server, tool } = Tool::parse(name) {
                     db.conn()?.execute(
                         "INSERT OR IGNORE INTO connector_calls (id, session_id, server, tool, at) VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![id, message.session_id, server, tool, message.timestamp.clone().unwrap_or_else(cockpit_core::now)],
@@ -190,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_are_counted_once_per_tool_call_and_gh_counts_for_github() {
+    fn mcp_calls_are_counted_once_per_tool_call_and_bash_is_no_connector() {
         let (_dir, db) = db();
         let call = |id: &str, name: &str, input: Value| Block::ToolCall { id: id.into(), name: name.into(), input_summary: String::new(), input };
         let message = |session: &str, at: &str, blocks: Vec<Block>| Message { id: None, session_id: session.into(), role: Role::Assistant, blocks, timestamp: Some(at.into()) };
@@ -203,8 +197,9 @@ mod tests {
         let linear = usage(&db, "claude.ai Linear", None).unwrap();
         assert_eq!((linear.calls, linear.sessions.len(), linear.by_tool[0].clone()), (3, 2, ToolCalls { tool: "list_issues".into(), calls: 2 }));
         assert_eq!(usage(&db, "claude.ai Linear", Some(4000)).unwrap().calls, 4);
-        let github = usage(&db, "github", None).unwrap();
-        assert_eq!((github.calls, github.by_tool[0].tool.as_str()), (1, "gh pr view"));
+        assert_eq!(usage(&db, "github", None).unwrap().calls, 0, "`gh` run through Bash is a Bash call");
+        let stored: u32 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM connector_calls", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 4, "only the MCP calls are stored");
         assert_eq!(session_calls(&db, "s1", "claude.ai Linear").unwrap(), SessionCalls { calls: 2, last_tool: Some("list_issues".into()), last_used_at: Some(now) });
         let failed: Option<bool> = db.conn().unwrap().query_row("SELECT ok FROM connector_calls WHERE id = 't6'", [], |r| r.get(0)).unwrap();
         assert_eq!(failed, Some(false));

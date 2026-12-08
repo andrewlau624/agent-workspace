@@ -31,6 +31,7 @@ import {
   siVercel,
   siZoom,
 } from "simple-icons";
+import { mcpTool } from "../lib/tools";
 
 export interface Brand {
   /** The service's display name. */
@@ -171,9 +172,10 @@ export function connectorPurpose(name: string): string {
 
 /** A tool call on a connector: from `mcp__claude_ai_Linear__list_issues` or the transcript's "claude_ai_Linear · list_issues". */
 export function connectorCall(toolName: string): { server: string; name: string; tool: string } | null {
-  const m = /^mcp__(.+?)__(.+)$/.exec(toolName) ?? /^(\S+) · (.+)$/.exec(toolName);
-  if (!m || isOwnServer(m[1]!)) return null;
-  return { server: m[1]!, name: connectorName(m[1]!), tool: m[2]! };
+  const label = /^(\S+) · (.+)$/.exec(toolName);
+  const call = mcpTool(toolName) ?? (label ? { server: label[1]!, tool: label[2]! } : null);
+  if (!call || isOwnServer(call.server)) return null;
+  return { server: call.server, name: connectorName(call.server), tool: call.tool };
 }
 
 /** The past-tense line for connector calls folded together: "Read issues in Linear", "Used Linear and Context7". */

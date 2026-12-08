@@ -27,8 +27,11 @@ mod profiles;
 use cockpit_core::Db;
 
 pub fn run() {
-    boot::prepare_env();
+    let env_failure = boot::prepare_env();
     let db = Db::open_default().expect("open cockpit database");
+    if let Some(failure) = env_failure {
+        db.log_error("boot.login_env", &failure);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(external_links::init())

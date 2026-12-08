@@ -2,7 +2,6 @@ use super::types::{AgentOutcome, AgentRequest, AgentRunner, PermissionMode};
 use crate::exec;
 use anyhow::{Context, Result};
 use cockpit_core::types::Harness;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -10,16 +9,6 @@ use std::sync::Mutex;
 pub const MCP_SERVER: &str = "cockpit";
 /// Arguments that make the `cockpit` binary serve MCP over stdio (owned by the agents crate).
 pub const MCP_ARGS: &[&str] = &["mcp"];
-
-/// The `cockpit` binary agents should launch as their MCP server: `$COCKPIT_BIN`, else this
-/// process if it is `cockpit`, else the one on PATH.
-pub fn cockpit_bin() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("COCKPIT_BIN") {
-        return Some(PathBuf::from(explicit));
-    }
-    let me = std::env::current_exe().ok().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit"));
-    me.or_else(|| exec::find_program(&["cockpit"], &[]))
-}
 
 /// `--mcp-config` JSON attaching the cockpit MCP server, bound to the same `$COCKPIT_HOME`.
 /// `COCKPIT_RUN_ID` tells the server this is a headless run: `request_decision` then parks the
@@ -115,7 +104,7 @@ impl CliAgentRunner {
     /// its own config, so the cockpit server must be registered there rather than per run.
     fn opencode(&self, req: &AgentRequest) -> Result<AgentOutcome> {
         let extra = dirs::home_dir().map(|h| h.join(".opencode/bin")).into_iter().collect::<Vec<_>>();
-        let program = exec::find_program(&["opencode", "opencode2"], &extra).context("the opencode CLI was not found on PATH or in ~/.opencode/bin")?;
+        let program = cockpit_core::env::find_program(&["opencode", "opencode2"], &extra).context("the opencode CLI was not found on PATH or in ~/.opencode/bin")?;
         let mut cmd = Command::new(program);
         cmd.args(["run", "--format", "json"]);
         if let Some(model) = &req.model {

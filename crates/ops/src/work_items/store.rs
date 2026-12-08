@@ -1,5 +1,6 @@
 use super::types::{ActivityItem, ActivityKind, Check, LinkedItem, ProjectPatch, ProjectResource, ResourceKind, UpstreamState, WorkItem, WorkItemKind, WorkItemStatus};
 use anyhow::{ensure, Context, Result};
+use cockpit_core::refs::{self, Ref};
 use cockpit_core::types::WorkItemSource;
 use cockpit_core::Db;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -38,33 +39,15 @@ fn from_row(r: &Row) -> rusqlite::Result<WorkItem> {
     })
 }
 
-/// `owner/name`, number and kind from an issue or pull request URL, and the URL in its one canonical form.
-pub fn parse_github_url(url: &str) -> Option<(String, i64, WorkItemKind, String)> {
-    let rest = url.trim().strip_prefix("https://github.com/").or_else(|| url.trim().strip_prefix("http://github.com/"))?;
-    let parts: Vec<&str> = rest.split(['/', '?', '#']).collect();
-    let (owner, name, what, number) = (parts.first()?, parts.get(1)?, parts.get(2)?, parts.get(3)?);
-    let (kind, segment) = match *what {
-        "pull" => (WorkItemKind::Pr, "pull"),
-        "issues" => (WorkItemKind::Issue, "issues"),
-        _ => return None,
-    };
-    let number: i64 = number.parse().ok()?;
-    (!owner.is_empty() && !name.is_empty()).then(|| (format!("{owner}/{name}"), number, kind, format!("https://github.com/{owner}/{name}/{segment}/{number}")))
-}
-
-/// The identifier (`ENG-123`) and the canonical URL (`https://linear.app/<workspace>/issue/ENG-123`) of a Linear issue URL.
-pub fn parse_linear_url(url: &str) -> Option<(String, String)> {
-    let rest = url.trim().strip_prefix("https://linear.app/").or_else(|| url.trim().strip_prefix("http://linear.app/"))?;
-    let parts: Vec<&str> = rest.split(['/', '?', '#']).collect();
-    let (workspace, what, id) = (parts.first()?, parts.get(1)?, parts.get(2)?);
-    let id = id.to_ascii_uppercase();
-    (*what == "issue" && !workspace.is_empty() && is_linear_identifier(&id)).then(|| (id.clone(), format!("https://linear.app/{workspace}/issue/{id}")))
-}
-
-/// `ENG-123`: a team key (a letter, then letters or digits) and a number.
-pub fn is_linear_identifier(text: &str) -> bool {
-    let Some((team, number)) = text.split_once('-') else { return false };
-    (2..=10).contains(&team.len()) && team.starts_with(|c: char| c.is_ascii_uppercase()) && team.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) && !number.is_empty() && number.len() <= 7 && number.chars().all(|c| c.is_ascii_digit())
+/// A GitHub issue or pull request URL as a work item: `owner/name`, number, kind and the URL in its canonical form.
+pub fn github_item(url: &str) -> Option<(String, i64, WorkItemKind, String)> {
+    let found = refs::parse(url)?;
+    let canonical = found.url();
+    match found {
+        Ref::GithubPr { repo, number } => Some((repo, number, WorkItemKind::Pr, canonical)),
+        Ref::GithubIssue { repo, number } => Some((repo, number, WorkItemKind::Issue, canonical)),
+        Ref::Linear { .. } | Ref::Web { .. } => None,
+    }
 }
 
 pub struct WorkItemStore<'a> {
@@ -84,7 +67,7 @@ impl WorkItemStore<'_> {
     /// The tracked row of an issue or pull request, created when GitHub sync has not seen it yet
     /// (the next sync fills in its title and state). Returns its id.
     pub fn ensure_tracked(&self, url: &str, title: Option<&str>) -> Result<String> {
-        let (repo, number, kind, canonical) = parse_github_url(url).with_context(|| format!("`{url}` is not a GitHub issue or pull request URL"))?;
+        let (repo, number, kind, canonical) = github_item(url).with_context(|| format!("`{url}` is not a GitHub issue or pull request URL"))?;
         let conn = self.db.conn()?;
         if let Some(id) = conn.query_row("SELECT id FROM work_items WHERE url = ?1", [&canonical], |r| r.get::<_, String>(0)).optional()? {
             return Ok(id);

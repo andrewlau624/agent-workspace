@@ -5,6 +5,7 @@
 //! is skipped and never an error. Nothing here is a source of truth.
 use crate::types::{Block, Message, Role, SessionSummary, TodoItem, TodoStatus, ToolDetail};
 use anyhow::{Context, Result};
+use cockpit_core::tools::Builtin;
 use cockpit_core::types::Harness;
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -463,13 +464,13 @@ pub fn checklist(messages: &[Message]) -> Vec<TodoItem> {
     let status = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|s| s.parse::<TodoStatus>().ok());
     for block in messages.iter().flat_map(|m| &m.blocks) {
         match block {
-            Block::ToolCall { name, input, .. } if name == "TodoWrite" => {
+            Block::ToolCall { name, input, .. } if Builtin::from_name(name) == Some(Builtin::TodoWrite) => {
                 if let Some(todos) = input.get("todos").and_then(Value::as_array) {
                     items = todos.iter().filter_map(todo_item).collect();
                 }
             }
             // The result of a create names the new task's id; an update's input says what changed.
-            Block::ToolCall { name, input, .. } if name == "TaskUpdate" => {
+            Block::ToolCall { name, input, .. } if Builtin::from_name(name) == Some(Builtin::TaskUpdate) => {
                 let Some(id) = input.get("taskId").and_then(Value::as_str) else { continue };
                 if input.get("status").and_then(Value::as_str) == Some("deleted") {
                     items.retain(|t| t.id.as_deref() != Some(id));

@@ -1,11 +1,13 @@
 // Turns the stored messages into what the column shows: your message, one folded line for the work of a turn,
 // and the answer. A tool result arrives in a later message than its call and is shown inside the call.
 import { baseName } from "../../lib/model";
+import { refsIn, refUrl } from "../../lib/refs";
+import { type Capability, onFile, toolCapability, toolLabel } from "../../lib/tools";
 import type { DiffHunk, Message, ToolDetail } from "../../types";
 import type { Notice } from "./live";
 
 export type Step =
-  | { key: string; kind: "call"; id: string; name: string; summary: string; title?: string; input: unknown; result: string | null; failed: boolean; detail?: ToolDetail }
+  | { key: string; kind: "call"; id: string; name: string; capability: Capability | null; summary: string; title?: string; input: unknown; result: string | null; failed: boolean; detail?: ToolDetail }
   | { key: string; kind: "thought"; text: string }
   | { key: string; kind: "said"; text: string }
   | { key: string; kind: "quiet"; name: string; summary: string; text: string | null };
@@ -32,12 +34,9 @@ export type Row =
   | { key: string; kind: "alert" | "info"; at: number; text: string }
   | { key: string; kind: "now" | "failed"; at: number };
 
-/** A tool call the user thinks of by another name. */
-const toolName = (name: string) => (name === "Task" ? "Agent" : name === "MultiEdit" ? "Edit" : name === "ExitPlanMode" ? "Plan" : name === "TodoWrite" || name === "TaskCreate" || name === "TaskUpdate" ? "Checklist" : name.replace(/^mcp__(.+?)__/, "$1 · "));
 const SETTING = /^\/(model|effort|fast|permissions)$/;
 export const INJECTED = /^<(system-reminder|[a-z-]*hook[a-z-]*|command-[a-z-]+|local-command-[a-z-]+)>/i;
 const STDOUT = /^<local-command-stdout>([\s\S]*?)(?:<\/local-command-stdout>|$)/;
-const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 
 const str = (input: unknown, key: string): string | undefined => (input && typeof input === "object" && typeof (input as Record<string, unknown>)[key] === "string" ? ((input as Record<string, unknown>)[key] as string) : undefined);
 export const filePath = (input: unknown) => str(input, "file_path") ?? str(input, "notebook_path") ?? str(input, "path");
@@ -45,12 +44,13 @@ export const filePath = (input: unknown) => str(input, "file_path") ?? str(input
 /** The one line of a call: a file by its name (the path is the tooltip), a command by what it says it does. */
 function callLine(name: string, input: unknown, summary: string): { summary: string; title?: string } {
   const path = filePath(input);
-  if (path && /^(Read|Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return { summary: baseName(path), title: path };
-  if (name === "Bash") return { summary: str(input, "description") ?? (str(input, "command") ?? summary).split("\n", 1)[0]!, title: str(input, "command") };
-  if (name === "Agent" || name === "Task") return { summary: str(input, "description") ?? summary };
+  const capability = toolCapability(name);
+  if (path && onFile(name)) return { summary: baseName(path), title: path };
+  if (capability === "runs") return { summary: str(input, "description") ?? (str(input, "command") ?? summary).split("\n", 1)[0]!, title: str(input, "command") };
+  if (capability === "spawns") return { summary: str(input, "description") ?? summary };
   // The plan is drawn by its approval card; its JSON is not a summary.
-  if (name === "ExitPlanMode") return { summary: "" };
-  if (name === "Skill") return { summary: str(input, "skill") ?? str(input, "command") ?? summary };
+  if (capability === "plans") return { summary: "" };
+  if (capability === "skills") return { summary: str(input, "skill") ?? str(input, "command") ?? summary };
   return { summary: summary.split("\n", 1)[0] ?? "" };
 }
 
@@ -161,7 +161,7 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
         if (b.text.trim()) fold(key).steps.push({ key, kind: "thought", text: b.text });
       } else if (b.type === "tool_call") {
         const w = fold(key);
-        const step: Step = { key, kind: "call", id: b.id, name: toolName(b.name), ...callLine(b.name, b.input, b.input_summary), input: b.input, result: null, failed: false };
+        const step: Step = { key, kind: "call", id: b.id, name: toolLabel(b.name), capability: toolCapability(b.name), ...callLine(b.name, b.input, b.input_summary), input: b.input, result: null, failed: false };
         calls.set(b.id, step);
         workOf.set(b.id, w);
         w.steps.push(step);
@@ -175,8 +175,9 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
           [w.add, w.del] = [w.add + size.add, w.del + size.del];
         }
         // The agent opened or updated a pull request: a card, after what it says about it.
-        const pr = !b.is_error && /\bgh\s+pr\s+(create|edit|ready|reopen|merge)\b/.test(str(call.input, "command") ?? "") ? b.text.match(PR_URL) : null;
-        if (pr && w === work && !cards.some((c) => c.kind === "pr" && c.url === pr[0])) cards.push({ key: `pr:${key}`, kind: "pr", at, url: pr[0], repo: pr[1]!, number: Number(pr[2]) });
+        const pr = !b.is_error && /\bgh\s+pr\s+(create|edit|ready|reopen|merge)\b/.test(str(call.input, "command") ?? "") ? refsIn(b.text).find((r) => r.kind === "github_pr") : undefined;
+        const url = pr && refUrl(pr);
+        if (pr?.kind === "github_pr" && url && w === work && !cards.some((c) => c.kind === "pr" && c.url === url)) cards.push({ key: `pr:${key}`, kind: "pr", at, url, repo: pr.repo, number: pr.number });
       }
     });
     end = at;

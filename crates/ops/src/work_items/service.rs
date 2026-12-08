@@ -1,4 +1,4 @@
-use super::store::{parse_github_url, parse_linear_url, WorkItemStore};
+use super::store::{github_item, WorkItemStore};
 use super::types::{ActivityItem, Check, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, StartedWork, UpstreamState, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repos::RepoService;
@@ -7,6 +7,7 @@ use crate::workspaces::types::WorkItemRef;
 use crate::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::artifacts::ArtifactService;
+use cockpit_core::refs::{self, Ref};
 use cockpit_core::sessions::{SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState, WorkItemSource};
 use cockpit_core::Db;
@@ -182,11 +183,11 @@ impl<'a> WorkItemService<'a> {
                 self.store.add_resource(project_id, kind, &path.to_string_lossy(), label, primary, None)?
             }
             ResourceKind::Url => {
-                ensure!(value.starts_with("https://") || value.starts_with("http://"), "{value} is not a web address");
+                ensure!(refs::parse(value).is_some(), "{value} is not a web address");
                 self.store.add_resource(project_id, kind, value, label, false, None)?
             }
             ResourceKind::Github => {
-                let (_, _, _, url) = parse_github_url(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
+                let (_, _, _, url) = github_item(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
                 let child = self.store.ensure_tracked(&url, label)?;
                 ensure!(child != project_id, "{url} is this project");
                 let id = self.store.attach(project_id, &child, &url)?;
@@ -196,7 +197,10 @@ impl<'a> WorkItemService<'a> {
                 id
             }
             ResourceKind::Linear => {
-                let (_, url) = parse_linear_url(value).with_context(|| format!("`{value}` is not a Linear issue URL"))?;
+                let url = match refs::parse(value) {
+                    Some(found @ Ref::Linear { .. }) => found.url(),
+                    _ => bail!("`{value}` is not a Linear issue URL"),
+                };
                 self.store.add_resource(project_id, kind, &url, label, false, None)?
             }
             ResourceKind::Repo => bail!("add a repository with project_add_repo, which links its clone"),
@@ -212,7 +216,7 @@ impl<'a> WorkItemService<'a> {
         let project = session.work_item_id.with_context(|| format!("session {session_id} belongs to no project"))?;
         let project = self.store.project_of(&project)?;
         if kind == ResourceKind::Github {
-            let (_, _, _, url) = parse_github_url(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
+            let (_, _, _, url) = github_item(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
             if let Some(item) = self.store.by_url(&url)? {
                 let owner = self.store.project_of(&item.id)?;
                 ensure!(owner == item.id || owner == project, "{url} already belongs to project {owner}; it stays there");

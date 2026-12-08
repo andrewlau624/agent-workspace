@@ -1,6 +1,7 @@
 //! A work item's canvas: boxes for the item, its sessions, their artifacts and its connected
 //! sources (GitHub, Linear, links), linked from real data, plus notes, links and hand-drawn
 //! connections the user adds. Positions are saved.
+use crate::refs::{self, Ref};
 use crate::{text_enum, Db};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -126,7 +127,11 @@ impl<'a> CanvasService<'a> {
                 .iter()
                 .filter(|(_, branch, session_repo, title)| match kind.as_str() {
                     "github" => head_ref.as_ref().is_some_and(|h| !h.is_empty() && branch.as_ref() == Some(h) && (session_repo.is_none() || repo.is_none() || session_repo == repo)),
-                    "linear" => linear_identifier(value).is_some_and(|ident| {
+                    "linear" => match refs::parse(value) {
+                        Some(Ref::Linear { identifier, .. }) => Some(identifier),
+                        _ => None,
+                    }
+                    .is_some_and(|ident| {
                         let lower = ident.to_ascii_lowercase();
                         branch.as_ref().is_some_and(|b| b.to_ascii_lowercase().contains(&lower)) || title.as_ref().is_some_and(|t| t.contains(&ident))
                     }),
@@ -271,11 +276,6 @@ fn ensure_node(conn: &Connection, item: &str, kind: CanvasNodeKind, ref_id: &str
         params![id, item, kind, ref_id, COLUMN_X[column], y, w, h, now],
     )?;
     Ok(id)
-}
-
-/// `ENG-123` from `https://linear.app/<workspace>/issue/ENG-123`.
-fn linear_identifier(url: &str) -> Option<String> {
-    url.split("/issue/").nth(1)?.split(['/', '?', '#']).next().map(str::to_ascii_uppercase).filter(|s| s.contains('-'))
 }
 
 fn ensure_edge(conn: &Connection, item: &str, from: &str, to: &str) -> Result<()> {

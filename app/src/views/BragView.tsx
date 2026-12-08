@@ -7,6 +7,7 @@ import { Button, Dialog, Empty, Icon, IconButton, Menu, Segmented } from "../com
 import { Page } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { baseName } from "../lib/model";
+import { parseRef } from "../lib/refs";
 import type { BragEdit, BragEntry, BragPeriod, BragTag } from "../types";
 
 export const BRAG_SHORTCUTS: { keys: string; label: string }[] = [
@@ -25,8 +26,8 @@ const day = (date: string) => new Date(`${date}T00:00`).toLocaleDateString(undef
 
 /** "PR #128" or "Issue #12" for GitHub, otherwise the site's name. The address itself is the tooltip. */
 function linkLabel(url: string): string {
-  const gh = /github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)/.exec(url);
-  if (gh) return `${gh[1] === "pull" ? "PR" : "Issue"} #${gh[2]}`;
+  const ref = parseRef(url);
+  if (ref?.kind === "github_pr" || ref?.kind === "github_issue") return `${ref.kind === "github_pr" ? "PR" : "Issue"} #${ref.number}`;
   return /^https?:\/\/(?:www\.)?([^/]+)/.exec(url)?.[1] ?? "Link";
 }
 

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { routeHash, sessionRoute, sessionTitle } from "../../lib/model";
+import { type Capability, toolCapability } from "../../lib/tools";
 import type { LiveEvent, Session } from "../../types";
 import { Glyph, sessionGlyph } from "../glyphs";
 import { InlineEdit, Menu } from "../ui";
@@ -13,15 +14,11 @@ export const DRAG = "application/x-cockpit-entry";
 
 
 /** What a running session is doing, said in two words, from its live events. `undefined`: this batch says nothing new. */
-const TOOL_PHRASE: [RegExp, string][] = [
-  [/^(Bash|BashOutput|KillShell)$/, "Running a command"],
-  [/^(Read|NotebookRead)$/, "Reading"],
-  [/^(Edit|MultiEdit|Write|NotebookEdit)$/, "Editing"],
-  [/^(Grep|Glob|LS|ToolSearch)$/, "Searching"],
-  [/^(WebFetch|WebSearch)$/, "Browsing"],
-  [/^(Agent|Task)$/, "Running a subagent"],
-  [/^TodoWrite$/, "Planning"],
-];
+const TOOL_PHRASE: Record<Capability, string> = { runs: "Running a command", reads: "Reading", edits: "Editing", searches: "Searching", web: "Browsing", spawns: "Running a subagent", tracks: "Planning", plans: "Planning", skills: "Working" };
+const toolPhrase = (name: string) => {
+  const capability = toolCapability(name);
+  return capability ? TOOL_PHRASE[capability] : "Working";
+};
 function phraseOf(batch: LiveEvent[]): string | null | undefined {
   for (let i = batch.length - 1; i >= 0; i--) {
     const e = batch[i]!;
@@ -29,7 +26,7 @@ function phraseOf(batch: LiveEvent[]): string | null | undefined {
     if (e.kind === "status" && e.status === "compacting") return "Compacting";
     if (e.kind === "api_retry") return "Retrying";
     if (e.kind === "tool_progress" && e.description) return e.description;
-    if (e.kind === "block_start") return e.block === "thinking" ? "Thinking" : e.block === "text" ? "Writing" : (TOOL_PHRASE.find(([test]) => test.test(e.tool_name ?? ""))?.[1] ?? "Working");
+    if (e.kind === "block_start") return e.block === "thinking" ? "Thinking" : e.block === "text" ? "Writing" : toolPhrase(e.tool_name ?? "");
   }
   return undefined;
 }

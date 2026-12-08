@@ -7,6 +7,7 @@ import { NoteEditor } from "../../components/NoteEditor";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
+import { parseRef } from "../../lib/refs";
 import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
 import type { Artifact, Session, WorkItem } from "../../types";
@@ -15,7 +16,6 @@ import { AddSource, isSource, prText, Sources, type PrState } from "./Sources";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
 const PASSED = new Set(["success", "passed"]);
-const GITHUB_ITEM = /github\.com\/([^/\s]+)\/([^/\s]+)\/(issues|pull)\/(\d+)/;
 const ACTIVITY_SHOWN = 8;
 const MOVE_TARGETS = 8;
 const open = (url: string) => window.open(url, "_blank", "noreferrer");
@@ -77,8 +77,8 @@ const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: 
 function resourceLabel(r: ProjectResource): string {
   if (r.label) return r.label;
   if (r.item) return `${prTitle(r.item.repo, r.item.number, "")} ${r.item.title}`.trim();
-  const gh = r.kind === "github" ? GITHUB_ITEM.exec(r.value) : null;
-  if (gh) return `${gh[2]} #${gh[4]}`;
+  const ref = r.kind === "github" ? parseRef(r.value) : null;
+  if (ref?.kind === "github_pr" || ref?.kind === "github_issue") return `${baseName(ref.repo)} #${ref.number}`;
   return r.kind === "url" ? r.value.replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "") : baseName(r.value);
 }
 
