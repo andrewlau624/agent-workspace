@@ -113,6 +113,24 @@ function inspect(phase) {
     if (cs.textOverflow === "ellipsis" || /auto|scroll/.test(cs.overflowX) || cs.webkitLineClamp !== "none") continue;
     bad("clip", el, `content ${el.scrollWidth - el.clientWidth}px wider than its box, no ellipsis`);
   }
+  // 2b. Split words: a table column squeezed until a word breaks across lines, although the word would fit if its
+  // column could widen (only a word wider than the table's whole container may break).
+  for (const cell of document.querySelectorAll("td, th")) {
+    if (!visible(cell)) continue;
+    const room = (cell.closest("table")?.parentElement ?? cell).clientWidth;
+    const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      // Words as the line breaker sees them: a hyphen is an allowed break.
+      for (const m of n.textContent.matchAll(/[^\s-]+-?/g)) {
+        const range = document.createRange();
+        range.setStart(n, m.index);
+        range.setEnd(n, m.index + m[0].length);
+        const lines = [...range.getClientRects()].filter((r) => r.width >= 1);
+        const width = lines.reduce((w, r) => w + r.width, 0);
+        if (lines.length > 1 && width <= room + 1) bad("split", cell, `"${m[0]}" breaks across lines in a ${cell.clientWidth}px column`);
+      }
+    }
+  }
   // 3. Rows hold their token height (single-line rows exactly; two-line rows may be taller).
   const px = (v) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(v));
   const ROWS = [
