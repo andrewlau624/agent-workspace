@@ -4,10 +4,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useApp } from "../../../App";
 import { api } from "../../../api";
-import type { ChildSession } from "../../../agentsApi";
+import type { ChildSession, ProfileEntry } from "../../../agentsApi";
 import { Button, Dialog, Empty, Icon, Live as LiveDot } from "../../../components/ui";
-import { childAtWork, keptWorktree } from "../../../lib/model";
 import { humanError } from "../../../lib/errors";
+import { childAtWork, HARNESS_NAME, keptWorktree } from "../../../lib/model";
+import { useQuery } from "../../../lib/hooks";
 import { Markdown } from "../../../components/Markdown";
 import type { Message, Session, TaskOutput } from "../../../types";
 import type { Live, TaskRun } from "../live";
@@ -26,6 +27,8 @@ export interface AgentEntry {
   result: string | null;
   /** An Agent call (has a transcript to open) rather than a shell or monitor. */
   agent: boolean;
+  /** The model it runs on: the Agent call's own choice, else the model of the agent profile it is (see `withProfileModels`). */
+  model: string | null;
 }
 
 /** What to call a task. Claude Code reports a Monitor as a local_bash task, so the tool that started it decides. */
@@ -33,7 +36,7 @@ export const taskKind = (t: TaskRun, toolName?: string): string | null => (toolN
 
 const taskEntry = (key: string, t: TaskRun, toolName?: string): AgentEntry => {
   const agent = !t.task_type || t.task_type === "local_agent";
-  return { key, name: taskKind(t, toolName) ?? "Agent", description: t.description, task: t, result: null, agent };
+  return { key, name: taskKind(t, toolName) ?? "Agent", description: t.description, task: t, result: null, agent, model: null };
 };
 
 /** The tasks a subagent started itself (its own background shells), by the subagent's task id; all of them with `null`. */
@@ -55,11 +58,20 @@ export function agentEntries(messages: Message[], tasks: Record<string, TaskRun>
       if (b.type === "tool_call" && b.name === "Agent") {
         const input = (b.input ?? {}) as Record<string, unknown>;
         const task = tasks[b.id] ?? null;
-        out.set(b.id, { key: b.id, name: task?.subagent_type ?? (typeof input.subagent_type === "string" ? input.subagent_type : "Agent"), description: (typeof input.description === "string" ? input.description : b.input_summary) || task?.description || "", task, result: results.get(b.id) ?? null, agent: true });
+        out.set(b.id, { key: b.id, name: task?.subagent_type ?? (typeof input.subagent_type === "string" ? input.subagent_type : "Agent"), description: (typeof input.description === "string" ? input.description : b.input_summary) || task?.description || "", task, result: results.get(b.id) ?? null, agent: true, model: typeof input.model === "string" ? input.model : null });
       }
   for (const [key, t] of Object.entries(tasks)) if (!out.has(key) && !t.parent_task_id) out.set(key, taskEntry(key, t, t.tool_use_id ? tools.get(t.tool_use_id) : undefined));
   return [...out.values()];
 }
+
+/** The name the Agent tool knows a profile by (`profiles::service::subagent_name`). */
+const subagentName = (profileName: string) => profileName.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-");
+
+/** Subagents that are agent profiles get the profile's model when the Agent call chose none. */
+const withProfileModels = (entries: AgentEntry[], profiles: ProfileEntry[]): AgentEntry[] => {
+  const models = new Map(profiles.filter((p) => p.harness === "claude_code" && p.subagent && p.model).map((p) => [subagentName(p.name), p.model!]));
+  return entries.map((e) => (e.agent && !e.model && models.has(e.name) ? { ...e, model: models.get(e.name)! } : e));
+};
 
 /** A shell or monitor: it opens to what it wrote. */
 const hasOutput = (e: AgentEntry) => !e.agent && (e.task?.task_type === "local_bash" || e.task?.task_type === "monitor");
@@ -67,12 +79,13 @@ const opens = (e: AgentEntry) => e.agent || hasOutput(e);
 
 const statusWord = (e: AgentEntry) => (e.task?.status === "running" ? null : e.task?.status === "failed" ? "Failed" : e.task?.status === "stopped" ? "Stopped" : null);
 
-const childAgent = (k: ChildSession) => [k.profile_name ?? (k.harness === "opencode" ? "OpenCode" : "Claude Code"), k.model].filter(Boolean).join(" · ");
+const childAgent = (k: ChildSession) => [k.profile_name ?? (k.harness ? HARNESS_NAME[k.harness] : "Claude Code"), k.model].filter(Boolean).join(" · ");
 const childState = (k: ChildSession) => (k.state === "started" ? (childAtWork(k) ? null : (k.session_state ?? "started")) : k.state.replace(/_/g, " "));
 
 export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: Session; live: Live; kids: ChildSession[]; focus: string | null; onFocus: (key: string | null) => void }) {
   const app = useApp();
-  const entries = useMemo(() => agentEntries(live.messages, live.tasks), [live.messages, live.tasks]);
+  const profiles = useQuery(() => api.profilesList(), [], "profiles").data;
+  const entries = useMemo(() => withProfileModels(agentEntries(live.messages, live.tasks), profiles ?? []), [live.messages, live.tasks, profiles]);
   const running = Object.values(live.tasks).some((t) => t.status === "running");
   const now = useNow(running);
   const stop = (taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail);
@@ -165,7 +178,7 @@ function EntryRow({ entry: e, now, onOpen, onStop, onBackground }: { entry: Agen
     <li className="row agents-row" data-agent={e.key} role={opens(e) ? "button" : undefined} tabIndex={opens(e) ? 0 : undefined} onClick={opens(e) ? () => onOpen(e.key) : undefined} onKeyDown={opens(e) ? (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), onOpen(e.key)) : undefined}>
       <span className="row-main">
         <span className="row-title">
-          {e.name}
+          {[e.name, e.model].filter(Boolean).join(" · ")}
           {e.description && <span className="agents-desc"> · {e.description}</span>}
         </span>
         <span className="row-meta">{[statusWord(e), e.task?.background && e.task.status === "running" ? "In the background" : null, e.task ? taskLine(e.task, now) : null].filter(Boolean).join(" · ") || (e.result ? "Done" : " ")}</span>
@@ -213,7 +226,7 @@ function AgentDetail(props: { session: Session; entry: AgentEntry; own: AgentEnt
           {back}
         </button>
         <span className="agents-title">
-          {entry.name}
+          {[entry.name, entry.model].filter(Boolean).join(" · ")}
           {entry.description && <span className="agents-desc"> · {entry.description}</span>}
         </span>
         <span className="row-end">

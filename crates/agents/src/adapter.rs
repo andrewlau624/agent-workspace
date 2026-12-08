@@ -54,10 +54,13 @@ pub struct Capabilities {
     pub attachments: bool,
     /// Without it the launcher puts the text ahead of the first prompt instead.
     pub append_system_prompt: bool,
+    /// `agents`: the agent profiles as subagents its own Agent tool can pick. Without it the
+    /// launcher gives none (profiles are still reached through `spawn_session`).
+    pub subagents: bool,
 }
 
 impl Capabilities {
-    pub const ALL: Capabilities = Capabilities { read_only: true, permission_mode: true, tool_lists: true, additional_dirs: true, env: true, effort: true, thinking: true, attachments: true, append_system_prompt: true };
+    pub const ALL: Capabilities = Capabilities { read_only: true, permission_mode: true, tool_lists: true, additional_dirs: true, env: true, effort: true, thinking: true, attachments: true, append_system_prompt: true, subagents: true };
 
     /// Fails naming every set field of `opts` this harness would not honour.
     pub fn refuse(&self, harness: Harness, opts: &StartOpts) -> Result<()> {
@@ -70,6 +73,7 @@ impl Capabilities {
             (opts.thinking_off && !self.thinking, "thinking off"),
             (!opts.attachments.is_empty() && !self.attachments, "attachments"),
             (opts.append_system_prompt.is_some() && !self.append_system_prompt, "appended instructions"),
+            (opts.agents.as_ref().is_some_and(|a| !a.is_empty()) && !self.subagents, "subagents"),
         ]
         .into_iter()
         .filter_map(|(dropped, what)| dropped.then_some(what))

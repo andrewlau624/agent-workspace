@@ -5,7 +5,7 @@ import { useApp } from "../App";
 import { api } from "../api";
 import { hold, release } from "../lib/held";
 import { useQuery } from "../lib/hooks";
-import { baseName, sessionRoute } from "../lib/model";
+import { baseName, HARNESS_NAME, sessionRoute } from "../lib/model";
 import "../styles/answer.css";
 import type { Harness, InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply, RunAs } from "../types";
 import { Markdown } from "./Markdown";
@@ -149,7 +149,7 @@ function Questions({ questions, busy, onAnswer }: { questions: Question[]; busy:
   );
 }
 
-const harnessName = (h: Harness) => (h === "opencode" ? "OpenCode" : "Claude Code");
+const harnessName = (h: Harness) => HARNESS_NAME[h];
 
 /**
  * A spawn_session card: which agent the child runs as. "As asked" keeps the agent's choice; a profile or "Like the parent"
@@ -158,8 +158,9 @@ const harnessName = (h: Harness) => (h === "opencode" ? "OpenCode" : "Claude Cod
 function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: Harness; value: RunAs | null; onPick: (runAs: RunAs | null, title: string | null) => void }) {
   const profiles = useQuery(() => api.profilesList(), [], "profiles").data ?? [];
   const images = (item.payload.images ?? []).length > 0;
-  // Only Claude Code takes images (check_runtime in the agents crate).
-  const refused = (h: Harness) => (images && h === "opencode" ? "OpenCode children do not take images" : undefined);
+  // Claude Code takes images and PDFs, Codex images only, OpenCode neither (check_runtime in the agents crate).
+  const pdfs = (item.payload.images ?? []).some((p: string) => p.toLowerCase().endsWith(".pdf"));
+  const refused = (h: Harness) => (images && h === "opencode" ? "OpenCode children do not take images" : pdfs && h === "codex" ? "Codex children do not take PDFs" : undefined);
   const title = (name: string | null, h: Harness, model: string | null) => `Start a child session${name ? ` (${name})` : ""} on ${harnessName(h)}${model ? ` with model ${model}` : ""}?`;
   const picked = value && "profile_id" in value ? profiles.find((p) => p.id === value.profile_id) : undefined;
   const label = value === null ? "As asked" : "like_parent" in value ? "Like the parent" : (picked?.name ?? "…");
@@ -178,11 +179,11 @@ function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: H
           }
           items={[
             { label: "As asked", title: item.title, checked: value === null, onSelect: () => onPick(null, null) },
-            { label: refused(parent) ? "Like the parent (no images on OpenCode)" : "Like the parent", title: refused(parent) ?? harnessName(parent), disabled: !!refused(parent), checked: value !== null && "like_parent" in value, onSelect: () => onPick({ like_parent: true }, title(null, parent, null)) },
+            { label: refused(parent) ? `Like the parent (${refused(parent)})` : "Like the parent", title: refused(parent) ?? harnessName(parent), disabled: !!refused(parent), checked: value !== null && "like_parent" in value, onSelect: () => onPick({ like_parent: true }, title(null, parent, null)) },
             ...profiles.map((p, n) => {
               const why = refused(p.harness);
               const runs = [harnessName(p.harness), p.model].filter(Boolean).join(" · ");
-              return { label: why ? `${p.name} (no images on OpenCode)` : p.name, title: why ?? runs, section: n === 0 ? "Agent" : undefined, disabled: !!why, checked: picked?.id === p.id, onSelect: () => onPick({ profile_id: p.id }, title(p.name, p.harness, p.model)) };
+              return { label: why ? `${p.name} (${why})` : p.name, title: why ?? runs, section: n === 0 ? "Agent" : undefined, disabled: !!why, checked: picked?.id === p.id, onSelect: () => onPick({ profile_id: p.id }, title(p.name, p.harness, p.model)) };
             }),
           ]}
         />

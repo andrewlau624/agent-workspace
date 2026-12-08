@@ -25,7 +25,18 @@ macro_rules! text_enum {
     };
 }
 
-text_enum!(Harness { ClaudeCode, Opencode });
+text_enum!(Harness { ClaudeCode, Opencode, Codex });
+
+impl Harness {
+    /// The product name, for messages and cards.
+    pub fn label(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "Claude Code",
+            Harness::Opencode => "OpenCode",
+            Harness::Codex => "Codex",
+        }
+    }
+}
 text_enum!(
     /// Where a session was started.
     SessionOrigin { App, Terminal, Workflow }

@@ -69,6 +69,12 @@ pub async fn opencode_models() -> CmdResult<Vec<String>> {
     shape(cockpit_agents::opencode::client::list_models().await)
 }
 
+/// The models Codex offers this account (`model/list` of the Codex app-server).
+#[tauri::command]
+pub async fn codex_models(agents: State<'_, Agents>) -> CmdResult<Vec<ModelInfo>> {
+    shape(agents.codex_models().await)
+}
+
 #[tauri::command]
 pub async fn session_set_model(agents: State<'_, Agents>, session_id: String, model: String) -> CmdResult<SettingChange> {
     shape(agents.set_model(&session_id, &model).await)

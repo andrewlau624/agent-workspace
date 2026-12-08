@@ -371,6 +371,10 @@ export const mock: Backend = {
     };
   },
   opencodeModels: async () => ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro", "opencode-go/kimi-k3"],
+  codexModels: async () => [
+    { value: "gpt-5.5", display_name: "GPT-5.5", description: "Frontier model for complex coding, research, and real-world work.", resolved_model: "gpt-5.5", supports_effort: true, effort_levels: ["low", "medium", "high", "xhigh"], source: "live" },
+    { value: "gpt-5.4-mini", display_name: "GPT-5.4 mini", description: "Smaller, faster model.", resolved_model: "gpt-5.4-mini", supports_effort: true, effort_levels: ["low", "medium", "high", "xhigh"], source: "live" },
+  ],
   modelsList: () =>
     delay([
       { value: "default", display_name: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", resolved_model: "claude-opus-5-5", supports_effort: true, effort_levels: ["low", "medium", "high", "xhigh", "max"], source: "cached" },

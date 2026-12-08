@@ -123,7 +123,9 @@ export const sessionNote = (s: Session, now = Date.now()): string | null => {
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
 
 export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";
-export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude", opencode: "OpenCode" };
+export const HARNESS_LABEL: Record<Harness, string> = { claude_code: "Claude", opencode: "OpenCode", codex: "Codex" };
+/** The product name, where the short label would be unclear. */
+export const HARNESS_NAME: Record<Harness, string> = { claude_code: "Claude Code", opencode: "OpenCode", codex: "Codex" };
 export const KIND_LABEL: Record<InboxKind, string> = { question: "Question", permission: "Permission", decision: "Decision", learning: "Learning", notice: "Waiting", digest: "Digest" };
 export const RUN_TONE: Record<RunStatus, Tone> = { running: "run", waiting: "accent", succeeded: "ok", failed: "danger", skipped: "neutral" };
 export const RUN_LABEL: Record<RunStatus, string> = { running: "Running", waiting: "Waiting for you", succeeded: "Succeeded", failed: "Failed", skipped: "Did not start" };

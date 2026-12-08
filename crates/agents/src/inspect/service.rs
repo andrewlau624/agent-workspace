@@ -44,8 +44,8 @@ impl<'a> InspectService<'a> {
     /// `inspect`, reading the transcript through `reader`: a reader kept between calls parses only what was appended.
     pub fn inspect_with(&self, session_id: &str, live: LiveData, reader: &mut transcript::Reader) -> Result<SessionInspection> {
         let row = SessionService::new(self.db).get(session_id)?;
-        if let Some(Harness::Opencode) = row.as_ref().map(|r| r.harness) {
-            bail!("the session inspector reads Claude Code sessions; it is not supported for OpenCode sessions");
+        if let Some(harness) = row.as_ref().map(|r| r.harness).filter(|h| *h != Harness::ClaudeCode) {
+            bail!("the session inspector reads Claude Code sessions; it is not supported for {} sessions", harness.label());
         }
         let path = locate_transcript(self.db, self.projects_root, session_id)?;
         let is_live = matches!(live, LiveData::Live(_));

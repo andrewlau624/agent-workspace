@@ -172,6 +172,8 @@ export interface Backend {
   modelsList(): Promise<ModelInfo[]>;
   /** The provider/model ids OpenCode offers (e.g. opencode-go/deepseek-v4.1-flash). */
   opencodeModels(): Promise<string[]>;
+  /** The models Codex offers this account (its app-server's model/list). */
+  codexModels(): Promise<ModelInfo[]>;
   /** Changes the model: now if the session is open in the app (also mid-turn), else on its next reopen. */
   sessionSetModel(sessionId: string, model: string): Promise<SettingChange>;
   sessionSetPermissionMode(sessionId: string, mode: PermissionMode): Promise<SettingChange>;
@@ -453,6 +455,7 @@ const real: Backend = {
   },
   modelsList: () => invoke("models_list"),
   opencodeModels: () => invoke("opencode_models"),
+  codexModels: () => invoke("codex_models"),
   sessionSetModel: (sessionId, model) => invoke("session_set_model", { sessionId, model }),
   sessionSetPermissionMode: (sessionId, mode) => invoke("session_set_permission_mode", { sessionId, mode }),
   sessionSetEffort: (sessionId, effort) => invoke("session_set_effort", { sessionId, effort }),

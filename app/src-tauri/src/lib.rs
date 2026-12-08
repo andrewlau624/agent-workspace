@@ -133,6 +133,7 @@ pub fn run() {
             inspect::session_inspect_unfollow,
             inspect::models_list,
             inspect::opencode_models,
+            inspect::codex_models,
             inspect::session_set_model,
             inspect::session_set_permission_mode,
             inspect::session_set_effort,

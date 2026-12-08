@@ -122,6 +122,8 @@ fn assert_project_session(options: &Value, project: &str) {
     assert_eq!(options["env"]["COCKPIT_WORK_ITEM_ID"].as_str(), Some(project), "{options:#}");
     assert!(options["mcpServers"]["cockpit"].is_object(), "the cockpit's own MCP server: {options:#}");
     assert_eq!(options["systemPrompt"]["preset"].as_str(), Some("claude_code"));
+    // The agent profiles as subagents its Agent tool can pick, at every start and reopen.
+    assert_eq!(options["agents"]["scout"]["model"].as_str(), Some("haiku"), "the profiles as subagents: {options:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -146,6 +148,7 @@ async fn every_way_of_starting_a_session_gives_the_agent_the_same_thing() {
     assert_eq!(dirs(&options), [s(&env.docs)]);
     assert_project_session(&options, &project);
     assert_eq!(denied(&options), ["linear", "sentry"]);
+    assert!(options["agents"]["builder"].is_object(), "a session that may edit is offered the profiles that edit");
     let first = first_message(&env, &composer);
     assert_eq!(first[0], "tidy the importer", "the typed text comes first");
     assert!(first[1].starts_with("<system-reminder>\nThis session belongs to my project \"Importer\"") && first[1].contains(&format!("You may also work in {}", s(&env.docs))), "{first:?}");
@@ -201,6 +204,7 @@ async fn every_way_of_starting_a_session_gives_the_agent_the_same_thing() {
     assert_project_session(&options, &project);
     assert_eq!(options["permissionMode"].as_str(), Some("plan"), "the parent's mode");
     assert_eq!(options["sandbox"]["filesystem"]["denyWrite"], serde_json::json!([worktree, s(&env.repo), s(&env.docs)]), "read-only over every folder it has");
+    assert!(options["agents"]["builder"].is_null(), "a read-only session is offered only the read-only profiles: {:#}", options["agents"]);
     assert!(first_message(&env, &child_id)[1].contains("This session belongs to my project \"Importer\""));
 
     // A fork of the composer's session: the same record, the mode as it is now.

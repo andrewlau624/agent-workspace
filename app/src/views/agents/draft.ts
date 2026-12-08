@@ -20,6 +20,7 @@ export const emptyProfile = (): ProfileInput => ({
   skills: [],
   folder: "project",
   read_only: false,
+  subagent: true,
 });
 
 /** Arrays are edited as one comma-separated line. */

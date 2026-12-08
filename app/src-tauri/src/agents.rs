@@ -103,7 +103,8 @@ pub async fn transcript_follow(agents: State<'_, Agents>, follows: State<'_, Fol
                     Err(_) => tokio::time::sleep(TRANSCRIPT_WAIT).await,
                 }
             },
-            Harness::Opencode => {
+            // Server-side transcripts: the stored messages, then the live ones.
+            Harness::Opencode | Harness::Codex => {
                 let live = service.subscribe();
                 let history = service.messages(&session_id).await.unwrap_or_default();
                 let id = session_id.clone();

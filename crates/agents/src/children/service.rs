@@ -87,14 +87,14 @@ impl Runtime {
     /// `(Reviewer) on Claude Code with model opus`, for the decision card.
     pub fn describe(&self) -> String {
         let name = self.profile.as_ref().map(|p| format!(" ({})", p.input.name)).unwrap_or_default();
-        let harness = if self.harness == Harness::Opencode { "OpenCode" } else { "Claude Code" };
+        let harness = self.harness.label();
         let model = self.shown_model().map(|m| format!(" with model {m}")).unwrap_or_default();
         format!("{name} on {harness}{model}")
     }
 }
 
 /// Checks a request's harness, model and images. Images must be absolute paths of readable png,
-/// jpg, gif, webp or pdf files, and only Claude Code takes them.
+/// jpg, gif, webp or pdf files; Claude Code takes them all, Codex the images, OpenCode none.
 fn check_runtime(new: &NewChild, runtime: &Runtime) -> Result<()> {
     if let (Harness::Opencode, Some(model)) = (runtime.harness, &runtime.model) {
         anyhow::ensure!(model.split_once('/').is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()), "an OpenCode model is providerID/modelID (e.g. opencode-go/deepseek-v4.1), got {model:?}");
@@ -106,12 +106,13 @@ fn check_runtime(new: &NewChild, runtime: &Runtime) -> Result<()> {
         }
     }
     if !new.images.is_empty() {
-        anyhow::ensure!(runtime.harness == Harness::ClaudeCode, "images can only be sent to a Claude Code child; OpenCode children do not take attachments yet. Leave images out, or use harness claude_code");
+        anyhow::ensure!(runtime.harness != Harness::Opencode, "images can only be sent to a Claude Code or Codex child; OpenCode children do not take attachments yet. Leave images out, or use harness claude_code");
         for image in &new.images {
             let path = std::path::Path::new(image);
             anyhow::ensure!(path.is_absolute(), "image path {image:?} must be absolute");
             anyhow::ensure!(path.is_file(), "image {image} does not exist or is not a file");
-            crate::types::read_attachment(path)?;
+            let attachment = crate::types::read_attachment(path)?;
+            anyhow::ensure!(runtime.harness != Harness::Codex || attachment.media_type.starts_with("image/"), "a Codex child takes images, not PDFs ({image})");
         }
     }
     Ok(())

@@ -7,7 +7,7 @@ import { Button, Empty, Icon, Menu, QueryError, Segmented, StateMark } from "../
 import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
-import { ago, modelName } from "../lib/model";
+import { ago, HARNESS_NAME, modelName } from "../lib/model";
 import { MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import { checkNow, install, putOff, useUpdate } from "../lib/update";
@@ -95,7 +95,7 @@ function ChildSessionsGroup({ fail }: { fail: (e: unknown) => void }) {
           trigger={popup(now ? (runsAs ? runsAs.name : "Like their parent") : "…")}
           items={[
             { label: "Like their parent", checked: !now?.default_profile, onSelect: () => put({ default_profile: null }) },
-            ...(profiles.data ?? []).map((p, n) => ({ label: p.name, title: [p.harness === "opencode" ? "OpenCode" : "Claude Code", p.model].filter(Boolean).join(" · "), section: n === 0 ? "Agent" : undefined, checked: p.id === now?.default_profile, onSelect: () => put({ default_profile: p.id }) })),
+            ...(profiles.data ?? []).map((p, n) => ({ label: p.name, title: [HARNESS_NAME[p.harness], p.model].filter(Boolean).join(" · "), section: n === 0 ? "Agent" : undefined, checked: p.id === now?.default_profile, onSelect: () => put({ default_profile: p.id }) })),
           ]}
         />
       </div>

@@ -551,8 +551,8 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
           blocked={inTerminal ? "Open in a terminal. Exit it there to continue here." : undefined}
           commands={session.harness === "claude_code" ? (live.commands ?? loadCommands) : undefined}
           cwd={session.cwd}
-          attachments={session.harness === "claude_code" ? attached : undefined}
-          onAttachments={session.harness === "claude_code" ? setAttached : undefined}
+          attachments={session.harness !== "opencode" ? attached : undefined}
+          onAttachments={session.harness !== "opencode" ? setAttached : undefined}
           onError={app.fail}
           tools={settings}
           end={effort}

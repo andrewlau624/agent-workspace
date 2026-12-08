@@ -9,7 +9,7 @@ import { ListPane, PaneEmpty, PaneRow } from "../../components/shell/ListPane";
 import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, Segmented } from "../../components/ui";
 import { useAction, useQuery } from "../../lib/hooks";
 import { revalidate } from "../../lib/cache";
-import { modelName as nameOfModel, routeHash, type Route } from "../../lib/model";
+import { HARNESS_NAME, modelName as nameOfModel, routeHash, type Route } from "../../lib/model";
 import type { Effort, Harness, ModelInfo, PermissionMode } from "../../types";
 import { emptyProfile, listText, parseList } from "./draft";
 import { Page } from "../../components/layout";
@@ -129,6 +129,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const [showConnectors, setShowConnectors] = useState(false);
   const models = useQuery(() => api.modelsList(), []);
   const ocModels = useQuery(() => (draft.harness === "opencode" ? api.opencodeModels() : Promise.resolve([] as string[])), [draft.harness]);
+  const codexModels = useQuery(() => (draft.harness === "codex" ? api.codexModels() : Promise.resolve([] as ModelInfo[])), [draft.harness]);
   const [dirty, setDirty] = useState(false);
   const set = <K extends keyof ProfileInput>(key: K, value: ProfileInput[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -188,7 +189,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
     void api.profilesReorder(ids).then(() => app.go({ view: "agents", id: entry.id }), app.fail);
   };
   const position = list.findIndex((p) => p.id === entry.id);
-  const model = models.data?.find((m) => m.value === draft.model);
+  const model = (draft.harness === "codex" ? codexModels.data : models.data)?.find((m) => m.value === draft.model);
   const fallback = models.data?.find((m) => m.value === "default");
   const oc = draft.harness === "opencode";
   const childDefaults = useQuery(() => api.childrenSettings(), [], "children-settings");
@@ -199,10 +200,10 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
       childDefaults.reload();
       app.notify(on ? `Child sessions now start as ${draft.name || "this agent"}` : "Child sessions start like their parent again");
     }, app.fail);
-  const modelName = oc ? (draft.model ?? "OpenCode default") : draft.model === null ? (fallback ? nameOfModel(fallback) : "Default model") : model ? nameOfModel(model) : draft.model;
+  const modelName = oc ? (draft.model ?? "OpenCode default") : draft.harness === "codex" && draft.model === null ? "Codex default" : draft.model === null ? (fallback ? nameOfModel(fallback) : "Default model") : model ? nameOfModel(model) : draft.model;
   const efforts = model?.effort_levels?.length ? model.effort_levels : EFFORTS;
 
-  const summary = [oc ? "OpenCode" : null, modelName, draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : null, draft.permission_mode ? modeLabel(draft.permission_mode) : null].filter(Boolean).join(" · ");
+  const summary = [draft.harness === "claude_code" ? null : HARNESS_NAME[draft.harness], modelName, draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : null, draft.permission_mode ? modeLabel(draft.permission_mode) : null].filter(Boolean).join(" · ");
   return (
     <Page
       data-main="agents"
@@ -248,7 +249,16 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
             ...(ocModels.data ?? []).map((m) => ({ label: m, checked: m === draft.model, onSelect: () => set("model", m) })),
           ]}
         />}
-        {draft.harness === "claude_code" && <Menu
+        {draft.harness === "codex" && <Menu
+          label="Agent model"
+          trigger={<span className="composer-chip">{modelName}</span>}
+          items={[
+            { label: "Codex default", title: "The model in your Codex config", checked: draft.model === null, onSelect: () => set("model", null) },
+            ...(codexModels.error ? [{ label: "Could not list Codex models", disabled: true, onSelect: () => {} }] : []),
+            ...(codexModels.data ?? []).map((m: ModelInfo) => ({ label: nameOfModel(m), title: m.description, checked: m.value === draft.model, onSelect: () => (set("model", m.value), m.supports_effort || set("effort", null)) })),
+          ]}
+        />}
+        {draft.harness !== "opencode" && <Menu
           label="Agent effort"
           trigger={<span className="composer-chip">{draft.effort ? draft.effort[0]!.toUpperCase() + draft.effort.slice(1) : "Default effort"}</span>}
           items={[{ label: "Default", checked: draft.effort === null, onSelect: () => set("effort", null) }, ...efforts.map((e) => ({ label: e[0]!.toUpperCase() + e.slice(1), checked: draft.effort === e, onSelect: () => set("effort", e) }))]}
@@ -260,14 +270,12 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
         />}
         <Menu
           label="Harness"
-          trigger={<span className="composer-chip">{draft.harness === "opencode" ? "OpenCode" : "Claude Code"}</span>}
-          items={[
-            { label: "Claude Code", checked: draft.harness === "claude_code", onSelect: () => draft.harness !== "claude_code" && (set("harness", "claude_code" as Harness), set("model", null), set("effort", null)) },
-            { label: "OpenCode", checked: draft.harness === "opencode", onSelect: () => draft.harness !== "opencode" && (set("harness", "opencode" as Harness), set("model", null), set("effort", null)) },
-          ]}
+          trigger={<span className="composer-chip">{HARNESS_NAME[draft.harness]}</span>}
+          items={(["claude_code", "opencode", "codex"] as Harness[]).map((h) => ({ label: HARNESS_NAME[h], checked: draft.harness === h, onSelect: () => draft.harness !== h && (set("harness", h), set("model", null), set("effort", null)) }))}
         />
       </div>
       <textarea className="input agent-text" rows={8} aria-label="Instructions" value={draft.prompt_append} placeholder="How it should work. Added to the system prompt." onChange={(e) => set("prompt_append", e.target.value)} />
+      {draft.harness === "codex" && <p className="set-note">Codex runs this agent in its own sandbox: the permission mode picks it (Plan and read-only are read-only), and it asks here when it needs approval. Instructions are given as developer instructions; thinking and the tool lists apply to Claude Code only.</p>}
       {oc && <p className="set-note">OpenCode runs this agent with its own permission and tool settings, and asks here when it needs approval. Instructions are added to the start of its first message.</p>}
       <details className="agent-advanced">
         <summary>Advanced</summary>
@@ -277,6 +285,12 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
             <span>Read-only</span>
             <button type="button" role="switch" className="switch" aria-checked={draft.read_only} aria-label="Read-only" onClick={() => set("read_only", !draft.read_only)} />
           </label>
+          {draft.harness === "claude_code" && (
+            <label className="set-row" title="Claude Code sessions can hand subtasks to this agent through their Agent tool, on this agent's model">
+              <span>Available as a subagent</span>
+              <button type="button" role="switch" className="switch" aria-checked={draft.subagent} aria-label="Available as a subagent" onClick={() => set("subagent", !draft.subagent)} />
+            </label>
+          )}
           <div className="set-row">
             <span>Thinking</span>
             <Segmented<ThinkingMode | "default">
@@ -359,5 +373,6 @@ function pick(p: Profile): ProfileInput {
     skills: [...p.skills],
     folder: p.folder,
     read_only: p.read_only,
+    subagent: p.subagent,
   };
 }

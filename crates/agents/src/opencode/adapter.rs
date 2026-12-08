@@ -404,7 +404,7 @@ impl AgentAdapter for OpenCodeAdapter {
     /// environment, folders), no permission modes, tool lists, effort or thinking switches, and no
     /// attachments or system-prompt option on its prompt call.
     fn capabilities(&self) -> Capabilities {
-        Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false }
+        Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false, subagents: false }
     }
 
     async fn list_sessions(&self, dir: Option<&Path>) -> Result<Vec<SessionSummary>> {

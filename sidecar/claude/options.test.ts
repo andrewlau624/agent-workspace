@@ -49,6 +49,14 @@ test("denied MCP servers go into inline settings", () => {
   expect(sessionOptions("s1", { cwd: "/w", deniedMcpServers: [] }, false, host()).settings).toBeUndefined();
 });
 
+test("profile subagents go to the SDK's agents option, at start and at resume; none means the option is left out", () => {
+  const agents = { scout: { description: "Find code", prompt: "Search.", model: "haiku", tools: ["Read", "Grep"] } };
+  expect(sessionOptions("s1", { cwd: "/w", agents }, false, host()).agents).toEqual(agents);
+  expect(sessionOptions("s1", { cwd: "/w", agents }, true, host()).agents).toEqual(agents);
+  expect(sessionOptions("s1", { cwd: "/w", agents: {} }, false, host()).agents).toBeUndefined();
+  expect(sessionOptions("s1", { cwd: "/w" }, false, host()).agents).toBeUndefined();
+});
+
 test("bypassPermissions also allows skipping permissions; other modes do not", () => {
   const bypass = sessionOptions("s1", { cwd: "/w", permissionMode: "bypassPermissions" }, false, host());
   expect([bypass.permissionMode, bypass.allowDangerouslySkipPermissions]).toEqual(["bypassPermissions", true]);

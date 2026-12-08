@@ -5,6 +5,7 @@ use crate::adapter::{AgentAdapter, Capabilities};
 use crate::claude::owner::{self, OwnerKind, Processes, SessionOwner, SystemProcesses};
 use crate::claude::transcript::FollowFrom;
 use crate::claude::ClaudeAdapter;
+use crate::codex::CodexAdapter;
 use crate::inspect::types::{Applied, Effort, InspectUpdate, ModelInfo, ModelsSource, SessionInspection, SettingChange};
 use crate::inspect::{store as settings, transcript, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
@@ -47,6 +48,8 @@ pub struct AgentService {
     adapters: HashMap<Harness, Arc<dyn AgentAdapter>>,
     /// Kept besides `adapters` for the transcript tail, which only Claude Code has.
     claude: Option<Arc<ClaudeAdapter>>,
+    /// Kept besides `adapters` for its model list and next-turn settings, which only Codex has.
+    codex: Option<Arc<CodexAdapter>>,
     /// inbox item id → the adapter request it answers.
     pending: Mutex<HashMap<String, PendingRequest>>,
     /// Sessions whose names were read from their transcript, with the `updated_at` they had then.
@@ -118,7 +121,7 @@ impl AgentService {
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None, project }
+        AgentService { db, adapters, claude, codex: None, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None, project }
     }
 
     /// Gives every session's next turn the news about its project that `notes` reads.
@@ -127,14 +130,24 @@ impl AgentService {
         self
     }
 
-    /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call) and the shared OpenCode server.
+    /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call), the shared
+    /// OpenCode server and Codex (an app-server process started on first use).
     pub fn discover(db: Db, project: Arc<dyn ProjectContext>) -> Result<Self> {
         let opencode: Arc<dyn AgentAdapter> = Arc::new(OpenCodeAdapter::discover()?);
         // A session the sidecar reopens is started from its launch record again: what its
         // transcript does not carry over (folders, environment, profile, connectors, mode).
         let (reopen_db, reopen_project) = (db.clone(), project.clone());
         let claude = ClaudeAdapter::discover().with_sessions(db.clone()).with_reopen_params(Arc::new(move |id| crate::launch::reopen_params(&reopen_db, reopen_project.as_ref(), id)));
-        Ok(Self::new(db, project, Some(Arc::new(claude)), vec![opencode]))
+        let (reopen_db, reopen_project) = (db.clone(), project.clone());
+        let codex = Arc::new(CodexAdapter::discover().with_reopen_opts(Arc::new(move |id| crate::launch::reopen_opts(&reopen_db, reopen_project.as_ref(), id))));
+        Ok(Self::new(db, project, Some(Arc::new(claude)), vec![opencode]).with_codex(codex))
+    }
+
+    /// Adds the Codex adapter (it is also kept typed, for `codex_models` and next-turn settings).
+    pub fn with_codex(mut self, codex: Arc<CodexAdapter>) -> Self {
+        self.adapters.insert(Harness::Codex, codex.clone());
+        self.codex = Some(codex);
+        self
     }
 
     pub fn db(&self) -> &Db {
@@ -160,7 +173,9 @@ impl AgentService {
         self.adapters.get(&harness).with_context(|| format!("no adapter for {harness}"))
     }
 
-    /// The harness a session belongs to: its row if there is one, else by id shape (OpenCode ids are `ses_...`).
+    /// The harness a session belongs to: its row if there is one, else by id shape (OpenCode ids are
+    /// `ses_...`). Codex thread ids are UUIDs like Claude Code's, so a Codex session always has a row
+    /// (the launcher and the session sync write one).
     pub fn harness_of(&self, id: &str) -> Result<Harness> {
         if let Some(session) = SessionService::new(&self.db).get(id)? {
             return Ok(session.harness);
@@ -351,8 +366,22 @@ impl AgentService {
     }
 
     fn claude_for(&self, id: &str, what: &str) -> Result<&Arc<ClaudeAdapter>> {
-        anyhow::ensure!(self.harness_of(id)? == Harness::ClaudeCode, "{what} is not supported for OpenCode sessions");
+        let harness = self.harness_of(id)?;
+        anyhow::ensure!(harness == Harness::ClaudeCode, "{what} is not supported for {} sessions", harness.label());
         self.claude.as_ref().context("no Claude Code adapter")
+    }
+
+    /// The Codex adapter when `id` is a Codex session.
+    fn codex_for(&self, id: &str) -> Result<Option<&Arc<CodexAdapter>>> {
+        if self.harness_of(id)? != Harness::Codex {
+            return Ok(None);
+        }
+        self.codex.as_ref().context("no Codex adapter").map(Some)
+    }
+
+    /// The models Codex offers this account (`model/list` of the running app-server, started if needed).
+    pub async fn codex_models(&self) -> Result<Vec<ModelInfo>> {
+        self.codex.as_ref().context("no Codex adapter")?.models().await
     }
 
     /// The models Claude Code offers this account. The list only exists inside a Claude Code
@@ -397,6 +426,11 @@ impl AgentService {
     pub async fn set_model(&self, id: &str, model: &str) -> Result<SettingChange> {
         let model = model.trim();
         anyhow::ensure!(!model.is_empty(), "the model must not be empty");
+        if let Some(codex) = self.codex_for(id)? {
+            codex.set_next_turn(id, Some(model), None);
+            SessionService::new(&self.db).set_field(id, "model", Some(model))?;
+            return Ok(SettingChange { applied: Applied::NextResume, value: model.to_owned() });
+        }
         let live = self.claude_for(id, "changing the model")?.set_model_live(id, model).await?;
         SessionService::new(&self.db).set_field(id, "model", Some(model))?;
         settings::clear_context_window(&self.db, id)?;
@@ -415,6 +449,11 @@ impl AgentService {
 
     /// Changes a session's effort level: now when it is open here, and stored for its next reopen.
     pub async fn set_effort(&self, id: &str, effort: Effort) -> Result<SettingChange> {
+        if let Some(codex) = self.codex_for(id)? {
+            codex.set_next_turn(id, None, Some(effort));
+            settings::set_effort(&self.db, id, effort)?;
+            return Ok(SettingChange { applied: Applied::NextResume, value: effort.to_string() });
+        }
         let live = self.claude_for(id, "changing the effort")?.set_effort_live(id, &effort.to_string()).await?;
         anyhow::ensure!(SessionService::new(&self.db).get(id)?.is_some(), "no session {id}");
         settings::set_effort(&self.db, id, effort)?;
@@ -1000,7 +1039,10 @@ mod tests {
         let cold = service.inspect("cold-1").await.unwrap();
         assert_eq!((cold.live, cold.chosen_model.as_deref(), cold.chosen_permission_mode, cold.chosen_effort, cold.unavailable[0].field.as_str()), (false, Some("opus"), Some(PermissionMode::AcceptEdits), Some(Effort::High), "sdk"));
         service.send("cold-1", "continue").await.unwrap();
-        let sent = peer.requests.recv().await.unwrap();
+        let mut sent = peer.requests.recv().await.unwrap();
+        // The agent profiles come back as subagents at every reopen.
+        let agents = sent["params"].as_object_mut().unwrap().remove("agents").expect("subagents on reopen");
+        assert_eq!((agents["scout"]["model"].as_str(), agents.get("general")), (Some("haiku"), None));
         let mut expected = json!({"sessionId": "cold-1", "cwd": "/work/app", "text": "continue", "origin": "terminal", "model": "opus", "permissionMode": "acceptEdits", "effort": "high"});
         // A reopen gives the session the cockpit server whenever there is a `cockpit` binary to run it.
         if let Ok(servers) = cockpit_mcp_servers() {

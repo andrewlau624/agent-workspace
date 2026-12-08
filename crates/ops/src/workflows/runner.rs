@@ -2,6 +2,7 @@ use super::types::{AgentOutcome, AgentRequest, AgentRunner, PermissionMode};
 use crate::exec;
 use anyhow::{Context, Result};
 use cockpit_core::types::Harness;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -125,12 +126,176 @@ fn claude_outcome(reply: &serde_json::Value, exited_ok: bool, session_id: &str) 
     }
 }
 
+impl CliAgentRunner {
+    /// `codex exec --json` flags were checked against codex-cli 0.142.5 (`codex exec --help`,
+    /// `codex exec resume --help`) and one live run (2026-12-08, not logged in, so it failed with
+    /// `turn.failed`). The output is JSON lines: `thread.started {thread_id}`, `turn.started`,
+    /// `item.started|updated|completed {item}`, `turn.completed {usage}`, `turn.failed {error}` and
+    /// `error {message}` (retries, also seen live). The thread id is Codex's own, not
+    /// `req.session_id`; a resumed run continues `req.session_id`. Codex reports no cost and has no
+    /// tool allow-lists, so `max_cost`, `allowed_tools` and `disallowed_tools` do not apply.
+    /// `resume` takes neither `-s` nor `-C`, so the sandbox is set as config and the folder as cwd.
+    fn codex(&self, req: &AgentRequest) -> Result<AgentOutcome> {
+        let program = match std::env::var_os("COCKPIT_CODEX_BIN") {
+            Some(bin) => PathBuf::from(bin),
+            None => cockpit_core::env::find_program(&["codex"], &[PathBuf::from(CODEX_APP_DIR)]).context("the codex CLI was not found on PATH or in Codex.app")?,
+        };
+        let mut cmd = Command::new(program);
+        cmd.arg("exec");
+        if req.resume {
+            cmd.args(["resume", &req.session_id]);
+        }
+        cmd.args(["--json", "--skip-git-repo-check"]);
+        match req.permission_mode {
+            PermissionMode::BypassPermissions => drop(cmd.arg("--dangerously-bypass-approvals-and-sandbox")),
+            mode => drop(cmd.args(["-c", &format!("sandbox_mode=\"{}\"", if mode == PermissionMode::Plan { "read-only" } else { "workspace-write" })])),
+        }
+        if let Some(model) = &req.model {
+            cmd.args(["-m", model]);
+        }
+        for (key, value) in req.mcp_config.as_deref().map(codex_mcp_overrides).transpose()?.unwrap_or_default() {
+            cmd.args(["-c", &format!("{key}={value}")]);
+        }
+        // One-off runs (reviews, wiki pages) ask for no thread on disk.
+        if req.ephemeral {
+            cmd.arg("--ephemeral");
+        }
+        if !req.resume {
+            for dir in &req.additional_dirs {
+                cmd.arg("--add-dir").arg(dir);
+            }
+        }
+        let schema_file = req.json_schema.as_ref().map(|schema| -> Result<PathBuf> {
+            let path = std::env::temp_dir().join(format!("cockpit-schema-{}.json", uuid::Uuid::new_v4()));
+            std::fs::write(&path, schema).with_context(|| format!("write {}", path.display()))?;
+            Ok(path)
+        });
+        let schema_file = schema_file.transpose()?;
+        if let Some(path) = &schema_file {
+            cmd.arg("--output-schema").arg(path);
+        }
+        // `-` reads the prompt from stdin: as an argument, a prompt starting with `-` is read as a flag.
+        cmd.arg("-").current_dir(&req.cwd).envs(req.env.iter().cloned());
+        let out = exec::run_with_input(&mut cmd, Some(&req.prompt), Some(req.timeout));
+        if let Some(path) = &schema_file {
+            std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+        }
+        let out = out?;
+        let mut outcome = codex_outcome(&out.stdout, req.json_schema.is_some());
+        if outcome.session_id.is_none() && req.resume {
+            outcome.session_id = Some(req.session_id.clone());
+        }
+        if out.timed_out {
+            outcome.success = false;
+            outcome.error = Some(format!("timed out after {}s", req.timeout.as_secs()));
+        } else if !out.success() && outcome.error.is_none() {
+            outcome.success = false;
+            outcome.error = Some(format!("codex exited {:?}: {}", out.code, exec::tail(out.stderr.trim(), 500)));
+        }
+        Ok(outcome)
+    }
+}
+
+/// Where Codex.app keeps its bundled CLI.
+const CODEX_APP_DIR: &str = "/Applications/Codex.app/Contents/Resources";
+
+/// `--mcp-config` JSON (`{"mcpServers": {name: {command, args, env}}}`) as `codex -c` overrides
+/// (`mcp_servers.<name>=<TOML inline table>`), which add to the servers in the user's config.
+fn codex_mcp_overrides(config: &str) -> Result<Vec<(String, String)>> {
+    let config: serde_json::Value = serde_json::from_str(config).context("MCP config JSON")?;
+    let servers = config.get("mcpServers").and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
+    servers
+        .into_iter()
+        .map(|(name, server)| {
+            let value = toml::Value::try_from(&server).with_context(|| format!("MCP server {name} as TOML"))?;
+            Ok((format!("mcp_servers.{name}"), value.to_string()))
+        })
+        .collect()
+}
+
+/// `codex exec --json` output → the outcome. The last agent message is the output (and, with a
+/// schema, the structured answer); `turn.failed` is the error.
+fn codex_outcome(stdout: &str, structured: bool) -> AgentOutcome {
+    let mut outcome = AgentOutcome { success: true, ..Default::default() };
+    let mut last_error: Option<String> = None;
+    for event in stdout.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()) {
+        let text = |pointer: &str| event.pointer(pointer).and_then(serde_json::Value::as_str).map(str::to_owned);
+        match event["type"].as_str().unwrap_or_default() {
+            "thread.started" => outcome.session_id = text("/thread_id"),
+            "item.completed" if event.pointer("/item/type").and_then(serde_json::Value::as_str) == Some("agent_message") => outcome.output = text("/item/text").unwrap_or_default(),
+            "turn.completed" => outcome.turns += 1,
+            "turn.failed" => {
+                outcome.success = false;
+                outcome.error = Some(format!("codex reported an error: {}", text("/error/message").unwrap_or_else(|| "the turn failed".into())));
+            }
+            "error" => last_error = text("/message"),
+            _ => {}
+        }
+    }
+    if outcome.success && outcome.turns == 0 {
+        outcome.success = false;
+        outcome.error = Some(format!("codex finished no turn{}", last_error.map(|e| format!(": {e}")).unwrap_or_default()));
+    }
+    if structured {
+        outcome.structured = serde_json::from_str::<serde_json::Value>(outcome.output.trim()).ok().filter(serde_json::Value::is_object);
+    }
+    outcome
+}
+
 impl AgentRunner for CliAgentRunner {
     fn run(&self, req: &AgentRequest) -> Result<AgentOutcome> {
         match req.harness {
             Harness::ClaudeCode => self.claude(req),
             Harness::Opencode => self.opencode(req),
+            Harness::Codex => self.codex(req),
         }
+    }
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_run_reports_codex_error_and_its_thread() {
+        // Captured live from codex-cli 0.142.5 on 2026-12-08 (no login; URLs and ids shortened).
+        let stdout = r#"{"type":"thread.started","thread_id":"01a25614-2b9e-7cd2-a6e8-4e0b17a6a8b1"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}
+{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: {\"detail\":\"Unauthorized\"}"}}"#;
+        let outcome = codex_outcome(stdout, true);
+        assert!(!outcome.success);
+        assert_eq!(outcome.session_id.as_deref(), Some("01a25614-2b9e-7cd2-a6e8-4e0b17a6a8b1"));
+        assert_eq!(outcome.error.as_deref(), Some(r#"codex reported an error: unexpected status 401 Unauthorized: {"detail":"Unauthorized"}"#));
+    }
+
+    #[test]
+    fn a_finished_run_gives_the_last_message_and_its_structured_outcome() {
+        // The success events follow `codex exec --json`'s documented shape; not captured live (no login).
+        let stdout = r#"{"type":"thread.started","thread_id":"t1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"thinking"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls","aggregated_output":"a","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"{\"outcome\":\"done\",\"summary\":\"Fixed it\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}"#;
+        let outcome = codex_outcome(stdout, true);
+        assert!(outcome.success && outcome.error.is_none());
+        assert_eq!((outcome.session_id.as_deref(), outcome.turns), (Some("t1"), 1));
+        assert_eq!(outcome.structured, Some(serde_json::json!({"outcome": "done", "summary": "Fixed it"})));
+        assert!(!codex_outcome(r#"{"type":"thread.started","thread_id":"t1"}"#, false).success, "no finished turn is no success");
+    }
+
+    #[test]
+    fn mcp_config_becomes_toml_overrides() {
+        let config = mcp_config(std::path::Path::new("/bin/cockpit"), "run1", "s1");
+        let overrides = codex_mcp_overrides(&config).unwrap();
+        assert_eq!(overrides.len(), 1);
+        let (key, value) = &overrides[0];
+        assert_eq!(key, "mcp_servers.cockpit");
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+        assert_eq!(parsed["x"]["command"].as_str(), Some("/bin/cockpit"));
+        assert_eq!(parsed["x"]["env"]["COCKPIT_RUN_ID"].as_str(), Some("run1"));
+        assert!(!value.contains('\n'), "one line, for one -c argument: {value}");
     }
 }
 

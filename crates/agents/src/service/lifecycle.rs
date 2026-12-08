@@ -93,16 +93,21 @@ impl AgentService {
             None => None,
         };
         let context = turn.as_ref().map(|t| t.text.as_str());
+        // No context channel outside Claude Code: the note rides in the message, after the text, the same way.
+        let with_note = || match context {
+            Some(context) => format!("{text}\n\n<system-reminder>\n{context}\n</system-reminder>"),
+            None => text.to_owned(),
+        };
         let outcome = match harness {
             Harness::ClaudeCode => self.claude.as_ref().context("no Claude Code adapter")?.send_message(id, text, attachments, queue, context).await?,
-            harness => {
+            // Images go with the text; a running turn takes the message as a steer.
+            Harness::Codex => {
+                self.codex.as_ref().context("no Codex adapter")?.send_with(id, &with_note(), attachments).await?;
+                SendOutcome::default()
+            }
+            Harness::Opencode => {
                 anyhow::ensure!(attachments.is_empty(), "attachments are not supported for {harness} sessions");
-                // No context channel: the note rides in the message, after the text, the same way.
-                let text = match context {
-                    Some(context) => format!("{text}\n\n<system-reminder>\n{context}\n</system-reminder>"),
-                    None => text.to_owned(),
-                };
-                self.adapter(harness)?.send(&id.to_owned(), &text).await?;
+                self.adapter(harness)?.send(&id.to_owned(), &with_note()).await?;
                 SendOutcome::default()
             }
         };

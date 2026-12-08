@@ -342,6 +342,11 @@ pub struct StartOpts {
     /// Claude Code: nothing in the session's folders can be written, Bash included (OS sandbox).
     #[serde(default)]
     pub read_only: bool,
+    /// Claude Code: subagents its Agent tool can pick, by name (the SDK's `agents`). The launcher
+    /// fills it from the user's agent profiles as they are at each start and reopen
+    /// (`ProfileService::subagents`); it is not part of the launch record.
+    #[serde(default)]
+    pub agents: Option<std::collections::BTreeMap<String, crate::profiles::types::AgentDefinition>>,
 }
 
 text_enum!(

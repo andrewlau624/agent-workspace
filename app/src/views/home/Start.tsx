@@ -5,16 +5,16 @@ import { Page } from "../../components/layout";
 import { Chip, Icon, Menu, type MenuItem } from "../../components/ui";
 import { preflightLines } from "../../lib/connectorPicker";
 import { useQuery } from "../../lib/hooks";
-import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
+import { baseName, HARNESS_LABEL, isScratch, modelName, recentFolders } from "../../lib/model";
 import type { Harness } from "../../types";
 import type { ProfileEntry } from "../../agentsApi";
 import { startFolder, type PickedFolder } from "../../lib/places";
 import { HomeBoard } from "./Board";
 import { Composer, putDraft, useDraft, type Attached } from "../session/Composer";
-import { SettingsMenu, useModeControl, useModelControl, type Choice } from "../session/ModelMenu";
+import { SettingsMenu, useModeControl, useModelControl, type Choice, type Control } from "../session/ModelMenu";
 import { ConnectorDialog } from "../settings/ConnectorPicker";
 
-const HARNESSES: Harness[] = ["claude_code", "opencode"];
+const HARNESSES: Harness[] = ["claude_code", "opencode", "codex"];
 
 /**
  * Home with nothing selected: the one way to start. The message box carries where the session runs (a folder, or
@@ -70,17 +70,31 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const preflight = useQuery(() => (needs.length ? api.connectorsPreflight(needs, folder) : Promise.resolve(null)), [needs.join("\n"), folder]);
   const problems = preflight.data ? preflightLines(preflight.data) : [];
   const copyFix = (command: string) => void navigator.clipboard.writeText(command).then(() => app.notify("Copied. Paste it in a terminal."), app.fail);
+  // Codex has its own models (its app-server's list); null = your default for Codex, else the model in your Codex config.
+  const [codexModel, setCodexModel] = useState<string | null>(null);
+  const codexModels = useQuery(() => (harness === "codex" ? api.codexModels() : Promise.resolve([])), [harness]);
+  const codexPicked = codexModels.data?.find((m) => m.value === codexModel);
+  const codexControl: Control = {
+    label: codexPicked ? modelName(codexPicked) : (codexModel ?? "Codex default"),
+    items: [
+      { label: "Codex default", title: "Your default for Codex, else the model in your Codex config", section: "Model", checked: codexModel === null, onSelect: () => setCodexModel(null) },
+      ...(codexModels.error ? [{ label: "Could not list Codex models", disabled: true, onSelect: () => {} }] : []),
+      ...(codexModels.data ?? []).map((m) => ({ label: modelName(m), title: m.description || undefined, checked: m.value === codexModel, onSelect: () => setCodexModel(m.value) })),
+    ],
+  };
+  // OpenCode takes no attachments; Codex takes images (a PDF is refused when the session starts).
+  const takesFiles = harness !== "opencode";
 
   const send = (plan = false) => {
     const prompt = draft.trim();
-    const files = harness === "claude_code" ? attached : [];
+    const files = takesFiles ? attached : [];
     if (!prompt && files.length === 0) return;
     // The window moves to the session at once; a start that fails comes back here with the message in the box.
     const key = `new:${projectId ?? ""}`;
     setDraft("");
     setAttached([]);
     const where = startFolder(picked, places);
-    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, connectorsOff, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
+    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : harness === "codex" ? codexModel : null, permissionMode: plan ? "plan" : choice.mode, profileId, connectorsOff, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
       () => setConnectorsOff([]),
       () => (putDraft(key, prompt), setAttached((now) => (now.length ? now : files))),
     );
@@ -121,13 +135,13 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
           commands={folder ? commands : undefined}
           cwd={folder ?? undefined}
           onError={app.fail}
-          attachments={harness === "claude_code" ? attached : undefined}
-          onAttachments={harness === "claude_code" ? setAttached : undefined}
+          attachments={takesFiles ? attached : undefined}
+          onAttachments={takesFiles ? setAttached : undefined}
           focusOnMount={!embedded || focus}
           sendMenu={[{ label: "Start in plan mode", onSelect: () => send(true) }]}
           tools={
             <>
-              <SettingsMenu model={harness === "claude_code" ? model : { label: "", items: [] }} mode={mode} />
+              <SettingsMenu model={harness === "claude_code" ? model : harness === "codex" ? codexControl : { label: "", items: [] }} mode={mode} />
               <span data-pick="folder">
                 <Menu align="start" label="Where it runs" items={folderItems} trigger={chip(folder ? (place?.label ?? baseName(folder)) : picked === undefined && startsAt.data?.repo ? `${baseName(startsAt.data.repo)} · new worktree` : "No folder", folder ?? undefined)} />
               </span>

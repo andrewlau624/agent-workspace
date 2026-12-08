@@ -40,6 +40,8 @@ export interface StartParams {
   deniedMcpServers?: string[];
   /** Nothing under the session's folders can be written: Bash runs in the OS sandbox with writes there denied. */
   readOnly?: boolean;
+  /** The app's agent profiles as subagents the Agent tool can pick (the SDK's `agents`), keyed by subagent name. Built in Rust (`profiles::subagents`). */
+  agents?: Options["agents"];
   /** What the session is about (its project's issues, pull requests, sources, artifacts, worktrees): sent with the first message. */
   context?: string;
 }
@@ -100,6 +102,7 @@ export function sessionOptions(sessionId: string, params: StartParams, resume: b
     ...(params.disallowedTools?.length ? { disallowedTools: params.disallowedTools } : {}),
     ...(params.deniedMcpServers?.length ? { settings: { deniedMcpServers: params.deniedMcpServers.map((serverName) => ({ serverName })) } } : {}),
     ...(params.readOnly ? { sandbox: readOnlySandbox([params.cwd, ...(params.additionalDirectories ?? [])]) } : {}),
+    ...(params.agents && Object.keys(params.agents).length ? { agents: params.agents } : {}),
     ...(host.env.COCKPIT_CLAUDE_PATH ? { pathToClaudeCodeExecutable: host.env.COCKPIT_CLAUDE_PATH } : {}),
   };
 }

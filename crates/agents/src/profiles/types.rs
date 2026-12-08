@@ -66,16 +66,48 @@ pub struct ProfileInput {
     /// in the OS sandbox with writes to those folders denied.
     #[serde(default)]
     pub read_only: bool,
+    /// Claude Code profiles: offered to every Claude Code session as a subagent its Agent tool can
+    /// pick (`subagent_type` = `subagent_name`). Profiles on other harnesses ignore it; an agent
+    /// reaches them through `spawn_session`.
+    #[serde(default = "default_subagent")]
+    pub subagent: bool,
 }
 
 fn default_folder() -> FolderBehaviour {
     FolderBehaviour::Project
 }
 
+fn default_subagent() -> bool {
+    true
+}
+
+text_enum!(
+    /// What a profile costs to run, from its pinned model, for an agent choosing between them.
+    /// `Inherit`: no model pinned, so it costs what the caller's model costs.
+    CostTier { Low, Medium, High, Inherit }
+);
+
+/// A profile as a Claude Code subagent: the Agent SDK's `AgentDefinition` (sidecar `agents` option).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDefinition {
+    /// When to use it; the Agent tool shows this to the model choosing a subagent.
+    pub description: String,
+    /// The subagent's whole system prompt.
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
+    /// A model alias (`haiku`, `sonnet`, `opus`) or id; omitted = the caller's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Profile {
     pub id: String,
-    /// The starter this profile came from (`general`, `reviewer`, `explainer`, `quick`); `None` for the user's own.
+    /// The starter this profile came from (a key of `service::builtins`); `None` for the user's own.
     pub builtin_key: Option<String>,
     #[serde(flatten)]
     pub input: ProfileInput,

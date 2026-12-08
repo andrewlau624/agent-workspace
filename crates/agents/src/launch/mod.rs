@@ -6,5 +6,5 @@ pub mod store;
 pub mod testing;
 pub mod types;
 
-pub use service::{reopen_params, session_dir, BlockingLauncher, SessionLauncher};
+pub use service::{reopen_opts, reopen_params, session_dir, BlockingLauncher, SessionLauncher};
 pub use types::{Handshake, LaunchDefaults, LaunchFolder, LaunchRecord, LaunchSpec, Launched};

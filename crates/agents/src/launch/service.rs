@@ -168,6 +168,12 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
     let profile = spec.profile_id.as_deref().map(|id| profiles.get(id)).transpose()?;
     let mut opts = StartOpts { model: spec.model.clone(), permission_mode: spec.permission_mode, effort: spec.effort, ..Default::default() };
     let applied = profile.as_ref().map(|p| profiles.apply(p, &mut opts)).transpose()?;
+    // Read-only on a harness whose sandbox is all of it and that takes no tool lists (Codex): the
+    // edit tools a read-only profile removes are not handed to it as well.
+    if opts.read_only && caps.read_only && !caps.tool_lists {
+        let edits = cockpit_core::tools::names(&[cockpit_core::tools::Capability::Edits]);
+        opts.disallowed_tools.retain(|t| !edits.contains(t));
+    }
     if opts.permission_mode.is_none() && caps.permission_mode {
         if let Some(parent) = &spec.parent_session_id {
             opts.permission_mode = settings::get(db, parent)?.permission_mode;
@@ -304,10 +310,10 @@ fn current_record(db: &Db, id: &str) -> Result<Option<LaunchRecord>> {
     Ok(Some(record))
 }
 
-/// The sidecar `StartParams` fields a Claude Code session is reopened with: its launch record
-/// overlaid with what is true now (`current_record`), the connectors paused now, and its project's
-/// folders as they are now. A session the app knows nothing of gets the cockpit's MCP server only.
-pub fn reopen_params(db: &Db, project: &dyn ProjectContext, id: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
+/// The options a session is reopened with: its launch record overlaid with what is true now
+/// (`current_record`), the connectors paused now, and its project's folders as they are now. A
+/// session the app knows nothing of gets the cockpit's MCP server only.
+pub fn reopen_opts(db: &Db, project: &dyn ProjectContext, id: &str) -> Result<StartOpts> {
     let mut opts = match current_record(db, id)? {
         Some(mut record) => {
             if let Some(project_id) = &record.project_id {
@@ -321,6 +327,14 @@ pub fn reopen_params(db: &Db, project: &dyn ProjectContext, id: &str) -> Result<
     if opts.mcp_servers.is_none() {
         opts.mcp_servers = cockpit_mcp_servers().map_err(|e| db.log_error(COCKPIT_MCP_ORIGIN, &format!("{id}: {e:#}"))).ok();
     }
+    Ok(opts)
+}
+
+/// The sidecar `StartParams` fields a Claude Code session is reopened with: `reopen_opts`, and the
+/// agent profiles as subagents as they are now (an edit reaches a session at its next reopen).
+pub fn reopen_params(db: &Db, project: &dyn ProjectContext, id: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let mut opts = reopen_opts(db, project, id)?;
+    opts.agents = Some(ProfileService::new(db).subagents(opts.read_only)?);
     let mut params = crate::claude::adapter::start_params(&opts);
     // Checked against the transcript by the adapter, which turns it into `resumeSessionAt` while it holds.
     if let Some(point) = crate::compose::store::rewind(db, id)? {
@@ -352,6 +366,10 @@ impl<'a> SessionLauncher<'a> {
         let record = resolved.record;
         let mut opts = record.start_opts();
         opts.connectors_off = crate::connectors::policy::with_paused(db, &record.connectors_off)?;
+        // The agent profiles as they are now, like paused connectors: read at every start, not saved.
+        if caps.subagents {
+            opts.agents = Some(ProfileService::new(db).subagents(record.read_only)?);
+        }
         opts.context = record.context.clone();
         opts.attachments = spec.attachments.clone();
         let id = self.agents.start(spec.harness, Path::new(&record.cwd), &resolved.prompt, opts).await?;
@@ -405,6 +423,7 @@ impl SessionStarter for BlockingLauncher {
 mod tests {
     use super::*;
     use crate::claude::sidecar::testing::{fake_sidecar, FakePeer};
+    use crate::adapter::AgentAdapter;
     use crate::claude::ClaudeAdapter;
     use crate::launch::testing::FixedProjects;
     use crate::launch::types::LaunchDefaults;
@@ -537,10 +556,27 @@ mod tests {
         assert_eq!(reopen_params(&rig.db, rig.service.project_handle().as_ref(), &fork.id).unwrap()["deniedMcpServers"], json!(["sentry"]));
     }
 
+    #[tokio::test]
+    async fn a_read_only_codex_profile_is_its_sandbox_and_is_not_refused_for_the_edit_tools() {
+        let rig = rig();
+        let caps = crate::codex::CodexAdapter::new(None).capabilities();
+        let second = ProfileService::new(&rig.db).find("Second opinion").unwrap();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(second.id), ..LaunchSpec::new(Harness::Codex, "check this") };
+        let record = resolve(&rig.db, rig.service.project_handle().as_ref(), caps, &spec).unwrap().record;
+        assert!(record.read_only && record.disallowed_tools.is_empty(), "{record:?}");
+        assert!(caps.refuse(Harness::Codex, &record.start_opts()).is_ok());
+        // A Claude Code read-only profile still has the edit tools taken away, and Codex is offered no subagents.
+        let reviewer = ProfileService::new(&rig.db).find("Reviewer").unwrap();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, "review") };
+        assert!(!resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &spec).unwrap().record.disallowed_tools.is_empty());
+        let agents = ProfileService::new(&rig.db).subagents(false).unwrap();
+        assert!(caps.refuse(Harness::Codex, &StartOpts { agents: Some(agents), ..Default::default() }).unwrap_err().to_string().contains("subagents"));
+    }
+
     #[test]
     fn a_harness_that_cannot_honour_an_option_refuses_the_start() {
         let opts = StartOpts { read_only: true, env: [("A".to_owned(), "1".to_owned())].into(), ..Default::default() };
-        let caps = Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false };
+        let caps = Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false, subagents: false };
         let refused = caps.refuse(Harness::Opencode, &opts).unwrap_err().to_string();
         assert!(refused.contains("read-only") && !refused.contains("environment"), "{refused}");
         assert!(caps.refuse(Harness::Opencode, &StartOpts { env: opts.env.clone(), ..Default::default() }).is_ok(), "the project's ids in the environment are not needed by a harness without one");

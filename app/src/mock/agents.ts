@@ -29,15 +29,24 @@ interface Host {
 
 const starter = (key: string, name: string, emoji: string, color: string, description: string, prompt_append: string, more: Partial<ProfileInput> = {}): Omit<Profile, "id" | "position" | "created_at" | "updated_at"> => ({
   builtin_key: key, name, avatar: { emoji, color }, description, prompt_append, harness: "claude_code", model: null, effort: null, thinking: null, permission_mode: null,
-  allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", read_only: false, ...more,
+  allowed_tools: [], disallowed_tools: [], mcp_servers: null, skills: [], folder: "project", read_only: false, subagent: true, ...more,
 });
 
+// Mirrors `cockpit_agents::profiles::service::builtins` (prompts shortened).
 const EDIT_TOOLS = toolsWith(["edits"]);
+const READ_ONLY: Partial<ProfileInput> = { disallowed_tools: EDIT_TOOLS, read_only: true };
 const STARTERS = [
-  starter("general", "General", "🧭", "slate", "Claude Code as it comes: your settings, every tool and connector.", ""),
-  starter("reviewer", "Reviewer", "🔎", "amber", "Reads a change and reports what is wrong with it. Cannot edit files.", "You are reviewing, not building.", { effort: "high", disallowed_tools: EDIT_TOOLS }),
-  starter("explainer", "Explainer", "💡", "teal", "Walks you through code or a change in plain words, step by step.", "You are explaining, not changing anything.", { disallowed_tools: EDIT_TOOLS, skills: ["explain"] }),
-  starter("quick", "Quick", "⚡", "violet", "Small questions and simple edits on the cheapest model.", "Keep it short.", { model: "haiku", thinking: "off" }),
+  starter("general", "General", "🧭", "slate", "Use for a whole task with no special shape: Claude Code as it comes, with your settings, every tool and connector, on the model you pick.", "", { subagent: false }),
+  starter("scout", "Scout", "🛰️", "sky", "Use to find where something lives or how code is wired before changing it: fast, cheap, read-only search that returns conclusions with file:line evidence.", "You are searching, not changing anything.", { model: "haiku", ...READ_ONLY }),
+  starter("planner", "Planner", "🗺️", "indigo", "Use before a change that spans several files or has more than one reasonable design: returns a step-by-step plan. Cannot edit files.", "You are planning, not building.", { model: "opus", effort: "high", ...READ_ONLY }),
+  starter("builder", "Builder", "🛠️", "green", "Use for an implementation task whose shape is already clear: makes the change, runs the narrowest check, reports what was verified.", "You are building something already decided.", { model: "sonnet", effort: "medium" }),
+  starter("debugger", "Debugger", "🐞", "red", "Use when something is broken and the cause is not known: reproduces it, finds the root cause, makes the smallest fix.", "You are debugging.", { model: "opus", effort: "high" }),
+  starter("verifier", "Verifier", "✅", "emerald", "Use after a change to prove it works: runs tests and builds, exercises the change, reports pass or fail with evidence.", "You are verifying, not building.", { model: "sonnet", effort: "medium" }),
+  starter("reviewer", "Reviewer", "🔎", "amber", "Use when a change is ready and needs an independent read: reports bugs, risks and missing tests by severity. Cannot edit files.", "You are reviewing, not building.", { model: "opus", effort: "high", ...READ_ONLY }),
+  starter("explainer", "Explainer", "💡", "teal", "Use when someone needs to understand code, a change or a design: walks through it step by step. Cannot edit files.", "You are explaining, not changing anything.", { model: "sonnet", skills: ["explain"], ...READ_ONLY }),
+  starter("writer", "Writer", "✍️", "rose", "Use to write or update documentation, READMEs, changelogs, PR descriptions or code comments: short, plain and accurate.", "You are writing for people.", { model: "sonnet" }),
+  starter("quick", "Quick", "⚡", "violet", "Use for small, mechanical jobs: a short answer, a lookup, a rename, a simple edit. Cheapest and fastest.", "Keep it short.", { model: "haiku", thinking: "off" }),
+  starter("second_opinion", "Second opinion", "🧪", "orange", "Use for an independent view from a different model family (OpenAI Codex): a review, a plan check, a fresh attempt at a hard bug. Cannot edit files.", "You are giving a second opinion.", { harness: "codex", read_only: true }),
 ];
 
 /** One profile the user made, on OpenCode: a spawn card with images offers it disabled. */

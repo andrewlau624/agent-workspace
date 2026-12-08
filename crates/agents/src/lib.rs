@@ -1,9 +1,10 @@
-//! Agent adapters (Claude Code, OpenCode), transcripts, the app's MCP server.
+//! Agent adapters (Claude Code, OpenCode, Codex), transcripts, the app's MCP server.
 //!
 //! The Tauri app calls `service::AgentService`; everything else is behind it.
 pub mod adapter;
 pub mod changes;
 pub mod claude;
+pub mod codex;
 pub mod cli;
 pub mod compose;
 pub mod inspect;
@@ -31,6 +32,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 4, sql: include_str!("../migrations/004_connector_controls.sql") },
     Migration { version: 5, sql: include_str!("../migrations/005_child_runtime.sql") },
     Migration { version: 6, sql: include_str!("../migrations/006_session_launches.sql") },
+    Migration { version: 7, sql: include_str!("../migrations/007_profile_subagents.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.

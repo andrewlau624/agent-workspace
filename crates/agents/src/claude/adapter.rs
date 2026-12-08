@@ -501,6 +501,10 @@ pub(crate) fn start_params(opts: &StartOpts) -> serde_json::Map<String, Value> {
     if opts.read_only {
         fields.insert("readOnly".into(), json!(true));
     }
+    // The agent profiles as subagents its Agent tool can pick (`profiles::ProfileService::subagents`).
+    if let Some(agents) = opts.agents.as_ref().filter(|a| !a.is_empty()) {
+        fields.insert("agents".into(), json!(agents));
+    }
     fields
 }
 
@@ -675,6 +679,11 @@ mod tests {
         assert_eq!(start["params"]["origin"], "app");
         assert_eq!(start["params"]["context"], "This session belongs to my project \"X\".");
         assert_eq!((&start["params"]["additionalDirectories"], &start["params"]["env"]), (&json!(["/work/other"]), &json!({"COCKPIT_WORK_ITEM_URL": "https://x/1"})));
+        assert!(start["params"].get("agents").is_none(), "no subagents given, none sent");
+        let scout = crate::profiles::types::AgentDefinition { description: "Use to search.".into(), prompt: "Search.".into(), disallowed_tools: vec!["Edit".into()], model: Some("haiku".into()), effort: None };
+        adapter.start(root.path(), "hi", StartOpts { agents: Some([("scout".to_owned(), scout)].into()), ..Default::default() }).await.unwrap();
+        let start = peer.requests.recv().await.unwrap();
+        assert_eq!(start["params"]["agents"], json!({"scout": {"description": "Use to search.", "prompt": "Search.", "disallowedTools": ["Edit"], "model": "haiku"}}));
 
         peer.emit(json!({"type": "ready", "sessionId": ""}));
         peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));

@@ -3,7 +3,7 @@ use super::service::tests::{db, session};
 use super::types::{ChildSettings, ChildState, NewChild};
 use super::service::child_harness;
 use super::ChildService;
-use crate::mcp::server::{SpawnSessionParams, Tools, SPAWN_OPTIONS};
+use crate::mcp::server::{HarnessModels, SpawnSessionParams, Tools, SPAWN_OPTIONS};
 use cockpit_core::inbox::InboxService;
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionState};
 use cockpit_core::Db;
@@ -59,7 +59,7 @@ async fn spawn_session_asks_first_and_starts_only_when_approved() {
         async move { tools(&db, Some("parent")).spawn_session(&params("Review the diff", Some("reviewer"), None, None, &[])).await }
     });
     let card = open_card(&db).await;
-    assert_eq!((card.kind, card.title.as_str(), card.session_id.as_deref()), (InboxKind::Decision, "Start a child session (Reviewer) on Claude Code?", Some("parent")));
+    assert_eq!((card.kind, card.title.as_str(), card.session_id.as_deref()), (InboxKind::Decision, "Start a child session (Reviewer) on Claude Code with model opus?", Some("parent")));
     assert_eq!((card.payload["options"][0].as_str(), card.payload["tool"].as_str(), card.body.as_str()), (Some("Start it"), Some("spawn_session"), "Review the diff"));
     // The card is filed a moment before the request row.
     for _ in 0..200 {
@@ -175,6 +175,8 @@ async fn spawn_session_checks_harness_model_and_images_before_asking() {
     let mut input = profiles.find("reviewer").unwrap().input;
     input.name = "Cheap".into();
     input.harness = Harness::Opencode;
+    // No model of its own (the Reviewer starter names a Claude model), so asking for claude_code runs it.
+    input.model = None;
     profiles.create(&input).unwrap();
     session(&db, "parent", SessionState::Working, Some("/repo"));
     let png = dir.path().join("shot.png");
@@ -185,14 +187,18 @@ async fn spawn_session_checks_harness_model_and_images_before_asking() {
     let missing = dir.path().join("gone.png").to_string_lossy().into_owned();
     let t = tools(&db, Some("parent"));
     let err = |r: anyhow::Result<String>| r.unwrap_err().to_string();
-    assert!(err(t.spawn_session(&params("x", None, Some("codex"), None, &[])).await).contains("harness must be claude_code or opencode"));
+    assert!(err(t.spawn_session(&params("x", None, Some("gemini"), None, &[])).await).contains("harness must be claude_code, opencode or codex"));
     assert!(err(t.spawn_session(&params("x", None, Some("opencode"), Some("deepseek"), &[])).await).contains("providerID/modelID"));
     assert!(err(t.spawn_session(&params("x", None, None, None, &["shot.png".into()])).await).contains("must be absolute"));
     assert!(err(t.spawn_session(&params("x", None, None, None, &[missing])).await).contains("does not exist"));
     assert!(err(t.spawn_session(&params("x", None, None, None, &[txt])).await).contains("png, jpg, gif, webp or pdf"));
-    assert!(err(t.spawn_session(&params("x", None, Some("opencode"), Some("opencode-go/m"), std::slice::from_ref(&png))).await).contains("Claude Code child"));
+    assert!(err(t.spawn_session(&params("x", None, Some("opencode"), Some("opencode-go/m"), std::slice::from_ref(&png))).await).contains("images can only be sent to a Claude Code or Codex child"));
     // An OpenCode profile counts too, unless the harness asked for overrides it.
-    assert!(err(t.spawn_session(&params("x", Some("Cheap"), None, None, std::slice::from_ref(&png))).await).contains("Claude Code child"));
+    assert!(err(t.spawn_session(&params("x", Some("Cheap"), None, None, std::slice::from_ref(&png))).await).contains("images can only be sent to a Claude Code or Codex child"));
+    // Codex takes images but not PDFs.
+    let pdf = dir.path().join("spec.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    assert!(err(t.spawn_session(&params("x", None, Some("codex"), None, &[pdf.to_string_lossy().into_owned()])).await).contains("a Codex child takes images, not PDFs"));
     assert!(InboxService::new(&db).list(None, None).unwrap().is_empty(), "the user is not asked about a spawn that would be refused");
     assert!(ChildService::new(&db).list("parent").unwrap().is_empty());
 
@@ -217,18 +223,28 @@ fn list_agents_names_the_profiles_the_default_and_opencode() {
     crate::profiles::ProfileService::new(&db).seed().unwrap();
     let reviewer = crate::profiles::ProfileService::new(&db).find("reviewer").unwrap();
     let t = tools(&db, Some("parent"));
-    let none = t.agents_json(false, None).unwrap();
+    let none = t.agents_json(HarnessModels::default(), HarnessModels::default()).unwrap();
     assert_eq!((none["default_child_agent"].is_null(), none["opencode"]["installed"].as_bool(), none["opencode"]["models"].is_null()), (true, Some(false), true));
+    assert_eq!(none["codex"], json!({ "installed": false, "models": null, "models_error": null }));
     let names: Vec<&str> = none["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"Reviewer"), "{names:?}");
     assert_eq!(none["profiles"][0]["harness"].as_str(), Some("claude_code"));
     assert!(none["profiles"][0].get("description").is_some() && none["profiles"][0].get("model").is_some());
+    // Enough to choose by task and cost: when to use it, its cost tier, and the name the Agent tool knows it by.
+    let by = |name: &str| none["profiles"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap().clone();
+    let scout = by("Scout");
+    assert_eq!((scout["cost_tier"].as_str(), scout["subagent"].as_str(), scout["read_only"].as_bool()), (Some("low"), Some("scout"), Some(true)));
+    assert_eq!((by("Planner")["cost_tier"].as_str(), by("Planner")["effort"].as_str()), (Some("high"), Some("high")));
+    assert_eq!((by("General")["subagent"].is_null(), by("General")["cost_tier"].as_str()), (true, Some("inherit")));
+    assert_eq!((by("Second opinion")["harness"].as_str(), by("Second opinion")["subagent"].is_null(), by("Second opinion")["cost_tier"].is_null()), (Some("codex"), true, true));
 
     ChildService::new(&db).set_settings(ChildSettings { default_profile: Some(reviewer.id.clone()), ..ChildSettings::default() }).unwrap();
-    let all = t.agents_json(true, Some(Ok(vec!["opencode-go/deepseek-v4.1".into()]))).unwrap();
+    let listed = |models: Vec<&str>| HarnessModels { installed: true, models: Some(Ok(models.into_iter().map(str::to_owned).collect())) };
+    let all = t.agents_json(listed(vec!["opencode-go/deepseek-v4.1"]), listed(vec!["gpt-5.5"])).unwrap();
     assert_eq!((all["default_child_agent"]["id"].as_str(), all["default_child_agent"]["name"].as_str()), (Some(reviewer.id.as_str()), Some("Reviewer")));
     assert_eq!(all["opencode"], json!({ "installed": true, "models": ["opencode-go/deepseek-v4.1"], "models_error": null }));
-    let failed = t.agents_json(true, Some(Err("opencode models failed".into()))).unwrap();
+    assert_eq!(all["codex"]["models"], json!(["gpt-5.5"]));
+    let failed = t.agents_json(HarnessModels { installed: true, models: Some(Err("opencode models failed".into())) }, HarnessModels::default()).unwrap();
     assert_eq!((failed["opencode"]["models"].is_null(), failed["opencode"]["models_error"].as_str()), (true, Some("opencode models failed")));
 }
 
@@ -296,7 +312,7 @@ async fn parent_images_passes_on_what_the_user_pasted() {
     let pasted = |harness: Option<&str>| SpawnSessionParams { parent_images: true, harness: harness.map(Into::into), model: harness.map(|_| "opencode-go/m".into()), ..params("Look at this", None, None, None, &[]) };
 
     // OpenCode takes no images: refused, and nothing is left behind.
-    assert!(tools_home(&db).spawn_session(&pasted(Some("opencode"))).await.unwrap_err().to_string().contains("Claude Code child"));
+    assert!(tools_home(&db).spawn_session(&pasted(Some("opencode"))).await.unwrap_err().to_string().contains("images can only be sent to a Claude Code or Codex child"));
     assert_eq!(std::fs::read_dir(home.join("child-images")).map(|d| d.count()).unwrap_or(0), 0);
 
     // Denied by the user: the saved images go too.
@@ -401,6 +417,6 @@ async fn an_agent_picked_on_the_card_that_cannot_run_the_child_fails_it() {
     }
     // OpenCode takes no images: said so.
     let first = &ChildService::new(&db).list("parent").unwrap()[0];
-    assert!(first.error.as_deref().unwrap().contains("Claude Code child"), "{:?}", first.error);
+    assert!(first.error.as_deref().unwrap().contains("images can only be sent to a Claude Code or Codex child"), "{:?}", first.error);
     assert!(ChildService::new(&db).claim(None).unwrap().is_none());
 }

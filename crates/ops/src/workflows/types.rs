@@ -482,7 +482,8 @@ mod tests {
         assert!(err(&with(""), "w").contains("needs `prompt`"));
         assert!(err(&with("prompt: hi\nrun: ls\n"), "w").contains("not both"));
         assert!(err(&with("prompt: hi\nmissed: sometimes\n"), "w").contains("unknown variant `sometimes`"));
-        assert!(err(&with("prompt: hi\nagent: codex\n"), "w").contains("unknown variant `codex`"));
+        assert!(err(&with("prompt: hi\nagent: gemini\n"), "w").contains("unknown variant `gemini`"));
+        assert_eq!(Workflow::parse(&with("prompt: hi\nagent: codex\n"), "w").unwrap().agent, Harness::Codex);
         assert!(err(&with("prompt: hi\ncheckin: maybe\n"), "w").contains("unknown variant `maybe`"));
         assert!(err(&with("prompt: fix {{pr.url}}\n"), "w").contains("only a github trigger"));
         assert!(err(&with("prompt: fix {{pr.link}}\n"), "w").contains("unknown variable {{pr.link}}"));

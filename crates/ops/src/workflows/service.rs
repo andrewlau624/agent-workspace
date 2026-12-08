@@ -590,7 +590,7 @@ impl<'a> WorkflowService<'a> {
                 }
                 // One conversation per (automation, issue or pull request): later runs continue it.
                 let memory = self.store().memory(&workflow.name, &run.scope_key)?;
-                let known = memory.session_id.filter(|_| !run.scope_key.is_empty() && workflow.agent == Harness::ClaudeCode);
+                let known = memory.session_id.filter(|_| !run.scope_key.is_empty() && matches!(workflow.agent, Harness::ClaudeCode | Harness::Codex));
                 let prompt = format!("{}\n\n{prompt}", preamble(workflow, &run.id, self.cockpit.is_some()));
                 let mut outcome = match &known {
                     Some(session) => self.agent_call(workflow, run, &place, &prompt, session, true)?,
@@ -755,7 +755,7 @@ impl<'a> WorkflowService<'a> {
                     let (ok, output, _) = self.shell(command, &place.cwd, self.env(workflow, run), Duration::from_secs(u64::from(workflow.timeout_seconds)))?;
                     if !ok {
                         // The failure goes back to the same session once; a second failure ends the run.
-                        if may_retry && workflow.agent == Harness::ClaudeCode {
+                        if may_retry && matches!(workflow.agent, Harness::ClaudeCode | Harness::Codex) {
                             if let Some(session) = run.session_id.clone() {
                                 let retry = format!("You reported the work as done, but the check `{command}` failed:\n\n{}\n\nFix the cause (never weaken or skip a test to get it to pass), then finish with the outcome again.", exec::tail(output.trim(), 3000));
                                 let again = self.agent_call(workflow, run, place, &retry, &session, true)?;

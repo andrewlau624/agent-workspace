@@ -382,7 +382,7 @@ impl CockpitMcp {
             Err(e) => failed(e),
         }
     }
-    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Optionally name an agent profile (for example Reviewer or Quick), a harness ('claude_code' or 'opencode') and a model (a Claude model id, or for OpenCode providerID/modelID): harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (both Claude Code children only). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
+    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Pick the agent profile whose description fits the task and is the cheapest that does it well (list_agents gives each profile's when-to-use description and cost tier): a cheap profile for search or mechanical work, a strong one for planning, review or hard debugging. For a short subtask whose result you need before you go on, prefer your Agent tool, which offers the same Claude Code profiles as subagents in your own session. Use a child for longer work that should run on its own branch, or for a profile on another harness. A harness ('claude_code', 'opencode' or 'codex') and a model override the profile's: harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (Claude Code children take both; Codex children take images but not PDFs; OpenCode children take neither). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
     async fn spawn_session(&self, Parameters(p): Parameters<SpawnSessionParams>) -> Result<CallToolResult, McpError> {
         match self.tools.spawn_session(&p).await {
             Ok(out) => ok(out),
@@ -390,7 +390,7 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "List the agents a child session can run as: each agent profile (name, description, harness, model), the user's default child agent, whether OpenCode is installed and, if so, the OpenCode models (providerID/modelID). Call it before spawn_session when the user names an agent or a model, to pass the exact profile name or model id.")]
+    #[tool(description = "List the agents you can hand work to. Each agent profile comes with its when-to-use description, harness, model, effort, whether it is read-only, its cost tier (low, medium, high, or inherit = your model's cost) and its subagent name: the subagent_type your Agent tool knows it by, or null when it runs only as a child session (spawn_session). Also the user's default child agent and the models of the other installed harnesses. Call it before delegating when you are unsure which profile fits, or when the user names an agent or a model, to pass the exact profile name or model id.")]
     async fn list_agents(&self) -> Result<CallToolResult, McpError> {
         match self.tools.list_agents().await {
             Ok(out) => ok(out),
@@ -411,21 +411,39 @@ impl CockpitMcp {
 pub struct SpawnSessionParams {
     /// The child's whole task, self-contained: what to do, where, and what to report back.
     pub prompt: String,
-    /// An agent profile by name (e.g. "Reviewer", "Quick"). Leave out for a plain session like yours.
+    /// An agent profile by name (e.g. "Scout", "Builder", "Reviewer"): the one whose when-to-use description fits the task, cheapest first (see list_agents). Leave out for the user's default child agent, else a session like yours.
     #[serde(default)]
     pub profile: Option<String>,
-    /// The agent runtime: "claude_code" or "opencode". Leave out for the profile's, else yours.
+    /// The agent runtime: "claude_code", "opencode" or "codex". Leave out for the profile's, else yours.
     #[serde(default)]
     pub harness: Option<String>,
-    /// The model: a Claude model id, or for OpenCode providerID/modelID (e.g. "opencode-go/deepseek-v4.1"). Leave out for the profile's, else the default.
+    /// The model: a Claude model id, for OpenCode providerID/modelID (e.g. "opencode-go/deepseek-v4.1"), for Codex a Codex model id (e.g. "gpt-5.5"; list_agents has them). Leave out for the profile's, else the default.
     #[serde(default)]
     pub model: Option<String>,
-    /// Absolute paths of images or PDFs (png, jpg, gif, webp, pdf) to send with the prompt. Claude Code children only.
+    /// Absolute paths of images or PDFs (png, jpg, gif, webp, pdf) to send with the prompt. Claude Code children take all of them, Codex children images only, OpenCode children none.
     #[serde(default)]
     pub images: Vec<String>,
-    /// Also send the images the user pasted into your chat (their latest message that had any). Claude Code children only.
+    /// Also send the images the user pasted into your chat (their latest message that had any). Claude Code and Codex children only.
     #[serde(default)]
     pub parent_images: bool,
+}
+
+/// Whether a harness is installed and the models it offers (`None`: not asked, as it is not installed).
+#[derive(Debug, Clone, Default)]
+pub struct HarnessModels {
+    pub installed: bool,
+    pub models: Option<std::result::Result<Vec<String>, String>>,
+}
+
+impl HarnessModels {
+    fn to_json(&self) -> Value {
+        let (models, models_error) = match &self.models {
+            Some(Ok(models)) => (Some(models.clone()), None),
+            Some(Err(e)) => (None, Some(e.clone())),
+            None => (None, None),
+        };
+        json!({ "installed": self.installed, "models": models, "models_error": models_error })
+    }
 }
 
 /// The decision card's choices for `spawn_session`; the first one approves.
@@ -443,7 +461,7 @@ impl Tools {
         let parent = self.session_id().context("spawn_session only works inside a session Agent Cockpit knows about")?;
         anyhow::ensure!(self.parks().is_none(), "child sessions are not available in a headless automation run");
         let harness = match p.harness.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-            Some(h) => Some(h.parse::<Harness>().map_err(|_| anyhow::anyhow!("harness must be claude_code or opencode, got {h:?}"))?),
+            Some(h) => Some(h.parse::<Harness>().map_err(|_| anyhow::anyhow!("harness must be claude_code, opencode or codex, got {h:?}"))?),
             None => None,
         };
         let parent_session = cockpit_core::sessions::SessionService::new(&self.db).get(&parent)?.with_context(|| format!("no session {parent}"))?;
@@ -569,34 +587,42 @@ impl Tools {
         }
     }
 
-    /// What `list_agents` returns. OpenCode's models are listed only when it is installed, and a
+    /// What `list_agents` returns. A harness's models are listed only when it is installed, and a
     /// failure to list them is reported rather than failing the tool.
     pub async fn list_agents(&self) -> Result<String> {
-        let installed = crate::opencode::client::find_binary().is_some();
-        let models = match installed {
-            true => Some(match tokio::time::timeout(Duration::from_secs(15), crate::opencode::client::list_models()).await {
-                Ok(listed) => listed.map_err(|e| format!("{e:#}")),
-                Err(_) => Err("opencode models took too long".to_owned()),
-            }),
-            false => None,
-        };
-        Ok(serde_json::to_string_pretty(&self.agents_json(installed, models)?)?)
+        async fn listed<F: std::future::Future<Output = Result<Vec<String>>>>(installed: bool, what: &str, list: F) -> HarnessModels {
+            let models = match installed {
+                true => Some(match tokio::time::timeout(Duration::from_secs(20), list).await {
+                    Ok(listed) => listed.map_err(|e| format!("{e:#}")),
+                    Err(_) => Err(format!("{what} took too long")),
+                }),
+                false => None,
+            };
+            HarnessModels { installed, models }
+        }
+        let opencode = listed(crate::opencode::client::find_binary().is_some(), "opencode models", crate::opencode::client::list_models());
+        let codex_adapter = crate::codex::CodexAdapter::discover();
+        let codex_models = async { Ok(codex_adapter.models().await?.into_iter().map(|m| m.value).collect()) };
+        let codex = listed(codex_adapter.installed(), "codex model/list", codex_models);
+        let (opencode, codex) = tokio::join!(opencode, codex);
+        Ok(serde_json::to_string_pretty(&self.agents_json(opencode, codex)?)?)
     }
 
-    pub fn agents_json(&self, opencode_installed: bool, opencode_models: Option<std::result::Result<Vec<String>, String>>) -> Result<Value> {
+    pub fn agents_json(&self, opencode: HarnessModels, codex: HarnessModels) -> Result<Value> {
         let profiles = crate::profiles::ProfileService::new(&self.db);
-        let agent = |p: &crate::profiles::types::Profile| json!({ "id": p.id, "name": p.input.name, "description": p.input.description, "harness": p.input.harness, "model": p.input.model });
+        let agent = |p: &crate::profiles::types::Profile| {
+            json!({
+                "id": p.id, "name": p.input.name, "description": p.input.description, "harness": p.input.harness, "model": p.input.model, "effort": p.input.effort,
+                "read_only": p.input.read_only, "cost_tier": crate::profiles::service::cost_tier(&p.input), "subagent": crate::profiles::service::offered_as(&p.input),
+            })
+        };
         let listed: Vec<Value> = profiles.list()?.iter().map(|e| agent(&e.profile)).collect();
         let default = crate::children::ChildService::new(&self.db).settings()?.default_profile.and_then(|id| profiles.get(&id).ok()).map(|p| agent(&p));
-        let (models, models_error) = match opencode_models {
-            Some(Ok(models)) => (Some(models), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
         Ok(json!({
             "profiles": listed,
             "default_child_agent": default,
-            "opencode": { "installed": opencode_installed, "models": models, "models_error": models_error },
+            "opencode": opencode.to_json(),
+            "codex": codex.to_json(),
         }))
     }
 
@@ -616,7 +642,7 @@ impl Tools {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing; wiki_search looks things up in the project's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing. The user's agent profiles are also your Agent tool's subagents: delegate a self-contained subtask to the one whose description fits, the cheapest that does it well (a cheap one for searching or mechanical work, a strong one for planning, review and hard debugging), and keep the conversation's own model for the work only it can do; wiki_search looks things up in the project's generated wiki."
 )]
 impl ServerHandler for CockpitMcp {}
 

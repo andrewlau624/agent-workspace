@@ -6,7 +6,7 @@
 // ───────── Part 1: mirrors of Rust (do not drift) ─────────
 
 // cockpit_core::types (text_enum!, snake_case)
-export type Harness = "claude_code" | "opencode";
+export type Harness = "claude_code" | "opencode" | "codex";
 export type SessionOrigin = "app" | "terminal" | "workflow";
 /** `background`: the turn ended but subagents or background tasks it started still run (`Session.background_tasks`). */
 export type SessionState = "working" | "waiting" | "background" | "idle" | "done" | "failed";

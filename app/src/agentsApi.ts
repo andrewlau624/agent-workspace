@@ -41,11 +41,13 @@ export interface ProfileInput {
   folder: FolderBehaviour;
   /** Nothing in the session's folders can be written: edit tools removed, Bash in the OS sandbox with writes there denied. */
   read_only: boolean;
+  /** Claude Code profiles: offered to every Claude Code session as a subagent its Agent tool can pick. */
+  subagent: boolean;
 }
 
 export interface Profile extends ProfileInput {
   id: string;
-  /** "general" | "reviewer" | "explainer" | "quick" for a starter; null for the user's own. */
+  /** The starter it came from (e.g. "general", "scout", "reviewer"); null for the user's own. */
   builtin_key: string | null;
   position: number;
   created_at: string;
