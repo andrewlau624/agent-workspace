@@ -21,6 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const LIST_TTL_SECS: i64 = 6 * 3600;
 const LIST_KEY: &str = "linear.open_issues";
 const ISSUE_KEY: &str = "linear.issue:";
+/// An identifier Linear did not find when it was asked (with when), so it is not asked again for `LIST_TTL_SECS`.
+const UNKNOWN_KEY: &str = "linear.unknown:";
 
 /// The connector's read tools under the names it is registered with: the claude.ai connector, and
 /// a locally added `linear` / `linear-server` server. A name that is not registered is ignored.
@@ -75,13 +77,15 @@ impl Linear<'_> {
     }
 
     /// The issues with these identifiers (`ENG-123`), from the cache when they were read before,
-    /// else in one run. Identifiers Linear does not know are left out.
+    /// else in one run. Identifiers Linear does not know are left out, and not asked about again
+    /// for a while (`UNKNOWN_KEY`): text names look-alikes ("UTF-8") that only Linear can rule out.
     pub fn issues(&self, cwd: &Path, identifiers: &[String]) -> Result<Vec<LinearIssue>> {
         let mut found = Vec::new();
         let mut missing = Vec::new();
         for id in identifiers.iter().filter(|i| is_linear_identifier(i)) {
             match self.cached_issue(id)? {
                 Some(issue) => found.push(issue),
+                None if self.recently_unknown(id)? => {}
                 None => missing.push(id.clone()),
             }
         }
@@ -91,7 +95,11 @@ impl Linear<'_> {
                  Answer with each issue that exists: its identifier, title, url and state name. Leave out the ones that are not found. If Linear is not available, answer with an empty list.",
                 missing.join(", ")
             );
-            for issue in self.ask(&prompt, cwd)? {
+            let answered = self.ask(&prompt, cwd)?;
+            for id in missing.iter().filter(|id| !answered.iter().any(|i| &i.identifier == *id)) {
+                self.put(&format!("{UNKNOWN_KEY}{id}"), &cockpit_core::now())?;
+            }
+            for issue in answered {
                 if missing.contains(&issue.identifier) {
                     self.put(&format!("{ISSUE_KEY}{}", issue.identifier), &serde_json::to_string(&issue)?)?;
                     found.push(issue);
@@ -117,6 +125,13 @@ impl Linear<'_> {
         let Ok(entry) = serde_json::from_str::<Cached>(&raw) else { return Ok(None) };
         let fresh = chrono::DateTime::parse_from_rfc3339(&entry.at).is_ok_and(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds() < LIST_TTL_SECS);
         Ok(fresh.then_some(entry.issues))
+    }
+
+    /// Linear did not find `id` when it was asked less than `LIST_TTL_SECS` ago.
+    fn recently_unknown(&self, id: &str) -> Result<bool> {
+        let Some(at) = self.get(&format!("{UNKNOWN_KEY}{id}"))? else { return Ok(false) };
+        let at = chrono::DateTime::parse_from_rfc3339(&at).with_context(|| format!("kv {UNKNOWN_KEY}{id} holds no time"))?;
+        Ok((chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds() < LIST_TTL_SECS)
     }
 
     fn cached_issue(&self, id: &str) -> Result<Option<LinearIssue>> {

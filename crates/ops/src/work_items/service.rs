@@ -897,9 +897,11 @@ pub(crate) mod tests {
         assert!(first.starts_with("These checks fail on pull request acme/web#7") && !first.contains("<ticket>") && first.ends_with("ask me before pushing."), "{first}");
         assert_eq!((starter.0.borrow()[0].work_item_id.as_str(), starter.0.borrow()[0].title.as_str()), ("pr7", "Keyset pagination"));
         assert!(messenger.0.borrow().is_empty());
-        // Where the launcher puts it: the pull request's worktree (`place`), on its head branch.
+        // Where the launcher puts it, which this fake host does not do: the pull request's worktree (`place`), on its head branch.
         assert_eq!(started.place.branch.as_deref(), Some("feat/keyset"));
-        sessions.set_field(&started.session_id, "branch", started.place.branch.as_deref()).unwrap();
+        for (column, value) in [("workspace_id", &started.place.workspace_id), ("repo", &started.place.repo), ("branch", &started.place.branch)] {
+            sessions.set_field(&started.session_id, column, value.as_deref()).unwrap();
+        }
 
         // A newer session of the project on another branch, and an automation's on the pull request's
         // branch: the intent still goes to the user's session on that branch, queued there, and nothing starts.
