@@ -81,12 +81,6 @@ fn default_subagent() -> bool {
     true
 }
 
-text_enum!(
-    /// What a profile costs to run, from its pinned model, for an agent choosing between them.
-    /// `Inherit`: no model pinned, so it costs what the caller's model costs.
-    CostTier { Low, Medium, High, Inherit }
-);
-
 /// A profile as a Claude Code subagent: the Agent SDK's `AgentDefinition` (sidecar `agents` option).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

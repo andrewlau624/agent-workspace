@@ -2,6 +2,9 @@
 use super::types::*;
 use crate::profiles::store::{setting, set_setting};
 use crate::profiles::ProfileService;
+use crate::routing::service::harness_installed;
+use crate::routing::types::{ModelChoice, ModelSource};
+use crate::routing::RoutingService;
 use anyhow::{Context, Result};
 use cockpit_core::lifecycle::StopRecord;
 use cockpit_core::project::Worktree;
@@ -22,7 +25,8 @@ const SELECT: &str = "SELECT c.id, c.parent_session_id, c.session_id, c.task, c.
     c.state, c.workspace_id, c.worktree_path, c.branch, c.error, c.worktree_removed_at IS NOT NULL,
     s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at,
     COALESCE(c.harness, s.harness, ap.harness), COALESCE(c.model, s.model, ap.model), c.images,
-    s.stop_cause, s.stop_detail, s.stopped_at, s.retry_at, s.stop_acknowledged_at
+    s.stop_cause, s.stop_detail, s.stopped_at, s.retry_at, s.stop_acknowledged_at,
+    c.model_source, c.routed_window, c.routed_percent
   FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id
   LEFT JOIN agent_profiles ap ON ap.id = c.profile_id";
 
@@ -32,6 +36,10 @@ fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
         _ => None,
     };
     let session_state: Option<SessionState> = r.get(12)?;
+    let model_choice = match r.get::<_, Option<ModelSource>>(26)? {
+        Some(source) => Some(ModelChoice { source, window: r.get(27)?, used_percent: r.get(28)? }),
+        None => None,
+    };
     Ok(ChildSession {
         id: r.get(0)?,
         parent_session_id: r.get(1)?,
@@ -42,6 +50,7 @@ fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
         harness: r.get(18)?,
         model: r.get(19)?,
         images: r.get::<_, Option<String>>(20)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+        model_choice,
         state: r.get(6)?,
         workspace_id: r.get(7)?,
         worktree_path: r.get(8)?,
@@ -74,8 +83,11 @@ pub struct Runtime {
     /// The profile named, else the default child profile when nothing at all was named.
     pub profile: Option<crate::profiles::types::Profile>,
     pub harness: Harness,
-    /// The model asked for (trimmed); recorded on the row. The profile's model is applied at start.
+    /// The model asked for (trimmed), or the fallback routing chose; recorded on the row. The
+    /// profile's model is applied at start.
     pub model: Option<String>,
+    /// Who chose the model it runs.
+    pub choice: ModelChoice,
 }
 
 impl Runtime {
@@ -120,11 +132,18 @@ fn check_runtime(new: &NewChild, runtime: &Runtime) -> Result<()> {
 
 pub struct ChildService<'a> {
     db: &'a Db,
+    /// Whether a harness can run a child here (`routing::service::harness_installed`; tests pass their own).
+    installed: &'a (dyn Fn(Harness) -> bool + Sync),
 }
 
 impl<'a> ChildService<'a> {
     pub fn new(db: &'a Db) -> Self {
-        Self { db }
+        Self { db, installed: &harness_installed }
+    }
+
+    pub fn with_installed(mut self, installed: &'a (dyn Fn(Harness) -> bool + Sync)) -> Self {
+        self.installed = installed;
+        self
     }
 
     pub fn settings(&self) -> Result<ChildSettings> {
@@ -166,8 +185,11 @@ impl<'a> ChildService<'a> {
     }
 
     /// What `new` will run as, checked: harness and model asked for > the profile named > the
-    /// default child profile (only when nothing was named) > the parent's harness.
-    pub fn runtime(&self, new: &NewChild, parent: Harness) -> Result<Runtime> {
+    /// default child profile (only when nothing was named) > the parent's harness. When no model was
+    /// named and routing is active (`RoutingService`), the first fallback model that can run the
+    /// request (on the harness asked for, if one was) replaces the profile's or the default model.
+    /// `named_by`: who named a model, when one was.
+    pub fn runtime(&self, new: &NewChild, parent: Harness, named_by: ModelSource) -> Result<Runtime> {
         let model = new.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned);
         let profiles = ProfileService::new(self.db);
         let profile = match new.profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
@@ -177,27 +199,49 @@ impl<'a> ChildService<'a> {
             None => None,
         };
         let harness = new.harness.or(profile.as_ref().map(|p| p.input.harness)).unwrap_or(parent);
-        let runtime = Runtime { profile, harness, model };
+        if model.is_none() {
+            let routing = RoutingService::new(self.db).state(chrono::Utc::now(), self.installed, None)?;
+            for (fallback, choice) in routing.routed_choices() {
+                // A harness the request named stands; a fallback that cannot take the request (its images) is skipped.
+                if new.harness.is_some_and(|h| h != fallback.harness) {
+                    continue;
+                }
+                let routed = Runtime { profile: profile.clone(), harness: fallback.harness, model: Some(fallback.model.clone()), choice };
+                if check_runtime(new, &routed).is_ok() {
+                    return Ok(routed);
+                }
+            }
+        }
+        let source = match (&model, profile.as_ref().and_then(|p| p.input.model.as_ref())) {
+            (Some(_), _) => named_by,
+            (None, Some(_)) => ModelSource::Profile,
+            (None, None) => ModelSource::Default,
+        };
+        let runtime = Runtime { profile, harness, model, choice: ModelChoice::by(source) };
         check_runtime(new, &runtime)?;
         Ok(runtime)
     }
 
     /// Records a spawn request after checking the parent, the profile and the cap. With
     /// `inbox_item` it waits for that decision card (`AwaitingApproval`); without, it is `Queued`.
-    pub fn request(&self, new: &NewChild, inbox_item: Option<&str>) -> Result<ChildSession> {
+    /// `named_by`: who named the model, when `new` names one (the agent, or the user from the app).
+    pub fn request(&self, new: &NewChild, inbox_item: Option<&str>, named_by: ModelSource) -> Result<ChildSession> {
         let task = new.task.trim();
         anyhow::ensure!(!task.is_empty(), "a child session needs a task prompt");
         let parent = SessionService::new(self.db).get(&new.parent_session_id)?.with_context(|| format!("no session {}", new.parent_session_id))?;
         anyhow::ensure!(parent.cwd.is_some(), "session {} has no folder, so a child cannot get a worktree of its repository", parent.id);
-        let runtime = self.runtime(new, parent.harness)?;
-        let (profile_id, model) = (runtime.profile.map(|p| p.id), runtime.model);
+        let runtime = self.runtime(new, parent.harness, named_by)?;
+        // A routed child runs on the fallback's harness; otherwise the harness asked for (`None`: the profile's, else the parent's).
+        let harness = if runtime.choice.source == ModelSource::Routed { Some(runtime.harness) } else { new.harness };
+        let (profile_id, model, choice) = (runtime.profile.map(|p| p.id), runtime.model, runtime.choice);
         self.ensure_slot(&parent.id)?;
         let id = cockpit_core::new_id();
         let state = if inbox_item.is_some() { ChildState::AwaitingApproval } else { ChildState::Queued };
         let images = (!new.images.is_empty()).then(|| serde_json::to_string(&new.images)).transpose()?;
         self.db.conn()?.execute(
-            "INSERT INTO child_sessions (id, parent_session_id, task, profile_id, state, inbox_item_id, created_at, updated_at, harness, model, images) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
-            params![id, parent.id, task, profile_id, state, inbox_item, cockpit_core::now(), new.harness, model, images],
+            "INSERT INTO child_sessions (id, parent_session_id, task, profile_id, state, inbox_item_id, created_at, updated_at, harness, model, images, model_source, routed_window, routed_percent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![id, parent.id, task, profile_id, state, inbox_item, cockpit_core::now(), harness, model, images, choice.source, choice.window, choice.used_percent],
         )?;
         self.get(&id)
     }
@@ -234,10 +278,12 @@ impl<'a> ChildService<'a> {
     /// The decision card was approved with another agent picked on it: `new` (what the user chose in
     /// place of what the agent asked for) is checked like a request, recorded, and the child queues.
     pub fn approve_as(&self, id: &str, new: &NewChild, parent: Harness) -> Result<(ChildSession, Runtime)> {
-        let runtime = self.runtime(new, parent)?;
+        let runtime = self.runtime(new, parent, ModelSource::User)?;
+        let harness = if runtime.choice.source == ModelSource::Routed { Some(runtime.harness) } else { new.harness };
+        let choice = &runtime.choice;
         let n = self.db.conn()?.execute(
-            "UPDATE child_sessions SET profile_id = ?3, harness = ?4, model = ?5, state = ?6, error = NULL, updated_at = ?7 WHERE id = ?1 AND state = ?2",
-            params![id, ChildState::AwaitingApproval, runtime.profile.as_ref().map(|p| &p.id), new.harness, runtime.model, ChildState::Queued, cockpit_core::now()],
+            "UPDATE child_sessions SET profile_id = ?3, harness = ?4, model = ?5, state = ?6, error = NULL, updated_at = ?7, model_source = ?8, routed_window = ?9, routed_percent = ?10 WHERE id = ?1 AND state = ?2",
+            params![id, ChildState::AwaitingApproval, runtime.profile.as_ref().map(|p| &p.id), harness, runtime.model, ChildState::Queued, cockpit_core::now(), choice.source, choice.window, choice.used_percent],
         )?;
         anyhow::ensure!(n == 1, "child session {id} is not waiting for approval");
         Ok((self.get(id)?, runtime))
@@ -346,6 +392,7 @@ impl<'a> ChildService<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::routing::UsageWindowService;
     use cockpit_core::sessions::SessionSeen;
     use cockpit_core::types::{Harness, SessionOrigin};
 
@@ -374,11 +421,11 @@ pub(crate) mod tests {
         let svc = ChildService::new(&db);
         session(&db, "parent", SessionState::Working, Some("/repo"));
         assert_eq!(svc.settings().unwrap(), ChildSettings { max_children: 3, require_approval: true, default_profile: None });
-        assert!(svc.request(&new("  "), None).is_err());
-        assert!(svc.request(&NewChild { parent_session_id: "ghost".into(), ..new("x") }, None).unwrap_err().to_string().contains("no session ghost"));
-        assert!(svc.request(&NewChild { profile: Some("nobody".into()), ..new("x") }, None).unwrap_err().to_string().contains("no profile named"));
-        let ids: Vec<String> = (1..=3).map(|n| svc.request(&new(&format!("task {n}")), None).unwrap().id).collect();
-        let refused = svc.request(&new("task 4"), None).unwrap_err().to_string();
+        assert!(svc.request(&new("  "), None, ModelSource::Agent).is_err());
+        assert!(svc.request(&NewChild { parent_session_id: "ghost".into(), ..new("x") }, None, ModelSource::Agent).unwrap_err().to_string().contains("no session ghost"));
+        assert!(svc.request(&NewChild { profile: Some("nobody".into()), ..new("x") }, None, ModelSource::Agent).unwrap_err().to_string().contains("no profile named"));
+        let ids: Vec<String> = (1..=3).map(|n| svc.request(&new(&format!("task {n}")), None, ModelSource::Agent).unwrap().id).collect();
+        let refused = svc.request(&new("task 4"), None, ModelSource::Agent).unwrap_err().to_string();
         assert!(refused.contains("already has 3 child sessions") && refused.contains("limit is 3"), "{refused}");
         // A child whose turn ended frees its slot; one still working does not.
         for (n, id) in ids.iter().enumerate() {
@@ -391,11 +438,57 @@ pub(crate) mod tests {
         assert_eq!(svc.running("parent").unwrap(), 3);
         session(&db, "c0", SessionState::Idle, None);
         assert_eq!(svc.running("parent").unwrap(), 2);
-        svc.request(&new("task 4"), None).unwrap();
+        svc.request(&new("task 4"), None, ModelSource::Agent).unwrap();
         // The limit is the user's to change, within reason.
         assert!(svc.set_settings(ChildSettings { max_children: 0, require_approval: true, default_profile: None }).is_err());
         assert_eq!(svc.set_settings(ChildSettings { max_children: 5, require_approval: false, default_profile: None }).unwrap(), ChildSettings { max_children: 5, require_approval: false, default_profile: None });
-        svc.request(&new("task 5"), None).unwrap();
+        svc.request(&new("task 5"), None, ModelSource::Agent).unwrap();
+    }
+
+    #[test]
+    fn routing_picks_the_first_installed_fallback_that_can_run_the_child_and_never_overrides_a_named_model() {
+        use crate::routing::types::{ModelRef, RoutingSettings, UsageWindowKind};
+        use crate::routing::windows::RateLimitReport;
+        let (dir, db) = db();
+        ProfileService::new(&db).seed().unwrap();
+        let only_claude = |h: Harness| h == Harness::ClaudeCode;
+        let every = |_: Harness| true;
+        let svc = ChildService::new(&db).with_installed(&every);
+        let builder = || NewChild { profile: Some("Builder".into()), ..new("build") };
+        let run = |svc: &ChildService, n: &NewChild| {
+            let r = svc.runtime(n, Harness::ClaudeCode, ModelSource::Agent).unwrap();
+            (r.harness, r.model, r.choice.source)
+        };
+        let deepseek = ModelRef { harness: Harness::Opencode, model: "opencode-go/deepseek-v4.1".into() };
+        let haiku = ModelRef { harness: Harness::ClaudeCode, model: "claude-haiku-5".into() };
+        let report = |used: f64| UsageWindowService::new(&db).record_event(&RateLimitReport { status: "allowed", rate_limit_type: Some("seven_day"), resets_at: Some((chrono::Utc::now().timestamp() + 86_400) as u64), utilization: Some(used), is_using_overage: None }).unwrap();
+
+        // No fallback configured: never routed, however much is used.
+        report(0.99);
+        assert_eq!(run(&svc, &builder()), (Harness::ClaudeCode, None, ModelSource::Profile));
+        assert_eq!(run(&svc, &new("x")), (Harness::ClaudeCode, None, ModelSource::Default));
+
+        RoutingService::new(&db).set_settings(&RoutingSettings { prefer_fallback_at: 80, fallback_models: vec![deepseek.clone(), haiku.clone()] }).unwrap();
+        // Below the threshold: the profile's model, else the default.
+        report(0.5);
+        assert_eq!(run(&svc, &builder()), (Harness::ClaudeCode, None, ModelSource::Profile));
+        // At or above it: the first installed fallback, and why.
+        report(0.8);
+        assert_eq!(run(&svc, &builder()), (Harness::Opencode, Some(deepseek.model.clone()), ModelSource::Routed));
+        let choice = svc.runtime(&builder(), Harness::ClaudeCode, ModelSource::Agent).unwrap().choice;
+        assert_eq!((choice.window, choice.used_percent.map(f64::round)), (Some(UsageWindowKind::SevenDay), Some(80.0)));
+        // OpenCode not installed: the next fallback.
+        assert_eq!(run(&ChildService::new(&db).with_installed(&only_claude), &builder()), (Harness::ClaudeCode, Some(haiku.model.clone()), ModelSource::Routed));
+        // A harness the agent named stands: only a fallback on it is taken.
+        assert_eq!(run(&svc, &NewChild { harness: Some(Harness::ClaudeCode), ..builder() }), (Harness::ClaudeCode, Some(haiku.model.clone()), ModelSource::Routed));
+        assert_eq!(run(&svc, &NewChild { harness: Some(Harness::Codex), ..new("x") }), (Harness::Codex, None, ModelSource::Default));
+        // A fallback that cannot take the request (OpenCode takes no images) is skipped.
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        assert_eq!(run(&svc, &NewChild { images: vec![png.to_string_lossy().into_owned()], ..builder() }), (Harness::ClaudeCode, Some(haiku.model.clone()), ModelSource::Routed));
+        // A named model always wins, and says who named it.
+        assert_eq!(run(&svc, &NewChild { model: Some("opus".into()), ..builder() }), (Harness::ClaudeCode, Some("opus".into()), ModelSource::Agent));
+        assert_eq!(svc.runtime(&NewChild { model: Some("opus".into()), ..builder() }, Harness::ClaudeCode, ModelSource::User).unwrap().choice.source, ModelSource::User);
     }
 
     #[test]
@@ -403,7 +496,7 @@ pub(crate) mod tests {
         let (_dir, db) = db();
         let svc = ChildService::new(&db);
         session(&db, "parent", SessionState::Working, Some("/repo"));
-        let child = svc.request(&new("x"), None).unwrap();
+        let child = svc.request(&new("x"), None, ModelSource::Agent).unwrap();
         svc.claim(None).unwrap().unwrap();
         assert_eq!(svc.running("parent").unwrap(), 1);
         assert!(svc.reclaim_stale("2000-01-01T00:00:00Z").unwrap().is_empty(), "a start under way is left alone");
@@ -419,10 +512,10 @@ pub(crate) mod tests {
         let svc = ChildService::new(&db);
         ProfileService::new(&db).seed().unwrap();
         session(&db, "parent", SessionState::Working, Some("/repo"));
-        let asked = svc.request(&NewChild { profile: Some("reviewer".into()), ..new("review the diff") }, Some("inbox-1")).unwrap();
+        let asked = svc.request(&NewChild { profile: Some("reviewer".into()), ..new("review the diff") }, Some("inbox-1"), ModelSource::Agent).unwrap();
         assert_eq!((asked.state, asked.profile_name.as_deref()), (ChildState::AwaitingApproval, Some("Reviewer")));
         assert!(svc.claim(None).unwrap().is_none(), "not started before it is approved");
-        let denied = svc.request(&new("other"), Some("inbox-2")).unwrap();
+        let denied = svc.request(&new("other"), Some("inbox-2"), ModelSource::Agent).unwrap();
         assert_eq!(svc.decide(&denied.id, false).unwrap().state, ChildState::Denied);
         assert!(svc.decide(&denied.id, true).is_err());
         assert_eq!(svc.decide(&asked.id, true).unwrap().state, ChildState::Queued);
@@ -437,7 +530,7 @@ pub(crate) mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[0].state, listed[0].session_state, listed[0].result.as_deref(), listed[0].worktree_path.as_deref()), (ChildState::Started, Some(SessionState::Idle), Some("Two issues found."), Some("/wt/a")));
         assert_eq!(svc.of_session("child-1").unwrap().unwrap().id, asked.id);
-        let failed = svc.request(&new("third"), None).unwrap();
+        let failed = svc.request(&new("third"), None, ModelSource::Agent).unwrap();
         assert_eq!(svc.failed(&failed.id, "not a git repository").unwrap().error.as_deref(), Some("not a git repository"));
 
         // Nesting: the parent lists its child; a fork is told apart from a spawned child.

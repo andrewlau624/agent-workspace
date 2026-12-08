@@ -5,6 +5,7 @@
 use super::service::ChildService;
 use super::types::{ChildSession, ChildState, NewChild};
 use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
+use crate::routing::types::ModelSource;
 use crate::service::AgentService;
 use anyhow::{Context, Result};
 use cockpit_core::project::Worktrees;
@@ -122,7 +123,7 @@ pub async fn drain(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>
 /// Starts a child right away (the user asked from the UI: no decision card). The cap still holds.
 pub async fn spawn_now(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, new: &NewChild) -> Result<ChildSession> {
     let children = ChildService::new(db);
-    let requested = children.request(new, None)?;
+    let requested = children.request(new, None, ModelSource::User)?;
     let claimed = children.claim(Some(&requested.id))?.with_context(|| format!("child session {} was started by someone else", requested.id))?;
     let child = start_or_fail(agents, db, worktrees, claimed).await;
     match (&child.state, &child.error) {
@@ -272,8 +273,8 @@ mod tests {
 
         // From the agent: queued requests are started by the drain; the cap stops the fourth.
         let children = ChildService::new(&db);
-        children.request(&NewChild { parent_session_id: "parent".into(), task: "two".into(), profile: None, ..Default::default() }, None).unwrap();
-        children.request(&NewChild { parent_session_id: "parent".into(), task: "three".into(), profile: None, ..Default::default() }, None).unwrap();
+        children.request(&NewChild { parent_session_id: "parent".into(), task: "two".into(), profile: None, ..Default::default() }, None, ModelSource::User).unwrap();
+        children.request(&NewChild { parent_session_id: "parent".into(), task: "three".into(), profile: None, ..Default::default() }, None, ModelSource::User).unwrap();
         let fourth = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "four".into(), profile: None, ..Default::default() }).await.unwrap_err().to_string();
         assert!(fourth.contains("limit is 3"), "{fourth}");
         let drained = drain(&agents, &db, worktrees.clone()).await.unwrap();
@@ -371,7 +372,7 @@ mod tests {
             path(home.join("child-images").join("..").join("pasted-1.png")),
             path(other.join("..").join("pasted-1.png")),
         ];
-        let child = ChildService::new(&db).request(&NewChild { parent_session_id: "parent".into(), task: "look".into(), images, ..Default::default() }, None).unwrap();
+        let child = ChildService::new(&db).request(&NewChild { parent_session_id: "parent".into(), task: "look".into(), images, ..Default::default() }, None, ModelSource::User).unwrap();
         remove_saved_images(&home, &child);
         assert!(!saved.exists());
         assert!(other.join("pasted-1.png").exists() && outside.join("pasted-1.png").exists() && home.join("child-images").join("loose.png").exists());

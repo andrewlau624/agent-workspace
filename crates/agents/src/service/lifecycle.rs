@@ -411,7 +411,7 @@ mod tests {
         put(&db, "parent", SessionOrigin::App, SessionState::Idle);
         put(&db, "child-1", SessionOrigin::App, SessionState::Working);
         let children = ChildService::new(&db);
-        let child = children.request(&crate::children::types::NewChild { parent_session_id: "parent".into(), task: "review the diff".into(), ..Default::default() }, None).unwrap();
+        let child = children.request(&crate::children::types::NewChild { parent_session_id: "parent".into(), task: "review the diff".into(), ..Default::default() }, None, crate::routing::types::ModelSource::Agent).unwrap();
         children.claim(Some(&child.id)).unwrap().unwrap();
         children.started(&child.id, "child-1", &cockpit_core::project::Worktree { workspace_id: "ws".into(), path: "/wt".into(), branch: "child/x".into() }).unwrap();
 

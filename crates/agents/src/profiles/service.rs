@@ -1,7 +1,7 @@
 //! Agent profiles: named presets a session is started from. Everything lives in the app database;
 //! a profile reaches Claude Code only as Agent SDK options of the session it starts.
 use super::store;
-use super::types::{AgentDefinition, AppliedProfile, Avatar, CostTier, FolderBehaviour, Profile, ProfileEntry, ProfileInput, SessionProfile, ThinkingMode};
+use super::types::{AgentDefinition, AppliedProfile, Avatar, FolderBehaviour, Profile, ProfileEntry, ProfileInput, SessionProfile, ThinkingMode};
 use crate::inspect::types::Effort;
 use crate::types::StartOpts;
 use anyhow::{Context, Result};
@@ -436,13 +436,23 @@ impl<'a> ProfileService<'a> {
     /// The Claude Code profiles offered as subagents, by `subagent_name`. Every Claude Code session
     /// gets them when it starts or is reopened (the sidecar's `agents`), so edits reach the next reopen.
     /// A read-only session is offered only the read-only ones.
+    /// Each description ends with what its pinned model was measured at (`routing::ModelFactsService`), when
+    /// anything was, so the model picks a subagent by speed and cost from data.
     pub fn subagents(&self, read_only: bool) -> Result<BTreeMap<String, AgentDefinition>> {
         let mut out = BTreeMap::new();
+        let facts = crate::routing::ModelFactsService::new(self.db).lookup()?;
         for profile in store::list(self.db)?.into_iter().filter(|p| offered_as(&p.input).is_some() && (p.input.read_only || !read_only)) {
             let name = subagent_name(&profile.input.name);
             // Two profiles whose names slug alike: the first in the user's order wins.
             if !name.is_empty() && !out.contains_key(&name) {
-                out.insert(name, self.definition(&profile)?);
+                let mut definition = self.definition(&profile)?;
+                if let Some(model) = &profile.input.model {
+                    let known = facts.get(&crate::routing::types::ModelRef { harness: Harness::ClaudeCode, model: model.clone() });
+                    if known.measured.is_some() || known.list_price.is_some() {
+                        definition.description = format!("{} Its model ({model}): {}.", definition.description, known.summary());
+                    }
+                }
+                out.insert(name, definition);
             }
         }
         Ok(out)
@@ -462,26 +472,6 @@ pub fn subagent_name(profile_name: &str) -> String {
 /// The name a profile is offered under, when it is offered to the Agent tool at all.
 pub fn offered_as(profile: &ProfileInput) -> Option<String> {
     (profile.harness == Harness::ClaudeCode && profile.subagent).then(|| subagent_name(&profile.name)).filter(|n| !n.is_empty())
-}
-
-/// What running a Claude Code profile costs, from its pinned model (`Inherit` when none is pinned).
-/// `None` when it cannot be told: another harness, or a model id that names no Claude family.
-pub fn cost_tier(profile: &ProfileInput) -> Option<CostTier> {
-    if profile.harness != Harness::ClaudeCode {
-        return None;
-    }
-    let Some(model) = profile.model.as_deref().map(str::to_lowercase) else {
-        return Some(CostTier::Inherit);
-    };
-    if model.contains("haiku") {
-        Some(CostTier::Low)
-    } else if model.contains("sonnet") {
-        Some(CostTier::Medium)
-    } else if model.contains("opus") || model.contains("fable") {
-        Some(CostTier::High)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -515,16 +505,12 @@ mod tests {
     }
 
     #[test]
-    fn every_starter_says_when_to_use_it_and_cheap_jobs_get_cheap_models() {
+    fn every_starter_says_when_to_use_it_and_which_are_read_only() {
         let all = builtins();
         let keys: Vec<&str> = all.iter().map(|b| b.key).collect();
         assert_eq!(keys.len(), keys.iter().collect::<std::collections::HashSet<_>>().len(), "keys are unique");
         assert!(all.iter().all(|b| b.input.description.starts_with("Use ") && b.since <= ROSTER_VERSION));
         let by = |key: &str| all.iter().find(|b| b.key == key).unwrap().input.clone();
-        for (key, tier) in [("scout", CostTier::Low), ("quick", CostTier::Low), ("builder", CostTier::Medium), ("planner", CostTier::High), ("reviewer", CostTier::High), ("general", CostTier::Inherit)] {
-            assert_eq!(cost_tier(&by(key)), Some(tier), "{key}");
-        }
-        assert_eq!(cost_tier(&by("second_opinion")), None, "another harness has no Claude cost tier");
         assert!(by("scout").read_only && by("planner").read_only && !by("builder").read_only);
     }
 
@@ -581,6 +567,14 @@ mod tests {
         // The SDK's AgentDefinition field names; empty fields are left out.
         let wire = serde_json::to_value(&agents["builder"]).unwrap();
         assert_eq!((wire["model"].as_str(), wire["effort"].as_str(), wire.get("disallowedTools")), (Some("sonnet"), Some("medium"), None));
+
+        // A subagent whose model was measured says so in its description; one never measured says nothing.
+        let facts = crate::routing::ModelFactsService::new(&db);
+        facts.record_aliases(Harness::ClaudeCode, &[("haiku".into(), "claude-haiku-5".into())]).unwrap();
+        facts.record("s", Harness::ClaudeCode, &crate::routing::types::ModelTurn { model: "claude-haiku-5".into(), output_tokens: 12_000, cost_usd: Some(0.06), timed_output_tokens: 12_000, generation_ms: Some(100_000), ..Default::default() }).unwrap();
+        let measured = svc.subagents(false).unwrap();
+        assert!(measured["scout"].description.ends_with(" Its model (haiku): 120 tok/s, $5.00 per M output tokens all-in (measured over 1 turn)."), "{}", measured["scout"].description);
+        assert_eq!(measured["planner"].description, agents["planner"].description);
 
         // A read-only session is offered only read-only subagents.
         let read_only: Vec<String> = svc.subagents(true).unwrap().into_keys().collect();

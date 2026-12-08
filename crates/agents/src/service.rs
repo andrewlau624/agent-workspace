@@ -9,6 +9,8 @@ use crate::codex::CodexAdapter;
 use crate::inspect::types::{Applied, Effort, InspectUpdate, ModelInfo, ModelsSource, SessionInspection, SettingChange};
 use crate::inspect::{store as settings, transcript, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
+use crate::routing::windows::RateLimitReport;
+use crate::routing::{ModelFactsService, UsageWindowService};
 use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
@@ -391,7 +393,7 @@ impl AgentService {
         let answer = self.claude.as_ref().context("no Claude Code adapter")?.models().await?;
         let source = answer.get("source").and_then(Value::as_str).and_then(|s| s.parse::<ModelsSource>().ok()).context("sidecar models answer names no source")?;
         let models = answer.get("models").and_then(Value::as_array).context("sidecar models answer has no models")?;
-        Ok(models
+        let models: Vec<ModelInfo> = models
             .iter()
             .filter_map(|m| {
                 let text = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -405,7 +407,11 @@ impl AgentService {
                     source,
                 })
             })
-            .collect())
+            .collect();
+        // What each name resolves to, so facts measured under a model id are found by the alias a profile pins.
+        let aliases: Vec<(String, String)> = models.iter().filter_map(|m| Some((m.value.clone(), m.resolved_model.clone()?))).collect();
+        ModelFactsService::new(&self.db).record_aliases(Harness::ClaudeCode, &aliases)?;
+        Ok(models)
     }
 
     /// Changes a session's model: from its next response on when it is open here (also in the middle
@@ -678,7 +684,16 @@ impl AgentService {
                 SessionService::new(&self.db).set_derived(session_id, &Derived { summary: Some(line), ..Default::default() })
             }
             // The session's cost and context window as of this turn, for when it is no longer live.
-            AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window),
+            // Each model's share of the turn, for what models cost and how fast they write (`routing::facts`).
+            AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => {
+                settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window)?;
+                self.record_model_turns(usage)
+            }
+            // The plan's usage windows, app-wide (`routing::windows`).
+            AgentEvent::Live { event: crate::live::LiveEvent::RateLimit { status, rate_limit_type, resets_at, utilization, is_using_overage, .. }, .. } => {
+                let report = RateLimitReport { status, rate_limit_type: rate_limit_type.as_deref(), resets_at: *resets_at, utilization: *utilization, is_using_overage: *is_using_overage };
+                UsageWindowService::new(&self.db).record_event(&report)
+            }
             // The mode changed inside Claude Code (a plan was approved, a rule switched it): a reopen starts in it.
             AgentEvent::Live { session_id, event: crate::live::LiveEvent::Status { permission_mode: Some(mode), .. } } => settings::set_permission_mode(&self.db, session_id, *mode),
             // Where an ended shell or Monitor left its output, for `task_output`.
@@ -695,6 +710,15 @@ impl AgentService {
             }
             AgentEvent::Finished { .. } | AgentEvent::Closed { .. } | AgentEvent::Usage(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
+    }
+
+    fn record_model_turns(&self, usage: &crate::types::UsageEvent) -> Result<()> {
+        if usage.models.is_empty() {
+            return Ok(());
+        }
+        let session = SessionService::new(&self.db).get(&usage.session_id)?.with_context(|| format!("a turn of session {} that has no row", usage.session_id))?;
+        let facts = ModelFactsService::new(&self.db);
+        usage.models.iter().try_for_each(|turn| facts.record(&usage.session_id, session.harness, turn))
     }
 
     fn permission_item(&self, p: &PermissionRequest) -> Result<()> {
@@ -830,6 +854,22 @@ mod tests {
         crate::init(&db).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
         (Arc::new(AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(claude), vec![])), peer, dir, db)
+    }
+
+    /// A turn's per-model usage and a rate-limit event reach the model facts and the usage windows, app-wide.
+    #[tokio::test]
+    async fn turns_are_measured_per_model_and_rate_limits_kept_per_window() {
+        use crate::routing::types::{ModelRef, ModelTurn, UsageWindowKind};
+        let (service, _peer, _dir, db) = service();
+        SessionService::new(&db).seen(&SessionSeen { id: "s1", harness: Harness::Opencode, origin: SessionOrigin::App, state: SessionState::Working, cwd: None, transcript_path: None }).unwrap();
+        let share = ModelTurn { model: "opencode-go/deepseek-v4.1".into(), output_tokens: 1000, cost_usd: Some(0.001), timed_output_tokens: 1000, generation_ms: Some(50_000), ..Default::default() };
+        service.apply(&AgentEvent::Usage(crate::types::UsageEvent { session_id: "s1".into(), kind: Some(UsageKind::Turn), models: vec![share], ..Default::default() })).unwrap();
+        let facts = ModelFactsService::new(&db).facts(&ModelRef { harness: Harness::Opencode, model: "opencode-go/deepseek-v4.1".into() }).unwrap();
+        assert_eq!(facts.speed(), Some(20.0));
+        let limit = crate::live::LiveEvent::RateLimit { status: "rejected".into(), rate_limit_type: Some("seven_day".into()), resets_at: Some(4_102_444_800), utilization: Some(1.0), overage_status: None, is_using_overage: Some(false), raw: Value::Null };
+        service.apply(&AgentEvent::Live { session_id: "s1".into(), event: limit }).unwrap();
+        let windows = UsageWindowService::new(&db).current(chrono::Utc::now()).unwrap();
+        assert_eq!(windows.iter().map(|w| (w.kind, w.used_percent)).collect::<Vec<_>>(), [(UsageWindowKind::SevenDay, Some(100.0))]);
     }
 
     #[tokio::test]

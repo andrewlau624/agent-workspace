@@ -7,6 +7,7 @@ use cockpit_agents::claude::transcript::Checkpoint;
 use cockpit_agents::compose::{FileSuggestion, PromptEntry};
 use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use cockpit_agents::launch::{LaunchDefaults, LaunchSpec, SessionLauncher};
+use cockpit_agents::routing::types::UsageWindow;
 use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, TodoItem};
 use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
@@ -257,7 +258,7 @@ pub async fn session_mcp_servers(agents: State<'_, Agents>, session_id: String) 
 }
 
 #[tauri::command]
-pub async fn session_plan_usage(agents: State<'_, Agents>, session_id: String) -> CmdResult<serde_json::Value> {
+pub async fn session_plan_usage(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<UsageWindow>> {
     shape(agents.plan_usage(&session_id).await)
 }
 

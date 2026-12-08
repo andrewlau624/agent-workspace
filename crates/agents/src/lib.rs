@@ -12,6 +12,7 @@ pub mod lifecycle;
 pub mod live;
 pub mod mcp;
 pub mod opencode;
+pub mod routing;
 pub mod service;
 pub mod types;
 
@@ -33,6 +34,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 5, sql: include_str!("../migrations/005_child_runtime.sql") },
     Migration { version: 6, sql: include_str!("../migrations/006_session_launches.sql") },
     Migration { version: 7, sql: include_str!("../migrations/007_profile_subagents.sql") },
+    Migration { version: 8, sql: include_str!("../migrations/008_routing.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.

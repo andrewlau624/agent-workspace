@@ -53,12 +53,63 @@ pub fn find_binary() -> Option<PathBuf> {
 }
 
 /// The `provider/model` ids OpenCode can run (`opencode models`, which needs its background server up).
-pub async fn list_models() -> Result<Vec<String>> {
+pub async fn list_models() -> Result<Vec<OpenCodeModel>> {
     let bin = find_binary().context("OpenCode is not installed")?;
     let _ = tokio::process::Command::new(&bin).args(["service", "start"]).output().await;
-    let out = tokio::process::Command::new(&bin).arg("models").output().await.context("run opencode models")?;
+    let out = tokio::process::Command::new(&bin).args(["models", "--verbose"]).output().await.context("run opencode models --verbose")?;
     anyhow::ensure!(out.status.success(), "opencode models failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_owned).collect())
+    parse_verbose_models(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// A model `opencode models --verbose` lists, with the price its metadata publishes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenCodeModel {
+    /// `providerID/modelID`.
+    pub reference: String,
+    pub price: Option<crate::routing::types::ListPrice>,
+}
+
+/// The JSON `--verbose` prints after each model's `providerID/modelID` line (the fields used here).
+#[derive(Debug, serde::Deserialize)]
+struct VerboseModel {
+    id: String,
+    #[serde(rename = "providerID")]
+    provider_id: String,
+    cost: Option<VerboseCost>,
+}
+
+/// US$ per million tokens.
+#[derive(Debug, serde::Deserialize)]
+struct VerboseCost {
+    input: f64,
+    output: f64,
+}
+
+/// `opencode models --verbose`: each model is a `providerID/modelID` line followed by its metadata as
+/// pretty-printed JSON, which opens with a `{` line and closes with a `}` line.
+fn parse_verbose_models(out: &str) -> Result<Vec<OpenCodeModel>> {
+    let mut models = Vec::new();
+    let mut object: Option<String> = None;
+    for line in out.lines() {
+        match (&mut object, line) {
+            (None, "{") => object = Some("{".to_owned()),
+            (Some(text), "}") => {
+                text.push('}');
+                let model: VerboseModel = serde_json::from_str(text).context("opencode models --verbose printed a model this app cannot read")?;
+                models.push(OpenCodeModel {
+                    reference: format!("{}/{}", model.provider_id, model.id),
+                    price: model.cost.map(|c| crate::routing::types::ListPrice { input_per_m: c.input, output_per_m: c.output }),
+                });
+                object = None;
+            }
+            (Some(text), line) => {
+                text.push_str(line);
+                text.push('\n');
+            }
+            (None, _) => {}
+        }
+    }
+    Ok(models)
 }
 
 /// One decoded SSE event: `{id, type, data, location?}`.
@@ -318,5 +369,16 @@ mod tests {
         assert_eq!(events[0], ServerEvent { kind: "server.connected".into(), data: json!({}) });
         assert_eq!(events[1].data["text"], "ok");
         assert_eq!(decoder.push(b"\"x.y\"}\n\n")[0].kind, "x.y");
+    }
+
+    /// The shape `opencode models --verbose` prints (trimmed from opencode 2026-12).
+    #[test]
+    fn verbose_models_give_each_reference_and_its_list_price() {
+        let out = "opencode/amazon-ergo-1.0\n{\n  \"id\": \"amazon-ergo-1.0\",\n  \"providerID\": \"opencode\",\n  \"cost\": {\n    \"input\": 1.1,\n    \"output\": 3.3,\n    \"cache\": {\n      \"read\": 0.033\n    }\n  },\n  \"variants\": {}\n}\nlocal/free\n{\n  \"id\": \"free\",\n  \"providerID\": \"local\"\n}\n";
+        let models = parse_verbose_models(out).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!((models[0].reference.as_str(), models[0].price.map(|p| (p.input_per_m, p.output_per_m))), ("opencode/amazon-ergo-1.0", Some((1.1, 3.3))));
+        assert_eq!((models[1].reference.as_str(), models[1].price), ("local/free", None));
+        assert!(parse_verbose_models("x/y\n{\n  \"id\": 3\n}\n").is_err());
     }
 }

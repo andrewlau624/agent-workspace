@@ -4,6 +4,9 @@ use super::types::{ChildSettings, ChildState, NewChild};
 use super::service::child_harness;
 use super::ChildService;
 use crate::mcp::server::{HarnessModels, SpawnSessionParams, Tools, SPAWN_OPTIONS};
+use crate::routing::types::{ModelRef, ModelSource, ModelTurn, RoutingSettings, RoutingState, UsageWindowKind};
+use crate::routing::windows::RateLimitReport;
+use crate::routing::{ModelFactsService, RoutingService, UsageWindowService};
 use cockpit_core::inbox::InboxService;
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionState};
 use cockpit_core::Db;
@@ -217,34 +220,71 @@ async fn spawn_session_checks_harness_model_and_images_before_asking() {
     assert_eq!((child.harness, child.images.clone()), (Some(Harness::ClaudeCode), vec![png]));
 }
 
+/// Routing as `list_agents` computes it, with every harness counted as installed.
+fn routing(db: &Db) -> RoutingState {
+    RoutingService::new(db).state(chrono::Utc::now(), &|_| true, Some(&ModelRef { harness: Harness::ClaudeCode, model: "claude-opus-5".into() })).unwrap()
+}
+
+fn report(db: &Db, used: f64) {
+    let resets_at = Some((chrono::Utc::now().timestamp() + 3600) as u64);
+    UsageWindowService::new(db).record_event(&RateLimitReport { status: "allowed_warning", rate_limit_type: Some("five_hour"), resets_at, utilization: Some(used), is_using_overage: None }).unwrap();
+}
+
+fn deepseek() -> ModelRef {
+    ModelRef { harness: Harness::Opencode, model: "opencode-go/deepseek-v4.1".into() }
+}
+
 #[test]
-fn list_agents_names_the_profiles_the_default_and_opencode() {
+fn list_agents_names_the_profiles_their_facts_the_usage_and_the_routing() {
     let (_dir, db) = db();
     crate::profiles::ProfileService::new(&db).seed().unwrap();
     let reviewer = crate::profiles::ProfileService::new(&db).find("reviewer").unwrap();
     let t = tools(&db, Some("parent"));
-    let none = t.agents_json(HarnessModels::default(), HarnessModels::default()).unwrap();
+    let none = t.agents_json(HarnessModels::default(), HarnessModels::default(), &routing(&db)).unwrap();
     assert_eq!((none["default_child_agent"].is_null(), none["opencode"]["installed"].as_bool(), none["opencode"]["models"].is_null()), (true, Some(false), true));
     assert_eq!(none["codex"], json!({ "installed": false, "models": null, "models_error": null }));
     let names: Vec<&str> = none["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"Reviewer"), "{names:?}");
     assert_eq!(none["profiles"][0]["harness"].as_str(), Some("claude_code"));
     assert!(none["profiles"][0].get("description").is_some() && none["profiles"][0].get("model").is_some());
-    // Enough to choose by task and cost: when to use it, its cost tier, and the name the Agent tool knows it by.
-    let by = |name: &str| none["profiles"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap().clone();
-    let scout = by("Scout");
-    assert_eq!((scout["cost_tier"].as_str(), scout["subagent"].as_str(), scout["read_only"].as_bool()), (Some("low"), Some("scout"), Some(true)));
-    assert_eq!((by("Planner")["cost_tier"].as_str(), by("Planner")["effort"].as_str()), (Some("high"), Some("high")));
-    assert_eq!((by("General")["subagent"].is_null(), by("General")["cost_tier"].as_str()), (true, Some("inherit")));
-    assert_eq!((by("Second opinion")["harness"].as_str(), by("Second opinion")["subagent"].is_null(), by("Second opinion")["cost_tier"].is_null()), (Some("codex"), true, true));
+    // Enough to choose by task, speed and cost: when to use it, its model's facts, and the name the Agent tool knows it by.
+    let by = |all: &serde_json::Value, name: &str| all["profiles"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap().clone();
+    let scout = by(&none, "Scout");
+    assert_eq!((scout["model_facts"]["summary"].as_str(), scout["model_facts"]["tokens_per_second"].is_null(), scout["subagent"].as_str(), scout["read_only"].as_bool()), (Some("not measured yet"), true, Some("scout"), Some(true)));
+    assert!(by(&none, "General")["model_facts"]["summary"].as_str().unwrap().starts_with("no model pinned"));
+    assert_eq!((by(&none, "Second opinion")["harness"].as_str(), by(&none, "Second opinion")["subagent"].is_null()), (Some("codex"), true));
+    // Nothing reported, no fallback: no usage, and routing says to stay.
+    assert_eq!((none["usage"].clone(), none["routing"]["active"].as_bool(), none["routing"]["guidance"].as_str()), (json!([]), Some(false), Some("Stay on the current provider.")));
+    assert_eq!(none["routing"]["prefer_fallback_at_percent"].as_u64(), Some(80));
 
+    // Scout pins `haiku`; facts measured under the id it resolves to are its facts.
+    let facts = ModelFactsService::new(&db);
+    facts.record_aliases(Harness::ClaudeCode, &[("haiku".into(), "claude-haiku-5".into())]).unwrap();
+    facts.record("s", Harness::ClaudeCode, &ModelTurn { model: "claude-haiku-5".into(), output_tokens: 12_000, cost_usd: Some(0.06), timed_output_tokens: 12_000, generation_ms: Some(100_000), ..Default::default() }).unwrap();
+    facts.record("s", Harness::ClaudeCode, &ModelTurn { model: "claude-opus-5".into(), output_tokens: 8_500, cost_usd: Some(0.2), timed_output_tokens: 8_500, generation_ms: Some(100_000), ..Default::default() }).unwrap();
+    facts.record("c", Harness::Opencode, &ModelTurn { model: deepseek().model, output_tokens: 2_200, cost_usd: Some(0.002), timed_output_tokens: 2_200, generation_ms: Some(100_000), ..Default::default() }).unwrap();
+
+    // At 86% of the 5-hour window with a fallback chosen, routing is active and says why, with what was measured.
+    RoutingService::new(&db).set_settings(&RoutingSettings { prefer_fallback_at: 80, fallback_models: vec![deepseek()] }).unwrap();
+    report(&db, 0.86);
     ChildService::new(&db).set_settings(ChildSettings { default_profile: Some(reviewer.id.clone()), ..ChildSettings::default() }).unwrap();
     let listed = |models: Vec<&str>| HarnessModels { installed: true, models: Some(Ok(models.into_iter().map(str::to_owned).collect())) };
-    let all = t.agents_json(listed(vec!["opencode-go/deepseek-v4.1"]), listed(vec!["gpt-5.5"])).unwrap();
+    let all = t.agents_json(listed(vec!["opencode-go/deepseek-v4.1"]), listed(vec!["gpt-5.5"]), &routing(&db)).unwrap();
+    let scout = by(&all, "Scout");
+    assert_eq!((scout["model_facts"]["tokens_per_second"].as_f64(), scout["model_facts"]["usd_per_m_output_tokens"].as_f64(), scout["model_facts"]["turns_measured"].as_u64()), (Some(120.0), Some(5.0), Some(1)));
+    assert_eq!(all["usage"][0]["window"].as_str(), Some("five_hour"));
+    assert_eq!(all["usage"][0]["used_percent"].as_f64(), Some(86.0));
+    let fallback = &all["routing"]["fallback_models"][0];
+    assert_eq!((all["routing"]["active"].as_bool(), fallback["harness"].as_str(), fallback["model"].as_str(), fallback["installed"].as_bool(), fallback["model_facts"]["tokens_per_second"].as_f64()), (Some(true), Some("opencode"), Some("opencode-go/deepseek-v4.1"), Some(true), Some(22.0)));
+    let guidance = all["routing"]["guidance"].as_str().unwrap();
+    assert!(guidance.starts_with("Usage is at 86% of the 5-hour window (resets "), "{guidance}");
+    assert!(guidance.contains("prefer the fallback models below for new child sessions; they are cheaper but slower (measured 22 tok/s vs 85 tok/s), so keep latency-critical work on the current provider."), "{guidance}");
+    assert!(guidance.contains("send work meant for a fallback model through spawn_session"), "{guidance}");
+
     assert_eq!((all["default_child_agent"]["id"].as_str(), all["default_child_agent"]["name"].as_str()), (Some(reviewer.id.as_str()), Some("Reviewer")));
     assert_eq!(all["opencode"], json!({ "installed": true, "models": ["opencode-go/deepseek-v4.1"], "models_error": null }));
     assert_eq!(all["codex"]["models"], json!(["gpt-5.5"]));
-    let failed = t.agents_json(HarnessModels { installed: true, models: Some(Err("opencode models failed".into())) }, HarnessModels::default()).unwrap();
+    let failed = t.agents_json(HarnessModels { installed: true, models: Some(Err("opencode models failed".into())) }, HarnessModels::default(), &routing(&db)).unwrap();
     assert_eq!((failed["opencode"]["models"].is_null(), failed["opencode"]["models_error"].as_str()), (true, Some("opencode models failed")));
 }
 
@@ -268,15 +308,15 @@ async fn the_default_child_agent_is_used_only_when_nothing_is_named() {
     let new = |profile: Option<&str>, harness: Option<Harness>, model: Option<&str>| NewChild { parent_session_id: "parent".into(), task: "t".into(), profile: profile.map(Into::into), harness, model: model.map(Into::into), images: vec![] };
     let named = |r: super::service::Runtime| { let model = r.shown_model().map(str::to_owned); (r.profile.map(|p| p.input.name), r.harness, model) };
     // Nothing named: the default, with its harness and model.
-    assert_eq!(named(children.runtime(&new(None, None, None), Harness::ClaudeCode).unwrap()), (Some("Cheap".into()), Harness::Opencode, Some("opencode-go/deepseek-v4.1".into())));
+    assert_eq!(named(children.runtime(&new(None, None, None), Harness::ClaudeCode, ModelSource::Agent).unwrap()), (Some("Cheap".into()), Harness::Opencode, Some("opencode-go/deepseek-v4.1".into())));
     // A profile named wins over the default.
-    assert_eq!(named(children.runtime(&new(Some("Quick"), None, None), Harness::Opencode).unwrap()).0.as_deref(), Some("Quick"));
+    assert_eq!(named(children.runtime(&new(Some("Quick"), None, None), Harness::Opencode, ModelSource::Agent).unwrap()).0.as_deref(), Some("Quick"));
     // A harness or model named: no default, the parent's harness fills in.
-    assert_eq!(named(children.runtime(&new(None, Some(Harness::ClaudeCode), None), Harness::Opencode).unwrap()), (None, Harness::ClaudeCode, None));
-    assert_eq!(named(children.runtime(&new(None, None, Some("opencode-go/glm")), Harness::Opencode).unwrap()), (None, Harness::Opencode, Some("opencode-go/glm".into())));
+    assert_eq!(named(children.runtime(&new(None, Some(Harness::ClaudeCode), None), Harness::Opencode, ModelSource::Agent).unwrap()), (None, Harness::ClaudeCode, None));
+    assert_eq!(named(children.runtime(&new(None, None, Some("opencode-go/glm")), Harness::Opencode, ModelSource::Agent).unwrap()), (None, Harness::Opencode, Some("opencode-go/glm".into())));
     // A profile's model is not carried to another harness silently.
-    assert!(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), None), Harness::ClaudeCode).unwrap_err().to_string().contains("name a model for claude_code"));
-    assert_eq!(named(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), Some("opus")), Harness::ClaudeCode).unwrap()), (Some("Cheap".into()), Harness::ClaudeCode, Some("opus".into())));
+    assert!(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), None), Harness::ClaudeCode, ModelSource::Agent).unwrap_err().to_string().contains("name a model for claude_code"));
+    assert_eq!(named(children.runtime(&new(Some("Cheap"), Some(Harness::ClaudeCode), Some("opus")), Harness::ClaudeCode, ModelSource::Agent).unwrap()), (Some("Cheap".into()), Harness::ClaudeCode, Some("opus".into())));
 
     // The card names what will actually run, and the row keeps the default profile.
     let task = tokio::spawn({
@@ -394,6 +434,63 @@ async fn the_user_can_pick_another_agent_on_the_card() {
     assert!(said.contains("it runs on Claude Code, not as you asked."), "{said}");
     let child = &ChildService::new(&db).list("parent").unwrap()[0];
     assert_eq!((child.profile_id.as_deref(), child.harness, child.model.as_deref()), (None, Some(Harness::ClaudeCode), None));
+}
+
+#[tokio::test]
+async fn the_user_can_pick_another_model_on_the_card_and_it_is_recorded_as_theirs() {
+    let (_dir, db, _) = with_cheap();
+    let task = tokio::spawn({
+        let db = db.clone();
+        async move { tools(&db, Some("parent")).spawn_session(&params("Review the diff", Some("reviewer"), None, None, &[])).await }
+    });
+    let card = open_card(&db).await;
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0], "run_as": { "harness": "claude_code", "model": "claude-haiku-5" } })).unwrap();
+    start_queued(&db).await;
+    assert!(task.await.unwrap().unwrap().contains("it runs (Reviewer) on Claude Code with model claude-haiku-5, not as you asked."));
+    let child = &ChildService::new(&db).list("parent").unwrap()[0];
+    assert_eq!((child.profile_name.as_deref(), child.model.as_deref(), child.model_choice.as_ref().map(|c| c.source)), (Some("Reviewer"), Some("claude-haiku-5"), Some(ModelSource::User)));
+}
+
+/// Near the limit, a child nobody chose a model for runs the first fallback, and the row says why;
+/// a model the agent names always wins.
+#[tokio::test]
+async fn a_routed_child_records_the_usage_that_routed_it() {
+    let (_dir, db) = db();
+    crate::profiles::ProfileService::new(&db).seed().unwrap();
+    session(&db, "parent", SessionState::Working, Some("/repo"));
+    ChildService::new(&db).set_settings(ChildSettings { require_approval: false, max_children: 8, default_profile: None }).unwrap();
+    // A Claude fallback, so the test does not depend on what is installed on this machine.
+    let haiku = ModelRef { harness: Harness::ClaudeCode, model: "claude-haiku-5".into() };
+    RoutingService::new(&db).set_settings(&RoutingSettings { prefer_fallback_at: 80, fallback_models: vec![haiku.clone()] }).unwrap();
+    let spawn = |profile: Option<&'static str>, model: Option<&'static str>| {
+        let db = db.clone();
+        async move {
+            let task = tokio::spawn({
+                let db = db.clone();
+                async move { tools(&db, Some("parent")).spawn_session(&params("Build it", profile, None, model, &[])).await }
+            });
+            start_queued(&db).await;
+            let said = task.await.unwrap().unwrap();
+            let child = ChildService::new(&db).list("parent").unwrap().pop().unwrap();
+            db.conn().unwrap().execute("UPDATE child_sessions SET session_id = NULL", []).unwrap();
+            (said, child)
+        }
+    };
+
+    report(&db, 0.79);
+    let (_, below) = spawn(Some("Builder"), None).await;
+    assert_eq!((below.model.as_deref(), below.model_choice.clone().map(|c| c.source)), (Some("sonnet"), Some(ModelSource::Profile)));
+    let (_, plain) = spawn(None, None).await;
+    assert_eq!((plain.model.as_deref(), plain.model_choice.map(|c| c.source)), (None, Some(ModelSource::Default)));
+
+    report(&db, 0.86);
+    let (said, routed) = spawn(Some("Builder"), None).await;
+    assert!(said.contains("Usage is at 86% of the 5-hour window, so it runs on the fallback model claude-haiku-5."), "{said}");
+    let choice = routed.model_choice.unwrap();
+    assert_eq!((routed.profile_name.as_deref(), routed.model.as_deref(), choice.source, choice.window, choice.used_percent.map(f64::round)), (Some("Builder"), Some("claude-haiku-5"), ModelSource::Routed, Some(UsageWindowKind::FiveHour), Some(86.0)));
+    let (said, named) = spawn(Some("Builder"), Some("opus")).await;
+    assert!(!said.contains("fallback"), "{said}");
+    assert_eq!((named.model.as_deref(), named.model_choice.map(|c| c.source)), (Some("opus"), Some(ModelSource::Agent)));
 }
 
 #[tokio::test]

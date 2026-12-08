@@ -4,6 +4,7 @@ use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
 use cockpit_agents::inspect::types::{Effort, InspectUpdate, ModelInfo, SessionInspection, SettingChange};
 use cockpit_agents::types::PermissionMode;
+use cockpit_core::Db;
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -63,10 +64,10 @@ pub async fn models_list(agents: State<'_, Agents>) -> CmdResult<Vec<ModelInfo>>
     shape(agents.models().await)
 }
 
-/// The `provider/model` ids OpenCode offers (e.g. `opencode-go/deepseek-v4.1-flash`).
+/// The `provider/model` ids OpenCode offers (e.g. `opencode-go/deepseek-v4.1-flash`); their list prices are kept for the model facts.
 #[tauri::command]
-pub async fn opencode_models() -> CmdResult<Vec<String>> {
-    shape(cockpit_agents::opencode::client::list_models().await)
+pub async fn opencode_models(db: State<'_, Db>) -> CmdResult<Vec<String>> {
+    shape(cockpit_agents::routing::ModelFactsService::new(&db).opencode_models().await)
 }
 
 /// The models Codex offers this account (`model/list` of the Codex app-server).

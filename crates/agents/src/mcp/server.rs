@@ -11,6 +11,10 @@ use anyhow::{Context, Result};
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::types::{InboxKind, InboxState, NotifyLevel, SessionState};
+use crate::routing::service::harness_installed;
+use crate::routing::types::{ModelFacts, ModelRef, ModelSource, RoutingState};
+use crate::routing::{ModelFactsService, RoutingService};
+use cockpit_core::types::Harness;
 use cockpit_core::Db;
 use rusqlite::OptionalExtension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -382,7 +386,7 @@ impl CockpitMcp {
             Err(e) => failed(e),
         }
     }
-    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Pick the agent profile whose description fits the task and is the cheapest that does it well (list_agents gives each profile's when-to-use description and cost tier): a cheap profile for search or mechanical work, a strong one for planning, review or hard debugging. For a short subtask whose result you need before you go on, prefer your Agent tool, which offers the same Claude Code profiles as subagents in your own session. Use a child for longer work that should run on its own branch, or for a profile on another harness. A harness ('claude_code', 'opencode' or 'codex') and a model override the profile's: harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (Claude Code children take both; Codex children take images but not PDFs; OpenCode children take neither). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
+    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Pick the agent profile whose description fits the task and is the cheapest that does it well (list_agents gives each profile's when-to-use description and its model's measured speed and cost): a cheap profile for search or mechanical work, a strong one for planning, review or hard debugging. For a short subtask whose result you need before you go on, prefer your Agent tool, which offers the same Claude Code profiles as subagents in your own session. Use a child for longer work that should run on its own branch, or for a profile on another harness. A harness ('claude_code', 'opencode' or 'codex') and a model override the profile's: harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (Claude Code children take both; Codex children take images but not PDFs; OpenCode children take neither). When you name no model and usage is near the plan's limit, the child runs on the user's first fallback model (list_agents' routing says when and compares speed and cost); a model you name always wins. By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
     async fn spawn_session(&self, Parameters(p): Parameters<SpawnSessionParams>) -> Result<CallToolResult, McpError> {
         match self.tools.spawn_session(&p).await {
             Ok(out) => ok(out),
@@ -390,7 +394,7 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "List the agents you can hand work to. Each agent profile comes with its when-to-use description, harness, model, effort, whether it is read-only, its cost tier (low, medium, high, or inherit = your model's cost) and its subagent name: the subagent_type your Agent tool knows it by, or null when it runs only as a child session (spawn_session). Also the user's default child agent and the models of the other installed harnesses. Call it before delegating when you are unsure which profile fits, or when the user names an agent or a model, to pass the exact profile name or model id.")]
+    #[tool(description = "List the agents you can hand work to. Each agent profile comes with its when-to-use description, harness, model, effort, whether it is read-only, its model's measured speed (tokens/s) and all-in cost per million output tokens, or \"not measured yet\", and its subagent name: the subagent_type your Agent tool knows it by, or null when it runs only as a child session (spawn_session). Also the user's default child agent, the plan's usage windows (% used, reset time), routing (the threshold, whether it is active, the fallback models with their facts, and one sentence of guidance to follow), and the models of the other installed harnesses. Call it before delegating when you are unsure which profile fits, or when the user names an agent or a model, to pass the exact profile name or model id.")]
     async fn list_agents(&self) -> Result<CallToolResult, McpError> {
         match self.tools.list_agents().await {
             Ok(out) => ok(out),
@@ -446,6 +450,20 @@ impl HarnessModels {
     }
 }
 
+/// What the user picked on a `spawn_session` approval card (the answer's `run_as`): another agent
+/// (`profile_id`, or `like_parent`) and/or another model (`harness` + `model`).
+#[derive(Debug, Deserialize)]
+struct RunAs {
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    like_parent: bool,
+    #[serde(default)]
+    harness: Option<Harness>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
 /// The decision card's choices for `spawn_session`; the first one approves.
 pub const SPAWN_OPTIONS: [&str; 2] = ["Start it", "Don't start it"];
 /// How long `spawn_session` waits for the app to start an approved child before answering "queued".
@@ -456,7 +474,6 @@ impl Tools {
     /// waits for it to have a session. The cap is checked before the user is asked.
     pub async fn spawn_session(&self, p: &SpawnSessionParams) -> Result<String> {
         use crate::children::types::{ChildState, NewChild};
-        use cockpit_core::types::Harness;
         let children = crate::children::ChildService::new(&self.db);
         let parent = self.session_id().context("spawn_session only works inside a session Agent Cockpit knows about")?;
         anyhow::ensure!(self.parks().is_none(), "child sessions are not available in a headless automation run");
@@ -481,10 +498,15 @@ impl Tools {
         if let (Err(_) | Ok(Err(_)), Some((dir, _))) = (&result, &pasted) {
             let _ = std::fs::remove_dir_all(dir);
         }
-        let (child, changed) = match result? {
+        let (child, mut changed) = match result? {
             Ok(approved) => approved,
             Err(refused) => return Ok(refused),
         };
+        // Routed: the agent learns which model runs it and why.
+        if let Some(choice) = child.model_choice.as_ref().filter(|c| c.source == ModelSource::Routed) {
+            let window = choice.window.map(|w| format!(" of the {} window", w.label())).unwrap_or_default();
+            changed += &format!(" Usage is at {:.0}%{window}, so it runs on the fallback model {}.", choice.used_percent.unwrap_or(0.0), child.model.as_deref().unwrap_or("?"));
+        }
         let deadline = tokio::time::Instant::now() + SPAWN_START_WAIT;
         loop {
             let now = children.get(&child.id)?;
@@ -501,9 +523,9 @@ impl Tools {
     /// With the child comes a sentence for the agent when the user picked another agent to run it as (else "").
     async fn request_child(&self, children: &crate::children::ChildService<'_>, new: &crate::children::types::NewChild, parent: &cockpit_core::sessions::Session) -> Result<std::result::Result<(crate::children::types::ChildSession, String), String>> {
         // Checked first so the user is not asked about something that would then be refused.
-        let runtime = children.runtime(new, parent.harness)?;
+        let runtime = children.runtime(new, parent.harness, ModelSource::Agent)?;
         if !children.settings()?.require_approval {
-            return Ok(Ok((children.request(new, None)?, String::new())));
+            return Ok(Ok((children.request(new, None, ModelSource::Agent)?, String::new())));
         }
         children.ensure_slot(&parent.id)?;
         let question = format!("Start a child session{}?", runtime.describe());
@@ -519,9 +541,9 @@ impl Tools {
             work_item_id: None,
             title: question.clone(),
             body,
-            payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt, "profile": profile_name, "harness": runtime.harness, "model": runtime.shown_model(), "images": new.images, "parent_harness": parent.harness, "cwd": self.cwd }),
+            payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt, "profile": profile_name, "harness": runtime.harness, "model": runtime.shown_model(), "model_choice": runtime.choice, "images": new.images, "parent_harness": parent.harness, "cwd": self.cwd }),
         })?;
-        let child = match children.request(new, Some(&item)) {
+        let child = match children.request(new, Some(&item), ModelSource::Agent) {
             Ok(child) => child,
             Err(e) => {
                 InboxService::new(&self.db).dismiss(&item)?;
@@ -538,12 +560,13 @@ impl Tools {
             }
             return Ok(Ok((child, String::new())));
         };
-        // The agent the user picked on the card replaces the profile, harness and model the agent asked for.
-        let picked = match (run_as.get("profile_id").and_then(Value::as_str), run_as.get("like_parent").and_then(Value::as_bool)) {
-            (Some(profile), _) => Ok(crate::children::types::NewChild { profile: Some(profile.to_owned()), harness: None, model: None, ..new.clone() }),
-            (None, Some(true)) => Ok(crate::children::types::NewChild { profile: None, harness: Some(parent.harness), model: None, ..new.clone() }),
-            _ => Err(anyhow::anyhow!("unknown run_as {run_as}")),
-        };
+        // What the user picked on the card replaces what the agent asked for: another agent, and/or another model.
+        let picked = serde_json::from_value::<RunAs>(run_as.clone()).map_err(|e| anyhow::anyhow!("unknown run_as {run_as}: {e}")).and_then(|pick| match (pick.profile_id, pick.like_parent) {
+            (Some(profile), _) => Ok(crate::children::types::NewChild { profile: Some(profile), harness: pick.harness, model: pick.model, ..new.clone() }),
+            (None, true) => Ok(crate::children::types::NewChild { profile: None, harness: Some(pick.harness.unwrap_or(parent.harness)), model: pick.model, ..new.clone() }),
+            (None, false) if pick.model.is_some() => Ok(crate::children::types::NewChild { harness: pick.harness.or(new.harness), model: pick.model, ..new.clone() }),
+            (None, false) => Err(anyhow::anyhow!("run_as {run_as} picks nothing")),
+        });
         match picked.and_then(|picked| children.approve_as(&child.id, &picked, parent.harness)) {
             Ok((child, runtime)) => Ok(Ok((child, format!(" The user changed what it runs as: it runs{}, not as you asked.", runtime.describe())))),
             Err(e) => {
@@ -600,27 +623,45 @@ impl Tools {
             };
             HarnessModels { installed, models }
         }
-        let opencode = listed(crate::opencode::client::find_binary().is_some(), "opencode models", crate::opencode::client::list_models());
+        let facts = ModelFactsService::new(&self.db);
+        let opencode = listed(harness_installed(Harness::Opencode), "opencode models", facts.opencode_models());
         let codex_adapter = crate::codex::CodexAdapter::discover();
         let codex_models = async { Ok(codex_adapter.models().await?.into_iter().map(|m| m.value).collect()) };
         let codex = listed(codex_adapter.installed(), "codex model/list", codex_models);
         let (opencode, codex) = tokio::join!(opencode, codex);
-        Ok(serde_json::to_string_pretty(&self.agents_json(opencode, codex)?)?)
+        let routing = RoutingService::new(&self.db).state(chrono::Utc::now(), &harness_installed, self.current_model()?.as_ref())?;
+        Ok(serde_json::to_string_pretty(&self.agents_json(opencode, codex, &routing)?)?)
     }
 
-    pub fn agents_json(&self, opencode: HarnessModels, codex: HarnessModels) -> Result<Value> {
+    /// The model the calling session runs, to compare fallbacks with.
+    fn current_model(&self) -> Result<Option<ModelRef>> {
+        let Some(id) = self.session_id() else { return Ok(None) };
+        let session = cockpit_core::sessions::SessionService::new(&self.db).get(&id)?;
+        Ok(session.and_then(|s| Some(ModelRef { harness: s.harness, model: s.model? })))
+    }
+
+    pub fn agents_json(&self, opencode: HarnessModels, codex: HarnessModels, routing: &RoutingState) -> Result<Value> {
         let profiles = crate::profiles::ProfileService::new(&self.db);
+        let facts = ModelFactsService::new(&self.db).lookup()?;
         let agent = |p: &crate::profiles::types::Profile| {
+            let model_facts = match &p.input.model {
+                Some(model) => facts_json(&facts.get(&ModelRef { harness: p.input.harness, model: model.clone() })),
+                None => json!({ "summary": "no model pinned: runs the harness's default model (as a subagent, your model)" }),
+            };
             json!({
                 "id": p.id, "name": p.input.name, "description": p.input.description, "harness": p.input.harness, "model": p.input.model, "effort": p.input.effort,
-                "read_only": p.input.read_only, "cost_tier": crate::profiles::service::cost_tier(&p.input), "subagent": crate::profiles::service::offered_as(&p.input),
+                "read_only": p.input.read_only, "model_facts": model_facts, "subagent": crate::profiles::service::offered_as(&p.input),
             })
         };
         let listed: Vec<Value> = profiles.list()?.iter().map(|e| agent(&e.profile)).collect();
         let default = crate::children::ChildService::new(&self.db).settings()?.default_profile.and_then(|id| profiles.get(&id).ok()).map(|p| agent(&p));
+        let usage: Vec<Value> = routing.usage.iter().map(|w| json!({ "window": w.kind, "used_percent": w.used_percent.map(f64::round), "resets_at": w.resets_at })).collect();
+        let fallbacks: Vec<Value> = routing.fallbacks.iter().map(|f| json!({ "harness": f.model.harness, "model": f.model.model, "installed": f.installed, "model_facts": facts_json(&f.facts) })).collect();
         Ok(json!({
             "profiles": listed,
             "default_child_agent": default,
+            "usage": usage,
+            "routing": { "prefer_fallback_at_percent": routing.prefer_fallback_at, "active": routing.active, "fallback_models": fallbacks, "guidance": routing.guidance },
             "opencode": opencode.to_json(),
             "codex": codex.to_json(),
         }))
@@ -634,10 +675,21 @@ impl Tools {
         }
         let rows: Vec<Value> = children
             .into_iter()
-            .map(|c| json!({ "session_id": c.session_id, "task": c.task, "profile": c.profile_name, "harness": c.harness, "model": c.model, "state": c.state, "session_state": c.session_state, "branch": c.branch, "worktree": c.worktree_path, "result": c.result, "error": c.error }))
+            .map(|c| json!({ "session_id": c.session_id, "task": c.task, "profile": c.profile_name, "harness": c.harness, "model": c.model, "model_choice": c.model_choice, "state": c.state, "session_state": c.session_state, "branch": c.branch, "worktree": c.worktree_path, "result": c.result, "error": c.error }))
             .collect();
         Ok(serde_json::to_string_pretty(&rows)?)
     }
+}
+
+/// A model's facts as `list_agents` gives them: measured speed and all-in cost, the list price, and one line.
+fn facts_json(f: &ModelFacts) -> Value {
+    json!({
+        "tokens_per_second": f.speed().map(f64::round),
+        "usd_per_m_output_tokens": f.measured.as_ref().and_then(|m| m.usd_per_m_output).map(|c| (c * 100.0).round() / 100.0),
+        "list_price_per_m": f.list_price.map(|p| json!({ "input": p.input_per_m, "output": p.output_per_m })),
+        "turns_measured": f.measured.as_ref().map(|m| m.turns).unwrap_or(0),
+        "summary": f.summary(),
+    })
 }
 
 #[tool_handler(

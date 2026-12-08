@@ -3,8 +3,9 @@
 //! triggers a resync of pending permissions, forms and running sessions.
 use super::client::{OpenCodeClient, OpenCodeConfig, ServerEvent};
 use crate::adapter::{AgentAdapter, Capabilities};
+use crate::routing::types::ModelTurn;
 use crate::types::{
-    AgentEvent, Block, Message, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts,
+    AgentEvent, Block, Message, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts, UsageEvent, UsageKind,
 };
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -45,6 +46,36 @@ struct Tracker {
     last_text: HashMap<SessionId, String>,
     /// Permission/form requests announced and not yet resolved.
     pending: HashSet<RequestId>,
+    /// assistant message id → the step's model (`providerID/modelID`) and when it was dispatched (ms).
+    steps: HashMap<String, (String, Option<i64>)>,
+    /// session → each model's share of the running turn, reported when the turn ends.
+    turn_models: HashMap<SessionId, Vec<ModelTurn>>,
+}
+
+/// Adds one finished step (`session.step.ended`/`failed`: `tokens` is `TokenUsage.Info`, `cost` US$)
+/// to its model's share of the turn. Reasoning tokens are written output too.
+fn add_step(turn: &mut Vec<ModelTurn>, model: &str, data: &Value, generation_ms: Option<u64>) {
+    let n = |p: &str| data.pointer(p).and_then(Value::as_f64).map(|v| v.max(0.0) as u64).unwrap_or(0);
+    let output = n("/tokens/output") + n("/tokens/reasoning");
+    let at = match turn.iter().position(|t| t.model == model) {
+        Some(at) => at,
+        None => {
+            turn.push(ModelTurn { model: model.to_owned(), ..Default::default() });
+            turn.len() - 1
+        }
+    };
+    let t = &mut turn[at];
+    t.input_tokens += n("/tokens/input");
+    t.output_tokens += output;
+    t.cache_read_tokens += n("/tokens/cache/read");
+    t.cache_write_tokens += n("/tokens/cache/write");
+    if let Some(cost) = data.get("cost").and_then(Value::as_f64) {
+        t.cost_usd = Some(t.cost_usd.unwrap_or(0.0) + cost);
+    }
+    if let Some(ms) = generation_ms {
+        t.timed_output_tokens += output;
+        t.generation_ms = Some(t.generation_ms.unwrap_or(0) + ms);
+    }
 }
 
 impl OpenCodeAdapter {
@@ -298,7 +329,24 @@ impl Inner {
                 }
             }
             "session.execution.started" => self.state(&session_id, SessionState::Working),
+            "session.step.started" => {
+                let model = data.get("model").and_then(|m| Some(format!("{}/{}", m.get("providerID")?.as_str()?, m.get("id")?.as_str()?)));
+                if let (Some(message), Some(model)) = (text_of(data, "assistantMessageID"), model) {
+                    self.tracker.lock().unwrap().steps.insert(message, (model, data.get("started").and_then(Value::as_i64)));
+                }
+            }
+            "session.step.ended" | "session.step.failed" => {
+                let mut t = self.tracker.lock().unwrap();
+                let Some((model, started)) = text_of(data, "assistantMessageID").and_then(|m| t.steps.remove(&m)) else { return };
+                // From dispatch to the step's end: how long the provider took to write it.
+                let generation_ms = started.and_then(|s| u64::try_from(chrono::Utc::now().timestamp_millis() - s).ok());
+                add_step(t.turn_models.entry(session_id.clone()).or_default(), &model, data, generation_ms);
+            }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+                let models = self.tracker.lock().unwrap().turn_models.remove(&session_id).unwrap_or_default();
+                if !models.is_empty() {
+                    self.emit(AgentEvent::Usage(UsageEvent { session_id: session_id.clone(), kind: Some(UsageKind::Turn), models, ..Default::default() }));
+                }
                 let ok = event.kind.ends_with("succeeded");
                 let result = self.tracker.lock().unwrap().last_text.remove(&session_id);
                 let error = (!ok).then(|| data.pointer("/error/message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| event.kind.rsplit('.').next().unwrap_or("failed").to_owned()));
@@ -536,6 +584,20 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
 
     const SESSION: &str = "ses_db3261cc3ffelrwfdAwGt46PeS";
+
+    #[test]
+    fn steps_add_up_to_each_models_share_of_the_turn() {
+        let mut turn = Vec::new();
+        let step = |cost: f64| json!({"cost": cost, "tokens": {"input": 1200, "output": 300, "reasoning": 100, "cache": {"read": 5000, "write": 0}}});
+        add_step(&mut turn, "opencode-go/deepseek-v4.1", &step(0.001), Some(10_000));
+        add_step(&mut turn, "opencode-go/deepseek-v4.1", &step(0.002), None);
+        add_step(&mut turn, "opencode/kimi-k3", &json!({"tokens": {"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 0, "write": 0}}}), None);
+        assert_eq!(turn.len(), 2);
+        let ds = &turn[0];
+        assert_eq!((ds.input_tokens, ds.output_tokens, ds.cache_read_tokens, ds.timed_output_tokens, ds.generation_ms), (2400, 800, 10_000, 400, Some(10_000)));
+        assert!((ds.cost_usd.unwrap() - 0.003).abs() < 1e-12);
+        assert_eq!((turn[1].cost_usd, turn[1].generation_ms), (None, None));
+    }
 
     /// Requests the fixture server received: (method, path-with-query, body).
     pub(crate) type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;

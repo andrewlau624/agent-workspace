@@ -63,6 +63,9 @@ pub struct UsageEvent {
     pub context_window: Option<u64>,
     /// `Message` only: the response belongs to a subagent (a Task/Agent tool call).
     pub subagent: bool,
+    /// `Turn` only: each model's share of this turn (tokens, cost, timed generation), for `routing::ModelFactsService`.
+    #[serde(default)]
+    pub models: Vec<crate::routing::types::ModelTurn>,
 }
 
 /// What a session loaded when it started or was reopened (the SDK's `system:init` message).

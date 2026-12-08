@@ -24,6 +24,7 @@ mod children;
 mod connector_controls;
 mod connectors;
 mod profiles;
+mod routing;
 
 use cockpit_core::Db;
 
@@ -264,6 +265,10 @@ pub fn run() {
             children::child_remove_worktree,
             children::children_settings,
             children::children_set_settings,
+            routing::routing_state,
+            routing::routing_settings,
+            routing::routing_set_settings,
+            routing::model_facts,
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Cockpit")

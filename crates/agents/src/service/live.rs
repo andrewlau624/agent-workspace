@@ -3,6 +3,8 @@
 use super::AgentService;
 use crate::claude::transcript::{self, Checkpoint, FollowFrom};
 use crate::compose::{self, store, FileSuggestion, PromptEntry};
+use crate::routing::types::UsageWindow;
+use crate::routing::UsageWindowService;
 use crate::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use crate::types::{AgentEvent, Attachment, Message, PermissionMode, SendOutcome, SessionId, TodoItem};
 use anyhow::{Context, Result};
@@ -132,14 +134,17 @@ impl AgentService {
         Ok(Some(serde_json::from_value(answer.get("servers").cloned().unwrap_or_default()).context("the sidecar's MCP answer has an unexpected shape")?))
     }
 
-    /// The plan's usage windows (5-hour, weekly) as the SDK reports them. The SDK marks the call
-    /// experimental: the shape is passed on as it is, and any failure reads as an error.
-    pub async fn plan_usage(&self, id: &str) -> Result<Value> {
+    /// Reads the plan's usage windows (5-hour, weekly) through a live session, keeps them
+    /// (`routing::UsageWindowService`) and answers every window's current state. The SDK marks the
+    /// call experimental: any failure, or a shape this app cannot read, is an error.
+    pub async fn plan_usage(&self, id: &str) -> Result<Vec<UsageWindow>> {
         let answer = self.claude_for(id, "plan usage")?.ask_live("plan_usage", id, json!({}), "live").await?.context("the session is not open in Agent Cockpit")?;
+        let windows = UsageWindowService::new(&self.db);
         match answer.get("usage") {
-            Some(usage) => Ok(usage.clone()),
+            Some(usage) => windows.record_plan(usage)?,
             None => anyhow::bail!("plan usage is unavailable: {}", answer.get("error").and_then(Value::as_str).unwrap_or("no answer")),
         }
+        windows.current(chrono::Utc::now())
     }
 
     /// Stops one subagent or background task of a session. `false`: the session is not open here.

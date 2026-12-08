@@ -605,6 +605,8 @@ fn usage_event(thread: &str, usage: &Value) -> UsageEvent {
         context_tokens: Some(input + n("outputTokens")),
         context_window: usage.get("modelContextWindow").and_then(Value::as_u64),
         subagent: false,
+        // Codex's events name no model per turn and report no cost: its models are not measured.
+        models: Vec::new(),
     }
 }
 

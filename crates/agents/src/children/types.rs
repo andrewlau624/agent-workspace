@@ -1,3 +1,4 @@
+use crate::routing::types::ModelChoice;
 use cockpit_core::text_enum;
 use cockpit_core::types::{Harness, SessionState};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,10 @@ pub struct ChildSession {
     /// Image and PDF paths sent with its first prompt.
     #[serde(default)]
     pub images: Vec<String>,
+    /// Who chose its model, and for a routed one the usage that triggered it. `None` for children
+    /// recorded before this was kept.
+    #[serde(default)]
+    pub model_choice: Option<ModelChoice>,
     pub state: ChildState,
     pub workspace_id: Option<String>,
     pub worktree_path: Option<String>,

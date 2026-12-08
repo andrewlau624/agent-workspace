@@ -398,6 +398,17 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 context_tokens: raw.get("contextTokens").and_then(Value::as_u64),
                 context_window: raw.get("contextWindow").and_then(Value::as_u64),
                 subagent: raw.get("subagent").and_then(Value::as_bool).unwrap_or(false),
+                // The sidecar's per-model share of the turn (`measure.ts`), already in `ModelTurn`'s shape.
+                models: match raw.get("models").filter(|m| !m.is_null()) {
+                    Some(models) => match serde_json::from_value(models.clone()) {
+                        Ok(models) => models,
+                        Err(e) => {
+                            eprintln!("cockpit: the sidecar's per-model turn usage has an unexpected shape, not measured: {e}");
+                            Vec::new()
+                        }
+                    },
+                    None => Vec::new(),
+                },
             })]
         }
         "init" => vec![AgentEvent::Init(init_info(raw, session_id))],
@@ -833,6 +844,12 @@ mod tests {
         let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "usage": {"input_tokens": 2, "output_tokens": 9, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 7}, "model": "claude-a", "contextTokens": 34000, "contextWindow": 200000, "costUsd": 0.5, "durationMs": 900}), &live);
         let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
         assert_eq!((u.kind, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.duration_ms, u.context_tokens, u.context_window), (Some(UsageKind::Turn), 2, 9, 50, 7, Some(0.5), Some(900), Some(34000), Some(200000)));
+        assert!(u.models.is_empty());
+        // Each model's share of the turn, as measure.ts sends it.
+        let share = json!({"model": "claude-a", "input_tokens": 2, "output_tokens": 9, "cache_read_tokens": 50, "cache_write_tokens": 7, "cost_usd": 0.01, "timed_output_tokens": 9, "generation_ms": 300});
+        let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "models": [share]}), &live);
+        let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
+        assert_eq!((u.models[0].model.as_str(), u.models[0].cost_usd, u.models[0].generation_ms), ("claude-a", Some(0.01), Some(300)));
         assert_eq!(translate(&json!({"type": "compacted", "sessionId": "s1", "trigger": "auto", "preTokens": 150000, "postTokens": null}), &live), [AgentEvent::Compacted { session_id: "s1".into(), trigger: Some("auto".into()), pre_tokens: Some(150000), post_tokens: None }]);
     }
 }
