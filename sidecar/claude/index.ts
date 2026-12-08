@@ -23,6 +23,7 @@ import {
   listSessions,
   getSessionMessages,
   type CanUseTool,
+  type HookCallback,
   type ModelInfo,
   type Options,
   type PermissionResult,
@@ -35,6 +36,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { StreamState } from "./stream.ts";
 import { overCap, singleFlight } from "./limits.ts";
+import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
 
 type Json = Record<string, unknown>;
 type SessionState = "working" | "waiting" | "idle" | "done" | "failed";
@@ -163,8 +165,46 @@ const live = new Map<string, Live>();
 let modelsCache: { models: ModelInfo[]; fetchedAt: string } | undefined;
 const pending = new Map<string, Pending>();
 
+/** Secrets pasted into each session's messages (secrets.ts), kept in memory only, across hibernation. */
+const vaults = new Map<string, Vault>();
+
+function vaultFor(sessionId: string): Vault {
+  let vault = vaults.get(sessionId);
+  if (!vault) vaults.set(sessionId, (vault = new Vault()));
+  return vault;
+}
+
+/** A message with its secrets swapped for placeholders; the app is told which were found. */
+function redactSecrets(sessionId: string, text: string): string {
+  const { text: out, names } = redactMessage(text, vaultFor(sessionId));
+  if (names.length > 0) emitLive(sessionId, { kind: "secrets_redacted", names });
+  return out;
+}
+
+/** Before a tool runs: placeholders become the values. After: the values become placeholders again. */
+function secretHooks(sessionId: string): Options["hooks"] {
+  const before: HookCallback = async (input) => {
+    const vault = vaults.get(sessionId);
+    if (input.hook_event_name !== "PreToolUse" || !vault) return {};
+    const { input: revealed, changed, missing } = reveal(input.tool_input, vault);
+    if (missing.length > 0) {
+      const list = missing.map((n) => `{{secret:${n}}}`).join(", ");
+      return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Agent Workspace does not hold ${list} (it may have restarted since the secret was pasted). Ask the user to paste it again.` } };
+    }
+    return changed ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: revealed as Record<string, unknown> } } : {};
+  };
+  const after: HookCallback = async (input) => {
+    const vault = vaults.get(sessionId);
+    if (input.hook_event_name !== "PostToolUse" || !vault) return {};
+    const { value, changed } = mask(input.tool_response, [vault]);
+    return changed ? { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: value } } : {};
+  };
+  return { PreToolUse: [{ hooks: [before] }], PostToolUse: [{ hooks: [after] }] };
+}
+
 function write(line: Json): void {
-  process.stdout.write(JSON.stringify(line) + "\n");
+  // Nothing the app shows or stores carries a pasted secret's value.
+  process.stdout.write(maskLine(JSON.stringify(line), vaults.values()) + "\n");
 }
 
 function emit(type: string, sessionId: string, extra: Json = {}): void {
@@ -385,7 +425,9 @@ function toPermissionResult(p: Pending, reply: Reply): PermissionResult {
       const mode = reply.mode ? SDK_MODE[reply.mode] : undefined;
       if (reply.mode && !mode) throw new Error(`unknown permission mode: ${reply.mode}`);
       const updates: PermissionUpdate[] = [...rules, ...(mode ? [{ type: "setMode", mode, destination: "session" } as PermissionUpdate] : [])];
-      return { behavior: "allow", updatedInput: reply.updated_input ?? p.input, ...(updates.length > 0 ? { updatedPermissions: updates } : {}) };
+      // The app saw the input masked: an edited input it sends back has placeholders, not values.
+      const updated = reply.updated_input ? (reveal(reply.updated_input, vaultFor(p.sessionId)).input as Record<string, unknown>) : p.input;
+      return { behavior: "allow", updatedInput: updated, ...(updates.length > 0 ? { updatedPermissions: updates } : {}) };
     }
     case "answers": {
       // AskUserQuestion: answers keyed by question text; multi-select labels are joined with ", ".
@@ -433,6 +475,7 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
   const options: Options = {
     cwd: params.cwd,
     canUseTool: canUseToolFor(sessionId),
+    hooks: secretHooks(sessionId),
     env: {
       ...process.env,
       ...(params.env ?? {}),
@@ -836,7 +879,7 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const sessionId = randomUUID();
       const attachments = parseAttachments(start.attachments);
       const session = open(sessionId, start, false);
-      const uuid = start.prompt || attachments.length > 0 ? pushUser(session, start.prompt ?? "", attachments) : null;
+      const uuid = start.prompt || attachments.length > 0 ? pushUser(session, redactSecrets(sessionId, start.prompt ?? ""), attachments) : null;
       return { sessionId, uuid };
     }
     case "resume": {
@@ -847,7 +890,7 @@ async function handle(method: string, params: Json): Promise<unknown> {
     }
     case "send": {
       const sessionId = requireString(params, "sessionId");
-      const text = requireString(params, "text");
+      const text = redactSecrets(sessionId, requireString(params, "text"));
       let session = live.get(sessionId);
       if (!session) {
         // Not live (never opened by this process, or closed when idle): resume it first.

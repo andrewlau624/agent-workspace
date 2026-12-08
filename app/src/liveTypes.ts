@@ -74,6 +74,8 @@ export type LiveEvent =
   // the queue
   | { kind: "queue_changed"; items: QueuedMessage[]; held: boolean }
   | { kind: "queue_delivered"; id: string; uuid: string; text: string }
+  // secrets in a sent message, swapped for placeholders before the model saw it (sidecar/claude/secrets.ts)
+  | { kind: "secrets_redacted"; names: string[] }
   // activity
   | { kind: "status"; status: "compacting" | "requesting" | null; permission_mode: PermissionMode | null; compact_result: "success" | "failed" | null; compact_error: string | null }
   | { kind: "api_retry"; attempt: number; max_retries: number; retry_delay_ms: number; error_status: number | null; error: string | null }

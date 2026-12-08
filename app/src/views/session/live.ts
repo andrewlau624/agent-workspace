@@ -108,6 +108,10 @@ function step(d: Data, ev: LiveEvent, stored: ReadonlySet<string>): Data {
       return { ...d, queue: ev.items, held: ev.held };
     case "queue_delivered":
       return { ...d, queue: d.queue.filter((q) => q.id !== ev.id) };
+    case "secrets_redacted": {
+      const list = ev.names.map((n) => `{{secret:${n}}}`).join(", ");
+      return notice(d, { kind: "info", text: `Hidden from the agent: ${list}. It can still use ${ev.names.length === 1 ? "it" : "them"} in commands and files.` }, `secrets:${ev.names.join(",")}`);
+    }
     case "status": {
       let next: Data = { ...d, activity: { ...d.activity, status: ev.status, retry: null }, mode: ev.permission_mode ?? d.mode };
       if (ev.compact_result === "success") next = notice(next, { kind: "info", text: "Conversation compacted" });
