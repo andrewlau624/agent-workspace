@@ -30,6 +30,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 3, sql: include_str!("../migrations/003_profiles_connectors_children.sql") },
     Migration { version: 4, sql: include_str!("../migrations/004_connector_controls.sql") },
     Migration { version: 5, sql: include_str!("../migrations/005_child_runtime.sql") },
+    Migration { version: 6, sql: include_str!("../migrations/006_session_launches.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
@@ -41,6 +42,7 @@ pub fn init(db: &Db) -> Result<()> {
         db.log_error("agents.artifacts.relocate", &format!("{e:#}"));
     }
     profiles::ProfileService::new(db).seed()?;
+    launch::store::backfill(db)?;
     Ok(())
 }
 
@@ -55,4 +57,5 @@ const NAMESPACE: &str = "agents";
 
 pub mod children;
 pub mod connectors;
+pub mod launch;
 pub mod profiles;

@@ -8,10 +8,10 @@ import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
 import { useAction, useQuery } from "../lib/hooks";
 import { ago, modelName } from "../lib/model";
-import { defaults, MODES, modeLabel } from "../lib/modes";
+import { MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import { checkNow, install, putOff, useUpdate } from "../lib/update";
-import type { LinkedRepo, MemoryUsage } from "../types";
+import type { LinkedRepo, MemoryUsage, PermissionMode } from "../types";
 import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
@@ -222,8 +222,12 @@ function AboutSection() {
 export function SettingsView({ section = "new", repo }: { section?: string; repo?: string }) {
   const [look, setLook] = useState(appearance);
   const models = useQuery(() => api.modelsList(), []);
-  const [start, setStart] = useState(() => ({ model: defaults.model(), mode: defaults.mode() }));
   const app = useApp();
+  const launch = useQuery(() => api.launchDefaults("claude_code"), []);
+  const start = { model: launch.data?.model ?? null, mode: launch.data?.permission_mode ?? null };
+  /** "Default" in either menu goes back to Claude Code's own. */
+  const setStart = (next: { model: string | null; mode: PermissionMode | null }) =>
+    void api.launchDefaultsSet("claude_code", { model: next.model === "default" ? null : next.model, permission_mode: next.mode === "default" ? null : next.mode }).then(launch.reload, app.fail);
   const status = useQuery(() => api.githubStatus(), []);
   const [syncing, setSyncing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
@@ -276,7 +280,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
                           <Menu
                 label="Default model"
                 trigger={popup((() => { const m = models.data?.find((x) => x.value === (start.model ?? "default")); return m ? modelName(m) : (start.model ?? "Default"); })())}
-                items={(models.data ?? []).map((m) => ({ label: modelName(m), checked: m.value === (start.model ?? "default"), onSelect: () => (defaults.setModel(m.value), setStart({ ...start, model: defaults.model() })) }))}
+                items={(models.data ?? []).map((m) => ({ label: modelName(m), checked: m.value === (start.model ?? "default"), onSelect: () => setStart({ ...start, model: m.value }) }))}
               />
           </div>
           <div className="set-row">
@@ -284,7 +288,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
                           <Menu
                 label="Default permission mode"
                 trigger={popup(modeLabel(start.mode ?? "default"))}
-                items={MODES.map(([value, label, title]) => ({ label, title, checked: value === (start.mode ?? "default"), danger: value === "bypass_permissions", onSelect: () => (defaults.setMode(value), setStart({ ...start, mode: defaults.mode() })) }))}
+                items={MODES.map(([value, label, title]) => ({ label, title, checked: value === (start.mode ?? "default"), danger: value === "bypass_permissions", onSelect: () => setStart({ ...start, mode: value }) }))}
               />
           </div>
       </section>

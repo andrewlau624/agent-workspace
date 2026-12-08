@@ -125,11 +125,11 @@ pub fn last_session(db: &Db, profile_id: &str) -> Result<(Option<ProfileLastSess
     Ok((last, count))
 }
 
-pub fn record_session(db: &Db, session_id: &str, profile: &Profile, applied: &AppliedProfile) -> Result<()> {
-    db.conn()?.execute(
+pub fn record_session(conn: &rusqlite::Connection, session_id: &str, profile_id: &str, profile_name: &str, applied: &AppliedProfile) -> Result<()> {
+    conn.execute(
         "INSERT INTO session_profiles (session_id, profile_id, profile_name, applied, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(session_id) DO UPDATE SET profile_id = excluded.profile_id, profile_name = excluded.profile_name, applied = excluded.applied",
-        params![session_id, profile.id, profile.input.name, serde_json::to_string(applied)?, cockpit_core::now()],
+        params![session_id, profile_id, profile_name, serde_json::to_string(applied)?, cockpit_core::now()],
     )?;
     Ok(())
 }

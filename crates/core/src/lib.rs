@@ -16,6 +16,7 @@ pub mod next_turn;
 pub mod paths;
 pub mod refs;
 pub mod remedy;
+pub mod project;
 pub mod search;
 pub mod sessions;
 pub mod tools;

@@ -388,6 +388,10 @@ pub struct AgentRequest {
     pub json_schema: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    /// More folders the run may read besides `cwd` (Claude Code's `--add-dir`).
+    pub additional_dirs: Vec<std::path::PathBuf>,
+    /// No session file on disk (`--no-session-persistence`): one-off runs (reviews, wiki pages).
+    pub ephemeral: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

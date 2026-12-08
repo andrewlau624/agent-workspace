@@ -196,6 +196,11 @@ export interface StartSessionRequest {
 }
 /** What the composer's folder chip says: "auto" = `cwd` if given, else where the project works, else scratch. */
 export type FolderChoice = "auto" | "scratch";
+/** What a new session of a harness starts with when neither the composer nor its profile chose (cockpit_agents::launch::LaunchDefaults). */
+export interface LaunchDefaults {
+  model: string | null;
+  permission_mode: PermissionMode | null;
+}
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
 

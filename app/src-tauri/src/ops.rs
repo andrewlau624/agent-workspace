@@ -6,13 +6,13 @@ use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
-use cockpit_agents::types::StartOpts;
-use cockpit_core::types::Harness;
+use cockpit_agents::launch::BlockingLauncher;
+use cockpit_core::project::SessionPlace;
 use cockpit_ops::places::{Place, PlaceService, SessionPullRequests};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
-use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionMessenger, SessionPlace, SessionStarter, StartRequest, StartedWork, WorkIntent, WorkItem, WorkItemService};
+use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -176,7 +176,7 @@ fn with_workflows<T>(db: &Db, f: impl FnOnce(&WorkflowService) -> anyhow::Result
 
 /// `with_workflows` for running them: a run whose worktree the user's session holds is handed to
 /// that session through `host` (without one, it is skipped and says so).
-fn with_hosted_workflows<T>(db: &Db, host: Option<&AppStarter>, f: impl FnOnce(&WorkflowService) -> anyhow::Result<T>) -> anyhow::Result<T> {
+fn with_hosted_workflows<T>(db: &Db, host: Option<&AppMessenger>, f: impl FnOnce(&WorkflowService) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
     let svc = WorkflowService::new(db, cockpit_core::paths::workflows_dir(), Config::load()?, &runner);
     match host {
@@ -193,10 +193,10 @@ fn with_hosted_workflows<T>(db: &Db, host: Option<&AppStarter>, f: impl FnOnce(&
 /// without waiting for them. A job is a new run or a parked run whose question was answered.
 /// Run failures stay on the run (Automations) and in the `errors` table.
 pub fn tick(app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
-    start_due(db, Some(AppStarter(app.state::<crate::agents::Agents>().inner().clone())))
+    start_due(db, Some(AppMessenger(app.state::<crate::agents::Agents>().inner().clone())))
 }
 
-fn start_due(db: &Db, host: Option<AppStarter>) -> anyhow::Result<()> {
+fn start_due(db: &Db, host: Option<AppMessenger>) -> anyhow::Result<()> {
     let due = with_workflows(db, |svc| {
         svc.recover_stale()?;
         let (due, errors) = svc.due(&Local::now())?;
@@ -336,7 +336,7 @@ pub async fn workflows_validate(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntr
 /// GitHub-triggered workflow needs when no new event is there to start it.
 #[tauri::command]
 pub async fn workflow_run(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, name: String, work_item_id: Option<String>) -> CmdResult<WorkflowRun> {
-    let (db, host) = (db.inner().clone(), AppStarter(agents.inner().clone()));
+    let (db, host) = (db.inner().clone(), AppMessenger(agents.inner().clone()));
     blocking(move || {
         with_hosted_workflows(&db, Some(&host), |svc| {
             svc.recover_stale()?;
@@ -680,32 +680,14 @@ pub async fn sessions_pull_requests(db: State<'_, Db>, session_ids: Vec<String>)
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests_by_session(&session_ids)).await
 }
 
-/// For `session_start`: the project's place, with missing worktrees created.
-pub(crate) async fn project_place_for_session(db: Db, work_item_id: String) -> CmdResult<SessionPlace> {
-    blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, true)).await
-}
-
-/// For `session_start`: what the session is told about its project, given where it runs.
-pub(crate) async fn project_brief_for_session(db: Db, work_item_id: String, place: SessionPlace) -> CmdResult<SessionBrief> {
-    blocking(move || WorkItemService::new(&db).session_brief(&work_item_id, &place)).await
-}
-
-/// Starts the session `work_item_start` asks for in this app's agent host, and sends to one the
-/// way the composer does (queued behind a running turn).
+/// Sends work (`work_item_start`'s intent, a workflow run handed to a session) to a session that exists, the way the composer does (queued
+/// behind a running turn). New sessions are started by the agents crate's launcher.
 #[derive(Clone)]
-struct AppStarter(crate::agents::Agents);
+struct AppMessenger(crate::agents::Agents);
 
-impl SessionMessenger for AppStarter {
+impl SessionMessenger for AppMessenger {
     fn send(&self, session_id: &str, text: &str) -> anyhow::Result<()> {
         tauri::async_runtime::block_on(self.0.send_message(session_id, text, &[])).map(drop)
-    }
-}
-
-impl SessionStarter for AppStarter {
-    fn start(&self, request: &StartRequest) -> anyhow::Result<String> {
-        let dir = crate::agents::session_dir(request.cwd.as_deref().and_then(|c| c.to_str()))?;
-        let opts = StartOpts { additional_dirs: request.additional_dirs.clone(), env: request.env.clone(), ..Default::default() };
-        tauri::async_runtime::block_on(self.0.start(Harness::ClaudeCode, &dir, &request.prompt, opts))
     }
 }
 
@@ -715,12 +697,15 @@ impl SessionStarter for AppStarter {
 /// the review, ...) goes to the project's session on the pull request's branch, or starts one.
 #[tauri::command]
 pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents::Agents>, work_item_id: String, intent: Option<WorkIntent>) -> CmdResult<StartedWork> {
-    let (db, host) = (db.inner().clone(), AppStarter(agents.inner().clone()));
+    let db = db.inner().clone();
+    // The session is started by the agents crate's launcher, like every other.
+    let starter = BlockingLauncher { agents: agents.inner().clone(), runtime: tokio::runtime::Handle::current() };
+    let messenger = AppMessenger(agents.inner().clone());
     blocking(move || {
         let items = WorkItemService::new(&db);
         match intent {
-            Some(intent) => items.start_with(&Config::load()?, &work_item_id, intent, &host, &host),
-            None => items.start(&Config::load()?, &work_item_id, &host),
+            Some(intent) => items.start_with(&Config::load()?, &work_item_id, intent, &starter, &messenger),
+            None => items.start(&Config::load()?, &work_item_id, &starter),
         }
     })
     .await

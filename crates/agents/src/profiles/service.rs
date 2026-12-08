@@ -3,14 +3,11 @@
 use super::store;
 use super::types::{AppliedProfile, Avatar, FolderBehaviour, Profile, ProfileEntry, ProfileInput, SessionProfile, ThinkingMode};
 use crate::inspect::types::Effort;
-use crate::service::AgentService;
-use crate::types::{SessionId, StartOpts};
+use crate::types::StartOpts;
 use anyhow::{Context, Result};
 use cockpit_core::tools::{self, Capability};
 use cockpit_core::types::Harness;
 use cockpit_core::Db;
-use serde_json::{json, Value};
-use std::path::Path;
 
 const SEEDED: &str = "profiles.seeded";
 /// The cockpit's own MCP server: never switched off by a profile's server list.
@@ -203,7 +200,7 @@ impl<'a> ProfileService<'a> {
     }
 
     /// Fills `opts` from the profile and returns what was applied. What the caller already chose
-    /// (a model or permission mode picked in the composer) wins over the profile.
+    /// (a model, permission mode or effort picked in the composer) wins over the profile.
     pub fn apply(&self, profile: &Profile, opts: &mut StartOpts) -> Result<AppliedProfile> {
         let p = &profile.input;
         if opts.model.is_none() {
@@ -233,7 +230,7 @@ impl<'a> ProfileService<'a> {
         }
         let applied = AppliedProfile {
             model: opts.model.clone(),
-            effort: p.effort,
+            effort: opts.effort.or(p.effort),
             thinking: p.thinking,
             permission_mode: opts.permission_mode,
             append_system_prompt: (!append.is_empty()).then_some(append),
@@ -249,72 +246,6 @@ impl<'a> ProfileService<'a> {
         opts.disallowed_tools = applied.disallowed_tools.clone();
         Ok(applied)
     }
-}
-
-/// Sidecar `StartParams` fields a reopened session gets back from the profile it was started with
-/// (the model, permission mode and effort are already restored from the session's own rows).
-pub fn reopen_params(db: &Db, session_id: &str) -> Result<serde_json::Map<String, Value>> {
-    let mut params = serde_json::Map::new();
-    // What the session was started without (`connectors::policy`), with or without a profile.
-    let (own_off, tools_off) = crate::connectors::policy::of_session(db, session_id)?;
-    // A pause is read now, not when the session started: resuming a connector reaches it, and pausing one does too.
-    let connectors_off = crate::connectors::policy::with_paused(db, &own_off)?;
-    if !connectors_off.is_empty() {
-        params.insert("deniedMcpServers".into(), json!(connectors_off));
-    }
-    let applied = store::session_profile(db, session_id)?.map(|stored| stored.applied).unwrap_or_default();
-    let applied = AppliedProfile { disallowed_tools: clean(&[applied.disallowed_tools.clone(), tools_off].concat()), ..applied };
-    if applied.read_only {
-        params.insert("readOnly".into(), json!(true));
-    }
-    if let Some(append) = applied.append_system_prompt {
-        params.insert("appendSystemPrompt".into(), json!(append));
-    }
-    if !applied.allowed_tools.is_empty() {
-        params.insert("allowedTools".into(), json!(applied.allowed_tools));
-    }
-    if !applied.disallowed_tools.is_empty() {
-        params.insert("disallowedTools".into(), json!(applied.disallowed_tools));
-    }
-    if applied.thinking == Some(ThinkingMode::Off) {
-        params.insert("thinking".into(), json!("off"));
-    }
-    Ok(params)
-}
-
-/// Starts a session, from a profile when one is named (by id), and records the profile on it.
-/// Without a profile this is `AgentService::start`.
-pub async fn start(service: &AgentService, db: &Db, profile_id: Option<&str>, harness: Harness, dir: &Path, prompt: &str, mut opts: StartOpts) -> Result<SessionId> {
-    let profiles = ProfileService::new(db);
-    let profile = profile_id.map(|id| profiles.get(id)).transpose()?;
-    // Connectors switched off for this session, its profile, its project or everywhere are not started.
-    let chosen = crate::connectors::policy::selection(db, opts.policy_project.as_deref(), profile.as_ref(), &opts.connectors_off)?;
-    let Some(profile) = profile else {
-        opts.connectors_off = chosen.off.clone();
-        opts.disallowed_tools = clean(&[opts.disallowed_tools.clone(), chosen.tools_off.clone()].concat());
-        let id = service.start(harness, dir, prompt, opts).await?;
-        if !chosen.own_off().is_empty() || !chosen.tools_off.is_empty() {
-            crate::connectors::policy::record_session(db, &id, &chosen.own_off(), &chosen.tools_off)?;
-        }
-        return Ok(id);
-    };
-    let applied = profiles.apply(&profile, &mut opts)?;
-    opts.connectors_off = chosen.off.clone();
-    opts.disallowed_tools = clean(&[opts.disallowed_tools.clone(), chosen.tools_off.clone()].concat());
-    // OpenCode takes no system-prompt option here: the instructions lead the first prompt instead.
-    let prompt = match (&applied.append_system_prompt, harness) {
-        (Some(append), Harness::Opencode) if !prompt.trim().is_empty() => format!("{append}\n\n{prompt}"),
-        _ => prompt.to_owned(),
-    };
-    let id = service.start(harness, dir, &prompt, opts).await?;
-    store::record_session(db, &id, &profile, &applied)?;
-    if !chosen.own_off().is_empty() || !chosen.tools_off.is_empty() {
-        crate::connectors::policy::record_session(db, &id, &chosen.own_off(), &chosen.tools_off)?;
-    }
-    if let (Harness::ClaudeCode, Some(effort)) = (harness, applied.effort) {
-        crate::inspect::store::set_effort(db, &id, effort)?;
-    }
-    Ok(id)
 }
 
 #[cfg(test)]
@@ -396,37 +327,13 @@ mod tests {
         assert_eq!(opts.disallowed_tools, ["Edit", "mcp__claude_ai_Claude_Docs", "mcp__sentry"]);
         assert_eq!(applied.model.as_deref(), Some("opus"));
 
-        // Recorded on the session: the list shows it, a reopen gets it back, and editing the profile changes neither.
+        // Recorded on the session: the list shows it, and editing the profile does not change it.
         SessionService::new(&db).seen(&SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
         SessionService::new(&db).set_field("s1", "summary", Some("Bonjour.")).unwrap();
-        store::record_session(&db, "s1", &profile, &applied).unwrap();
+        store::record_session(&db.conn().unwrap(), "s1", &profile.id, &profile.input.name, &applied).unwrap();
         svc.update(&profile.id, &ProfileInput { prompt_append: "changed".into(), ..profile.input.clone() }).unwrap();
         let entry = svc.list().unwrap().into_iter().find(|e| e.profile.id == profile.id).unwrap();
         assert_eq!((entry.session_count, entry.last_session.as_ref().unwrap().line.as_deref()), (1, Some("Bonjour.")));
         assert_eq!(svc.of_session("s1").unwrap().unwrap().profile_name, "P");
-        let reopened = reopen_params(&db, "s1").unwrap();
-        assert_eq!(reopened["appendSystemPrompt"].as_str().unwrap().split('\n').next(), Some("Always answer in French."));
-        assert_eq!((reopened["disallowedTools"][1].as_str(), reopened["thinking"].as_str()), (Some("mcp__claude_ai_Claude_Docs"), Some("off")));
-        assert!(reopen_params(&db, "other").unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_pause_reaches_new_and_reopened_sessions_and_a_resume_takes_it_back() {
-        use crate::connectors::policy::{record_session, selection, set_paused};
-        let (_dir, db) = db();
-        // Started while Playwright was paused and with Sentry left out for this session only.
-        set_paused(&db, "playwright", true).unwrap();
-        let chosen = selection(&db, None, None, &["sentry".into()]).unwrap();
-        assert_eq!(chosen.off, ["sentry", "playwright"], "a new session is started without both");
-        assert_eq!(chosen.own_off(), ["sentry"], "the session remembers only its own choice");
-        record_session(&db, "s1", &chosen.own_off(), &chosen.tools_off).unwrap();
-        assert_eq!(reopen_params(&db, "s1").unwrap()["deniedMcpServers"], serde_json::json!(["sentry", "playwright"]));
-        // Resumed: the reopen gets it back. Paused later: a session that never had it paused loses it at its reopen.
-        set_paused(&db, "playwright", false).unwrap();
-        assert_eq!(reopen_params(&db, "s1").unwrap()["deniedMcpServers"], serde_json::json!(["sentry"]));
-        set_paused(&db, "context7", true).unwrap();
-        assert_eq!(reopen_params(&db, "other").unwrap()["deniedMcpServers"], serde_json::json!(["context7"]));
-        assert!(set_paused(&db, "cockpit", true).is_err(), "the app's own server is never paused");
-        assert_eq!(crate::connectors::policy::paused(&db).unwrap(), ["context7"]);
     }
 }

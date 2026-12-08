@@ -100,7 +100,7 @@ impl AgentService {
     pub async fn resume_turn(&self, id: &str) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
         if let Some(dir) = self.opencode_cwd(id)? {
-            self.attach_opencode_mcp(id, &dir, super::cockpit_mcp_servers(), false).await;
+            self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
         self.send_turn(id, RESUME_TEXT, &[], false).await.map(drop)
     }
@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     use crate::claude::sidecar::testing::FakePeer;
     use crate::claude::sidecar::SIDECAR_EXITED;
-    use crate::types::StartOpts;
+    use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
     use cockpit_core::inbox::{InboxService, NewInboxItem};
     use cockpit_core::sessions::SessionSeen;
     use cockpit_core::types::{InboxKind, InboxState, StopCause};
@@ -273,7 +273,8 @@ mod tests {
     async fn every_stop_the_sidecar_reports_is_recorded_with_its_cause_and_told_on_the_next_turn() {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
-        let id = service.start(Harness::ClaudeCode, dir.path(), "run the checks", StartOpts::default()).await.unwrap();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, "run the checks") };
+        let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         transcript(dir.path(), &id);
         let cause = |db: &cockpit_core::Db| row(db, &id).stop.map(|s| s.cause);
         let working = |peer: &FakePeer| peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
@@ -382,7 +383,7 @@ mod tests {
         let children = ChildService::new(&db);
         let child = children.request(&crate::children::types::NewChild { parent_session_id: "parent".into(), task: "review the diff".into(), ..Default::default() }, None).unwrap();
         children.claim(Some(&child.id)).unwrap().unwrap();
-        children.started(&child.id, "child-1", &crate::children::types::ChildWorktree { workspace_id: "ws".into(), path: "/wt".into(), branch: "child/x".into() }).unwrap();
+        children.started(&child.id, "child-1", &cockpit_core::project::Worktree { workspace_id: "ws".into(), path: "/wt".into(), branch: "child/x".into() }).unwrap();
 
         peer.emit(json!({"type": "finished", "sessionId": "child-1", "ok": true, "result": "Two issues found."}));
         let told = next(&mut peer, "send").await;

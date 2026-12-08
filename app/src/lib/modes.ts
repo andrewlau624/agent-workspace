@@ -1,4 +1,5 @@
-// Permission modes, as the Agent SDK has them, and what a new session starts with.
+// Permission modes, as the Agent SDK has them.
+import { api } from "../api";
 import type { PermissionMode } from "../types";
 
 /** Every mode Claude Code has, in the order they are offered. The third entry is the tooltip. */
@@ -31,16 +32,19 @@ const write = (key: string, value: string | null) => {
     /* private mode: the choice lasts for this window */
   }
 };
-/** The mode and model a new session starts with (Settings). Null: Claude Code's own default. */
-export const defaults = {
-  mode: (): PermissionMode | null => {
-    const stored = read(KEY.mode);
-    return MODES.some(([m]) => m === stored) ? (stored as PermissionMode) : null;
-  },
-  model: () => read(KEY.model),
-  setMode: (mode: PermissionMode | null) => write(KEY.mode, mode === "default" ? null : mode),
-  setModel: (model: string | null) => write(KEY.model, model === "default" ? null : model),
-};
+/**
+ * The model and mode a new session starts with live in the backend now (`launch_defaults`), so every way of
+ * starting a session gets them. Ones an earlier version kept in this window's storage move there once.
+ */
+export async function moveLocalDefaults(): Promise<void> {
+  const mode = read(KEY.mode);
+  const model = read(KEY.model);
+  if (mode === null && model === null) return;
+  const now = await api.launchDefaults("claude_code");
+  await api.launchDefaultsSet("claude_code", { model: now.model ?? model, permission_mode: now.permission_mode ?? (MODES.some(([m]) => m === mode) ? (mode as PermissionMode) : null) });
+  write(KEY.mode, null);
+  write(KEY.model, null);
+}
 /** Bypass is confirmed once per machine. */
 export const bypassConfirmed = () => read(KEY.bypass) === "1";
 export const confirmBypass = () => write(KEY.bypass, "1");

@@ -1,11 +1,13 @@
 //! This crate's top-level `cockpit` subcommands. Thin: parse, call a service, print.
 use crate::claude::transcript::FollowFrom;
 use crate::service::AgentService;
-use crate::types::{AgentEvent, Block, Message, PermissionMode, Reply, StartOpts};
+use crate::launch::{Handshake, LaunchFolder, LaunchSpec, SessionLauncher};
+use crate::types::{AgentEvent, Block, Message, PermissionMode, Reply};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxItem, InboxService};
+use cockpit_core::project::{ProjectContext, Worktrees};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, InboxState};
 use cockpit_core::Db;
@@ -152,12 +154,20 @@ pub enum SessionsCmd {
         /// Start without this connector (its process is not started). Repeatable.
         #[arg(long = "without", value_name = "CONNECTOR")]
         without: Vec<String>,
-        /// The project (work item id) whose connector switches apply.
+        /// The project (work item id) the session belongs to. Without --dir it starts where the
+        /// project works; either way it is told about the project and its connector switches apply.
         #[arg(long)]
         project: Option<String>,
+        /// The session's title.
+        #[arg(long)]
+        title: Option<String>,
         /// After the turn, print the session's connectors with each one's measured memory.
         #[arg(long)]
         show_connectors: bool,
+        /// Print one JSON line (`launch::Handshake`) once the session exists and nothing else on
+        /// stdout, then host it until its first turn ends (`cockpit work start` reads the line).
+        #[arg(long, conflicts_with = "show_connectors")]
+        handshake: bool,
     },
     /// Agent profiles: named presets a session is started from.
     Profiles {
@@ -331,7 +341,13 @@ pub enum McpCmd {
     },
 }
 
-pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
+/// What the CLI's sessions need from the ops crate, handed in by the `cockpit` binary (ops' `ProjectHost`).
+pub struct Host {
+    pub project: Arc<dyn ProjectContext>,
+    pub worktrees: Arc<dyn Worktrees>,
+}
+
+pub fn run(db: &Db, host: &Host, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Inbox { cmd } => inbox(db, cmd),
         Cmd::Mcp { cmd: Some(McpCmd::Install { dry_run }) } => {
@@ -391,7 +407,7 @@ pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Mcp { cmd: None } => runtime()?.block_on(crate::mcp::server::serve(db.clone())),
-        Cmd::Sessions { cmd } => runtime()?.block_on(sessions(db, cmd)),
+        Cmd::Sessions { cmd } => runtime()?.block_on(sessions(db, cmd, host)),
     }
 }
 
@@ -399,8 +415,8 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().context("start async runtime")
 }
 
-async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
-    let service = Arc::new(AgentService::discover(db.clone())?);
+async fn sessions(db: &Db, cmd: SessionsCmd, host: &Host) -> Result<()> {
+    let service = Arc::new(AgentService::discover(db.clone(), host.project.clone())?);
     match cmd {
         SessionsCmd::List { harness, dir, limit, json } => {
             let mut list = service.list_sessions(harness, dir.as_deref()).await?;
@@ -460,22 +476,45 @@ async fn sessions(db: &Db, cmd: SessionsCmd) -> Result<()> {
         }
         SessionsCmd::Profiles { cmd } => extra::profiles(db, cmd),
         SessionsCmd::Connectors { cmd } => extra::connectors(db, cmd),
-        SessionsCmd::Children { cmd } => extra::children(db, &service, cmd).await,
-        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile, without, project, show_connectors } => {
+        SessionsCmd::Children { cmd } => extra::children(db, &service, host.worktrees.clone(), cmd).await,
+        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile, without, project, title, show_connectors, handshake } => {
             let env = env.iter().map(|v| v.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("--env {v} must be NAME=VALUE"))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-            let dir = match dir {
-                Some(d) => d,
-                None => std::env::current_dir()?,
+            // A project's session starts where the project works; any other in the current folder.
+            let folder = match (dir, &project) {
+                (Some(dir), _) => LaunchFolder::Path(dir),
+                (None, Some(_)) => LaunchFolder::Auto,
+                (None, None) => LaunchFolder::Path(std::env::current_dir()?),
             };
             let mcp_servers = mcp_config.map(|c| serde_json::from_str(&c).context("--mcp-config is not JSON")).transpose()?;
-            let opts = StartOpts { model, permission_mode, mcp_servers, tools: no_tools.then(Vec::new), origin: None, additional_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(), env, connectors_off: without, policy_project: project, ..Default::default() };
             let profile = profile.map(|p| crate::profiles::ProfileService::new(db).find(&p)).transpose()?;
             let harness = profile.as_ref().map(|p| p.input.harness).unwrap_or(harness);
+            let spec = LaunchSpec {
+                project_id: project,
+                folder,
+                profile_id: profile.map(|p| p.id),
+                title,
+                model,
+                permission_mode,
+                connectors_off: without,
+                env,
+                extra_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(),
+                mcp_servers,
+                tools: no_tools.then(Vec::new),
+                ..LaunchSpec::new(harness, prompt)
+            };
             // Subscribe before starting so no event of the first turn is missed.
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
-            let id = crate::profiles::start(&service, db, profile.as_ref().map(|p| p.id.as_str()), harness, &dir.canonicalize()?, &prompt, opts).await?;
+            let launched = SessionLauncher::new(&service).launch(spec).await?;
+            let id = launched.session.id;
+            if handshake {
+                println!("{}", serde_json::to_string(&Handshake { session_id: id.clone(), warnings: launched.warnings })?);
+                return wait_turn(&service, &id, events).await;
+            }
             println!("session {id}");
+            for warning in &launched.warnings {
+                eprintln!("cockpit: project worktrees not all set up: {}", warning.message);
+            }
             if show_connectors {
                 // The session must still be open when it is asked, so the turn is waited out here (`stream_turn` closes it).
                 let mut events = events;
@@ -630,8 +669,8 @@ async fn drive(service: &Arc<AgentService>, d: Drive) -> Result<()> {
                 Some(dir) => dir.clone(),
                 None => std::env::current_dir()?,
             };
-            let opts = StartOpts { model: d.model.clone(), permission_mode: d.permission_mode, attachments: d.attachments.clone(), ..Default::default() };
-            service.start(Harness::ClaudeCode, &dir.canonicalize()?, &d.prompt, opts).await?
+            let spec = LaunchSpec { folder: LaunchFolder::Path(dir), model: d.model.clone(), permission_mode: d.permission_mode, attachments: d.attachments.clone(), ..LaunchSpec::new(Harness::ClaudeCode, d.prompt.clone()) };
+            SessionLauncher::new(service).launch(spec).await?.session.id
         }
     };
     println!("session {id}");
@@ -818,6 +857,22 @@ async fn stream_turn(service: &AgentService, id: &str, mut events: futures::stre
     outcome.map(|_| ())
 }
 
+/// Hosts the session until its turn ends, writing nothing to stdout (`--handshake`: whoever read
+/// the handshake line may be gone). Its requests reach the user through the inbox.
+async fn wait_turn(service: &AgentService, id: &str, mut events: futures::stream::BoxStream<'static, AgentEvent>) -> Result<()> {
+    let outcome = loop {
+        let Some(event) = events.next().await else { break Err(anyhow::anyhow!("event stream ended")) };
+        if let AgentEvent::Finished { session_id, ok, error, .. } = event {
+            if session_id == id {
+                eprintln!("[finished] ok={ok}{}", error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default());
+                break if ok { Ok(()) } else { Err(anyhow::anyhow!("session failed: {}", error.as_deref().unwrap_or("unknown error"))) };
+            }
+        }
+    };
+    service.shutdown().await;
+    outcome
+}
+
 fn print_message(m: &Message) {
     let when = m.timestamp.as_deref().unwrap_or("");
     for block in &m.blocks {
@@ -947,18 +1002,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         let service = InboxService::new(&db);
+        let fixed = Arc::new(crate::launch::testing::FixedProjects::default());
+        let host = Host { project: fixed.clone(), worktrees: fixed };
         let new = |kind, payload| service.create(NewInboxItem { kind, session_id: None, work_item_id: None, title: "t".into(), body: String::new(), payload }).unwrap();
         let decision = new(InboxKind::Decision, json!({"source": "mcp", "options": ["yes", "no"]}));
         let permission = new(InboxKind::Permission, json!({"source": "adapter", "request_id": "r1"}));
 
-        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: decision[..10].to_string(), json: r#"{"choice":"yes"}"#.into(), note: None } }).unwrap();
+        run(&db, &host, Cmd::Inbox { cmd: InboxCmd::Answer { id: decision[..10].to_string(), json: r#"{"choice":"yes"}"#.into(), note: None } }).unwrap();
         assert_eq!(service.get(&decision).unwrap().unwrap().answer.unwrap()["choice"], "yes");
-        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"choice":"yes"}"#.into(), note: None } }).is_err());
-        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: "not json".into(), note: None } }).is_err());
+        assert!(run(&db, &host, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"choice":"yes"}"#.into(), note: None } }).is_err());
+        assert!(run(&db, &host, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: "not json".into(), note: None } }).is_err());
         assert_eq!(service.get(&permission).unwrap().unwrap().state, InboxState::Open);
-        run(&db, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"type":"allow"}"#.into(), note: None } }).unwrap();
-        assert!(run(&db, Cmd::Inbox { cmd: InboxCmd::Dismiss { id: "zzzz".into() } }).is_err());
-        run(&db, Cmd::Inbox { cmd: InboxCmd::List { all: true, json: false } }).unwrap();
-        assert!(run(&db, Cmd::Mcp { cmd: Some(McpCmd::Install { dry_run: false }) }).is_err());
+        run(&db, &host, Cmd::Inbox { cmd: InboxCmd::Answer { id: permission.clone(), json: r#"{"type":"allow"}"#.into(), note: None } }).unwrap();
+        assert!(run(&db, &host, Cmd::Inbox { cmd: InboxCmd::Dismiss { id: "zzzz".into() } }).is_err());
+        run(&db, &host, Cmd::Inbox { cmd: InboxCmd::List { all: true, json: false } }).unwrap();
+        assert!(run(&db, &host, Cmd::Mcp { cmd: Some(McpCmd::Install { dry_run: false }) }).is_err());
     }
 }

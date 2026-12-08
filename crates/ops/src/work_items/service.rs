@@ -1,5 +1,5 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
-use super::types::{ActivityItem, Check, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionBrief, SessionPlace, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
+use super::types::{ActivityItem, Check, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repos::RepoService;
 use crate::workspaces::service::{branch_for, slug};
@@ -9,10 +9,11 @@ use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::archive::{Archivable, ArchiveService};
 use cockpit_core::artifacts::ArtifactService;
 use cockpit_core::inbox::{InboxService, NewInboxItem};
+use cockpit_core::project::{SessionBrief, SessionPlace, SessionStarter, StartRequest};
 use cockpit_core::refs::{self, Ref};
 use cockpit_core::remedy::Problem;
-use cockpit_core::sessions::{SessionSeen, SessionService};
-use cockpit_core::types::{Harness, InboxKind, SessionOrigin, SessionState, WorkItemSource};
+use cockpit_core::sessions::SessionService;
+use cockpit_core::types::{InboxKind, SessionOrigin, SessionState, WorkItemSource};
 use cockpit_core::Db;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -27,22 +28,6 @@ const REVIEW_COMMENTS: u32 = 40;
 pub struct WorkItemService<'a> {
     db: &'a Db,
     store: WorkItemStore<'a>,
-}
-
-/// What `work_item_start` asks its host to start. The host (the app, or the CLI) owns agents.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StartRequest {
-    pub work_item_id: String,
-    pub prompt: String,
-    /// `None`: a session without a folder (the host picks its scratch directory).
-    pub cwd: Option<PathBuf>,
-    pub additional_dirs: Vec<String>,
-    pub env: BTreeMap<String, String>,
-}
-
-/// Starts an agent session and returns its id. Implemented by whoever hosts agents.
-pub trait SessionStarter {
-    fn start(&self, request: &StartRequest) -> Result<String>;
 }
 
 /// Delivers a message to a session that exists, queued behind a turn it is running. Implemented by
@@ -458,18 +443,9 @@ impl<'a> WorkItemService<'a> {
         })
     }
 
-    /// The first message of a project's first session: what `intent` asks, then what every
-    /// session of the project is told about it, then how to finish.
-    pub fn first_prompt(&self, project: &WorkItem, prs: &[WorkItem], intent: WorkIntent, place: &SessionPlace) -> Result<String> {
-        let ask = self.intent_ask(project, prs, intent)?;
-        let mut lines = ask.opening;
-        lines.extend(self.project_lines(project, place)?);
-        lines.push(String::new());
-        lines.push(ask.closing);
-        Ok(lines.join("\n"))
-    }
-
-    /// The message that hands `intent` to a session of the project that already exists (it knows the project).
+    /// The message that hands `intent` to a session of the project: what it asks, then how to finish.
+    /// A session that already exists knows the project; a new one is told about it once, by the
+    /// launcher's brief (`session_brief`), with this as its first message.
     pub fn intent_message(&self, project: &WorkItem, prs: &[WorkItem], intent: WorkIntent) -> Result<String> {
         let ask = self.intent_ask(project, prs, intent)?;
         Ok([ask.opening, vec![String::new(), ask.closing]].concat().join("\n"))
@@ -571,8 +547,8 @@ impl<'a> WorkItemService<'a> {
             .optional()?)
     }
 
-    /// What a session of the project that the user started themselves (not through `start`) is
-    /// told before their first message, and the environment it runs with.
+    /// What every session of the project is told with its first message, and the environment it
+    /// runs with (the launcher asks for it through `ProjectContext::brief`).
     pub fn session_brief(&self, id: &str, place: &SessionPlace) -> Result<SessionBrief> {
         let project = self.require(&self.store.project_of(id)?)?;
         let mut lines = vec![format!("This session belongs to my project {}{}.", item_name(&project), project.url.as_ref().map(|u| format!(" ({u})")).unwrap_or_default())];
@@ -661,7 +637,6 @@ impl<'a> WorkItemService<'a> {
     fn start_session(&self, config: &Config, id: &str, intent: Option<WorkIntent>, starter: &dyn SessionStarter) -> Result<StartedWork> {
         let project = self.require(&self.store.project_of(id)?)?;
         let prs = self.focus(&project, id)?;
-        let sessions = SessionService::new(self.db);
         let workspace_service = WorkspaceService::new(self.db, config.worktree_root());
         if let Some(session_id) = self.target_session(&project.id, &prs)? {
             let place = self.place(config, &project.id, false)?;
@@ -674,24 +649,11 @@ impl<'a> WorkItemService<'a> {
         ensure!(matches!(taken, Ok(1)), "work on \"{}\" is already being started", project.title);
         let outcome = (|| {
             let workspaces = self.ensure_worktrees(config, &project.id)?;
-            let place = self.place(config, &project.id, false)?;
-            let prompt = self.first_prompt(&project, &prs, intent, &place)?;
-            let request = StartRequest { work_item_id: project.id.clone(), prompt, cwd: place.cwd.as_ref().map(PathBuf::from), additional_dirs: place.additional_dirs.clone(), env: work_item_env(&project) };
+            // The host's launcher puts the session where the project works (the worktrees just
+            // made), tells it about the project once (its brief) and records it on the project's row.
+            let request = StartRequest { work_item_id: project.id.clone(), prompt: self.intent_message(&project, &prs, intent)?, title: project.title.clone() };
             let session_id = starter.start(&request)?;
-            // The host may not have written the row yet (the CLI starts the agent in another process).
-            if sessions.get(&session_id)?.is_none() {
-                sessions.seen(&SessionSeen { id: &session_id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: place.cwd.as_deref(), transcript_path: None })?;
-            }
-            sessions.set_work_item(&session_id, Some(&project.id))?;
-            // The row is called what the ticket is called, not "New chat".
-            if sessions.get(&session_id)?.is_some_and(|s| s.title.is_none()) {
-                sessions.rename(&session_id, Some(&project.title))?;
-            }
-            for (column, value) in [("workspace_id", &place.workspace_id), ("repo", &place.repo), ("branch", &place.branch)] {
-                if let Some(value) = value {
-                    sessions.set_field(&session_id, column, Some(value))?;
-                }
-            }
+            let place = self.place(config, &project.id, false)?;
             Ok(StartedWork { work_item: project.clone(), session_id, workspaces, place, created_session: true, intent, prompted: true })
         })();
         self.db.conn()?.execute("DELETE FROM kv WHERE k = ?1", [&lock])?;
@@ -849,13 +811,16 @@ pub(crate) mod tests {
         SessionService::new(db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
     }
 
-    #[derive(Default)]
-    struct FakeStarter(RefCell<Vec<StartRequest>>);
+    /// A host whose launcher writes only the row (with the project on it) and keeps the requests.
+    struct FakeStarter(RefCell<Vec<StartRequest>>, Db);
 
     impl SessionStarter for FakeStarter {
         fn start(&self, request: &StartRequest) -> Result<String> {
             self.0.borrow_mut().push(request.clone());
-            Ok(format!("sess-{}", self.0.borrow().len()))
+            let id = format!("sess-{}", self.0.borrow().len());
+            let row = cockpit_core::sessions::LaunchedRow { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: "/tmp", model: None, title: Some(&request.title), work_item_id: Some(&request.work_item_id), workspace_id: None, repo: None, branch: None, parent_session_id: None };
+            SessionService::write_launched(&*self.1.conn()?, &row)?;
+            Ok(id)
         }
     }
 
@@ -918,18 +883,23 @@ pub(crate) mod tests {
         let svc = WorkItemService::new(&db);
         let sessions = SessionService::new(&db);
         let config = config_in(dir.path());
-        let (starter, messenger) = (FakeStarter::default(), FakeMessenger::default());
+        let (starter, messenger) = (FakeStarter(RefCell::default(), db.clone()), FakeMessenger::default());
         tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
         let web = github_clone(dir.path(), "acme/web", &["feat/keyset"]);
         RepoService::new(&db).add(&web).unwrap();
         db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, url, completed_at) VALUES ('pr7', 'test', 'completed', 'failure', 1, NULL, '2026-03-01T04:00:00Z')", []).unwrap();
 
-        // No session yet: one starts, its first prompt the intent's, with the project's brief and the ticket.
+        // No session yet: one starts, its first prompt the intent's and how to finish. The project's
+        // brief (and the ticket in it) reaches the agent once, as the launcher's context, not in the prompt.
         let started = svc.start_with(&config, "pr7", WorkIntent::FixChecks, &starter, &messenger).unwrap();
         assert_eq!((started.created_session, started.intent, started.prompted), (true, WorkIntent::FixChecks, true));
         let first = starter.0.borrow()[0].prompt.clone();
-        assert!(first.starts_with("These checks fail on pull request acme/web#7") && first.contains("<ticket>\nThe list endpoint is slow.\n</ticket>") && first.ends_with("ask me before pushing."), "{first}");
+        assert!(first.starts_with("These checks fail on pull request acme/web#7") && !first.contains("<ticket>") && first.ends_with("ask me before pushing."), "{first}");
+        assert_eq!((starter.0.borrow()[0].work_item_id.as_str(), starter.0.borrow()[0].title.as_str()), ("pr7", "Keyset pagination"));
         assert!(messenger.0.borrow().is_empty());
+        // Where the launcher puts it: the pull request's worktree (`place`), on its head branch.
+        assert_eq!(started.place.branch.as_deref(), Some("feat/keyset"));
+        sessions.set_field(&started.session_id, "branch", started.place.branch.as_deref()).unwrap();
 
         // A newer session of the project on another branch, and an automation's on the pull request's
         // branch: the intent still goes to the user's session on that branch, queued there, and nothing starts.
@@ -1146,7 +1116,7 @@ pub(crate) mod tests {
         let (dir, db) = test_db();
         let svc = WorkItemService::new(&db);
         let config = config_in(dir.path());
-        let starter = FakeStarter::default();
+        let starter = FakeStarter(RefCell::default(), db.clone());
         tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
         tracked(&db, "i12", "issue", "acme/web", 12, "Slow list endpoint", None);
 
@@ -1165,11 +1135,12 @@ pub(crate) mod tests {
         assert_eq!(git(&worktree, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "origin/feat/keyset");
         let request = starter.0.borrow()[0].clone();
         assert!(request.prompt.starts_with("/explain https://github.com/acme/web/pull/7\n"), "{}", request.prompt);
-        assert!(request.prompt.contains("pull request acme/web#7 \"Keyset pagination\"") && request.prompt.contains("<ticket>\nThe list endpoint is slow.\n</ticket>") && request.prompt.contains("branch `feat/keyset`"));
-        assert_eq!((request.cwd.as_deref(), request.env.get("COCKPIT_WORK_ITEM_URL").map(String::as_str)), (Some(worktree.as_path()), Some("https://github.com/acme/web/pull/7")));
-        let row = SessionService::new(&db).get(&started.session_id).unwrap().unwrap();
-        assert_eq!((row.work_item_id.as_deref(), row.workspace_id.as_deref(), row.branch.as_deref(), row.repo.as_deref()), (Some("pr7"), Some(started.workspaces[0].id.as_str()), Some("feat/keyset"), Some("acme/web")));
-        assert_eq!(row.title.as_deref(), Some("Keyset pagination"), "the session is called what the ticket is called");
+        assert_eq!((request.work_item_id.as_str(), request.title.as_str()), ("pr7", "Keyset pagination"), "the session is called what the ticket is called");
+        // Where it runs and what it is told about the project come from the launcher, through `place` and `session_brief`.
+        assert_eq!(started.place.cwd.as_deref(), worktree.to_str());
+        let brief = svc.session_brief("pr7", &started.place).unwrap();
+        assert!(brief.text.contains("pull request acme/web#7 \"Keyset pagination\"") && brief.text.contains("<ticket>\nThe list endpoint is slow.\n</ticket>") && brief.text.contains("branch `feat/keyset`"), "{}", brief.text);
+        assert_eq!(brief.env.get("COCKPIT_WORK_ITEM_URL").map(String::as_str), Some("https://github.com/acme/web/pull/7"));
 
         // Start again: the same session, nothing new.
         let again = svc.start(&config, "pr7", &starter).unwrap();

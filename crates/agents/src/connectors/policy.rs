@@ -215,8 +215,8 @@ pub fn selection(db: &Db, work_item_id: Option<&str>, profile: Option<&Profile>,
 }
 
 /// Remembers what a session was started without, so a reopen starts it the same way.
-pub fn record_session(db: &Db, session_id: &str, off: &[String], tools_off: &[String]) -> Result<()> {
-    db.conn()?.execute(
+pub fn record_session(conn: &rusqlite::Connection, session_id: &str, off: &[String], tools_off: &[String]) -> Result<()> {
+    conn.execute(
         "INSERT INTO session_connectors (session_id, off, tools_off, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id) DO UPDATE SET off = excluded.off, tools_off = excluded.tools_off, updated_at = excluded.updated_at",
         params![session_id, serde_json::to_string(off)?, serde_json::to_string(tools_off)?, cockpit_core::now()],
     )?;
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(in_project.tools_off, ["mcp__linear__save_issue"]);
         assert!(!in_project.off.contains(&"cockpit".to_owned()));
 
-        record_session(&db, "s1", &in_project.off, &in_project.tools_off).unwrap();
+        record_session(&db.conn().unwrap(), "s1", &in_project.off, &in_project.tools_off).unwrap();
         assert_eq!(of_session(&db, "s1").unwrap(), (in_project.off, in_project.tools_off));
         assert_eq!(of_session(&db, "other").unwrap(), (vec![], vec![]));
 

@@ -6,7 +6,9 @@
 //! reports through `task_started` / `task_updated` / `background_tasks_changed` / `task_notification`.
 
 use cockpit_agents::live::{LiveEvent, TaskOutput};
-use cockpit_agents::types::{AgentEvent, Block, PermissionMode, Reply, StartOpts};
+use cockpit_agents::launch::testing::FixedProjects;
+use cockpit_agents::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
+use cockpit_agents::types::{AgentEvent, Block, PermissionMode, Reply};
 use cockpit_agents::AgentService;
 use cockpit_core::types::Harness;
 use cockpit_core::Db;
@@ -34,14 +36,14 @@ async fn run(tool: &str, prompt: &str, background: bool, read_output: bool) -> O
     std::env::set_var("COCKPIT_HOME", home.path());
     let db = Db::open(&home.path().join("cockpit.db")).unwrap();
     cockpit_agents::init(&db).unwrap();
-    let service = Arc::new(AgentService::discover(db).unwrap());
+    let service = Arc::new(AgentService::discover(db, Arc::new(FixedProjects::default())).unwrap());
     // As the app does: records `task_notification` output files, which `task_output` reads once a task ended.
     let _bridge = service.spawn_bridge();
     let work = tempfile::tempdir().unwrap();
     let mut events = service.subscribe();
     let t0 = Instant::now();
-    let opts = StartOpts { model: Some("haiku".into()), permission_mode: Some(PermissionMode::BypassPermissions), ..Default::default() };
-    let id = service.start(Harness::ClaudeCode, &work.path().canonicalize().unwrap(), prompt, opts).await.unwrap();
+    let spec = LaunchSpec { folder: LaunchFolder::Path(work.path().to_owned()), model: Some("haiku".into()), permission_mode: Some(PermissionMode::BypassPermissions), ..LaunchSpec::new(Harness::ClaudeCode, prompt) };
+    let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
     println!("[{tool}] session {id}");
 
     let ms = |t: Instant| format!("{:>6}ms", t.duration_since(t0).as_millis());

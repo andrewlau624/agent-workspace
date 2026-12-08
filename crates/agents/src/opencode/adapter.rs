@@ -2,7 +2,7 @@
 //! The stream has no replay, so every `server.connected` (first connect and each reconnect)
 //! triggers a resync of pending permissions, forms and running sessions.
 use super::client::{OpenCodeClient, OpenCodeConfig, ServerEvent};
-use crate::adapter::AgentAdapter;
+use crate::adapter::{AgentAdapter, Capabilities};
 use crate::types::{
     AgentEvent, Block, Message, PermissionRequest, Question, QuestionOption, QuestionRequest, Reply, RequestId, Role, SessionId, SessionSummary, StartOpts,
 };
@@ -398,6 +398,13 @@ async fn pump(weak: Weak<Inner>) {
 impl AgentAdapter for OpenCodeAdapter {
     fn harness(&self) -> Harness {
         HARNESS
+    }
+
+    /// One shared server runs every OpenCode session: no per-session process (sandbox,
+    /// environment, folders), no permission modes, tool lists, effort or thinking switches, and no
+    /// attachments or system-prompt option on its prompt call.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false }
     }
 
     async fn list_sessions(&self, dir: Option<&Path>) -> Result<Vec<SessionSummary>> {

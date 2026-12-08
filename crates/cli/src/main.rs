@@ -113,7 +113,12 @@ fn main() -> Result<()> {
         }
         Command::Learn(cmd) => cockpit_learn::cli::run(&open_db()?, cmd),
         Command::Insight(cmd) => cockpit_insight::cli::run(&open_db()?, cmd),
-        Command::Agents(cmd) => cockpit_agents::cli::run(&open_db()?, cmd),
+        Command::Agents(cmd) => {
+            let db = open_db()?;
+            // The agents crate reaches projects and worktrees through core's traits; ops implements them.
+            let ops = std::sync::Arc::new(cockpit_ops::work_items::ProjectHost::new(db.clone()));
+            cockpit_agents::cli::run(&db, &cockpit_agents::cli::Host { project: ops.clone(), worktrees: ops }, cmd)
+        }
         Command::Ops(cmd) => cockpit_ops::cli::run(&open_db()?, cmd),
     }
 }

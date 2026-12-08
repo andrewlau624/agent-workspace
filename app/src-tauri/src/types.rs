@@ -1,5 +1,6 @@
 //! Shapes that exist only at the app boundary. Everything else crosses as the
 //! `cockpit_core` structs themselves; app/src/types.ts mirrors both by hand.
+use cockpit_agents::launch::LaunchFolder;
 use cockpit_agents::types::PermissionMode;
 use cockpit_core::remedy::{remedy_of, Remedy};
 use cockpit_core::types::Harness;
@@ -51,12 +52,14 @@ impl StartSessionRequest {
         }
     }
 
-    /// The project whose place the session starts in: a project's session with no folder named
-    /// (after its worktree, if any, gave one), unless "No folder" was picked.
-    pub fn project_to_place(&self) -> Option<&str> {
+    /// Where the launcher puts the session: "No folder" picked → a fresh scratch folder, also for a
+    /// project's session; a folder named → that folder; else (`Auto`) the worktree named, else where
+    /// the project works, else a scratch folder.
+    pub fn launch_folder(&self) -> LaunchFolder {
         match (self.folder, &self.cwd) {
-            (FolderChoice::Auto, None) => self.work_item_id.as_deref(),
-            (FolderChoice::Auto, Some(_)) | (FolderChoice::Scratch, _) => None,
+            (FolderChoice::Scratch, _) => LaunchFolder::Scratch,
+            (FolderChoice::Auto, Some(cwd)) => LaunchFolder::Path(cwd.into()),
+            (FolderChoice::Auto, None) => LaunchFolder::Auto,
         }
     }
 }
@@ -151,12 +154,12 @@ mod tests {
     fn no_folder_on_purpose_is_told_apart_from_no_folder_chosen() {
         // Not chosen (an older UI sends no `folder`): the project's place.
         let unchosen = request(serde_json::json!({}));
-        assert_eq!((unchosen.folder, unchosen.project_to_place()), (FolderChoice::Auto, Some("p1")));
+        assert_eq!((unchosen.folder, unchosen.launch_folder()), (FolderChoice::Auto, LaunchFolder::Auto));
         // A folder picked: that folder.
-        assert_eq!(request(serde_json::json!({ "cwd": "/tmp", "folder": "auto" })).project_to_place(), None);
+        assert_eq!(request(serde_json::json!({ "cwd": "/tmp", "folder": "auto" })).launch_folder(), LaunchFolder::Path("/tmp".into()));
         // "No folder" picked: scratch, even in a project.
         let scratch = request(serde_json::json!({ "folder": "scratch" }));
-        assert_eq!((scratch.check_folder(), scratch.project_to_place()), (Ok(()), None));
+        assert_eq!((scratch.check_folder(), scratch.launch_folder()), (Ok(()), LaunchFolder::Scratch));
         assert!(request(serde_json::json!({ "folder": "scratch", "cwd": "/tmp" })).check_folder().is_err());
         assert!(request(serde_json::json!({ "folder": "scratch", "workspace_id": "w" })).check_folder().is_err());
     }

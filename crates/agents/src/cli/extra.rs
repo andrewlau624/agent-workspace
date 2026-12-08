@@ -1,6 +1,7 @@
 //! `cockpit sessions profiles|connectors|children ...`: agent profiles, connectors, child sessions.
 use super::stream_turn;
-use crate::children::run::{self, CliWorktrees, Worktrees};
+use crate::children::run;
+use cockpit_core::project::Worktrees;
 use crate::children::types::{ChildSettings, NewChild};
 use crate::children::ChildService;
 use crate::connectors::types::{AddConnector, ConnectorScope, ConnectorTransport};
@@ -268,11 +269,10 @@ pub fn connectors(db: &Db, cmd: ConnectorsCmd) -> Result<()> {
     }
 }
 
-pub async fn children(db: &Db, service: &Arc<AgentService>, cmd: ChildrenCmd) -> Result<()> {
+pub async fn children(db: &Db, service: &Arc<AgentService>, worktrees: Arc<dyn Worktrees>, cmd: ChildrenCmd) -> Result<()> {
     let svc = ChildService::new(db);
     match cmd {
         ChildrenCmd::Spawn { parent, prompt, profile, wait } => {
-            let worktrees: Arc<dyn Worktrees> = Arc::new(CliWorktrees::discover()?);
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
             let child = run::spawn_now(service, db, worktrees, &NewChild { parent_session_id: parent, task: prompt, profile, ..Default::default() }).await?;
@@ -298,7 +298,6 @@ pub async fn children(db: &Db, service: &Arc<AgentService>, cmd: ChildrenCmd) ->
         }
         ChildrenCmd::Links => json(&svc.links()?),
         ChildrenCmd::Drain { watch } => {
-            let worktrees: Arc<dyn Worktrees> = Arc::new(CliWorktrees::discover()?);
             let _bridge = service.spawn_bridge();
             let mut hosted: Vec<String> = Vec::new();
             loop {
@@ -333,7 +332,6 @@ pub async fn children(db: &Db, service: &Arc<AgentService>, cmd: ChildrenCmd) ->
             json(&svc.set_settings(ChildSettings { max_children: max.unwrap_or(current.max_children), require_approval: require_approval.unwrap_or(current.require_approval), default_profile: current.default_profile.clone() })?)
         }
         ChildrenCmd::RemoveWorktree { id, force } => {
-            let worktrees: Arc<dyn Worktrees> = Arc::new(CliWorktrees::discover()?);
             json(&run::remove_worktree(db, worktrees, &id, force).await?)
         }
     }

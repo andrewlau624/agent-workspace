@@ -131,7 +131,7 @@ fn remember(db: &Db, session_id: &str, name: &str, enabled: bool) -> Result<()> 
     if !enabled {
         off.push(name.to_owned());
     }
-    record_session(db, session_id, &off, &tools_off)
+    record_session(&*db.conn()?, session_id, &off, &tools_off)
 }
 
 /// Switches one connector for one session. Open here: at once (`toggleMcpServer`; see the module

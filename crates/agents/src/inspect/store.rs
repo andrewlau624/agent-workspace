@@ -34,7 +34,11 @@ pub fn get(db: &Db, session_id: &str) -> Result<SessionSettings> {
 }
 
 fn upsert(db: &Db, session_id: &str, column: &str, value: &dyn rusqlite::ToSql) -> Result<()> {
-    db.conn()?.execute(
+    upsert_on(&*db.conn()?, session_id, column, value)
+}
+
+fn upsert_on(conn: &rusqlite::Connection, session_id: &str, column: &str, value: &dyn rusqlite::ToSql) -> Result<()> {
+    conn.execute(
         &format!("INSERT INTO session_settings (session_id, {column}, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET {column} = excluded.{column}, updated_at = excluded.updated_at"),
         params![session_id, value, cockpit_core::now()],
     )?;
@@ -47,6 +51,17 @@ pub fn set_permission_mode(db: &Db, session_id: &str, mode: PermissionMode) -> R
 
 pub fn set_effort(db: &Db, session_id: &str, effort: Effort) -> Result<()> {
     upsert(db, session_id, "effort", &effort)
+}
+
+/// The mode and effort a session starts with, on `conn` (the launcher's transaction).
+pub fn set_launched(conn: &rusqlite::Connection, session_id: &str, mode: Option<PermissionMode>, effort: Option<Effort>) -> Result<()> {
+    if let Some(mode) = mode {
+        upsert_on(conn, session_id, "permission_mode", &mode)?;
+    }
+    if let Some(effort) = effort {
+        upsert_on(conn, session_id, "effort", &effort)?;
+    }
+    Ok(())
 }
 
 /// What the SDK reported when a turn ended; kept so a session that is no longer live still shows it.

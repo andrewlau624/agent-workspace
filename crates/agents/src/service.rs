@@ -1,7 +1,7 @@
 //! `AgentService`: the facade the Tauri app (and the CLI) calls. It routes each call to the right
 //! adapter, and its bridge turns adapter events into session state and inbox items, and answered
 //! inbox items back into replies.
-use crate::adapter::AgentAdapter;
+use crate::adapter::{AgentAdapter, Capabilities};
 use crate::claude::owner::{self, OwnerKind, Processes, SessionOwner, SystemProcesses};
 use crate::claude::transcript::FollowFrom;
 use crate::claude::ClaudeAdapter;
@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::lifecycle::{SessionLifecycle, StopRecord};
 use cockpit_core::next_turn::{NextTurnService, NoteKind, SessionNotes};
+use cockpit_core::project::ProjectContext;
 use cockpit_core::sessions::{Derived, Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
 use cockpit_core::Db;
@@ -31,7 +32,7 @@ mod live;
 pub const ADAPTER_SOURCE: &str = "adapter";
 const ANSWER_POLL: Duration = Duration::from_millis(400);
 /// `errors` origin for a session started or reopened without the cockpit MCP server.
-const COCKPIT_MCP_ORIGIN: &str = "agents.cockpit_mcp";
+pub(crate) const COCKPIT_MCP_ORIGIN: &str = "agents.cockpit_mcp";
 
 /// A permission/question an adapter is holding open, keyed by its inbox item.
 #[derive(Debug, Clone)]
@@ -56,6 +57,8 @@ pub struct AgentService {
     processes: Box<dyn Processes + Send + Sync>,
     /// News about a session's project, told with its next turn (`next_turn`); the app and the CLI hand in ops' reader.
     notes: Option<Arc<dyn SessionNotes>>,
+    /// The project side of a session start (ops' `ProjectHost`, handed in by the app or the CLI).
+    project: Arc<dyn ProjectContext>,
 }
 
 /// The `mcpServers` entry that gives a session the cockpit tools (`publish_artifact`, `notify`,
@@ -106,53 +109,16 @@ pub async fn release_opencode_mcp(db: &Db, dir: &Path, except: Option<&str>) -> 
     client.remove_mcp(dir, "cockpit").await
 }
 
-/// The folders of a session's project other than its own: the project's other folders and the
-/// worktrees of its other repos. Claude Code gets them as additional directories.
-pub fn project_dirs(db: &Db, session_id: &str) -> Result<Vec<String>> {
-    let conn = db.conn()?;
-    let mut stmt = conn.prepare(
-        "SELECT value FROM project_resources r JOIN sessions s ON s.work_item_id = r.work_item_id WHERE s.id = ?1 AND r.kind = 'folder'
-         UNION SELECT w.path FROM workspaces w JOIN sessions s ON s.work_item_id = w.work_item_id WHERE s.id = ?1 AND w.path IS NOT NULL",
-    )?;
-    let cwd: Option<String> = conn.query_row("SELECT cwd FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).unwrap_or(None);
-    let dirs = stmt.query_map([session_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(dirs.into_iter().filter(|d| Some(d) != cwd.as_ref() && std::path::Path::new(d).is_dir()).collect())
-}
-
-/// What a reopened session gets back that its transcript does not carry over: the model chosen for
-/// it (`sessions.model`) and the permission mode and effort stored in `session_settings`, as
-/// sidecar `StartParams` fields.
-pub fn reopen_settings(db: &Db, session_id: &str) -> Result<serde_json::Map<String, Value>> {
-    let mut params = serde_json::Map::new();
-    if let Some(model) = SessionService::new(db).get(session_id)?.and_then(|s| s.model) {
-        params.insert("model".into(), json!(model));
-    }
-    let stored = settings::get(db, session_id)?;
-    if let Some(mode) = stored.permission_mode {
-        params.insert("permissionMode".into(), json!(mode.sdk_name()));
-    }
-    if let Some(effort) = stored.effort {
-        params.insert("effort".into(), json!(effort));
-    }
-    // Checked against the transcript by the adapter, which turns it into `resumeSessionAt` while it holds.
-    if let Some(point) = crate::compose::store::rewind(db, session_id)? {
-        params.insert("rewind".into(), json!({ "resume_at": point.resume_at, "old_leaf": point.old_leaf }));
-    }
-    // What its agent profile gave it: appended instructions, allowed and removed tools, thinking.
-    params.extend(crate::profiles::service::reopen_params(db, session_id)?);
-    Ok(params)
-}
-
 /// How often `inspect_follow` looks at the transcript file for changes.
 const INSPECT_POLL: Duration = Duration::from_millis(1500);
 
 impl AgentService {
-    pub fn new(db: Db, claude: Option<Arc<ClaudeAdapter>>, others: Vec<Arc<dyn AgentAdapter>>) -> Self {
+    pub fn new(db: Db, project: Arc<dyn ProjectContext>, claude: Option<Arc<ClaudeAdapter>>, others: Vec<Arc<dyn AgentAdapter>>) -> Self {
         let mut adapters: HashMap<Harness, Arc<dyn AgentAdapter>> = others.into_iter().map(|a| (a.harness(), a)).collect();
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None }
+        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None, project }
     }
 
     /// Gives every session's next turn the news about its project that `notes` reads.
@@ -162,29 +128,26 @@ impl AgentService {
     }
 
     /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call) and the shared OpenCode server.
-    pub fn discover(db: Db) -> Result<Self> {
+    pub fn discover(db: Db, project: Arc<dyn ProjectContext>) -> Result<Self> {
         let opencode: Arc<dyn AgentAdapter> = Arc::new(OpenCodeAdapter::discover()?);
-        // A session the sidecar reopens gets what it was started with and its transcript does not
-        // record: the cockpit MCP server and its project's other folders.
-        let reopen_db = db.clone();
-        let claude = ClaudeAdapter::discover().with_sessions(db.clone()).with_reopen_params(Arc::new(move |id| {
-            let mut params = serde_json::Map::new();
-            match cockpit_mcp_servers() {
-                Ok(servers) => drop(params.insert("mcpServers".into(), servers)),
-                Err(e) => reopen_db.log_error(COCKPIT_MCP_ORIGIN, &format!("{id}: {e:#}")),
-            }
-            match reopen_settings(&reopen_db, id) {
-                Ok(stored) => params.extend(stored),
-                Err(e) => reopen_db.log_error("agents.reopen", &format!("{e:#}")),
-            }
-            match project_dirs(&reopen_db, id) {
-                Ok(dirs) if !dirs.is_empty() => drop(params.insert("additionalDirectories".into(), json!(dirs))),
-                Ok(_) => {}
-                Err(e) => reopen_db.log_error("agents.reopen", &format!("{e:#}")),
-            }
-            params
-        }));
-        Ok(Self::new(db, Some(Arc::new(claude)), vec![opencode]))
+        // A session the sidecar reopens is started from its launch record again: what its
+        // transcript does not carry over (folders, environment, profile, connectors, mode).
+        let (reopen_db, reopen_project) = (db.clone(), project.clone());
+        let claude = ClaudeAdapter::discover().with_sessions(db.clone()).with_reopen_params(Arc::new(move |id| crate::launch::reopen_params(&reopen_db, reopen_project.as_ref(), id)));
+        Ok(Self::new(db, project, Some(Arc::new(claude)), vec![opencode]))
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub fn project_handle(&self) -> Arc<dyn ProjectContext> {
+        self.project.clone()
+    }
+
+    /// What the harness can honour of a session's options.
+    pub fn capabilities(&self, harness: Harness) -> Result<Capabilities> {
+        Ok(self.adapter(harness)?.capabilities())
     }
 
     /// Replaces the process table `owner` reads (tests).
@@ -337,10 +300,11 @@ impl AgentService {
         Ok(())
     }
 
-    pub async fn start(&self, harness: Harness, dir: &Path, prompt: &str, mut opts: StartOpts) -> Result<SessionId> {
-        let origin = opts.origin.unwrap_or(SessionOrigin::App);
-        let model = opts.model.clone();
-        let permission_mode = opts.permission_mode;
+    /// Starts the harness's session. Only the launcher calls it (`launch::SessionLauncher`), which
+    /// resolves `opts` and writes the session's row and launch record afterwards.
+    pub(crate) async fn start(&self, harness: Harness, dir: &Path, prompt: &str, mut opts: StartOpts) -> Result<SessionId> {
+        let adapter = self.adapter(harness)?;
+        adapter.capabilities().refuse(harness, &opts)?;
         if opts.mcp_servers.is_none() {
             opts.mcp_servers = self.cockpit_servers("a new session");
         }
@@ -351,29 +315,19 @@ impl AgentService {
                 }
             }
         }
-        let id = self.adapter(harness)?.start(dir, prompt, opts).await?;
-        let cwd = dir.to_string_lossy();
-        crate::compose::store::add_prompt(&self.db, &cwd, Some(&id), prompt)?;
-        let sessions = SessionService::new(&self.db);
-        sessions.seen(&SessionSeen { id: &id, harness, origin, state: SessionState::Working, cwd: Some(&cwd), transcript_path: None })?;
-        if let Some(model) = model {
-            sessions.set_field(&id, "model", Some(&model))?;
-        }
-        // Kept so the session is reopened in the mode it was started in.
-        if let (Harness::ClaudeCode, Some(mode)) = (harness, permission_mode) {
-            settings::set_permission_mode(&self.db, &id, mode)?;
-        }
+        let id = adapter.start(dir, prompt, opts).await?;
+        crate::compose::store::add_prompt(&self.db, &dir.to_string_lossy(), Some(&id), prompt)?;
         Ok(id)
     }
 
-    /// Gives an OpenCode session (in `dir`) `servers` (the cockpit server) again: its folder loses it when the
-    /// OpenCode server restarts or the last session there is archived. Without `replace` a connected
-    /// one is kept. Best effort: a failure is logged, never in the way of the message.
     /// `cockpit_mcp_servers`, with a missing binary logged for `session` instead of passed on.
     fn cockpit_servers(&self, session: &str) -> Option<Value> {
         cockpit_mcp_servers().map_err(|e| self.db.log_error(COCKPIT_MCP_ORIGIN, &format!("{session}: {e:#}"))).ok()
     }
 
+    /// Gives an OpenCode session (in `dir`) `servers` (the cockpit server) again: its folder loses it when the
+    /// OpenCode server restarts or the last session there is archived. Without `replace` a connected
+    /// one is kept. Best effort: a failure is logged, never in the way of the message.
     async fn attach_opencode_mcp(&self, id: &str, dir: &Path, servers: Option<Value>, replace: bool) {
         let attach = async {
             let Some(mut servers) = servers else { return Ok(()) };
@@ -558,7 +512,8 @@ impl AgentService {
         self.adapter(self.harness_of(id)?)?.resume(&id.to_owned()).await
     }
 
-    pub async fn fork(&self, id: &str) -> Result<SessionId> {
+    /// The harness's copy of the session; `launch::SessionLauncher::fork` gives it its row and record.
+    pub(crate) async fn fork(&self, id: &str) -> Result<SessionId> {
         let fork = self.adapter(self.harness_of(id)?)?.fork(&id.to_owned()).await?;
         // The fork works in the same folder as its source, so the folder's server now serves two
         // sessions and has to find its caller by folder.
@@ -822,6 +777,7 @@ fn late_answer(title: &str, answer: &Value, note: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
     use super::*;
     use crate::claude::sidecar::testing::{fake_sidecar, FakePeer};
 
@@ -834,7 +790,7 @@ mod tests {
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
-        (Arc::new(AgentService::new(db.clone(), Some(claude), vec![])), peer, dir, db)
+        (Arc::new(AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(claude), vec![])), peer, dir, db)
     }
 
     #[tokio::test]
@@ -844,7 +800,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let db = Db::open(&home.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
-        let service = AgentService::new(db.clone(), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
+        let service = AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
         let cockpit = || StartOpts { mcp_servers: Some(json!({ "cockpit": { "command": "cockpit", "args": ["mcp"], "env": { "COCKPIT_HOME": "/h" } } })), ..Default::default() };
         let (alone, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
 
@@ -868,7 +824,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let db = Db::open(&home.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
-        let service = AgentService::new(db.clone(), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
+        let service = AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
         let servers = || Some(json!({ "cockpit": { "command": "cockpit", "args": ["mcp"], "env": {} } }));
         let seen_in = |id: &str, cwd: &str| SessionService::new(&db).seen(&SessionSeen { id, harness: Harness::Opencode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(cwd), transcript_path: None }).unwrap();
 
@@ -927,7 +883,7 @@ mod tests {
         ];
         std::fs::write(project.join("term-1.jsonl"), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
-        let service = AgentService::new(db.clone(), Some(claude), vec![]).with_processes(Box::new(crate::claude::owner::tests::FakeProcesses(processes)));
+        let service = AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(claude), vec![]).with_processes(Box::new(crate::claude::owner::tests::FakeProcesses(processes)));
         (Arc::new(service), peer, dir, db)
     }
 
@@ -1031,8 +987,8 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("cold-1.jsonl"), "{\"type\":\"user\",\"cwd\":\"/work/app\",\"message\":{\"content\":\"hi\"}}\n").unwrap();
         let reopen_db = db.clone();
-        let claude = ClaudeAdapter::new(dir.path().join("projects"), sidecar).with_reopen_params(Arc::new(move |id| reopen_settings(&reopen_db, id).unwrap()));
-        let service = Arc::new(AgentService::new(db.clone(), Some(Arc::new(claude)), vec![]));
+        let claude = ClaudeAdapter::new(dir.path().join("projects"), sidecar).with_reopen_params(Arc::new(move |id| crate::launch::reopen_params(&reopen_db, &crate::launch::testing::FixedProjects::default(), id)));
+        let service = Arc::new(AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(Arc::new(claude)), vec![]));
         let sessions = SessionService::new(&db);
         let _bridge = service.spawn_bridge();
 
@@ -1045,13 +1001,19 @@ mod tests {
         assert_eq!((cold.live, cold.chosen_model.as_deref(), cold.chosen_permission_mode, cold.chosen_effort, cold.unavailable[0].field.as_str()), (false, Some("opus"), Some(PermissionMode::AcceptEdits), Some(Effort::High), "sdk"));
         service.send("cold-1", "continue").await.unwrap();
         let sent = peer.requests.recv().await.unwrap();
-        assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &json!({"sessionId": "cold-1", "cwd": "/work/app", "text": "continue", "model": "opus", "permissionMode": "acceptEdits", "effort": "high"})));
+        let mut expected = json!({"sessionId": "cold-1", "cwd": "/work/app", "text": "continue", "origin": "terminal", "model": "opus", "permissionMode": "acceptEdits", "effort": "high"});
+        // A reopen gives the session the cockpit server whenever there is a `cockpit` binary to run it.
+        if let Ok(servers) = cockpit_mcp_servers() {
+            expected["mcpServers"] = servers;
+        }
+        assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &expected));
         assert!(service.set_model("unknown", "opus").await.is_err(), "a session without a row cannot store a choice");
         assert!(service.set_model("ses_abc", "opus").await.unwrap_err().to_string().contains("not supported for OpenCode"));
         assert!(service.inspect("ses_abc").await.is_err());
 
         // Live: sent to the running session and stored; the answer's mode is the one recorded.
-        let id = service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts { permission_mode: Some(PermissionMode::Plan), ..Default::default() }).await.unwrap();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), permission_mode: Some(PermissionMode::Plan), ..LaunchSpec::new(Harness::ClaudeCode, "hi") };
+        let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         assert_eq!(settings::get(&db, &id).unwrap().permission_mode, Some(PermissionMode::Plan));
         assert_eq!(service.set_model(&id, "sonnet").await.unwrap().applied, Applied::Live);
         assert_eq!(service.set_permission_mode(&id, PermissionMode::BypassPermissions).await.unwrap(), SettingChange { applied: Applied::Live, value: "default".into() });
@@ -1116,7 +1078,8 @@ mod tests {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
         let inbox = InboxService::new(&db);
-        let id = service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts { model: Some("haiku".into()), ..Default::default() }).await.unwrap();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), model: Some("haiku".into()), ..LaunchSpec::new(Harness::ClaudeCode, "hi") };
+        let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         let row = SessionService::new(&db).get(&id).unwrap().unwrap();
         assert_eq!((row.origin, row.state, row.model.as_deref()), (SessionOrigin::App, SessionState::Working, Some("haiku")));
         assert_eq!(service.harness_of(&id).unwrap(), Harness::ClaudeCode);
