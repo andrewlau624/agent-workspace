@@ -135,7 +135,9 @@ function inspect(phase) {
   const px = (v) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(v));
   const ROWS = [
     [".rail .rail-btn", "--row-h", true],
-    [".side-lists .pane-row", "--row-h", true],
+    [".side-lists .pane-row:not(:has(.pane-row-phrase))", "--row-h", true],
+    // A second line under the title: the live phrase, or what still runs in the background / how it stopped.
+    [".side-lists .pane-row:has(.pane-row-phrase)", "--row-h", false],
     [".set-row", "--row-h-lg", false],
     [".stage .list > .row:not(:has(.row-meta))", "--row-h-lg", true],
   ];
