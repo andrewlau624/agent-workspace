@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Page } from "../../components/layout";
+import { AddressAction } from "../../components/AddressAction";
 import { AnswerCard } from "../../components/AnswerCard";
+import { Markdown } from "../../components/Markdown";
 import { NoteEditor } from "../../components/NoteEditor";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
@@ -11,7 +13,7 @@ import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
-import { AddSource, isSource, prText, Sources, type PrState } from "./Sources";
+import { AddSource, isSource, prText, Sources, useResolveLinear, type PrState } from "./Sources";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
 const PASSED = new Set(["success", "passed"]);
@@ -105,11 +107,6 @@ function activityTitle(a: ActivityItem): string {
 /** A one-line summary without its markdown marks. */
 const plain = (text: string) => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 const firstLine = (text: string) => text.split("\n").find((l) => l.trim())?.trim() ?? "";
-function addressPrompt(a: ActivityItem): string {
-  const where = [a.path && `${a.path}${a.line ? `:${a.line}` : ""}`, a.url].filter(Boolean).join(" · ");
-  const quote = a.body.trim() ? `\n\n${a.body.trim().replace(/^/gm, "> ")}` : "";
-  return `Address this on ${prTitle(a.repo, a.number, a.item_title)}: ${activityTitle(a)}${where ? `\n${where}` : ""}${quote}`;
-}
 
 /** The project at a glance: what waits for you first, then plain lists where a click goes there. */
 export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, actions, children }: { actions?: ReactNode; item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
@@ -156,6 +153,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     if (r.status === "done" && r.finding_count > 0 && !findingsOf.has(key)) findingsOf.set(key, r.finding_count);
   }
   const sources = listed.filter(isSource);
+  useResolveLinear(item.id, sources, resources.reload, app.fail);
   // Wiki pages live in the Wiki tab.
   const notes = artifacts.filter((a) => a.kind !== "wiki");
   const places = listed.filter((r) => !isSource(r));
@@ -164,6 +162,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const loud = (checks.data ?? []).filter((c) => c.failed || c.status !== "completed");
   const feed = [...(activity.data ?? [])].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
   const loadError = resources.error ?? activity.error ?? checks.error;
+  // What the work is about, as its tickets say it: the project's own, then the issues attached to it. Other people wrote it.
+  const tickets = [item, ...app.items.filter((i) => i.parent_id === item.id && i.kind === "issue")].filter((t) => t.body?.trim());
 
   const update = (patch: ProjectPatch) => app.updateProject(item, patch);
   // A note, an artifact or a link goes to another project: it leaves this list at once.
@@ -187,14 +187,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     const back = () => setRemoved((now) => now.filter((id) => id !== r.id));
     setRemoved((now) => [...now, r.id]);
     app.later("Removed", () => api.projectResourceRemove(r.id).then(resources.reload), back);
-  };
-  const address = (a: ActivityItem) => {
-    const recent = [...sessions].sort((x, y) => y.updated_at.localeCompare(x.updated_at))[0];
-    const prompt = addressPrompt(a);
-    act(async () => {
-      if (recent) (await api.sessionSend(recent.id, prompt), onOpen(`s:${recent.id}`));
-      else await app.start({ prompt, workItemId: item.id });
-    });
   };
 
   return (
@@ -222,6 +214,12 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     >
       <InlineEdit as="p" className="dash-desc" label="Description" placeholder="Add a description" value={project.description ?? ""} onSave={(description) => update({ description })} />
       <div className="dash">
+        {tickets.map((t) => (
+          <section key={t.id} className="section" aria-label="Ticket">
+            <h2 className="section-title">{t.id === item.id ? "Ticket" : prTitle(t.repo, t.number, t.title)}</h2>
+            <Markdown source={t.body!} />
+          </section>
+        ))}
         {children}
         {waiting.length > 0 && (
           <section className="section" aria-label="Needs you">
@@ -399,6 +397,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                   <span className="row-main">
                     <span className="row-title">{c.name}</span>
                   </span>
+                  {c.failed && <AddressAction itemId={c.work_item_id} intent="fix_checks" />}
                   <span className="row-end">{c.failed ? "Failed" : "Running"}</span>
                 </li>
               ))}
@@ -416,11 +415,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
                     <span className="row-title">{activityTitle(a)}</span>
                     {firstLine(a.body) && <span className="row-meta">{firstLine(a.body)}</span>}
                   </span>
-                  {a.needs_attention && (
-                    <button type="button" className="quiet-add" disabled={busy} onClick={(e) => (e.stopPropagation(), address(a))}>
-                      Have the agent address this
-                    </button>
-                  )}
+                  {a.intent && <AddressAction itemId={a.work_item_id} intent={a.intent} />}
                   <span className="row-end">{ago(a.occurred_at)}</span>
                 </li>
               ))}

@@ -9,11 +9,12 @@ use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::service::scope_of;
 use crate::scheduler::types::DueReason;
 use crate::scheduler::SchedulerService;
-use crate::work_items::WorkItemService;
+use crate::work_items::{SessionMessenger, WorkItemService};
+use crate::workspaces::WorkspaceService;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
 use cockpit_core::inbox::{InboxItem, InboxService, NewInboxItem};
-use cockpit_core::sessions::{SessionSeen, SessionService};
+use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState};
 use cockpit_core::Db;
 use serde_json::{json, Value};
@@ -32,6 +33,9 @@ pub struct WorkflowService<'a> {
     /// The `cockpit` binary agents launch as their MCP server.
     pub(super) cockpit: Option<PathBuf>,
     pub(super) pr_host: &'a dyn PrHost,
+    /// Delivers a run's task to the user's session that already works in the run's worktree.
+    /// `None` (a host that cannot reach sessions): such a run is skipped, saying which session holds the worktree.
+    pub(super) messenger: Option<&'a dyn SessionMessenger>,
 }
 
 /// One thing the scheduler wants done now. Jobs with the same `key` go one after another;
@@ -163,7 +167,13 @@ pub fn render(template: &str, ctx: &Value) -> Result<String> {
 impl<'a> WorkflowService<'a> {
     /// `dir` holds the `*.yaml` files (`cockpit_core::paths::workflows_dir()`).
     pub fn new(db: &'a Db, dir: PathBuf, config: Config, runner: &'a dyn AgentRunner) -> Self {
-        Self { db, dir, config, runner, cockpit: cockpit_bin(), pr_host: &GhPrHost }
+        Self { db, dir, config, runner, cockpit: cockpit_bin(), pr_host: &GhPrHost, messenger: None }
+    }
+
+    /// How a run reaches the user's session that holds its worktree (the app and the CLI pass theirs).
+    pub fn with_messenger(mut self, messenger: &'a dyn SessionMessenger) -> Self {
+        self.messenger = Some(messenger);
+        self
     }
 
     /// Overrides the `cockpit` binary used for the MCP server and for `cockpit ...` in shell steps
@@ -551,6 +561,9 @@ impl<'a> WorkflowService<'a> {
             }
             (Step::Review { model, validator, comment }, _) => self.review(workflow, run, &place, model, validator, *comment),
             (Step::Agent { .. }, Some(prompt)) => {
+                if let Some(owner) = self.worktree_owner(&place)? {
+                    return self.defer_to_session(workflow, run, &owner, &prompt);
+                }
                 ensure!(self.cockpit.is_some() || matches!(workflow.checkin, Checkin::Never | Checkin::OnDecision | Checkin::BeforePush), "checkin: {} needs the cockpit MCP server, but no `cockpit` binary was found; set COCKPIT_BIN or put cockpit on PATH", workflow.checkin);
                 // One conversation per (automation, issue or pull request): later runs continue it.
                 let memory = self.store().memory(&workflow.name, &run.scope_key)?;
@@ -568,6 +581,34 @@ impl<'a> WorkflowService<'a> {
             }
             (Step::Agent { .. }, None) => unreachable!("agent steps always render a prompt"),
         }
+    }
+
+    /// The user's session that works in the run's worktree right now, if one does.
+    fn worktree_owner(&self, place: &Place) -> Result<Option<Session>> {
+        let Some(id) = &place.workspace_id else { return Ok(None) };
+        let workspaces = WorkspaceService::new(self.db, self.config.worktree_root());
+        let workspace = workspaces.get(id)?.with_context(|| format!("worktree {id} disappeared"))?;
+        Ok(workspaces.live_sessions(&workspace)?.into_iter().next())
+    }
+
+    /// A second agent must not edit a worktree under the user's session: the run's task goes to
+    /// that session instead, queued behind its turn. Without a way to reach it the run is skipped,
+    /// and says which session holds the worktree.
+    fn defer_to_session(&self, workflow: &Workflow, run: &mut WorkflowRun, owner: &Session, prompt: &str) -> Result<()> {
+        let name = owner.title.clone().unwrap_or_else(|| owner.id.clone());
+        match self.messenger {
+            Some(messenger) => {
+                messenger.send(&owner.id, &format!("The automation `{}` was triggered on the worktree this session works in, so it comes to you instead of a second agent:\n\n{prompt}", workflow.name))?;
+                (run.status, run.outcome) = (RunStatus::Succeeded, Some(RunOutcome::Done));
+                run.summary = Some(format!("Sent to session \"{name}\", which works in this worktree"));
+            }
+            None => {
+                run.status = RunStatus::Skipped;
+                run.error = Some(format!("Waiting: session \"{name}\" works in this worktree"));
+                run.summary = run.error.clone();
+            }
+        }
+        Ok(())
     }
 
     fn env(&self, workflow: &Workflow, run: &WorkflowRun) -> Vec<(String, String)> {
@@ -1458,6 +1499,29 @@ mod tests {
         assert_eq!((on_item.status, on_item.reason.clone(), on_item.event_id, on_item.cwd.map(PathBuf::from)), (RunStatus::Succeeded, DueReason::Manual, Some(event_id), Some(cwd)));
         assert!(runner.requests.lock().unwrap().last().unwrap().prompt.ends_with("Fix https://github.com/o/n/pull/5"));
         assert!(svc.run_on_item(&wf, "nope", &[]).is_err());
+
+        // The user's own session works in that worktree: no second agent goes in. The run's task
+        // goes to that session, or, with no way to reach it, the run is skipped and says why.
+        let sessions = SessionService::new(&db);
+        sessions.seen(&SessionSeen { id: "mine", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        sessions.set_field("mine", "workspace_id", session.workspace_id.as_deref()).unwrap();
+        sessions.rename("mine", Some("Keyset work")).unwrap();
+        let agent_calls = runner.requests.lock().unwrap().len();
+        let parked = svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
+        assert_eq!((parked.status, parked.summary.as_deref()), (RunStatus::Skipped, Some("Waiting: session \"Keyset work\" works in this worktree")));
+        let messenger = crate::work_items::service::tests::FakeMessenger::default();
+        let handed = svc.with_messenger(&messenger);
+        let sent = handed.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
+        assert_eq!((sent.status, sent.summary.as_deref(), sent.session_id), (RunStatus::Succeeded, Some("Sent to session \"Keyset work\", which works in this worktree"), None));
+        let delivered = messenger.0.borrow().clone();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].0 == "mine" && delivered[0].1.contains("`fix`") && delivered[0].1.ends_with("Fix https://github.com/o/n/pull/5"), "{delivered:?}");
+        assert_eq!(runner.requests.lock().unwrap().len(), agent_calls, "no agent of the automation ran in the user's worktree");
+        assert_eq!(sessions.get("mine").unwrap().unwrap().state, SessionState::Idle, "the run does not close the user's session");
+        // Once the user's session has ended, the automation works there itself again.
+        sessions.seen(&SessionSeen { id: "mine", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Done, cwd: None, transcript_path: None }).unwrap();
+        handed.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
+        assert_eq!(runner.requests.lock().unwrap().len(), agent_calls + 1);
     }
 }
 

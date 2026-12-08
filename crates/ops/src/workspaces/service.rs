@@ -2,7 +2,8 @@ use super::store::WorkspaceStore;
 use super::types::{CreateWorktree, WorkItemRef, Workspace};
 use crate::exec;
 use anyhow::{bail, ensure, Context, Result};
-use cockpit_core::types::WorkspaceKind;
+use cockpit_core::sessions::{Session, SessionService};
+use cockpit_core::types::{SessionOrigin, SessionState, WorkspaceKind};
 use cockpit_core::Db;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -148,6 +149,22 @@ impl<'a> WorkspaceService<'a> {
 
     pub fn get(&self, id_or_path: &str) -> Result<Option<Workspace>> {
         self.store.find(id_or_path)
+    }
+
+    /// The sessions the user has going in the worktree: started there or in it, not ended, not
+    /// archived; automation runs' own sessions left out. Most recently active first. Two agents
+    /// must not edit one worktree, so whatever else would work in it defers to these.
+    pub fn live_sessions(&self, workspace: &Workspace) -> Result<Vec<Session>> {
+        let ids: Vec<String> = {
+            let conn = self.store.db.conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT id FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND origin <> ?3 AND state NOT IN (?4, ?5) AND archived_at IS NULL ORDER BY updated_at DESC, id",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![workspace.id, workspace.path, SessionOrigin::Workflow, SessionState::Done, SessionState::Failed], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let sessions = SessionService::new(self.store.db);
+        ids.iter().map(|id| sessions.get(id)?.with_context(|| format!("session {id} disappeared"))).collect()
     }
 
     /// What `Workspace::repo` holds for a clone: `owner/name` of its GitHub origin, else its directory name.

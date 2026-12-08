@@ -1,26 +1,30 @@
 // Home's dashboard, under the message box. In order: what blocks agents (answered here), what finished while you were
-// away, what is running, the pull requests in play, tickets nobody has started, and the todos written in project notes.
+// away, what is running, the pull requests in play, the work to pick up (your issues and pull requests nobody has started,
+// review requests, your Linear issues), and the todos written in project notes.
 // A section with nothing in it is not drawn at all. Five rows each, then "Show all".
 import { useState, type ReactNode } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
+import { AddressAction } from "../../components/AddressAction";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Section as LayoutSection } from "../../components/layout";
 import { Glyph, sessionGlyph } from "../../components/glyphs";
 import { prefetchSession } from "../../components/shell/Kept";
 import { optimistic } from "../../lib/cache";
-import { useQuery } from "../../lib/hooks";
+import { useAction, useQuery } from "../../lib/hooks";
+import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
 import { ago, prTone, routeHash, sessionPr, sessionRoute, sessionTitle } from "../../lib/model";
+import type { SourceCandidate } from "../../sourcesApi";
 import type { Session, WorkItem } from "../../types";
 
 const SHOWN = 5;
 const prPhrase = (pr: WorkItem) =>
-  pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.needs_attention ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
+  pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
 function Row({ href, glyph, title, where, end, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; end?: string; warm?: string; action?: ReactNode }) {
   return (
     <div className="home-row">
-      <a className="home-link" href={href} onPointerEnter={warm ? () => prefetchSession(warm) : undefined} onFocus={warm ? () => prefetchSession(warm) : undefined}>
+      <a className="home-link" href={href} {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})} onPointerEnter={warm ? () => prefetchSession(warm) : undefined} onFocus={warm ? () => prefetchSession(warm) : undefined}>
         <span className="pane-glyph">{glyph}</span>
         <span className="home-title">{title}</span>
         {where && <span className="home-where">{where}</span>}
@@ -42,6 +46,27 @@ function Section<T>({ label, rows, render, action }: { label: string; rows: T[];
         </button>
       )}
     </LayoutSection>
+  );
+}
+
+/** One row of "To pick up": an issue or pull request of yours nobody works on, or one of your Linear issues. */
+type Pickup = { kind: "item"; item: WorkItem } | { kind: "linear"; issue: SourceCandidate };
+
+/** Start on a Linear issue: a project named after it, the issue as its source, then a session that explains it. */
+function LinearStart({ issue }: { issue: SourceCandidate }) {
+  const app = useApp();
+  const [act, busy] = useAction(app.fail);
+  const start = () =>
+    act(async () => {
+      const project = optimistic<WorkItem[], WorkItem>("items", (list) => list, api.projectCreate({ title: issue.title }), (made) => (list) => [made, ...list.filter((i) => i.id !== made.id)]);
+      const made = await project;
+      await api.projectSourceAdd(made.id, issue.url, issue.title, issue.state ?? undefined);
+      await app.startWork(made.id, "explain");
+    });
+  return (
+    <button type="button" className="btn home-start" disabled={busy} aria-busy={busy || undefined} onClick={() => void start()}>
+      {INTENT_LABEL.explain}
+    </button>
   );
 }
 
@@ -76,10 +101,12 @@ export function HomeBoard() {
 
   const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && !blocked.has(s.id));
   const running = app.sessions.filter((s) => s.state === "working" && !blocked.has(s.id));
-  const prs = app.items.filter((i) => i.kind === "pr" && i.status === "open").sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at));
-  // A ticket nobody has started: no session in it, and none in the project it hangs under.
-  const started = new Set(app.sessions.map((s) => s.work_item_id));
-  const tickets = app.items.filter((i) => i.kind === "issue" && i.status === "open" && !started.has(i.id) && !(i.parent_id && started.has(i.parent_id))).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  // To pick up: the GitHub cards nobody has started (your issues and pull requests, and the ones whose review you were asked for), then your Linear issues.
+  const pickup = app.entries.filter((e) => e.group === "pickup" && e.item).map((e) => e.item!);
+  const waitingIds = new Set(pickup.map((i) => i.id));
+  const linear = useQuery(() => api.sourceCandidates("linear"), [], "linear-candidates");
+  const toPickUp: Pickup[] = [...pickup.map((item) => ({ kind: "item" as const, item })), ...(linear.data ?? []).map((issue) => ({ kind: "linear" as const, issue }))];
+  const prs = app.items.filter((i) => i.kind === "pr" && i.status === "open" && !waitingIds.has(i.id)).sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at));
   const projects = app.items.filter((i) => i.source === "manual" && i.status === "open" && !i.parent_id);
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
   const prHref = (pr: WorkItem) => {
@@ -126,33 +153,28 @@ export function HomeBoard() {
             title={pr.title}
             where={pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : undefined}
             end={prPhrase(pr)}
-            action={
-              pr.needs_attention ? (
-                <button type="button" className="btn home-start" onClick={() => void app.startWork(pr).catch(app.fail)}>
-                  Fix checks
-                </button>
-              ) : undefined
-            }
+            action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
           />
         )}
       />
       <Section
-        label="Tickets"
-        rows={tickets}
-        render={(t) => (
-          <Row
-            key={t.id}
-            href={routeHash({ view: "item", id: t.parent_id ?? t.id })}
-            glyph={<Glyph kind={t.changed_since_seen ? "unread" : "idle"} />}
-            title={t.title}
-            where={t.repo && t.number ? `${t.repo.split("/").pop()} #${t.number}` : undefined}
-            action={
-              <button type="button" className="btn home-start" onClick={() => void app.startWork(t).catch(app.fail)}>
-                Start
-              </button>
-            }
-          />
-        )}
+        label="To pick up"
+        rows={toPickUp}
+        render={(p) =>
+          p.kind === "item" ? (
+            <Row
+              key={p.item.id}
+              href={routeHash({ view: "item", id: p.item.id })}
+              glyph={<Glyph kind={p.item.kind === "pr" ? "pr" : p.item.changed_since_seen ? "unread" : "idle"} />}
+              title={p.item.title}
+              where={p.item.repo && p.item.number ? `${p.item.repo.split("/").pop()} #${p.item.number}` : undefined}
+              end={p.item.role === "review" ? "Review requested" : undefined}
+              action={<AddressAction itemId={p.item.id} intent={startIntent(p.item.role)} label={p.item.role === "review" ? INTENT_LABEL.review : "Start"} className="btn home-start" />}
+            />
+          ) : (
+            <Row key={p.issue.url} href={p.issue.url} glyph={<Glyph kind="idle" />} title={p.issue.title} where={p.issue.identifier} end={p.issue.state ?? undefined} action={<LinearStart issue={p.issue} />} />
+          )
+        }
       />
       <Section
         label="Todos"

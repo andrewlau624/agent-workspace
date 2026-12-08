@@ -9,7 +9,7 @@ import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
 import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
-import type { Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkItem } from "./types";
+import type { Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkIntent, WorkItem } from "./types";
 import type { Attachment } from "./liveTypes";
 import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
@@ -60,8 +60,9 @@ export interface AppState extends Toaster {
   createProject: (title: string | null) => void;
   /** Moves a session into a project, or out of any (null). Undo puts it back. */
   moveSession: (session: Session, workItemId: string | null) => void;
-  /** "Start" on a ticket: its worktree, its session and the first message in one go; lands on the session. */
-  startWork: (item: WorkItem) => Promise<void>;
+  /** "Start" on a ticket, or "address this" on a pull request (`itemId` may be the PR inside a project): the intent's
+   *  prompt goes to the session on the PR's branch, else a new one with its worktree; lands on the session. */
+  startWork: (itemId: string, intent?: WorkIntent | null) => Promise<void>;
   openPalette: (mode?: "keys") => void;
   /** Shows or hides the list pane (the rail stays). */
   toggleSidebar: () => void;
@@ -164,7 +165,7 @@ export function App() {
       // The project is listed and open before the backend has made it; the real one takes its place.
       const ghost = `${GHOST}${Date.now().toString(36)}`;
       const now = new Date().toISOString();
-      const row: WorkItem = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: now, parent_id: null, needs_attention: false, changed_since_seen: false };
+      const row: WorkItem = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: now, parent_id: null, needs_attention: false, changed_since_seen: false };
       const from = location.hash;
       go({ view: "item", id: ghost });
       optimistic<WorkItem[], WorkItem>("items", (list) => [row, ...list], api.projectCreate({ title: name }), (item) => (list) => [item, ...list.filter((i) => i.id !== item.id)]).then(
@@ -221,15 +222,15 @@ export function App() {
       const made = api.projectCreate({ title: name }).then((item) => api.sessionSetProject(session.id, item.id).then(() => item));
       const now = new Date().toISOString();
       const ghost = `${GHOST}${Date.now().toString(36)}`;
-      const row = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, parent_id: null, needs_attention: false, changed_since_seen: false } as WorkItem;
+      const row = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, parent_id: null, checks_failed: 0, needs_attention: false, changed_since_seen: false } as WorkItem;
       void optimistic<Session[], WorkItem>("sessions", (list) => list.map((s) => (s.id === session.id ? { ...s, work_item_id: ghost } : s)), made, (item) => (list) => list.map((s) => (s.id === session.id ? { ...s, work_item_id: item.id } : s))).catch(() => {});
       optimistic<WorkItem[], WorkItem>("items", (list) => [row, ...list], made, (item) => (list) => [item, ...list.filter((i) => i.id !== item.id)]).then((item) => notify("Made a project", { label: "Open", run: () => go({ view: "item", id: item.id }) }), fail);
     },
     [go, fail, notify],
   );
   const startWork = useCallback(
-    async (item: WorkItem) => {
-      const started = await api.workItemStart(item.id);
+    async (itemId: string, intent?: WorkIntent | null) => {
+      const started = await api.workItemStart(itemId, intent);
       // "Start" picks the place and the prompt; the mode is still yours (Settings).
       const mode = defaults.mode();
       if (mode) void api.sessionSetPermissionMode(started.session_id, mode).catch(fail);

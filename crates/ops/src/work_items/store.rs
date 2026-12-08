@@ -1,4 +1,4 @@
-use super::types::{ActivityItem, ActivityKind, Check, LinkedItem, ProjectPatch, ProjectResource, ResourceKind, UpstreamState, WorkItem, WorkItemKind, WorkItemStatus};
+use super::types::{ActivityItem, ActivityKind, Check, LinkedItem, ProjectPatch, ProjectResource, ResourceKind, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole, WorkItemStatus};
 use anyhow::{ensure, Context, Result};
 use cockpit_core::types::WorkItemSource;
 use cockpit_core::Db;
@@ -10,6 +10,8 @@ const PARENT: &str = "(SELECT r.work_item_id FROM project_resources r WHERE r.ki
 const MEMBERS: &str = "(SELECT w.id UNION SELECT r.ref_id FROM project_resources r WHERE r.work_item_id = w.id AND r.kind = 'github' AND r.ref_id IS NOT NULL)";
 /// GitHub events a person has to look at.
 const ATTENTION_KINDS: &str = "('pr_review_comment', 'issue_comment', 'pr_review', 'bot_review')";
+/// GitHub's review decision (and a review's state) when the reviewer asked for changes.
+pub(crate) const CHANGES_REQUESTED: &str = "changes_requested";
 
 /// `SELECT ... FROM work_items w`: every stored column plus `parent_id`, `needs_attention` and `changed_since_seen`.
 /// A project needs attention while it is open and one of its own pull requests (not one the user
@@ -25,7 +27,8 @@ fn select() -> String {
                              AND (COALESCE(m.unresolved_threads, 0) > 0 OR m.review_decision = 'changes_requested'
                                   OR EXISTS (SELECT 1 FROM pr_checks c WHERE c.work_item_id = m.id AND c.failed = 1)))
                    OR EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.kind IN {ATTENTION_KINDS} AND e.occurred_at > COALESCE(w.seen_at, '')))) AS needs_attention,
-                EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.occurred_at > COALESCE(w.seen_at, w.created_at)) AS changed_since_seen
+                EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.occurred_at > COALESCE(w.seen_at, w.created_at)) AS changed_since_seen,
+                (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.failed = 1) AS checks_failed
          FROM work_items w"
     )
 }
@@ -34,7 +37,7 @@ fn from_row(r: &Row) -> rusqlite::Result<WorkItem> {
     Ok(WorkItem {
         id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, url: r.get(4)?, repo: r.get(5)?, number: r.get(6)?, status: r.get(7)?, created_at: r.get(8)?, updated_at: r.get(9)?,
         description: r.get(10)?, pinned_at: r.get(11)?, upstream_state: r.get(12)?, role: r.get(13)?, author: r.get(14)?, body: r.get(15)?, head_ref: r.get(16)?, head_sha: r.get(17)?,
-        base_ref: r.get(18)?, review_decision: r.get(19)?, unresolved_threads: r.get(20)?, seen_at: r.get(21)?, parent_id: r.get(22)?, needs_attention: r.get(23)?, changed_since_seen: r.get(24)?,
+        base_ref: r.get(18)?, review_decision: r.get(19)?, unresolved_threads: r.get(20)?, seen_at: r.get(21)?, parent_id: r.get(22)?, needs_attention: r.get(23)?, changed_since_seen: r.get(24)?, checks_failed: r.get(25)?,
     })
 }
 
@@ -260,9 +263,11 @@ impl WorkItemStore<'_> {
         let conn = self.db.conn()?;
         for member in &members {
             let open = member.upstream_state.is_none_or(|s| s == UpstreamState::Open);
+            // The user can have an agent fix only what is theirs to change: an open pull request they do not just review.
+            let actionable = open && member.kind == Some(WorkItemKind::Pr) && member.role != Some(WorkItemRole::Review);
             let base = |id: String, kind: ActivityKind, occurred_at: String| ActivityItem {
                 id, kind, work_item_id: member.id.clone(), repo: member.repo.clone(), number: member.number, item_title: member.title.clone(), item_kind: member.kind,
-                author: None, body: String::new(), state: None, name: None, path: None, line: None, url: None, occurred_at, needs_attention: false, event_id: None,
+                author: None, body: String::new(), state: None, name: None, path: None, line: None, url: None, occurred_at, needs_attention: false, event_id: None, intent: None,
             };
             let mut stmt = conn.prepare(
                 "SELECT id, kind, author, body, url, occurred_at, json_extract(payload, '$.state'), json_extract(payload, '$.path'), json_extract(payload, '$.line')
@@ -291,14 +296,20 @@ impl WorkItemStore<'_> {
                     ActivityKind::BotReview | ActivityKind::Comment => unseen,
                     _ => false,
                 };
-                out.push(ActivityItem { author, body, state, path, line, url, needs_attention, event_id: Some(id), ..base(format!("event:{id}"), kind, occurred_at) });
+                let intent = match kind {
+                    ActivityKind::ReviewComment | ActivityKind::BotReview if member.unresolved_threads.is_some_and(|n| n > 0) => Some(WorkIntent::AddressReview),
+                    ActivityKind::Review if state.as_deref() == Some(CHANGES_REQUESTED) && member.review_decision.as_deref() == Some(CHANGES_REQUESTED) => Some(WorkIntent::AddressReview),
+                    _ => None,
+                }
+                .filter(|_| actionable);
+                out.push(ActivityItem { author, body, state, path, line, url, needs_attention, event_id: Some(id), intent, ..base(format!("event:{id}"), kind, occurred_at) });
             }
             let mut stmt = conn.prepare("SELECT name, status, conclusion, failed, url, COALESCE(completed_at, started_at, '') FROM pr_checks WHERE work_item_id = ?1")?;
             let checks = stmt.query_map([&member.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?)))?;
             for check in checks {
                 let (name, status, conclusion, failed, url, at) = check?;
                 let state = if conclusion.is_empty() { status } else { conclusion };
-                out.push(ActivityItem { state: Some(state), name: Some(name.clone()), url, needs_attention: failed && open, ..base(format!("check:{}:{name}", member.id), ActivityKind::Check, at) });
+                out.push(ActivityItem { state: Some(state), name: Some(name.clone()), url, needs_attention: failed && open, intent: (failed && actionable).then_some(WorkIntent::FixChecks), ..base(format!("check:{}:{name}", member.id), ActivityKind::Check, at) });
             }
         }
         out.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at).then_with(|| a.id.cmp(&b.id)));

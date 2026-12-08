@@ -13,6 +13,12 @@ cockpit_core::text_enum!(
     UpstreamState { Open, Closed, Merged }
 );
 cockpit_core::text_enum!(
+    /// What the agent is asked to do when work on an item starts or is handed to its session.
+    /// `Explain`: the ticket, then wait. `Review`: someone else's pull request the user reviews.
+    /// `FixChecks`: the failing checks. `AddressReview`: open threads and requested changes.
+    WorkIntent { Explain, Review, FixChecks, AddressReview }
+);
+cockpit_core::text_enum!(
     /// Why an issue or pull request is tracked. `Review`: someone asked for the user's review.
     /// `Linked`: the user attached it to a project by URL.
     WorkItemRole { Author, Assignee, Review, Linked }
@@ -64,6 +70,9 @@ pub struct WorkItem {
     /// since the user last opened the project (`mark_seen`).
     #[serde(default)]
     pub changed_since_seen: bool,
+    /// Failed check runs on this pull request's head commit (0 for an issue or a project).
+    #[serde(default)]
+    pub checks_failed: i64,
 }
 
 /// One check run on a pull request's head commit, as of the last sync (running ones included).
@@ -169,6 +178,10 @@ pub struct ActivityItem {
     pub needs_attention: bool,
     /// The `github_events` row behind it; a workflow can be run on it. `None` for checks.
     pub event_id: Option<i64>,
+    /// What the agent can be asked to do about it, while it is unresolved: a failed check, an
+    /// inline or bot review on a pull request with open threads, a review requesting changes.
+    /// `None` once resolved, and on pull requests the user only reviews.
+    pub intent: Option<WorkIntent>,
 }
 
 /// Where a session of a project runs.
@@ -204,4 +217,8 @@ pub struct StartedWork {
     pub place: SessionPlace,
     /// `false`: the project already had a session, which is the one returned.
     pub created_session: bool,
+    /// What the session was asked to do.
+    pub intent: WorkIntent,
+    /// `false` only when the project's existing session was returned with nothing sent to it.
+    pub prompted: bool,
 }

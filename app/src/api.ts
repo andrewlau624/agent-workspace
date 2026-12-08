@@ -48,6 +48,7 @@ import type {
   SessionOwner,
   SessionPlace,
   StartedWork,
+  WorkIntent,
   BragAdd,
   BragEdit,
   BragEntry,
@@ -249,7 +250,8 @@ export interface Backend {
   /** The user opened the session: its unseen dot clears. */
   sessionMarkSeen(sessionId: string): Promise<void>;
   /** Picks a project up: worktrees (a pull request's on its head branch), then a session whose first prompt explains the ticket. Idempotent. */
-  workItemStart(workItemId: string): Promise<StartedWork>;
+  /** `intent` null: the project's session as it is (a new one explains, or reviews a review request). With an intent its prompt goes to the session on the pull request's branch, else the project's latest one, else a new one. */
+  workItemStart(workItemId: string, intent?: WorkIntent | null): Promise<StartedWork>;
   /** Removes every worktree of the project; ones with uncommitted work are kept and reported unless `force`. */
   workItemCleanup(workItemId: string, force: boolean): Promise<Cleanup>;
   /** Links the repository cloned at `folder` (owner/name comes from its origin remote). */
@@ -477,7 +479,7 @@ const real: Backend = {
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),
-  workItemStart: (workItemId) => invoke("work_item_start", { workItemId }),
+  workItemStart: (workItemId, intent) => invoke("work_item_start", { workItemId, intent: intent ?? null }),
   workItemCleanup: (workItemId, force) => invoke("work_item_cleanup", { workItemId, force }),
   repoAdd: (folder) => invoke("repo_add", { folder }),
   repoList: () => invoke("repo_list"),

@@ -1,7 +1,7 @@
 // A project's connected sources: its GitHub pull requests and issues, Linear issues and links, each with its service's
 // mark. The section exists only when there is a source; adding one is an action (the project's "…" and Generate),
 // never an empty section. A pull request opens as the project's PR tab; anything else opens in the browser.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { BrandMark } from "../../components/BrandMark";
 import { Button, Dialog, Empty, Icon, Menu, QueryError, Segmented } from "../../components/ui";
@@ -60,6 +60,20 @@ export function describeSource(r: ProjectResource): { mark: string; title: strin
   const lin = h === "linear.app" ? linearId(r.value) : null;
   if (lin) return { mark: "linear", title: r.label ?? lin, id: r.label ? lin : null, state: r.state ?? null };
   return { mark: hostBrand(h), title: r.label ?? h, id: null, state: null };
+}
+
+/** Reads each Linear source's title and state through the backend once per mount, so the row is not the snapshot taken
+ *  when it was linked; `onResolved` reloads the list once they are read. A failed read is the caller's error. */
+export function useResolveLinear(projectId: string, sources: ProjectResource[], onResolved: () => void, onError: (message: string) => void) {
+  const asked = useRef(new Set<string>());
+  const fresh = sources.filter((r) => r.kind === "linear" && !asked.current.has(r.id));
+  const key = fresh.map((r) => r.id).join(" ");
+  useEffect(() => {
+    if (!fresh.length) return;
+    for (const r of fresh) asked.current.add(r.id);
+    void Promise.all(fresh.map((r) => api.projectSourceResolve(projectId, r.id))).then(onResolved, (e) => onError(humanError(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, key]);
 }
 
 export function Sources({ sources, findings, onOpenPr, onRemove, onAdd }: { sources: ProjectResource[]; findings: (repo: string, n: number) => number; onOpenPr: (itemId: string) => void; onRemove: (r: ProjectResource) => void; onAdd: () => void }) {

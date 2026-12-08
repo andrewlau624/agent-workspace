@@ -61,7 +61,7 @@ function need<T>(v: T | undefined, what: string): T {
 /** A project as the backend would create it. */
 const newItem = (title: string): WorkItem => ({
   id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
-  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false,
+  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false,
 });
 const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
 const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
@@ -105,9 +105,9 @@ function activityOf(wid: string): ActivityItem[] {
   const item = itemOf(wid);
   if (item.kind !== "pr") return [];
   const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, event_id: null };
-  const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open" }));
+  const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open", intent: c.failed && item.status === "open" ? "fix_checks" : null }));
   const said: ActivityItem[] = item.needs_attention
-    ? [{ ...base, id: "event:1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", state: null, name: null, path: "src/invoices/cursor.ts", line: 41, url: item.url, occurred_at: data.ago(50), needs_attention: true, event_id: 1 }]
+    ? [{ ...base, id: "event:1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", state: null, name: null, path: "src/invoices/cursor.ts", line: 41, url: item.url, occurred_at: data.ago(50), needs_attention: true, event_id: 1, intent: (item.unresolved_threads ?? 0) > 0 ? "address_review" : null }]
     : [];
   return [...said, ...checks].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
 }
@@ -653,14 +653,22 @@ export const mock: Backend = {
     const x = state.sessions.find((x) => x.id === id);
     if (x?.changed_since_seen) ((x.changed_since_seen = false), changed());
   },
-  workItemStart: async (wid) => {
-    const item = itemOf(wid);
-    const existing = state.sessions.find((x) => x.work_item_id === wid);
-    const ws = await mock.workItemCreateWorktree({ work_item_id: wid, repo_path: null, branch: item.head_ref });
+  workItemStart: async (wid, intent) => {
+    // An attached pull request starts work in the project it belongs to, on its own branch.
+    const given = itemOf(wid);
+    const item = given.parent_id ? itemOf(given.parent_id) : given;
+    const chosen = intent ?? (item.role === "review" ? "review" : "explain");
+    const own = state.sessions.filter((x) => x.work_item_id === item.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const existing = own.find((x) => given.head_ref && x.branch === given.head_ref) ?? own[0];
+    const ws = await mock.workItemCreateWorktree({ work_item_id: item.id, repo_path: null, branch: given.head_ref });
     const place = { cwd: ws.path, workspace_id: ws.id, repo: ws.repo, branch: ws.branch, additional_dirs: [], warning: null };
-    if (existing) return { work_item: structuredClone(item), session_id: existing.id, workspaces: [ws], place, created_session: false };
-    const ses = await mock.sessionStart({ harness: "claude_code", cwd: ws.path, prompt: `/explain ${item.url ?? item.title}`, model: null, permission_mode: null, work_item_id: wid, workspace_id: ws.id });
-    return { work_item: structuredClone(item), session_id: ses.id, workspaces: [ws], place, created_session: true };
+    const prompt = chosen === "explain" ? `/explain ${item.url ?? item.title}` : chosen === "review" ? `Review ${given.url ?? given.title}` : chosen === "fix_checks" ? `Fix the failing checks on ${given.url ?? given.title}` : `Address the open review on ${given.url ?? given.title}`;
+    if (existing) {
+      if (intent) await mock.sessionSend(existing.id, prompt);
+      return { work_item: structuredClone(item), session_id: existing.id, workspaces: [ws], place, created_session: false, intent: chosen, prompted: !!intent };
+    }
+    const ses = await mock.sessionStart({ harness: "claude_code", cwd: ws.path, prompt, model: null, permission_mode: null, work_item_id: item.id, workspace_id: ws.id });
+    return { work_item: structuredClone(item), session_id: ses.id, workspaces: [ws], place, created_session: true, intent: chosen, prompted: true };
   },
   workItemCleanup: async (wid) => {
     const removed = state.workspaces.filter((w) => w.work_item_id === wid && w.kind === "worktree");

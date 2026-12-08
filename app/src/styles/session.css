@@ -137,6 +137,8 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: var(--spac
 .prx-finding-title .prx-where { flex: 0 1 40%; }
 .prx-check { min-width: 0; }
 .prx-check .prx-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "Fix checks" / "Address review" sit at the end of their line, no taller than it. */
+.prx-check .quiet-add, .prx-who .quiet-add, .prx-meta .quiet-add { flex: none; height: var(--ctl-sm); margin-left: auto; }
 .prx-title { overflow-wrap: anywhere; }
 .prx-body { color: var(--ink-2); font-size: var(--text-sm); }
 
