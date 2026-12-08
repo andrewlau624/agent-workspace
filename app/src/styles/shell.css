@@ -306,6 +306,9 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .home-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .home-end { flex: none; margin-left: auto; color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+/* A session row's "…" shows on hover or focus, like the sidebar's. */
+.home-row > .menu { flex: none; opacity: 0; }
+.home-row:hover > .menu, .home-row:focus-within > .menu, .home-row > .menu[data-open] { opacity: 1; }
 
 /* ───────── the sidebar: labelled, or icons only when collapsed ───────── */
 .app[data-side="open"] { grid-template-columns: var(--side-w) minmax(0, 1fr); }

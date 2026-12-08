@@ -47,6 +47,7 @@ import type {
   SearchHit,
   SessionOwner,
   SessionPlace,
+  Place,
   StartedWork,
   BragAdd,
   BragEdit,
@@ -242,6 +243,10 @@ export interface Backend {
   projectAddRepo(workItemId: string, folder: string): Promise<ProjectResource>;
   /** Where a new session of the project would run. Creates nothing. */
   projectPlace(workItemId: string): Promise<SessionPlace>;
+  /** Every folder a new session of the project can run in: its worktrees, folders and repos, its sessions' folders, and every worktree git lists for those repos. */
+  projectPlaces(workItemId: string): Promise<Place[]>;
+  /** Every folder the session can open a terminal in: its own first, then its project's, its child sessions', and every worktree git lists for those repos. */
+  sessionPlaces(sessionId: string): Promise<Place[]>;
   /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
   projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
   /** The user looked at the project: what was said so far stops asking for attention. */
@@ -474,6 +479,8 @@ const real: Backend = {
   projectResourceSetPrimary: (resourceId) => invoke("project_resource_set_primary", { resourceId }),
   projectAddRepo: (workItemId, folder) => invoke("project_add_repo", { workItemId, folder }),
   projectPlace: (workItemId) => invoke("project_place", { workItemId }),
+  projectPlaces: (workItemId) => invoke("project_places", { workItemId }),
+  sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),

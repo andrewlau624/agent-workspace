@@ -6,8 +6,8 @@ import { prefetchSession } from "../../components/shell/Kept";
 import { Button, Dialog, Empty, Icon, IconButton, InlineEdit, Menu, QueryError, type IconName } from "../../components/ui";
 import { humanError } from "../../lib/errors";
 import { useAction, useQuery, useStored, useViewCommands } from "../../lib/hooks";
-import { baseName, isScratch, sessionTitle } from "../../lib/model";
-import type { Session, Workspace } from "../../types";
+import { sessionTitle } from "../../lib/model";
+import type { Session } from "../../types";
 import { Note } from "../session/Artifacts";
 import { Canvas } from "./Canvas";
 import { Dashboard } from "./Dashboard";
@@ -21,23 +21,6 @@ export const PROJECT_SHORTCUTS = [
   { keys: "⌘T", label: "New session in the project" },
   { keys: "⌘W", label: "Back to Home" },
 ];
-
-/** A folder a project's chats and terminals can run in: a worktree, or a folder its chats already use. */
-export interface Place {
-  label: string;
-  path: string;
-  workspaceId?: string;
-}
-/** Worktrees first, then the folders the project's chats run in, most recent first. No scratch folders. */
-export function projectPlaces(workspaces: Workspace[], sessions: Session[]): Place[] {
-  const places: Place[] = [];
-  const add = (path: string | null, label: string | null, workspaceId?: string) => {
-    if (path && !isScratch(path) && !places.some((p) => p.path === path)) places.push({ path, label: label ?? baseName(path), workspaceId });
-  };
-  for (const w of workspaces) add(w.path, w.repo ? `${baseName(w.repo)}${w.branch ? ` · ${w.branch}` : ""}` : null, w.id);
-  for (const s of sessions) add(s.cwd, null, s.workspace_id ?? undefined);
-  return places;
-}
 
 // The right side of the tab strip, where the session on screen puts its tags, chips, "…" and panel toggle (SessionView).
 let slot: HTMLElement | null = null;

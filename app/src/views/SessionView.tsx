@@ -3,13 +3,15 @@ import { createPortal } from "react-dom";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
-import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
+import { Empty, Icon, IconButton, InlineEdit } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection } from "../types";
-import { projectPlaces, renameTab, useTabstripSlot } from "./project/ProjectView";
+import { SessionMenu } from "../components/SessionMenu";
+import { useTerminalAsked } from "../lib/terminalAsk";
+import { renameTab, useTabstripSlot } from "./project/ProjectView";
 import { ContextMenu, contextUse } from "./session/Inspector";
 import { useLive } from "./session/live";
 import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl } from "./session/ModelMenu";
@@ -94,9 +96,6 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   // The pull request on the session's branch.
   const pr = sessionPr(session, app.items);
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
-  // In a project: every folder its terminals may open in.
-  const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id]);
-  const places = project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : undefined;
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });
   const mode = useModeControl({ sessionId: session.id, inspection });
@@ -123,6 +122,14 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
     ro.observe(el);
     return () => ro.disconnect();
   }, [ws.open, ws.width]);
+  // "Rename" in the "…" of a chat outside a project: its title becomes the field (a new key starts it editing).
+  const [renaming, setRenaming] = useState(0);
+  // "Open terminal in…" from any menu of this session: the panel opens on its terminals, and they open the one asked for.
+  const terminalAsked = useTerminalAsked(session.id);
+  useEffect(() => {
+    if (terminalAsked && !(ws.open && ws.tab === "terminal")) show("terminal");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalAsked]);
   // The context ring is said only once it matters.
   const fuller = (contextUse(inspection)?.ratio ?? 0) >= 0.5;
 
@@ -153,14 +160,14 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             )}
           </span>
           <span className="crumb-end">
-            <Menu
-              items={[
-                inStrip && { label: "Rename", icon: "edit", onSelect: () => renameTab(`s:${session.id}`) },
+            <SessionMenu
+              session={session}
+              onRename={inStrip ? () => renameTab(`s:${session.id}`) : () => setRenaming((n) => n + 1)}
+              before={[
                 { label: "Terminal", icon: "terminal", onSelect: () => show("terminal") },
                 hasAgents && { label: "Agents", icon: "fork", onSelect: () => openAgent(null) },
                 { label: "Notes", icon: "file", onSelect: () => show("notes") },
                 { label: "Inspector", icon: "gauge", onSelect: () => show("inspector") },
-                { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
               ]}
             />
             {changes && (
@@ -194,7 +201,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
               )}
               <Icon name="chevron-right" size="sm" />
               {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
-              <InlineEdit className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
+              <InlineEdit key={renaming} editing={renaming > 0} className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
             </span>
             {controls}
           </header>
@@ -202,7 +209,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
 
         <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} onOpenAgent={openAgent} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
-      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, pr, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
     </div>
   );
 }

@@ -8,6 +8,11 @@ pub fn home() -> PathBuf {
     }
 }
 
+/// Where a session started with no folder runs: one fresh folder per session under here.
+pub fn scratch() -> PathBuf {
+    home().join("scratch")
+}
+
 pub fn db_path() -> PathBuf {
     home().join("cockpit.db")
 }

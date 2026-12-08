@@ -5,7 +5,6 @@ import type { Session, SessionChanges, SessionInspection, WorkItem } from "../..
 import type { ChildSession } from "../../../agentsApi";
 import type { Live } from "../live";
 import { agentEntries, AgentsPanel } from "./Agents";
-import type { Place } from "../../project/ProjectView";
 import { Artifacts } from "../Artifacts";
 import { Inspector } from "../Inspector";
 import { Changes } from "./Changes";
@@ -19,8 +18,6 @@ export type PanelTab = "changes" | "pr" | "agents" | "terminal" | "notes" | "ins
 /** Everything a tab may need about the session it sits beside. */
 export interface PanelContext {
   session: Session;
-  /** In a project: every folder its terminals may open in. */
-  places?: Place[];
   inspection: SessionInspection | undefined;
   unshaped: number;
   changes: SessionChanges | null;
@@ -76,7 +73,7 @@ export const PANEL_TABS: PanelTabDef[] = [
     label: "Terminal",
     Body: ({ ctx }) => (
       <Suspense fallback={null}>
-        <Terminals session={ctx.session} places={ctx.places} />
+        <Terminals session={ctx.session} />
       </Suspense>
     ),
   },

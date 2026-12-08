@@ -7,6 +7,7 @@ use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::types::StartOpts;
 use cockpit_core::types::Harness;
+use cockpit_ops::places::{Place, PlaceService};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
@@ -636,6 +637,22 @@ pub async fn project_generate_links(db: State<'_, Db>, work_item_id: String) -> 
 pub async fn project_place(db: State<'_, Db>, work_item_id: String) -> CmdResult<SessionPlace> {
     let db = db.inner().clone();
     blocking(move || WorkItemService::new(&db).place(&Config::load()?, &work_item_id, false)).await
+}
+
+/// Every folder a new session of the project can run in: its worktrees, folders and repos, the
+/// folders its sessions use, and every worktree git lists for those repos.
+#[tauri::command]
+pub async fn project_places(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<Place>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_project(&work_item_id)).await
+}
+
+/// Every folder the session can open a terminal in: its own first, then its project's, the
+/// folders of the sessions it started, and every worktree git lists for those repos.
+#[tauri::command]
+pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_session(&session_id)).await
 }
 
 /// For `session_start`: the project's place, with missing worktrees created.

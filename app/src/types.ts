@@ -121,7 +121,11 @@ export interface StartSessionRequest {
   profile_id?: string | null;
   /** Connectors left out of this session only. Their processes are not started. */
   connectors_off?: string[];
+  /** "scratch": "No folder" picked on purpose (a fresh scratch folder, also in a project; no `cwd`). Default "auto". */
+  folder?: FolderChoice;
 }
+/** What the composer's folder chip says: "auto" = `cwd` if given, else where the project works, else scratch. */
+export type FolderChoice = "auto" | "scratch";
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
 
@@ -301,6 +305,15 @@ export interface SessionPlace {
   branch: string | null;
   additional_dirs: string[];
   warning: string | null; // a repo of the project that could not be used, and why
+}
+/** A folder a session can run in or open a terminal in (cockpit_ops::places::Place): an app-known folder or a worktree git lists. */
+export interface Place {
+  path: string;
+  repo: string | null; // null: not in a git repo
+  branch: string | null; // null outside git or on a detached HEAD
+  label: string; // "name · branch", or the folder's name
+  workspace_id: string | null; // the app's worktree row, when it has one
+  is_cwd: boolean; // the session's own folder (never for a project's places)
 }
 export interface StartedWork {
   work_item: WorkItem;

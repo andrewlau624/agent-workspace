@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
+import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, Place, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
@@ -63,6 +63,18 @@ const newItem = (title: string): WorkItem => ({
   id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
   description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false,
 });
+function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null): Place[] {
+  const places: Place[] = [];
+  const add = (path: string | null, repo: string | null, branch: string | null, workspace_id: string | null) => {
+    if (!path || places.some((p) => p.path === path)) return;
+    const name = path.split("/").filter(Boolean).pop() ?? path;
+    places.push({ path, repo, branch, label: repo ? `${repo.split("/").pop()} · ${branch ?? name}` : name, workspace_id, is_cwd: path === cwd });
+  };
+  add(cwd, null, null, null);
+  for (const w of state.workspaces) if (wid && w.work_item_id === wid) add(w.path, w.repo, w.branch, w.id);
+  for (const x of sessions) add(x.cwd, x.repo, x.branch, x.workspace_id);
+  return places;
+}
 const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
 const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
 const artifactOf = (aid: string): Artifact => need(state.artifacts.find((a) => a.id === aid), `artifact ${aid}`);
@@ -643,6 +655,13 @@ export const mock: Backend = {
     const folders = resources.filter((r) => r.work_item_id === wid && r.kind === "folder").sort((a, b) => Number(b.is_primary) - Number(a.is_primary)).map((r) => r.value);
     const dirs = [...(ws?.path ? [ws.path] : []), ...folders];
     return { cwd: dirs[0] ?? null, workspace_id: ws?.id ?? null, repo: ws?.repo ?? itemOf(wid).repo, branch: ws?.branch ?? null, additional_dirs: dirs.slice(1), warning: null };
+  },
+  // No git here: the places are the project's worktree rows and the folders its sessions (and a session's children) use.
+  projectPlaces: async (wid) => delay(mockPlaces(null, state.sessions.filter((x) => x.work_item_id === wid), wid)),
+  sessionPlaces: async (sid) => {
+    const ses = need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
+    const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
+    return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
   },
   projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {

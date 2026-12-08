@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Page } from "../../components/layout";
@@ -8,7 +8,7 @@ import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/mod
 import { defaults } from "../../lib/modes";
 import type { Harness } from "../../types";
 import type { ProfileEntry } from "../../agentsApi";
-import { projectPlaces } from "../project/ProjectView";
+import { startFolder, type PickedFolder } from "../../lib/places";
 import { HomeBoard } from "./Board";
 import { Composer, putDraft, useDraft, type Attached } from "../session/Composer";
 import { SettingsMenu, useModeControl, useModelControl, type Choice } from "../session/ModelMenu";
@@ -24,8 +24,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const app = useApp();
   const [choice, setChoice] = useState<Choice>(() => ({ model: defaults.model(), mode: defaults.mode() }));
   const [projectId, setProjectId] = useState<string | null>(presetProject ?? null);
-  // undefined: not chosen, so a project's own folder applies. null: no folder, on purpose.
-  const [picked, setPicked] = useState<string | null | undefined>(presetFolder);
+  // undefined: not chosen, so a project's own place applies. null: no folder, on purpose.
+  const [picked, setPicked] = useState<PickedFolder>(presetFolder);
   const [harness, setHarness] = useState<Harness>("claude_code");
   // An agent's "Use" opens Home with that agent picked.
   const [profileId, setProfileId] = useState<string | null>(() => {
@@ -36,10 +36,18 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   useEffect(() => (setProjectId(presetProject ?? null), setPicked(presetFolder)), [presetProject, presetFolder]);
 
   const project = app.items.find((i) => i.id === projectId) ?? null;
-  const workspaces = useQuery(() => (projectId ? api.workspacesList(projectId) : Promise.resolve([])), [projectId]);
-  const places = useMemo(() => (project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : []), [project, workspaces.data, app.sessions]);
-  const place = picked === undefined ? places[0] : places.find((p) => p.path === picked);
-  const folder = picked === undefined ? (place?.path ?? null) : picked;
+  // The project's places (its worktrees, folders and repos, every worktree git lists for them), and where its sessions start.
+  const placesQuery = useQuery(() => (projectId ? api.projectPlaces(projectId) : Promise.resolve([])), [projectId]);
+  const startsAt = useQuery(() => (projectId ? api.projectPlace(projectId) : Promise.resolve(null)), [projectId]);
+  const failed = placesQuery.error ?? startsAt.error;
+  useEffect(() => {
+    if (failed) app.fail(failed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failed]);
+  const places = placesQuery.data ?? [];
+  // Not chosen: shown where the project's sessions start; the backend picks (and makes) it when the session starts.
+  const folder = picked === undefined ? (startsAt.data?.cwd ?? null) : picked;
+  const place = places.find((p) => p.path === folder);
 
   const [draft, setDraft] = useDraft(`new:${projectId ?? ""}`);
   const [attached, setAttached] = useState<Attached[]>([]);
@@ -58,7 +66,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     const key = `new:${projectId ?? ""}`;
     setDraft("");
     setAttached([]);
-    app.start({ prompt, cwd: folder, workItemId: project?.id, workspaceId: place?.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
+    const where = startFolder(picked, places);
+    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
       () => {},
       () => (putDraft(key, prompt), setAttached((now) => (now.length ? now : files))),
     );
@@ -69,7 +78,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     ...places.map((p, n) => ({ label: p.label, title: p.path, section: n === 0 ? project?.title : undefined, checked: folder === p.path, onSelect: () => setPicked(p.path) })),
     ...recent.map((p, n) => ({ label: baseName(p), title: p, section: n === 0 ? "Recent" : undefined, checked: folder === p, onSelect: () => setPicked(p) })),
     { label: "Choose a folder…", icon: "folder", onSelect: () => void api.pickFolder().then((f) => f && setPicked(f), app.fail) },
-    { label: "No folder", checked: folder === null, onSelect: () => setPicked(null) },
+    { label: "No folder", checked: picked === null || (picked === undefined && folder === null && !startsAt.data?.repo), onSelect: () => setPicked(null) },
   ];
   const projects = app.entries.filter((e) => e.item && !e.done && e.group !== "pickup");
   const projectItems: MenuItem[] = [
@@ -107,7 +116,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
             <>
               <SettingsMenu model={harness === "claude_code" ? model : { label: "", items: [] }} mode={mode} />
               <span data-pick="folder">
-                <Menu align="start" label="Where it runs" items={folderItems} trigger={chip(folder ? (place?.label ?? baseName(folder)) : "No folder", folder ?? undefined)} />
+                <Menu align="start" label="Where it runs" items={folderItems} trigger={chip(folder ? (place?.label ?? baseName(folder)) : picked === undefined && startsAt.data?.repo ? `${baseName(startsAt.data.repo)} · new worktree` : "No folder", folder ?? undefined)} />
               </span>
               {!embedded && (
                 <span data-pick="project">
