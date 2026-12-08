@@ -5,6 +5,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$HOME/.local/bin/cockpit"
 TS="$(date +%Y%m%d-%H%M%S)"
+for tool in cargo python3 claude bun; do
+  command -v "$tool" >/dev/null || { echo "install.sh: $tool is not on PATH" >&2; exit 1; }
+done
 mkdir -p "$HOME/.cockpit/backup" "$HOME/.cockpit/workflows" "$HOME/.local/bin"
 
 echo "1/6 build and install the cockpit binary -> $BIN"

@@ -2,6 +2,8 @@
 # publishes a GitHub Release named after the tag: .dmg downloads, the .app.tar.gz bundles and their
 # signatures the updater installs, and latest.json, which installed apps read
 # (tauri.conf.json > plugins.updater.endpoints). The release stays a draft until both builds are up.
+# The tagged commit first passes the whole CI workflow (ci.yml, called here), so a tag pushed before
+# CI finished on main cannot ship a commit whose checks fail.
 name: Release
 
 on:
@@ -16,7 +18,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   draft:
+    needs: ci
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}

@@ -7,6 +7,10 @@ but nothing joins them. In the real app today you cannot get from "an issue assi
 on it in a worktree with an explainer" without editing a TOML file by hand, and for an existing PR you cannot
 get a worktree at all.
 
+Status (checked on main 8d1f9f1): the worktree gap is fixed. `workItemCreateWorktree` → `WorkItemService::create_worktree`
+(`crates/ops/src/work_items/service.rs`) checks out a PR's head branch; repos are linked from the app, not TOML.
+The per-item P1 list below was not re-checked line by line.
+
 ## How this was checked
 
 - Code reading of `crates/ops`, `crates/agents`, `app/src-tauri/src`, `app/src`, `sidecar/claude`, `workflows/`, `skills/`.

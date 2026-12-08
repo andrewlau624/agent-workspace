@@ -13,6 +13,11 @@ cd "$ROOT"
 
 [ $# -eq 1 ] || { echo "usage: scripts/version.sh patch|minor|major|X.Y.Z" >&2; exit 2; }
 [ -z "$(git status --porcelain)" ] || { echo "version.sh: commit or stash your changes first" >&2; exit 1; }
+# Every tool the script runs, checked before any file is edited: a missing cargo used to leave a
+# half-bumped tree (versions edited, Cargo.lock not).
+for tool in git sed cargo; do
+  command -v "$tool" >/dev/null || { echo "version.sh: $tool is not on PATH (see CLAUDE.md for the PATH setup)" >&2; exit 1; }
+done
 
 current="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
 IFS=. read -r major minor patch <<<"${current%%-*}"
@@ -25,6 +30,9 @@ case "$1" in
 esac
 git rev-parse -q --verify "refs/tags/v$next" >/dev/null && { echo "version.sh: tag v$next exists" >&2; exit 1; }
 echo "$current -> $next"
+# The tree was clean above, so any exit before the release commit puts every edited file back.
+committed=""
+trap '[ -n "$committed" ] || { echo "version.sh: failed; restoring the tree" >&2; git checkout -q -- .; }' EXIT
 
 # Cargo: the workspace version, and the path dependencies that pin it (`version = "X.Y.Z", path = ...`).
 sed -i '' "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$next\"/" Cargo.toml
@@ -61,6 +69,7 @@ rm -f "$section"
 
 git add Cargo.toml Cargo.lock crates app/src-tauri/Cargo.toml app/package.json sidecar/claude/package.json CHANGELOG.md
 git commit -q -m "Release v$next"
+committed=1
 git tag -a "v$next" -m "Release v$next"
 echo "Committed and tagged v$next (local only)."
 echo "To reword the notes first: edit CHANGELOG.md, git commit --amend -a --no-edit, git tag -fa v$next -m \"Release v$next\""

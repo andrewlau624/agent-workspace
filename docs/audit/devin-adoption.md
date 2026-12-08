@@ -666,6 +666,7 @@ Order: WS0 → WS1 and WS2 and WS5 and WS6 and WS7 in parallel → WS3 (needs WS
 1. **Typeface and palette.** The reference look needs a neutral grotesque and white surfaces. Recommended default: bundle Inter for the UI, keep IBM Plex Mono for code, and retire the warm paper and the terracotta accent. The alternative is to keep Plex Sans and the warm tint on the new layout, which costs nothing extra but will not look like the reference.
 
 2. **Canvas.** Recommended default: remove it from navigation now, migrate its notes and links into artifacts and project resources, keep the table for one release, then delete. The alternative is to keep it as a view of the Project overview, which keeps a second store and the gesture work listed in `interaction.md` §6.
+   Status (checked on main 8d1f9f1): still open. Canvas is an always-present project tab (`app/src/views/project/ProjectView.tsx`).
 
 3. **Where connectors are written.** The connectors screen changes the Claude CLI's own configuration, which the same servers then use in your terminal sessions too. Recommended default: allow it, through `claude mcp` only, with new connectors scoped to the project unless you choose "Everywhere". The alternative is app-only connectors passed to sessions at start, which leaves your CLI config untouched but means a connector added here does not exist in the terminal.
 
