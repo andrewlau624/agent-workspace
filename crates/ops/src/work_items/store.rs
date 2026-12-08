@@ -364,7 +364,10 @@ impl WorkItemStore<'_> {
     /// folder (or repo) of a project is its primary one; `primary` makes this one it.
     pub fn add_resource(&self, project_id: &str, kind: ResourceKind, value: &str, label: Option<&str>, primary: bool, ref_id: Option<&str>) -> Result<String> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        // Immediate: it reads, then writes. A deferred transaction whose snapshot another connection
+        // wrote past (a session's events) cannot take the write lock and fails at once with
+        // "database is locked"; an immediate one waits its turn (busy timeout).
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let known: i64 = tx.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [project_id], |r| r.get(0))?;
         ensure!(known == 1, "no work item {project_id}");
         let place = matches!(kind, ResourceKind::Folder | ResourceKind::Repo);
