@@ -117,6 +117,15 @@ pub enum ItemCmd {
         #[arg(long)]
         primary: bool,
     },
+    /// Add to the project of a session what its agent made or found (the MCP `link_to_project` tool).
+    Link {
+        #[arg(long)]
+        session: String,
+        kind: crate::work_items::ResourceKind,
+        value: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
     RemoveResource { resource_id: String },
     /// Add a repository (its clone folder) the project also works in.
     AddRepo { id: String, folder: PathBuf },
@@ -585,6 +594,7 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
         ItemCmd::Update { id, title, description, pinned, done } => println!("{}", serde_json::to_string_pretty(&svc.update(&id, &ProjectPatch { title, description, pinned, done })?)?),
         ItemCmd::Resources { id } => println!("{}", serde_json::to_string_pretty(&svc.resources(&id)?)?),
         ItemCmd::AddResource { id, kind, value, label, primary } => println!("{}", serde_json::to_string_pretty(&svc.add_resource(&id, kind, &value, label.as_deref(), primary)?)?),
+        ItemCmd::Link { session, kind, value, label } => println!("{}", serde_json::to_string_pretty(&svc.link_for_session(&session, kind, &value, label.as_deref())?)?),
         ItemCmd::RemoveResource { resource_id } => svc.remove_resource(&resource_id)?,
         ItemCmd::AddRepo { id, folder } => println!("{}", serde_json::to_string_pretty(&svc.add_repo(&Config::load()?, &id, &folder)?)?),
         ItemCmd::Start { id } => {

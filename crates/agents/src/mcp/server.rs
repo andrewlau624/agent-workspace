@@ -175,6 +175,19 @@ impl Tools {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
+    /// Adds a resource to the session's project through `cockpit item link` (the ops crate owns projects).
+    pub async fn link_to_project(&self, kind: &str, value: &str, label: Option<&str>) -> Result<String> {
+        let session = self.session_id().context("no session to link from: this tool works inside an Agent Cockpit session")?;
+        let mut command = tokio::process::Command::new(&self.cockpit_exe);
+        command.args(["item", "link", "--session", &session, kind, value]).current_dir(&self.cwd);
+        if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
+            command.args(["--label", label]);
+        }
+        let output = command.output().await.with_context(|| format!("run {} item link", self.cockpit_exe.display()))?;
+        anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
     /// The project's generated wiki, through `cockpit wiki` (the ops crate owns it): the pages
     /// matching `query`, or with `page` that page in full. Read-only; no model call.
     pub async fn wiki_search(&self, query: &str, page: Option<&str>) -> Result<String> {
@@ -235,6 +248,17 @@ pub struct PublishArtifactParams {
     pub title: String,
     /// The artifact body in Markdown. Use ```mermaid fenced blocks for diagrams.
     pub markdown: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LinkToProjectParams {
+    /// What it is: `github` (an issue or pull request URL), `linear` (a Linear issue URL), `url` (any other web page), `file` or `folder` (an absolute path).
+    pub kind: String,
+    /// The URL or absolute path.
+    pub value: String,
+    /// A short name for it; optional.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -322,6 +346,14 @@ impl CockpitMcp {
     #[tool(description = "Propose a new Agent Cockpit automation from a plain-words description (what it should do, and when or on what GitHub event). The description is turned into a definition and validated, and the user gets a decision card showing its trigger, scope, autonomy and budget. It is created only if they approve; this tool never creates or enables anything by itself. Use it when the user asks for something to happen on a schedule or whenever something happens on GitHub.")]
     async fn automation_propose(&self, Parameters(p): Parameters<AutomationProposeParams>) -> Result<CallToolResult, McpError> {
         match self.tools.automation_propose(&p.description).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "Add something to the project this session belongs to, so the user and every later session of the project see it: a pull request or issue you opened or that the work depends on, a ticket you filed, a document or page you wrote or rely on. Use it whenever you create or find such a thing, including ones the user's message points to. Fails when the session belongs to no project, or when the issue or pull request already belongs to another project (it stays there).")]
+    async fn link_to_project(&self, Parameters(p): Parameters<LinkToProjectParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.link_to_project(&p.kind, &p.value, p.label.as_deref()).await {
             Ok(out) => ok(out),
             Err(e) => failed(e),
         }
@@ -686,6 +718,19 @@ mod tests {
         assert!(tools.publish_artifact("???", "x").is_err());
         assert!(tools.publish_artifact("ok", " ").is_err());
         assert_eq!(slugify("  Héllo --- World!  "), "h-llo-world");
+    }
+
+    #[tokio::test]
+    async fn link_to_project_runs_cockpit_item_link_for_the_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _db, base) = tools(Some("s1"));
+        let exe = dir.path().join("cockpit");
+        std::fs::write(&exe, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let linked = Tools { cockpit_exe: exe, ..base };
+        assert_eq!(linked.link_to_project("github", "https://github.com/acme/web/pull/7", Some("The fix")).await.unwrap(), "item|link|--session|s1|github|https://github.com/acme/web/pull/7|--label|The fix|");
+        let (_other, _db, outside) = tools(None);
+        assert!(outside.link_to_project("url", "https://x.dev", None).await.unwrap_err().to_string().contains("no session"));
     }
 
     #[tokio::test]

@@ -204,43 +204,21 @@ impl<'a> WorkItemService<'a> {
         self.resource(project_id, &id)
     }
 
-    /// Attaches the GitHub issues and pull requests and the Linear issues that `text` links to (a
-    /// session's first prompt) to the project, so every session of it is told about them. Returns
-    /// each link that could not be attached (one already in another project, which stays there), with why.
-    pub fn link_mentioned(&self, id: &str, text: &str) -> Result<Vec<String>> {
-        let project = self.require(&self.store.project_of(id)?)?;
-        let mut refused = vec![];
-        for word in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')) {
-            let (kind, url) = match (parse_github_url(word), parse_linear_url(word)) {
-                (Some((_, _, _, url)), _) => (ResourceKind::Github, url),
-                (None, Some((_, url))) => (ResourceKind::Linear, url),
-                (None, None) => continue,
-            };
-            if project.url.as_deref() == Some(url.as_str()) {
-                continue;
-            }
-            // `attach` moves an item out of the project it is in: a link in a prompt does not.
+    /// Adds something to the project of the session: what its agent made or found that belongs to
+    /// it (the cockpit `link_to_project` tool). An issue or pull request already in another project
+    /// stays there; the agent is told so.
+    pub fn link_for_session(&self, session_id: &str, kind: ResourceKind, value: &str, label: Option<&str>) -> Result<ProjectResource> {
+        let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
+        let project = session.work_item_id.with_context(|| format!("session {session_id} belongs to no project"))?;
+        let project = self.store.project_of(&project)?;
+        if kind == ResourceKind::Github {
+            let (_, _, _, url) = parse_github_url(value).with_context(|| format!("`{value}` is not a GitHub issue or pull request URL"))?;
             if let Some(item) = self.store.by_url(&url)? {
                 let owner = self.store.project_of(&item.id)?;
-                if owner != item.id && owner != project.id {
-                    refused.push(format!("{url}: already belongs to project {owner}"));
-                    continue;
-                }
-            }
-            if let Err(e) = self.add_resource(&project.id, kind, &url, None, false) {
-                refused.push(format!("{url}: {e:#}"));
+                ensure!(owner == item.id || owner == project, "{url} already belongs to project {owner}; it stays there");
             }
         }
-        Ok(refused)
-    }
-
-    /// A session made a pull request or ticket (`text` is what the tool returned): it joins the
-    /// session's project, if it has one. Returns the links that could not be attached, with why.
-    pub fn link_created(&self, session_id: &str, text: &str) -> Result<Vec<String>> {
-        match SessionService::new(self.db).get(session_id)?.and_then(|s| s.work_item_id) {
-            Some(project) => self.link_mentioned(&project, text),
-            None => Ok(vec![]),
-        }
+        self.add_resource(&project, kind, value, label, false)
     }
 
     /// Records what a source's service says about it: its title (the label) and its state.
@@ -529,7 +507,7 @@ impl<'a> WorkItemService<'a> {
         if let Some(warning) = &place.warning {
             lines.push(format!("Setting up the project's worktrees failed: {warning}. Tell me before working around it."));
         }
-        lines.push("Pull requests and tickets you create in this session are added to this project.".to_owned());
+        lines.push("When you create or find something that belongs to this project (a pull request, an issue or ticket, a document, a link, including ones my messages point to), add it with the cockpit `link_to_project` tool.".to_owned());
         for member in self.store.members(&project.id)?.iter().filter(|m| m.body.as_deref().is_some_and(|b| !b.trim().is_empty())) {
             let body: String = member.body.as_deref().unwrap_or_default().chars().take(TICKET_CHARS).collect();
             lines.push(String::new());
@@ -970,27 +948,24 @@ pub(crate) mod tests {
         let worktree = place.cwd.clone().unwrap();
         let text = svc.session_brief(&project.id, &place).unwrap().text;
         assert!(text.contains(&format!("You are in {worktree}, a worktree on branch `feat/keyset`.")) && !text.contains("scratch") && !text.contains("failed"), "{text}");
-        // Links in a first prompt join the project: a comment's URL is its pull request; one of another project is refused, not moved.
+        // What a session of the project links joins it; one already in another project stays there; a session outside any project cannot link.
+        session(&db, "s-in");
+        SessionService::new(&db).set_work_item("s-in", Some(&project.id)).unwrap();
+        svc.link_for_session("s-in", ResourceKind::Github, "https://github.com/acme/api/pull/3#issuecomment-1", None).unwrap();
+        svc.link_for_session("s-in", ResourceKind::Linear, "https://linear.app/acme/issue/eng-40/x", None).unwrap();
+        svc.link_for_session("s-in", ResourceKind::Url, "https://docs.acme.dev/plan", Some("Plan")).unwrap();
+        let values: Vec<String> = svc.resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
+        for expected in ["https://github.com/acme/api/pull/3", "https://linear.app/acme/issue/ENG-40", "https://docs.acme.dev/plan"] {
+            assert!(values.contains(&expected.to_owned()), "{values:?}");
+        }
         tracked(&db, "pr-other", "pr", "acme/web", 9, "Elsewhere", None);
         let elsewhere = svc.create("Elsewhere").unwrap();
         svc.add_resource(&elsewhere.id, ResourceKind::Github, "https://github.com/acme/web/pull/9", None, false).unwrap();
-        let refused = svc.link_mentioned(&project.id, "address (https://github.com/acme/api/pull/3#issuecomment-1) and https://linear.app/acme/issue/eng-40/x, not https://github.com/acme/web/pull/9 or https://github.com/acme/web").unwrap();
-        assert!(refused.len() == 1 && refused[0].contains("pull/9") && refused[0].contains("already belongs"), "{refused:?}");
+        let refused = format!("{:#}", svc.link_for_session("s-in", ResourceKind::Github, "https://github.com/acme/web/pull/9", None).unwrap_err());
+        assert!(refused.contains("already belongs"), "{refused}");
         assert_eq!(svc.get("pr-other").unwrap().unwrap().parent_id.as_deref(), Some(elsewhere.id.as_str()), "it stays in its project");
-        let values: Vec<String> = svc.resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
-        assert!(values.contains(&"https://github.com/acme/api/pull/3".to_owned()) && values.contains(&"https://linear.app/acme/issue/ENG-40".to_owned()), "{values:?}");
-        assert_eq!(svc.link_mentioned(&project.id, "again https://github.com/acme/api/pull/3").unwrap(), Vec::<String>::new(), "a link already attached is fine");
-
-        // What an agent of the project creates joins it; a session outside any project links nothing.
-        session(&db, "s-in");
-        SessionService::new(&db).set_work_item("s-in", Some(&project.id)).unwrap();
-        assert!(svc.link_created("s-in", "https://github.com/acme/web/pull/12\n").unwrap().is_empty());
-        assert!(svc.link_created("s-in", r#"{"id":"x","identifier":"ENG-77","url":"https://linear.app/acme/issue/ENG-77/new-ticket"}"#).unwrap().is_empty());
-        let values: Vec<String> = svc.resources(&project.id).unwrap().into_iter().map(|r| r.value).collect();
-        assert!(values.contains(&"https://github.com/acme/web/pull/12".to_owned()) && values.contains(&"https://linear.app/acme/issue/ENG-77".to_owned()), "{values:?}");
         session(&db, "s-loose");
-        assert!(svc.link_created("s-loose", "https://github.com/acme/web/pull/13").unwrap().is_empty());
-        assert!(WorkItemStore { db: &db }.by_url("https://github.com/acme/web/pull/13").unwrap().is_none(), "nothing is tracked for a session outside a project");
+        assert!(format!("{:#}", svc.link_for_session("s-loose", ResourceKind::Url, "https://x.dev", None).unwrap_err()).contains("no project"));
 
         // Asked through the pull request, the brief is the project's.
         assert!(svc.session_brief("pr-web", &place).unwrap().text.starts_with("This session belongs to my project \"PR 7 review fixes\""));

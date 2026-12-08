@@ -52,7 +52,6 @@ pub fn init(app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
     // The bridge spawns onto the current tokio runtime: adapter events → session rows and inbox items,
     // answered inbox items → replies to the waiting agent.
     tauri::async_runtime::block_on(async { service.spawn_bridge() });
-    tauri::async_runtime::spawn(crate::ops::link_created_tickets(service.subscribe(), db.clone()));
     app.manage(service);
     app.manage(Follows::default());
     Ok(())
@@ -212,9 +211,6 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     // The session is told what its project is about: tickets, pull requests, sources, artifacts, and where it runs.
     let brief = match &request.work_item_id {
         Some(item) => {
-            for refused in crate::ops::project_link_mentioned(db.inner().clone(), item.clone(), request.prompt.clone()).await? {
-                eprintln!("cockpit: link in the first prompt not added to the project: {refused}");
-            }
             let here = SessionPlace { cwd: request.cwd.is_some().then(|| dir.to_string_lossy().into_owned()), additional_dirs: request.additional_dirs.clone(), ..place.clone() };
             Some(crate::ops::project_brief_for_session(db.inner().clone(), item.clone(), here).await?)
         }

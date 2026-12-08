@@ -179,7 +179,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - Rewording a waiting learning is CLI only (`cockpit learn approve <id> --text`); the Learnings page applies it as proposed.
 - Skill ratings attach to one recorded run of a skill, not to the skill.
 - A PR work item with no recorded GitHub event needs a branch name to get a worktree.
-- A project's pull requests and tickets are `project_resources` rows. One joins the project when it is attached by hand, linked in a session's first prompt (`link_mentioned`), created by an agent of a session of the project (`gh pr|issue create`, a GitHub or Linear connector's create call; `link_created_tickets`), or found by GitHub sync on the branch of the project's worktree or of a worktree one of its sessions works in.
+- A project's pull requests and tickets are `project_resources` rows. One joins the project when it is attached by hand, when an agent of a session of the project adds it (the cockpit MCP `link_to_project` tool → `cockpit item link` → `WorkItemService::link_for_session`), or when GitHub sync finds a pull request on the branch of the project's worktree or of a worktree one of its sessions works in.
 - A canvas box is as tall as what it shows, up to its stored height; dragging its corner stores a new width and height (`canvas_place`).
 - Not exercised in the real app: OpenCode sessions, GitHub sync against configured repos, worktree creation, questions
   (`AskUserQuestion`) and decisions answered from the inbox, brag/skills edit actions.
