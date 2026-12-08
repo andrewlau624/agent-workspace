@@ -11,6 +11,8 @@ import { Page, Section } from "../components/layout";
 import { useQuery } from "../lib/hooks";
 import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
 import type { Automation, AutomationOptions, Autonomy, LinkedRepo, RunStatus, WorkflowRun } from "../types";
+import type { TriggerCheck } from "../connectorControlsApi";
+import { connectorName } from "../components/brandMarks";
 
 export const WORKFLOWS_SHORTCUTS: { keys: string; label: string }[] = [{ keys: "↑ / ↓", label: "Move through the automations (with the list focused)" }];
 
@@ -100,7 +102,35 @@ function Detail({ a, onRun, onOptions }: { a: Automation; onRun: () => void; onO
       {facts.map((f) => (
         <span key={f}>{f}</span>
       ))}
+      {a.installed && w.trigger.type === "connector" && <ConnectorCheck workflow={a.name} connector={w.trigger.connector} folder={w.folder} />}
     </div>
+  );
+}
+
+/** A connector trigger: whether its connector can answer now, and one check on demand that lists what it finds and starts nothing. */
+function ConnectorCheck({ workflow, connector, folder }: { workflow: string; connector: string; folder: string | null }) {
+  const app = useApp();
+  // One `claude mcp list` (seconds), only for an automation that a connector starts.
+  const source = useQuery(() => api.triggerSources(folder).then((list) => list.find((s) => s.id === connector) ?? null), [connector, folder]);
+  const [busy, setBusy] = useState(false);
+  const [check, setCheck] = useState<TriggerCheck | null>(null);
+  const run = () => {
+    setBusy(true);
+    api.triggerCheck(workflow, 0, true).then(
+      (c) => (setBusy(false), setCheck(c)),
+      (e) => (setBusy(false), app.fail(e)),
+    );
+  };
+  const name = connectorName(connector);
+  const blocked = source.data === null ? `Connect ${name} first` : source.data && !source.data.ready ? `${name}: ${source.data.reason ?? "not ready"}` : null;
+  return (
+    <>
+      {blocked && <span className="tone-danger">{blocked}</span>}
+      <Button busy={busy} disabled={!!blocked} title="One check now, on the cheapest model. Lists what it finds and starts nothing." onClick={run}>
+        Check now
+      </Button>
+      {check && <span className={check.error ? "tone-danger" : undefined}>{check.error ?? (check.items.length ? `${check.items.length} found: ${check.items.slice(0, 3).map((i) => i.title).join(", ")}${check.items.length > 3 ? "…" : ""}` : "Nothing found")}</span>}
+    </>
   );
 }
 

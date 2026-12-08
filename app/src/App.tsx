@@ -34,6 +34,8 @@ export interface StartOptions {
   profileId?: string | null;
   /** Images and PDFs sent with the first message (Claude Code only). */
   attachments?: Attachment[];
+  /** Connectors left out of this session only. */
+  connectorsOff?: string[];
 }
 
 export interface AppState extends Toaster {
@@ -125,7 +127,7 @@ export function App() {
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));
-      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, folder: o.folder ?? "auto", profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
+      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, folder: o.folder ?? "auto", profile_id: o.profileId ?? null, ...(o.connectorsOff?.length ? { connectors_off: o.connectorsOff } : {}), ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
       void optimistic<Prompts, Session>("prompts", (p) => ({ ...p, [ghost]: o.prompt }), work).catch(() => {});
       return optimistic<Session[], Session>("sessions", (list) => [row, ...list], work, (session) => (list) => [session, ...list.filter((s) => s.id !== session.id)]).then(
         (session) => {

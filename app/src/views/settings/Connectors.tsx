@@ -1,11 +1,11 @@
-// Settings → Connectors: the services and tools Claude can call, as the Claude CLI and `gh` report them. Every session
-// gets every connected server; the one control is a global Pause (the server is left out of new and reopened sessions
-// through `deniedMcpServers`). The list draws from the last one kept (window cache, then the backend's file) while
+// Settings → Connectors: the services and tools Claude can call, as the Claude CLI and `gh` report them. Here a connector
+// is paused everywhere (left out of new and reopened sessions through `deniedMcpServers`); a project, an agent, the
+// composer and a live session switch it narrower with ConnectorPicker. The list draws from the last one kept (window cache, then the backend's file) while
 // `claude mcp list` (10 to 30 s) runs behind it. See WIRING.md "Connectors".
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { CatalogEntry, Connector, ConnectorList } from "../../agentsApi";
-import type { ConnectorMemory } from "../../connectorControlsApi";
+import type { ConnectorMemory, ConnectorUsage } from "../../connectorControlsApi";
 import { useApp } from "../../App";
 import { BrandMark } from "../../components/BrandMark";
 import { brandFor, connectorName, connectorPurpose, fromClaudeAi, isOwnServer } from "../../components/brandMarks";
@@ -197,7 +197,7 @@ export function ConnectorsSection() {
       };
       const cost = memoryLine(memory.find((m) => m.name === c.name));
       row.menu = [
-        local && (isPaused ? { label: "Resume", title: "Starts it in new sessions", section: cost, onSelect: () => pause(c, false) } : { label: "Pause", title: "Stops it in new sessions", section: cost, onSelect: () => pause(c, true) }),
+        isPaused ? { label: "Resume", title: "Back in new sessions", section: cost, onSelect: () => pause(c, false) } : { label: "Pause", title: "Left out of new and reopened sessions", section: cost, onSelect: () => pause(c, true) },
         !local && !claudeAi && c.health !== "needs_auth" && { label: "Sign out", onSelect: () => copy(`claude mcp logout ${c.name}`) },
         claudeAi && { label: "Manage in Claude", onSelect: () => window.open("https://claude.ai/settings/connectors", "_blank", "noreferrer") },
         { label: "Show details", onSelect: () => setDetails(row) },
@@ -215,7 +215,7 @@ export function ConnectorsSection() {
   return (
     <section className="set-section conn" aria-label="Connectors">
       <header className="conn-head">
-        <p className="conn-intro">Claude can use every connected service in every session.</p>
+        <p className="conn-intro">Sessions start with every connected service that is not paused. A project, an agent or a session can leave more out.</p>
         <Button onClick={() => setAdding(true)}>Add custom…</Button>
       </header>
       <QueryError error={list.error} retry={() => (expire(), list.reload())} />
@@ -293,10 +293,14 @@ function ConnectorRow({ row, onDetails }: { row: Row; onDetails: () => void }) {
 
 function DetailsDialog({ row, onClose }: { row: Row; onClose: () => void }) {
   const c = row.connector;
+  const app = useApp();
   const [tools, setTools] = useState<string[] | null>(null);
+  const [usage, setUsage] = useState<ConnectorUsage | null>(null);
   useEffect(() => {
     if (c) void api.connectorTools(c.name).then((t) => setTools(t?.tools.map((x) => x.name) ?? null), () => {});
-  }, [c]);
+    // How much it is used helps decide whether to pause it.
+    if (c) void api.connectorUsage(c.name).then(setUsage, app.fail);
+  }, [c, app.fail]);
   return (
     <Dialog title={row.name} onClose={onClose} footer={<Button onClick={onClose}>Done</Button>}>
       {c && (
@@ -309,6 +313,12 @@ function DetailsDialog({ row, onClose }: { row: Row; onClose: () => void }) {
             <>
               <dt>Claude Code says</dt>
               <dd>{c.status_text}</dd>
+            </>
+          )}
+          {usage && (
+            <>
+              <dt>Used</dt>
+              <dd>{usage.calls ? `${usage.calls} ${usage.calls === 1 ? "time" : "times"} in 30 days${usage.sessions[0] ? `, last in ${usage.sessions[0].title ?? "a session"}` : ""}` : "Not in the last 30 days"}</dd>
             </>
           )}
           {tools && tools.length > 0 && (

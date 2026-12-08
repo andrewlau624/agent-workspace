@@ -12,6 +12,8 @@
 .set-bad .mark { margin-right: var(--space-1); vertical-align: middle; }
 .set-section .load-error { padding-block: var(--space-4); }
 .set-foot { display: flex; margin-top: var(--space-2); }
+/* A connector picker row (views/settings/ConnectorPicker.tsx): the mark beside the name and its line. */
+.pick-main { display: flex; align-items: center; gap: var(--space-2); }
 .set-actions { flex: none; display: flex; align-items: center; gap: var(--space-2); }
 
 

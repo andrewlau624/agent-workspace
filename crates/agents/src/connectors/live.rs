@@ -9,6 +9,7 @@ use super::policy::{kind_of, known, of_session, record_session, with_paused, Con
 use super::usage::{record_tools, session_calls};
 use crate::inspect::types::{Applied, SettingChange};
 use crate::service::AgentService;
+use crate::types::InitInfo;
 use anyhow::{Context, Result};
 use cockpit_core::text_enum;
 use cockpit_core::Db;
@@ -17,6 +18,28 @@ use serde_json::{json, Value};
 use strum::{Display, EnumString};
 
 text_enum!(SessionConnectorState { Available, Used, Off, NeedsAuth, Failed });
+
+/// The `errors` origin of a connector that failed to connect when a session started or reopened. The attention feed
+/// reads recent `errors` rows; the session header reads the same failure live from `session_connectors`.
+pub const SESSION_FAILED: &str = "agents.connectors.session_failed";
+
+/// The SDK's `McpServerStatus.status` (`connected | failed | needs-auth | pending | disabled`) as a state.
+fn state_of(status: &str) -> SessionConnectorState {
+    match status {
+        "disabled" => SessionConnectorState::Off,
+        "needs-auth" => SessionConnectorState::NeedsAuth,
+        "failed" => SessionConnectorState::Failed,
+        _ => SessionConnectorState::Available,
+    }
+}
+
+/// A session's `system:init` answers each connector's status once per start or reopen: one that failed is written
+/// as an `errors` row, so the failure reaches the attention feed even when nobody has the session open.
+pub fn record_init(db: &Db, init: &InitInfo) {
+    for server in init.mcp_servers.iter().filter(|s| state_of(&s.status) == SessionConnectorState::Failed) {
+        db.log_error(SESSION_FAILED, &format!("{} could not connect in session {}", server.name, init.session_id));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionConnector {
@@ -54,12 +77,7 @@ pub fn shape(db: &Db, session_id: &str, servers: Option<&Value>, procs: &dyn Pro
             let root = session_pid(&table, session_id);
             for server in servers {
                 let Some(name) = server.get("name").and_then(Value::as_str) else { continue };
-                let state = match server.get("status").and_then(Value::as_str) {
-                    Some("disabled") => SessionConnectorState::Off,
-                    Some("needs-auth") => SessionConnectorState::NeedsAuth,
-                    Some("failed") => SessionConnectorState::Failed,
-                    _ => SessionConnectorState::Available,
-                };
+                let state = state_of(server.get("status").and_then(Value::as_str).unwrap_or_default());
                 let target = known.iter().find(|k| k.0 == name).map(|k| k.1.as_str()).unwrap_or_default();
                 let rss_mb = match (kind_for(name, &known), state, root, marker(target)) {
                     (ConnectorKind::Local, SessionConnectorState::Available, Some(root), Some(marker)) => {
@@ -153,6 +171,18 @@ mod tests {
         fn list(&self) -> Result<Vec<Proc>> {
             Ok(self.0.clone())
         }
+    }
+
+    #[test]
+    fn a_connector_that_fails_at_start_is_written_where_the_attention_feed_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let server = |name: &str, status: &str| crate::types::InitMcpServer { name: name.into(), status: status.into() };
+        let init = InitInfo { session_id: "s1".into(), mcp_servers: vec![server("cockpit", "connected"), server("claude.ai Linear", "failed"), server("sentry", "needs-auth")], ..Default::default() };
+        record_init(&db, &init);
+        let rows: Vec<(String, String)> = db.conn().unwrap().prepare("SELECT origin, message FROM errors").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(rows, [(SESSION_FAILED.to_owned(), "claude.ai Linear could not connect in session s1".to_owned())]);
     }
 
     #[test]

@@ -527,7 +527,8 @@ project (tested with a fake model and in the canvas tests only).
 
 Wired: More → Agents (`views/agents/`), the composer's agent and connector chips (`views/home/Start.tsx`), the session
 breadcrumb's connectors and agent tag (`views/SessionView.tsx`), Settings → Connectors (`views/settings/Connectors.tsx`) and
-the project Overview's Connectors row (`views/project/Connectors.tsx`). Types, the contract (`AgentsBackend`, merged into `Backend`) and the
+the project Overview's Connectors section (`views/project/Dashboard.tsx`). Every connector switch below Settings is one
+component, `ConnectorPicker` (`views/settings/ConnectorPicker.tsx`, rows in `lib/connectorPicker.ts`): see "Connector controls". Types, the contract (`AgentsBackend`, merged into `Backend`) and the
 real calls are in `src/agentsApi.ts`; the mock is `src/mock/agents.ts`; Rust is `src-tauri/src/{profiles,connectors,children}.rs`
 over `crates/agents/src/{profiles,connectors,children}`. All types are re-exported from `api.ts`.
 No new event: every change lands in the database, so `onChange` (`cockpit://db-changed`) is the refresh signal. Connector
@@ -610,7 +611,8 @@ connectorGithub(): Promise<GithubConnector>                                     
   at reopen (`reopen_params` = what the session itself left out + what is paused now), so Resume reaches them too.
   Running sessions keep the server until they hibernate or restart. The page reads the paused list with
   `connectorPolicyGet({ kind: "global" }).off` and shows the cost from `connectorsMemory()` in the row's ⋯ menu.
-  `cockpit` cannot be paused. Every session gets every other connected server; the UI has no per-session picker. `Connector`: `name`, `target` (command or URL; URL query
+  `cockpit` cannot be paused. Any connector can be paused, local or remote (a claude.ai one too). Narrower levels are
+  switched with `ConnectorPicker` (below). `Connector`: `name`, `target` (command or URL; URL query
   values, bearer tokens and secret-named values are masked), `transport`, `health` (`connected | needs_auth | failed |
   pending | not_checked | disabled | unknown`), `status_text` (the CLI's own words), `scope` (`local | project | user |
   other`, null when unknown), `scope_text`, `catalog_id`. `pending` is a `.mcp.json` server not yet approved; `not_checked`
@@ -631,6 +633,34 @@ connectorGithub(): Promise<GithubConnector>                                     
 - Mock: claude.ai Linear, Gmail, Slack, Notion (needs sign-in), Context7, Playwright (paused), a failing custom server
   and a signed-in GitHub in memory; add and remove change the list and answer with the command string;
   a duplicate name, a bad name and a missing folder reject with the real messages. The list waits 1.5 s.
+
+### Connector controls (`connector_controls.rs`)
+
+Contract and calls: `src/connectorControlsApi.ts`; mock `src/mock/connectorControls.ts`; Rust over
+`crates/agents/src/connectors/{policy,live,usage,memory,preflight}`. Levels, most specific first: session, agent (its
+`mcp_servers` "only these" list, plus a profile policy), project, everywhere (the pause). A connector reaches a session
+only if no level switches it off; off means not started (`deniedMcpServers`).
+
+- `ConnectorPicker(target)`, one component for every level. `target`: `global` (pause), `project` (`connectorPolicySet`
+  on `{ kind: "project" }`), `profile` (the agent editor's draft `mcp_servers`, saved with the profile; null = every
+  connector), `draft` (the composer's `connectors_off`, sent with `sessionStart`), `session` (`sessionConnectorSet`, live
+  when the session is open here, else at its reopen; Reconnect is `sessionConnectorReconnect`). Non-session rows come from
+  one `connectorsResolve` asked with that level's ids only, so a row switched off by a broader level shows why and has no
+  switch. Each row shows its cost and, outside a session, `connectorUsage` (calls in 30 days).
+- Mounted: the composer's "Connectors" chip (`views/home/Start.tsx`, a dialog), a Claude Code session header's connector
+  chip (`SessionConnectorsChip`: marks of what it has, used first; when one failed or needs sign-in, that in words), the
+  project Overview's Connectors section (reads `connectorPolicyGet` for its line; the dialog resolves), the agent editor's
+  Connectors section (`views/agents/index.tsx`, opened on demand: resolving runs `claude mcp list`). Settings →
+  Connectors keeps its own rows (pause in each row's ⋯ menu, usage in Show details).
+- Preflight: the composer runs `connectorsPreflight(profile.mcp_servers, folder)` for the chosen agent and shows each
+  connector that is not ready as a chip; clicking copies the fixing command (`claude mcp login …`, `gh auth login`).
+- A connector that fails at a session's start or reopen (`system:init` status `failed`) is written as an `errors` row,
+  origin `agents.connectors.session_failed` (`connectors::live::record_init`, from `AgentService::apply`): the attention
+  feed reads it. The session header shows the same failure live from `sessionConnectors`.
+- Connector triggers: an installed automation whose trigger is `connector` shows whether its connector is ready
+  (`triggerSources`) and "Check now" (`triggerCheck(name, 0, true)`: one model run that lists and starts nothing) in
+  `views/WorkflowsView.tsx`. There is no trigger builder: automations are files (or `automationPropose`).
+- Not used by the UI: `connectorUsers` and per-tool switches (`tools_off`).
 
 ### Child sessions (`children.rs`)
 
@@ -658,8 +688,9 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
   `idle`, `done` or `failed`.
 - The cap: `ChildSettings.max_children` (default 3, 1 to 8) children of one parent may be waiting to start or at work
   (`working` or `waiting`) at once. One more rejects with: `this session already has 3 child sessions running or waiting to
-  start, and the limit is 3. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's
-  settings.` A child whose turn ended frees its slot. Nothing queues past the cap.
+  start, and the limit is 3. Wait for one to finish (list_child_sessions shows them), or raise "Child sessions at once" in
+  Agent Cockpit's Settings → New sessions.` That row (with "Child sessions run as" and "Ask before starting one") is
+  `childrenSettings` / `childrenSetSettings` in `views/SettingsView.tsx`. A child whose turn ended frees its slot. Nothing queues past the cap.
 - `SessionLink`: `{ session_id, parent_session_id, kind: "child" | "fork" | null, child_ids, profile_id, profile_name }`,
   for every session that has a parent, children or a profile. `sessionsList` is unchanged: join by `session_id` to indent
   children under their parent and to show each session's agent. A fork (`sessionFork`) is `kind: "fork"`.
@@ -671,7 +702,9 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
   worktree. The cap is checked before the user is asked. Denied or dismissed: `denied`, nothing starts.
 - Cleanup: when a child session is archived (`archiveSet("session", id, true)`), the same loop removes its worktree and
   sets `worktree_removed`. A worktree with uncommitted work is kept and the reason is put in `error`; it is not retried
-  until `childRemoveWorktree(id, true)`. The branch is kept either way.
+  until `childRemoveWorktree(id, true)`: the session's Agents panel offers "Remove worktree anyway" (after a confirm) on
+  such a child (`keptWorktree` in `lib/model.ts`). The branch is kept either way. `childSpawn` has no UI: children are
+  started by the agent's `spawn_session`.
 - Not built: queueing past the cap (it is an error instead), "only the parent notifies" (children notify like any session),
   and stopping children automatically when the parent is interrupted (call `childrenStop`).
 - Mock: `childSpawn` creates a mock session in a made-up worktree path and enforces the cap with the same message;

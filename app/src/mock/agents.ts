@@ -209,7 +209,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       const p = request.profile ? profiles.find((x) => x.id === request.profile || x.name.toLowerCase() === request.profile?.toLowerCase()) : undefined;
       if (request.profile && !p) throw new Error(`no profile named "${request.profile}"; the profiles are: ${profiles.map((x) => x.name).join(", ")}`);
       const busy = running(parent.id);
-      if (busy >= settings.max_children) throw new Error(`this session already has ${busy} child session${busy === 1 ? "" : "s"} running or waiting to start, and the limit is ${settings.max_children}. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's settings.`);
+      if (busy >= settings.max_children) throw new Error(`this session already has ${busy} child session${busy === 1 ? "" : "s"} running or waiting to start, and the limit is ${settings.max_children}. Wait for one to finish (list_child_sessions shows them), or raise \"Child sessions at once\" in Agent Cockpit's Settings → New sessions.`);
       const cid = host.id("child");
       const branch = `child/${request.task.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32)}-${cid.slice(-4)}`;
       const worktree = `~/.cockpit/worktrees/${(parent.cwd ?? "repo").split("/").pop()}/${branch.replace("/", "-")}`;

@@ -150,7 +150,7 @@ impl<'a> ChildService<'a> {
     /// Fails with the message the agent or the user reads when the parent has no free slot.
     pub fn ensure_slot(&self, parent: &str) -> Result<()> {
         let (running, max) = (self.running(parent)?, self.settings()?.max_children);
-        anyhow::ensure!(running < max, "this session already has {running} child session{} running or waiting to start, and the limit is {max}. Wait for one to finish (list_child_sessions shows them), or raise the limit in Agent Cockpit's settings.", if running == 1 { "" } else { "s" });
+        anyhow::ensure!(running < max, "this session already has {running} child session{} running or waiting to start, and the limit is {max}. Wait for one to finish (list_child_sessions shows them), or raise \"Child sessions at once\" in Agent Cockpit's Settings → New sessions.", if running == 1 { "" } else { "s" });
         Ok(())
     }
 

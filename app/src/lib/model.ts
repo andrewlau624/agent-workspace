@@ -1,4 +1,5 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
+import type { ChildSession } from "../agentsApi";
 import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, WorkItem, WorkflowTrigger } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
@@ -266,3 +267,6 @@ export function modelName(m: { value: string; display_name: string; description?
   if (r) return `${r[1]![0]!.toUpperCase()}${r[1]!.slice(1)} ${r[2]}${r[3] && r[3].length < 3 ? `.${r[3]}` : ""}`;
   return bare || "Default";
 }
+
+/** A started child whose worktree removal was refused (uncommitted work): `error` says why until the user decides. */
+export const keptWorktree = (k: ChildSession): boolean => k.state === "started" && k.workspace_id !== null && !k.worktree_removed && k.error !== null;

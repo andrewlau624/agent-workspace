@@ -13,6 +13,8 @@ import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
 import { AddSource, isSource, prText, Sources, type PrState } from "./Sources";
+import { connectorName } from "../../components/brandMarks";
+import { ConnectorDialog } from "../settings/ConnectorPicker";
 
 const FAILED = new Set(["failure", "failed", "timed_out", "action_required", "startup_failure"]);
 const PASSED = new Set(["success", "passed"]);
@@ -127,6 +129,9 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const [renaming, setRenaming] = useState<string | null>(null);
   const [addingSource, setAddingSource] = useState(false);
   const [composing, setComposing] = useState(false);
+  const [connectors, setConnectors] = useState(false);
+  // What this project's sessions start without: a database read (the full list is asked for only when editing).
+  const connectorPolicy = useQuery(() => api.connectorPolicyGet({ kind: "project", work_item_id: item.id }), [item.id, connectors]);
   const [removed, setRemoved] = useState<string[]>([]);
   const [shown, setShown] = useState(ACTIVITY_SHOWN);
 
@@ -314,6 +319,19 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
           )}
         </section>
         )}
+
+        <section className="section" aria-label="Connectors">
+          <div className="section-head">
+            <h2 className="section-title">Connectors</h2>
+            <button type="button" className="quiet-add" onClick={() => setConnectors(true)}>
+              <Icon name="edit" />
+              Edit
+            </button>
+          </div>
+          <QueryError error={connectorPolicy.error} retry={connectorPolicy.reload} />
+          {connectorPolicy.data && <p className="dash-desc">{connectorPolicy.data.off.length ? `Sessions here start without ${connectorPolicy.data.off.map(connectorName).join(", ")}` : "Sessions here start with every connector that is not paused"}</p>}
+          {connectors && <ConnectorDialog title={`Connectors for ${item.title}`} target={{ kind: "project", workItemId: item.id, cwd: places.find((r) => r.is_primary && (r.kind === "folder" || r.kind === "repo"))?.value ?? null }} onClose={() => setConnectors(false)} />}
+        </section>
 
         <section className="section">
           <div className="section-head">

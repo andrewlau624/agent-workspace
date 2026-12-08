@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Page } from "../../components/layout";
-import { Icon, Menu, type MenuItem } from "../../components/ui";
+import { Chip, Icon, Menu, type MenuItem } from "../../components/ui";
+import { preflightLines } from "../../lib/connectorPicker";
 import { useQuery } from "../../lib/hooks";
 import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
 import { defaults } from "../../lib/modes";
@@ -12,6 +13,7 @@ import { startFolder, type PickedFolder } from "../../lib/places";
 import { HomeBoard } from "./Board";
 import { Composer, putDraft, useDraft, type Attached } from "../session/Composer";
 import { SettingsMenu, useModeControl, useModelControl, type Choice } from "../session/ModelMenu";
+import { ConnectorDialog } from "../settings/ConnectorPicker";
 
 const HARNESSES: Harness[] = ["claude_code", "opencode"];
 
@@ -57,6 +59,13 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const profile = profiles.data?.find((p) => p.id === profileId) ?? null;
   const model = useModelControl({ choice, onChoice: setChoice });
   const mode = useModeControl({ choice, onChoice: setChoice });
+  // Connectors left out of this session only ("not this time"), and whether the agent's own connectors are ready.
+  const [connectorsOff, setConnectorsOff] = useState<string[]>([]);
+  const [picking, setPicking] = useState(false);
+  const needs = profile?.mcp_servers ?? [];
+  const preflight = useQuery(() => (needs.length ? api.connectorsPreflight(needs, folder) : Promise.resolve(null)), [needs.join("\n"), folder]);
+  const problems = preflight.data ? preflightLines(preflight.data) : [];
+  const copyFix = (command: string) => void navigator.clipboard.writeText(command).then(() => app.notify("Copied. Paste it in a terminal."), app.fail);
 
   const send = (plan = false) => {
     const prompt = draft.trim();
@@ -67,8 +76,8 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     setDraft("");
     setAttached([]);
     const where = startFolder(picked, places);
-    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
-      () => {},
+    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : null, permissionMode: plan ? "plan" : choice.mode, profileId, connectorsOff, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
+      () => setConnectorsOff([]),
       () => (putDraft(key, prompt), setAttached((now) => (now.length ? now : files))),
     );
   };
@@ -126,6 +135,20 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
               <span data-pick="agent">
                 <Menu align="start" label="Agent" items={agentItems} trigger={chip(profile?.name ?? HARNESS_LABEL[harness])} />
               </span>
+              <button type="button" className="menu-trigger" data-pick="connectors" aria-label="Connectors for this session" onClick={() => setPicking(true)}>
+                {chip(connectorsOff.length ? `${connectorsOff.length} connector${connectorsOff.length === 1 ? "" : "s"} off` : "Connectors")}
+              </button>
+              {problems.map((p) => (
+                <button key={p.text} type="button" className="menu-trigger" title={p.command ? `Copy: ${p.command}` : `${profile?.name} expects it`} disabled={!p.command} onClick={() => p.command && copyFix(p.command)}>
+                  <Chip tone="danger">{p.text}</Chip>
+                </button>
+              ))}
+              {preflight.error && (
+                <span title={preflight.error}>
+                  <Chip tone="danger">Could not check {profile?.name}'s connectors</Chip>
+                </span>
+              )}
+              {picking && <ConnectorDialog title="Connectors for this session" target={{ kind: "draft", cwd: folder, workItemId: project?.id ?? null, profileId, off: connectorsOff, onChange: setConnectorsOff }} onClose={() => setPicking(false)} />}
             </>
           }
         />
