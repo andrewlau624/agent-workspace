@@ -63,6 +63,12 @@ pub async fn models_list(agents: State<'_, Agents>) -> CmdResult<Vec<ModelInfo>>
     shape(agents.models().await)
 }
 
+/// The `provider/model` ids OpenCode offers (e.g. `opencode-go/deepseek-v4.1-flash`).
+#[tauri::command]
+pub async fn opencode_models() -> CmdResult<Vec<String>> {
+    shape(cockpit_agents::opencode::client::list_models().await)
+}
+
 #[tauri::command]
 pub async fn session_set_model(agents: State<'_, Agents>, session_id: String, model: String) -> CmdResult<SettingChange> {
     shape(agents.set_model(&session_id, &model).await)

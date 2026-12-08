@@ -4,11 +4,12 @@ import { useRef, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
 import { hold, release } from "../lib/held";
+import { useQuery } from "../lib/hooks";
 import { baseName, sessionRoute } from "../lib/model";
 import "../styles/answer.css";
-import type { InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply } from "../types";
+import type { Harness, InboxAnswer, InboxItem, InboxPayload, PermissionMode, PermissionPayload, Question, Reply, RunAs } from "../types";
 import { Markdown } from "./Markdown";
-import { Button, Menu } from "./ui";
+import { Button, Icon, Menu } from "./ui";
 
 export interface AnswerCardProps {
   item: InboxItem;
@@ -149,6 +150,48 @@ function Questions({ questions, busy, onAnswer }: { questions: Question[]; busy:
   );
 }
 
+const harnessName = (h: Harness) => (h === "opencode" ? "OpenCode" : "Claude Code");
+
+/**
+ * A spawn_session card: which agent the child runs as. "As asked" keeps the agent's choice; a profile or "Like the parent"
+ * replaces it, and `onPick` gets the card's new title (said like the backend's `Runtime::describe`).
+ */
+function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: Harness; value: RunAs | null; onPick: (runAs: RunAs | null, title: string | null) => void }) {
+  const profiles = useQuery(() => api.profilesList(), [], "profiles").data ?? [];
+  const images = (item.payload.images ?? []).length > 0;
+  // Only Claude Code takes images (check_runtime in the agents crate).
+  const refused = (h: Harness) => (images && h === "opencode" ? "OpenCode children do not take images" : undefined);
+  const title = (name: string | null, h: Harness, model: string | null) => `Start a child session${name ? ` (${name})` : ""} on ${harnessName(h)}${model ? ` with model ${model}` : ""}?`;
+  const picked = value && "profile_id" in value ? profiles.find((p) => p.id === value.profile_id) : undefined;
+  const label = value === null ? "As asked" : "like_parent" in value ? "Like the parent" : (picked?.name ?? "…");
+  return (
+    <div className="ask-run-as">
+      <span className="ask-quiet">Run as</span>
+      <span className="tag-menu">
+        <Menu
+          align="start"
+          label="Run as"
+          trigger={
+            <span className="crumb-tag">
+              {label}
+              <Icon name="updown" size="sm" />
+            </span>
+          }
+          items={[
+            { label: "As asked", title: item.title, checked: value === null, onSelect: () => onPick(null, null) },
+            { label: refused(parent) ? "Like the parent (no images on OpenCode)" : "Like the parent", title: refused(parent) ?? harnessName(parent), disabled: !!refused(parent), checked: value !== null && "like_parent" in value, onSelect: () => onPick({ like_parent: true }, title(null, parent, null)) },
+            ...profiles.map((p, n) => {
+              const why = refused(p.harness);
+              const runs = [harnessName(p.harness), p.model].filter(Boolean).join(" · ");
+              return { label: why ? `${p.name} (no images on OpenCode)` : p.name, title: why ?? runs, section: n === 0 ? "Agent" : undefined, disabled: !!why, checked: picked?.id === p.id, onSelect: () => onPick({ profile_id: p.id }, title(p.name, p.harness, p.model)) };
+            }),
+          ]}
+        />
+      </span>
+    </div>
+  );
+}
+
 export function AnswerCard({ item, variant = "inline", source = true, onAnswered }: AnswerCardProps) {
   const app = useApp();
   const [busy] = useState(false);
@@ -157,6 +200,11 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
   const noteRef = useRef<HTMLInputElement>(null);
   const session = app.sessions.find((s) => s.id === item.session_id);
   const options = item.kind === "decision" ? (item.payload.options ?? []).slice(0, 9) : [];
+  // spawn_session: the agent picked on the card goes back with the approving (first) option.
+  const spawn = item.kind === "decision" && item.payload.tool === "spawn_session" && options.length > 0;
+  const [runAs, setRunAs] = useState<{ value: RunAs; title: string } | null>(null);
+  const parentHarness = item.payload.parent_harness ?? session?.harness ?? "claude_code";
+  const choose = (o: string) => answer(runAs && o === options[0] ? { choice: o, run_as: runAs.value } : { choice: o }, "Answered");
   const questions = item.kind === "question" ? (item.payload.questions ?? []) : [];
   // A terminal session without a waiting hook cannot receive the answer: the item is a pointer to that terminal.
   const answerable = item.payload.answerable !== false && item.kind !== "notice";
@@ -200,14 +248,14 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
       data-ask={item.id}
       data-kind={item.kind}
       tabIndex={0}
-      aria-label={item.title}
+      aria-label={runAs?.title ?? item.title}
       onKeyDown={(e) => {
         // Keys act only while the card itself has focus, and only as a chord: nothing is allowed by a stray letter.
         if (item.kind === "permission" && answerable && !busy && (e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), plan ? approvePlan() : allow());
       }}
     >
       <header className="ask-head">
-        <h3 className="ask-title">{item.title}</h3>
+        <h3 className="ask-title">{runAs?.title ?? item.title}</h3>
         <Menu
           items={[
             item.kind === "permission" && answerable && !plan && suggestions.length === 0 && { label: "Allow this for the session", icon: "check", onSelect: () => allow({ session: true }) },
@@ -232,9 +280,10 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
             if (text.trim()) answer({ choice: text.trim() }, "Answered");
           }}
         >
+          {spawn && <RunAsMenu item={item} parent={parentHarness} value={runAs?.value ?? null} onPick={(value, title) => setRunAs(value && title ? { value, title } : null)} />}
           <div className="ask-options">
             {options.map((o) => (
-              <button key={o} type="button" className="ask-option" disabled={busy} onClick={() => answer({ choice: o }, "Answered")}>
+              <button key={o} type="button" className="ask-option" disabled={busy} onClick={() => choose(o)}>
                 {o}
               </button>
             ))}

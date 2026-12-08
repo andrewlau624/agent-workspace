@@ -4,7 +4,7 @@
 // What the text of a sent message triggers:
 //   "/context", "/cost"     a slash command: `local_command_output`, no model turn
 //   "/compact"              status compacting, then `compact_result: "success"`
-//   contains "agent"        a subagent: task_started, task_progress, subagent_message, task_notification
+//   contains "agent"        a subagent: task_started, task_progress, subagent_message, task_notification; it runs a background shell of its own
 //   contains "retry"        two api_retry events before the answer
 //   contains "limit"        a rate_limit warning
 //   contains "plan"         a plan to approve (an inbox item with `request_kind: "plan"`), then the mode it was approved in
@@ -13,6 +13,7 @@
 //   contains "fail"         a turn that ends in an API error
 //   contains "todo"         a checklist update (TodoWrite)
 //   contains "pull request" `gh pr create` and the pull request it opened
+//   contains "background"   a run_in_background shell (output for ~15s, then it ends) and a Monitor that runs until stopped
 //   anything else           thinking, an Edit call with a diff, then a streamed answer
 // A message sent while a turn runs is queued and delivered when the turn ends.
 import type { Backend } from "../api";
@@ -33,7 +34,7 @@ interface Host {
 type LiveMethods = Pick<
   Backend,
   | "sessionSend" | "sessionLiveFollow" | "sessionLiveState" | "sessionQueue" | "sessionQueueRemove" | "sessionQueueSendNow" | "sessionCommands" | "sessionAccount"
-  | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionCheckpoints"
+  | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionTaskOutput" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionSubagentMessages" | "sessionCheckpoints"
   | "sessionRewindPreview" | "sessionRewind" | "fileSuggest" | "promptHistory" | "sessionChanges"
 >;
 
@@ -76,6 +77,36 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
   ];
 
   const emit = (sid: string, ...events: LiveEvent[]) => followers.get(sid)?.forEach((f) => f(structuredClone(events)));
+
+  /** Background shells and monitors: what they wrote so far, until they end or are stopped. */
+  const shells = new Map<string, { sid: string; type: string; description: string; parent: string | null; text: string; done: boolean; timer: ReturnType<typeof setInterval> }>();
+  const emitShells = (sid: string) =>
+    emit(sid, { kind: "background_tasks_changed", tasks: [...shells].filter(([, t]) => t.sid === sid && !t.done).map(([task_id, t]) => ({ task_id, task_type: t.type, subagent_type: null, description: t.description, parent_task_id: t.parent })) });
+  /** Starts a background task that writes `next(i)` every `every` ms; it ends by itself when `next` returns null. `parent`: the subagent task that started it. */
+  function background(sid: string, toolUseId: string, type: string, description: string, every: number, next: (i: number) => string | null, parent: string | null = null) {
+    const taskId = host.id(type === "monitor" ? "m" : "b");
+    let i = 0;
+    const timer = setInterval(() => {
+      const t = shells.get(taskId);
+      if (!t || t.done) return clearInterval(timer);
+      const line = next(i++);
+      if (line !== null) return void (t.text += line + "\n");
+      endShell(taskId, "completed", `Background command "${description}" completed (exit code 0)`);
+    }, every);
+    shells.set(taskId, { sid, type, description, parent, text: "", done: false, timer });
+    emit(sid, { kind: "task_started", task_id: taskId, tool_use_id: toolUseId, description, subagent_type: null, task_type: type, workflow_name: null, is_backgrounded: true, parent_task_id: parent, prompt: null });
+    emitShells(sid);
+    return taskId;
+  }
+  function endShell(taskId: string, status: "completed" | "stopped", summary: string) {
+    const t = shells.get(taskId);
+    if (!t || t.done) return false;
+    t.done = true;
+    clearInterval(t.timer);
+    emit(t.sid, { kind: "task_notification", task_id: taskId, tool_use_id: null, status, task_type: null, output_file: `/private/tmp/claude-501/mock/tasks/${taskId}.output`, summary, usage: null, duration_ms: null });
+    emitShells(t.sid);
+    return true;
+  }
   const queueOf = (sid: string) => queues.get(sid) ?? queues.set(sid, []).get(sid)!;
   const publicQueue = (sid: string): QueuedMessage[] => queueOf(sid).map(({ run: _run, ...q }) => q);
   const emitQueue = (sid: string) => emit(sid, { kind: "queue_changed", items: publicQueue(sid), held: false });
@@ -195,6 +226,23 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       play(sid, called("Bash", input, input.description, { type: "tool_result", tool_call_id: host.id("toolu"), text: "https://github.com/acme/ledger-api/pull/431", is_error: false, detail: { kind: "command", stdout: "https://github.com/acme/ledger-api/pull/431", stderr: "", interrupted: false, background_task_id: null } }), () => say("I opened a pull request."));
       return uuid;
     }
+    if (/background/i.test(text)) {
+      const [shellCall, monitorCall] = [host.id("toolu"), host.id("toolu")];
+      const build = ["> ledger-api@2.4.0 test", "> vitest run", "", ...Array.from({ length: 18 }, (_, n) => ` ✓ src/${["invoices", "ledger", "accounts", "payouts", "tax"][n % 5]}/${["list", "create", "keyset", "totals"][n % 4]}.test.ts (${4 + (n % 7)} tests) ${120 + n * 37}ms`), "", " Test Files  18 passed (18)", "      Tests  112 passed (112)", "   Duration  14.82s"];
+      const shellInput = { command: "npm test", description: "Run the test suite", run_in_background: true };
+      const monitorInput = { command: "tail -f .logs/dev.log | grep --line-buffered -E 'ERROR|WARN'", description: "Watch the dev server for errors" };
+      play(
+        sid,
+        [
+          ...called("Bash", shellInput, shellInput.description, { type: "tool_result", tool_call_id: shellCall, text: "Command running in background with ID: b1. Output is being written to: /private/tmp/claude-501/mock/tasks/b1.output", is_error: false }),
+          [0, () => background(sid, shellCall, "local_bash", "Run the test suite", 700, (i) => build[i] ?? null)],
+          ...called("Monitor", monitorInput, monitorInput.description, { type: "tool_result", tool_call_id: monitorCall, text: "Monitor started.", is_error: false }),
+          [0, () => background(sid, monitorCall, "monitor", "Watch the dev server for errors", 1800, (i) => `${new Date().toISOString().slice(11, 19)} ${i % 3 === 2 ? "ERROR" : "WARN "} ${["slow query: invoices.list took 812ms", "retrying webhook delivery (attempt 2)", "TypeError: Cannot read properties of undefined (reading 'cursor')"][i % 3]}`)],
+        ],
+        () => say("The tests are running in the background, and a monitor is watching the dev server log."),
+      );
+      return uuid;
+    }
     const first = host.id("msg");
     const second = host.id("msg");
     const [toolId, callUuid, resultUuid, taskId] = [host.id("toolu"), host.id("m"), host.id("m"), host.id("task")];
@@ -216,6 +264,8 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
         [100, () => host.push(sid, { id: callUuid, session_id: sid, role: "assistant", blocks: [{ type: "tool_call", id: toolId, name: "Agent", input_summary: "Find where sessions are listed", input: { description: "Find where sessions are listed", subagent_type: "Explore", prompt: "Find where sessions are listed." } }], timestamp: host.now() })],
         [100, () => emit(sid, { kind: "task_started", task_id: taskId, tool_use_id: toolId, description: "Find where sessions are listed", subagent_type: "Explore", task_type: "local_agent", workflow_name: null, is_backgrounded: false, parent_task_id: null, prompt: "Find where sessions are listed." })],
         [300, () => emit(sid, sub("user", "Find where sessions are listed."), sub("assistant", "Searching the views for the session list."))],
+        // The subagent's own background shell: listed under it in the Agents panel, not at the top.
+        [100, () => background(sid, host.id("toolu"), "local_bash", "Search the views for SessionRow", 400, (i) => ["app/src/views/SessionsView.tsx:42:function SessionRow(", "app/src/views/SessionsView.tsx:118:  <SessionRow session={s} />", "app/src/views/Home.tsx:77:import { SessionRow } from \"./SessionsView\";"][i] ?? null, taskId)],
         [1200, () => emit(sid, { kind: "task_progress", task_id: taskId, tool_use_id: toolId, description: "Searching app/src/views", subagent_type: "Explore", usage: { total_tokens: 18400, tool_uses: 4, duration_ms: 1500 }, last_tool_name: "Grep", summary: "Found the list in SessionsView; checking how rows are built" })],
         [1200, () => emit(sid, { kind: "tool_progress", tool_use_id: toolId, tool_name: "Agent", elapsed_time_seconds: 3, parent_tool_use_id: null, task_id: taskId, description: null, subagent_type: "Explore", subagent_retry: null })],
         [900, () => emit(sid, { kind: "task_updated", task_id: taskId, patch: { status: "completed", description: null, error: null, is_backgrounded: null, end_time: Date.now() } }, { kind: "task_notification", task_id: taskId, tool_use_id: toolId, status: "completed", task_type: "local_agent", output_file: "", summary: "Sessions are listed in app/src/views/SessionsView.tsx", usage: { total_tokens: 31200, tool_uses: 7, duration_ms: 3600 }, duration_ms: 3600 })],
@@ -294,7 +344,11 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       { name: "context7", status: "needs-auth", error: null, scope: "user", tools: [], server_info: null },
     ],
     sessionPlanUsage: async () => ({ five_hour: { utilization: 0.62, resets_at: Math.floor(Date.now() / 1000) + 5400 }, seven_day: { utilization: 0.31, resets_at: Math.floor(Date.now() / 1000) + 400000 } }),
-    sessionStopTask: async () => true,
+    sessionStopTask: async (_sid, taskId) => (shells.has(taskId) ? endShell(taskId, "stopped", "Stopped") : true),
+    sessionTaskOutput: async (_sid, taskId) => {
+      const t = shells.get(taskId);
+      return { text: t?.text ?? "", truncated: false, done: !t || t.done };
+    },
     sessionBackgroundTask: async () => true,
     sessionCompact: async (sid, instructions) => {
       const text = instructions?.trim() ? `/compact ${instructions.trim()}` : "/compact";
@@ -307,6 +361,16 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       return { queued: false, queue_id: null, uuid: start(sid, text) };
     },
     sessionChecklist: async () => structuredClone(checklist),
+    sessionSubagentMessages: async (sid, toolUseId) => {
+      const at = (n: number) => new Date(Date.now() - (60 - n) * 1000).toISOString();
+      const grep = `${toolUseId}-grep`;
+      return [
+        { id: host.id("m"), session_id: sid, role: "user", blocks: [{ type: "text", text: "Find where sessions are listed." }], timestamp: at(0) },
+        { id: host.id("m"), session_id: sid, role: "assistant", blocks: [{ type: "text", text: "Searching the views for the session list." }, { type: "tool_call", id: grep, name: "Grep", input_summary: "SessionRow", input: { pattern: "SessionRow", path: "app/src/views" } }], timestamp: at(2) },
+        { id: host.id("m"), session_id: sid, role: "user", blocks: [{ type: "tool_result", tool_call_id: grep, text: "app/src/views/SessionsView.tsx:42:function SessionRow(", is_error: false }], timestamp: at(3) },
+        { id: host.id("m"), session_id: sid, role: "assistant", blocks: [{ type: "text", text: "Sessions are listed in app/src/views/SessionsView.tsx; each row is built by SessionRow." }], timestamp: at(5) },
+      ];
+    },
     sessionCheckpoints: async (sid) => {
       let before: string | null = null;
       const out: Checkpoint[] = [];

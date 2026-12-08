@@ -17,6 +17,14 @@ export interface TaskRun {
   status: "running" | "completed" | "failed" | "stopped";
   started: number;
   messages: Message[];
+  /** SDK task kind: local_agent, local_bash, monitor, local_workflow, ... */
+  task_type: string | null;
+  /** Runs past the end of the turn (run_in_background shell, Monitor, backgrounded agent). */
+  background: boolean;
+  /** Where an ended task left its output, as `task_notification` reported it. Shown only: the output is read by task id (`sessionTaskOutput`). */
+  output_file: string | null;
+  /** The task of the subagent this task runs under (a subagent's own background shell), else null. */
+  parent_task_id: string | null;
 }
 
 /** Something that happened in the session and is not a message: it is drawn in the conversation at the time it happened. */
@@ -65,7 +73,7 @@ function notice(d: Data, n: { kind: "output"; text: string; uuid: string | null 
   return { ...d, notices: [...d.notices.filter((x) => x.key !== made.key), made] };
 }
 const task = (d: Data, key: string, patch: Partial<TaskRun>): Data => {
-  const now = d.tasks[key] ?? { task_id: key, tool_use_id: null, description: "", subagent_type: null, usage: null, summary: null, last_tool: null, status: "running" as const, started: Date.now(), messages: [] };
+  const now = d.tasks[key] ?? { task_id: key, tool_use_id: null, description: "", subagent_type: null, usage: null, summary: null, last_tool: null, status: "running" as const, started: Date.now(), messages: [], task_type: null, background: false, output_file: null, parent_task_id: null };
   return { ...d, tasks: { ...d.tasks, [key]: { ...now, ...patch } } };
 };
 const taskKey = (d: Data, taskId: string, toolUseId?: string | null) => Object.keys(d.tasks).find((k) => d.tasks[k]!.task_id === taskId) ?? toolUseId ?? taskId;
@@ -126,16 +134,27 @@ function step(d: Data, ev: LiveEvent, stored: ReadonlySet<string>): Data {
     case "commands_changed":
       return { ...d, commands: ev.commands };
     case "task_started":
-      return task(d, ev.tool_use_id ?? ev.task_id, { task_id: ev.task_id, tool_use_id: ev.tool_use_id, description: ev.description, subagent_type: ev.subagent_type, status: "running", started: now });
+      return task(d, ev.tool_use_id ?? ev.task_id, { task_id: ev.task_id, tool_use_id: ev.tool_use_id, description: ev.description, subagent_type: ev.subagent_type, status: "running", started: now, task_type: ev.task_type, background: ev.is_backgrounded, parent_task_id: ev.parent_task_id });
     case "task_progress":
       return task(d, taskKey(d, ev.task_id, ev.tool_use_id), { task_id: ev.task_id, description: ev.description || undefined, usage: ev.usage, summary: ev.summary, last_tool: ev.last_tool_name });
     case "task_updated": {
       const s = ev.patch.status;
       const status = s === "completed" ? "completed" : s === "failed" ? "failed" : s === "killed" ? "stopped" : undefined;
-      return task(d, taskKey(d, ev.task_id), { ...(status ? { status } : {}), ...(ev.patch.description ? { description: ev.patch.description } : {}) } as Partial<TaskRun>);
+      return task(d, taskKey(d, ev.task_id), { ...(status ? { status } : {}), ...(ev.patch.description ? { description: ev.patch.description } : {}), ...(ev.patch.is_backgrounded ? { background: true } : {}) } as Partial<TaskRun>);
+    }
+    case "background_tasks_changed": {
+      // Level signal with replace semantics: the payload is every live background task.
+      const live = new Set(ev.tasks.map((t) => t.task_id));
+      let next = d;
+      for (const k of Object.keys(d.tasks)) {
+        const t = d.tasks[k]!;
+        if (t.background && t.status === "running" && !live.has(t.task_id)) next = task(next, k, { status: "completed" });
+      }
+      for (const t of ev.tasks) next = task(next, taskKey(next, t.task_id), { task_id: t.task_id, description: t.description || next.tasks[taskKey(next, t.task_id)]?.description || "", subagent_type: t.subagent_type, task_type: t.task_type, background: true, status: "running", parent_task_id: t.parent_task_id });
+      return next;
     }
     case "task_notification":
-      return task(d, taskKey(d, ev.task_id, ev.tool_use_id), { task_id: ev.task_id, status: ev.status, summary: ev.summary || null, ...(ev.usage ? { usage: ev.usage } : {}) });
+      return task(d, taskKey(d, ev.task_id, ev.tool_use_id), { task_id: ev.task_id, status: ev.status, summary: ev.summary || null, output_file: ev.output_file || null, ...(ev.usage ? { usage: ev.usage } : {}) });
     case "subagent_message": {
       const key = ev.parent_tool_use_id;
       const with_ = d.tasks[key] ? d : task(d, key, { tool_use_id: key, subagent_type: ev.subagent_type });

@@ -52,6 +52,15 @@ pub fn find_binary() -> Option<PathBuf> {
     crate::claude::sidecar::which("opencode").or_else(|| ["opencode", "opencode2"].iter().map(|n| bin.join(n)).find(|p| p.is_file()))
 }
 
+/// The `provider/model` ids OpenCode can run (`opencode models`, which needs its background server up).
+pub async fn list_models() -> Result<Vec<String>> {
+    let bin = find_binary().context("OpenCode is not installed")?;
+    let _ = tokio::process::Command::new(&bin).args(["service", "start"]).output().await;
+    let out = tokio::process::Command::new(&bin).arg("models").output().await.context("run opencode models")?;
+    anyhow::ensure!(out.status.success(), "opencode models failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_owned).collect())
+}
+
 /// One decoded SSE event: `{id, type, data, location?}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerEvent {
@@ -168,6 +177,34 @@ impl OpenCodeClient {
         let (provider, id) = model.split_once('/').with_context(|| format!("opencode model must be providerID/modelID, got {model:?}"))?;
         self.post(&format!("/api/session/{session_id}/model"), json!({ "model": { "providerID": provider, "id": id } })).await?;
         Ok(())
+    }
+
+    /// Adds (or replaces) an MCP server at runtime in one directory's instance and connects it.
+    /// Nothing is written to a config file; the server is gone when the OpenCode server restarts.
+    pub async fn add_mcp(&self, dir: &Path, name: &str, config: &Value) -> Result<()> {
+        let path = format!("/api/mcp/{name}");
+        let request = self.request(Method::PUT, &path).query(&[("location[directory]", dir.to_string_lossy())]).json(&json!({ "config": config }));
+        self.send(request, &format!("PUT {path}")).await?;
+        Ok(())
+    }
+
+    /// The names of one directory's MCP servers that are connected.
+    pub async fn connected_mcp(&self, dir: &Path) -> Result<Vec<String>> {
+        let list = self.get("/api/mcp", &[("location[directory]", dir.to_string_lossy().into_owned())]).await?;
+        let servers = list.get("data").and_then(Value::as_array).context("opencode GET /api/mcp: no data")?;
+        Ok(servers.iter().filter(|s| s.pointer("/status/status").and_then(Value::as_str) == Some("connected")).filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_owned)).collect())
+    }
+
+    /// Removes a runtime MCP server from one directory's instance, stopping its process. `false`
+    /// when the directory had no server by that name.
+    pub async fn remove_mcp(&self, dir: &Path, name: &str) -> Result<bool> {
+        let path = format!("/api/mcp/{name}");
+        let request = self.request(Method::DELETE, &path).query(&[("location[directory]", dir.to_string_lossy())]);
+        match self.send(request, &format!("DELETE {path}")).await {
+            Ok(_) => Ok(true),
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn prompt(&self, session_id: &str, text: &str) -> Result<()> {

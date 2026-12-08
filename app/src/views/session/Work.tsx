@@ -118,7 +118,7 @@ export function taskLine(t: TaskRun, now = Date.now()): string {
 }
 
 /** What a subagent said and did, nested under its Agent call. */
-function SubagentBody({ task, messages }: { task?: TaskRun; messages: Message[] }) {
+export function SubagentBody({ task, messages }: { task?: TaskRun; messages: Message[] }) {
   return (
     <div className="sub">
       {task?.summary && task.status === "running" && <p className="sub-summary">{task.summary}</p>}
@@ -191,10 +191,12 @@ interface FoldProps {
   onToggle: (key: string) => void;
   tasks: Record<string, TaskRun>;
   onStopTask?: (taskId: string) => void;
+  /** Opens a subagent (by its Agent call id) in the panel's Agents tab. */
+  onOpenAgent?: (key: string) => void;
 }
 
 /** One step of the work: a quiet line that opens to what it did. */
-export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Step } & FoldProps) {
+export function StepRow({ step, open, onToggle, tasks, onStopTask, onOpenAgent }: { step: Step } & FoldProps) {
   const isOpen = open.has(step.key);
   const task = step.kind === "call" ? tasks[step.id] : undefined;
   const failed = step.kind === "call" && step.failed;
@@ -243,6 +245,11 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask }: { step: Ste
         <>
           {size && <Counts add={size.add} del={size.del} />}
           {task && taskLine(task) && <span className="tool-meta">{taskLine(task)}</span>}
+          {onOpenAgent && step.kind === "call" && step.name === "Agent" && (
+            <button type="button" className="link tool-stop" title="Open it in the Agents panel" onClick={() => onOpenAgent(step.id)}>
+              Open
+            </button>
+          )}
           {task?.status === "running" && (
             <>
               <LiveDot />
@@ -356,7 +363,7 @@ function ConnectorMarks({ steps }: { steps: Step[] }) {
  * The work of a turn, folded: one quiet line per kind of work, in order ("Explored 4 files", "Edited 2 files +13 −1",
  * "Tested · 5 tests passed"). A line opens in place to the steps behind it.
  */
-export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask }: { row: WorkRow } & FoldProps) {
+export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask, onOpenAgent }: { row: WorkRow } & FoldProps) {
   const groups = groupsOf(row);
   const took_ = row.ms !== null && row.ms >= 1000 ? `Worked for ${took(row.ms)}` : undefined;
   if (groups.length === 0) {
@@ -371,7 +378,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
         {isOpen && (
           <div className="work-steps">
             {row.steps.map((s) => (
-              <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} />
+              <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} onOpenAgent={onOpenAgent} />
             ))}
           </div>
         )}
@@ -401,7 +408,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask 
             {isOpen && (
               <div className="work-steps">
                 {g.steps.map((s) => (
-                  <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} />
+                  <StepRow key={s.key} step={s} open={open} onToggle={onToggle} tasks={tasks} onStopTask={onStopTask} onOpenAgent={onOpenAgent} />
                 ))}
               </div>
             )}

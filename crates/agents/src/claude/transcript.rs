@@ -211,6 +211,85 @@ pub fn read_messages_at(path: &Path, rewound: Option<&RewindPoint>) -> Result<Ve
     Ok(messages)
 }
 
+/// The thread of the subagent an `Agent` tool call (`tool_use_id`) started, read from the file Claude
+/// Code keeps it in: `<session>/subagents/agent-<agentId>.jsonl` next to the session's transcript.
+/// Empty when there is no such file (the call is not a subagent, or the transcript predates the layout).
+pub fn read_subagent_messages(transcript: &Path, tool_use_id: &str) -> Result<Vec<Message>> {
+    let Some(path) = subagent_file(transcript, tool_use_id)? else { return Ok(Vec::new()) };
+    let session_id = transcript.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    let mut messages = Vec::new();
+    // A subagent thread is not rewound: every line is on it.
+    each_line(&path, |line| {
+        if let Ok(record) = serde_json::from_slice::<Value>(line) {
+            messages.extend(parse_record_in(&record, &session_id, true));
+        }
+    })?;
+    Ok(messages)
+}
+
+/// The subagent file for an `Agent` tool call. Each `agent-<id>.meta.json` names the `toolUseId` that
+/// started it; without one, the call's result in the parent transcript names the `agentId`.
+fn subagent_file(transcript: &Path, tool_use_id: &str) -> Result<Option<PathBuf>> {
+    let dir = transcript.with_extension("").join("subagents");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Ok(None) };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".meta.json")) else { continue };
+        let Ok(meta) = std::fs::read(&path) else { continue };
+        let Ok(meta) = serde_json::from_slice::<Value>(&meta) else { continue };
+        if meta.get("toolUseId").and_then(Value::as_str) == Some(tool_use_id) {
+            let file = dir.join(format!("{stem}.jsonl"));
+            return Ok(file.is_file().then_some(file));
+        }
+    }
+    let needle = format!("\"tool_use_id\":\"{tool_use_id}\"");
+    let mut agent_id = None;
+    each_line(transcript, |line| {
+        if agent_id.is_some() || !line.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+            return;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(line) else { return };
+        let answers = record.pointer("/message/content").and_then(Value::as_array).is_some_and(|c| c.iter().any(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(tool_use_id)));
+        if answers {
+            agent_id = record.pointer("/toolUseResult/agentId").and_then(Value::as_str).map(str::to_owned);
+        }
+    })?;
+    Ok(agent_id
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .map(|id| dir.join(format!("agent-{id}.jsonl")))
+        .filter(|file| file.is_file()))
+}
+
+/// The images and documents of the last user message that has any (what the user pasted into the
+/// chat), as Claude got them. Empty when there is none.
+pub fn last_user_attachments(path: &Path) -> Result<Vec<crate::types::Attachment>> {
+    let mut last = Vec::new();
+    each_line(path, |line| {
+        // Most lines carry no pasted file; only those are parsed.
+        if !line.windows(8).any(|w| w == b"\"base64\"") {
+            return;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(line) else { return };
+        let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if record.get("type").and_then(Value::as_str) != Some("user") || flag("isSidechain") || flag("isMeta") {
+            return;
+        }
+        let Some(Value::Array(blocks)) = record.pointer("/message/content") else { return };
+        let found: Vec<crate::types::Attachment> = blocks
+            .iter()
+            .filter(|b| matches!(b.get("type").and_then(Value::as_str), Some("image" | "document")))
+            .filter_map(|b| {
+                let source = b.get("source").filter(|s| s.get("type").and_then(Value::as_str) == Some("base64"))?;
+                Some(crate::types::Attachment { media_type: source.get("media_type")?.as_str()?.to_owned(), data: source.get("data")?.as_str()?.to_owned(), name: None })
+            })
+            .collect();
+        if !found.is_empty() {
+            last = found;
+        }
+    })?;
+    Ok(last)
+}
+
 /// Calls `f` with every line of the file, holding one line at a time.
 fn each_line(path: &Path, mut f: impl FnMut(&[u8])) -> Result<()> {
     use std::io::BufRead;
@@ -498,6 +577,11 @@ pub fn parse_line(line: &str, session_id: &str) -> Option<Message> {
 }
 
 fn parse_record(record: &Value, session_id: &str) -> Option<Message> {
+    parse_record_in(record, session_id, false)
+}
+
+/// `parse_record`; `subagent` reads a subagent's own file, where every record is a sidechain one.
+fn parse_record_in(record: &Value, session_id: &str, subagent: bool) -> Option<Message> {
     let role = match record.get("type")?.as_str()? {
         "user" => Role::User,
         "assistant" => Role::Assistant,
@@ -520,7 +604,7 @@ fn parse_record(record: &Value, session_id: &str) -> Option<Message> {
         _ => return None, // attachment, system, api-request, queue-operation, file-history-snapshot, ...
     };
     let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
+    if (flag("isSidechain") && !subagent) || flag("isMeta") || flag("isCompactSummary") {
         return None; // subagent threads, injected context and the summary a compaction leaves for the model are not part of the visible conversation
     }
     let blocks = normalize_with_result(record.get("message")?.get("content")?, record.get("toolUseResult"));
@@ -1005,5 +1089,71 @@ mod tests {
         // Truncation restarts from the top.
         std::fs::write(&path, format!("{USER}\n")).unwrap();
         assert_eq!(next(&mut stream).await.id.as_deref(), Some("u1"));
+    }
+
+    /// A session with two `Agent` calls laid out as Claude Code 2.1 writes them: the first subagent has a
+    /// `.meta.json` naming its call, the second only the `agentId` in the call's result.
+    fn subagent_session() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("s1.jsonl");
+        std::fs::write(&transcript, [
+            r#"{"type":"assistant","uuid":"a1","parentUuid":null,"sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_A","name":"Agent","input":{"description":"look","prompt":"Look around."}},{"type":"tool_use","id":"toolu_B","name":"Agent","input":{"description":"dig","prompt":"Dig in."}}]}}"#,
+            r#"{"type":"user","uuid":"r1","parentUuid":"a1","sessionId":"s1","toolUseResult":{"agentId":"aaa111","status":"completed"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_A","content":"done"}]}}"#,
+            r#"{"type":"user","uuid":"r2","parentUuid":"a1","sessionId":"s1","toolUseResult":{"agentId":"bbb222","status":"async_launched"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_B","content":"launched"}]}}"#,
+        ].join("\n") + "\n").unwrap();
+        let subagents = dir.path().join("s1").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(subagents.join("agent-aaa111.meta.json"), r#"{"agentType":"Explore","description":"look","toolUseId":"toolu_A"}"#).unwrap();
+        std::fs::write(subagents.join("agent-aaa111.jsonl"), [
+            r#"{"parentUuid":null,"isSidechain":true,"agentId":"aaa111","sessionId":"s1","type":"user","uuid":"x1","message":{"role":"user","content":"Look around."}}"#,
+            r#"{"parentUuid":"x1","isSidechain":true,"agentId":"aaa111","sessionId":"s1","type":"attachment","uuid":"x2"}"#,
+            r#"{"type":"api-request","params":{}}"#,
+            r#"{"parentUuid":"x2","isSidechain":true,"agentId":"aaa111","sessionId":"s1","type":"assistant","uuid":"x3","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_g","name":"Grep","input":{"pattern":"fn main"}}]}}"#,
+            r#"{"parentUuid":"x3","isSidechain":true,"agentId":"aaa111","sessionId":"s1","type":"user","uuid":"x4","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_g","content":"src/main.rs:1"}]}}"#,
+            r#"{"parentUuid":"x4","isSidechain":true,"agentId":"aaa111","sessionId":"s1","type":"assistant","uuid":"x5","message":{"role":"assistant","content":[{"type":"text","text":"Found it."}]}}"#,
+        ].join("\n") + "\n").unwrap();
+        std::fs::write(subagents.join("agent-bbb222.jsonl"), r#"{"parentUuid":null,"isSidechain":true,"agentId":"bbb222","sessionId":"s1","type":"user","uuid":"y1","message":{"role":"user","content":"Dig in."}}"#.to_owned() + "\n").unwrap();
+        (dir, transcript)
+    }
+
+    #[test]
+    fn reads_a_subagent_thread_by_the_agent_call_that_started_it() {
+        let (_dir, transcript) = subagent_session();
+        let ids = |messages: Vec<Message>| messages.into_iter().map(|m| m.id.unwrap()).collect::<Vec<_>>();
+        let a = read_subagent_messages(&transcript, "toolu_A").unwrap();
+        assert_eq!(ids(a.clone()), ["x1", "x3", "x4", "x5"]);
+        assert_eq!(a[0].session_id, "s1");
+        assert!(matches!(&a[1].blocks[..], [Block::ToolCall { name, .. }] if name == "Grep"));
+        assert!(matches!(&a[3].blocks[..], [Block::Text { text }] if text == "Found it."));
+        // No meta file: the call's result names the agent.
+        assert_eq!(ids(read_subagent_messages(&transcript, "toolu_B").unwrap()), ["y1"]);
+        // Not an Agent call, or no subagents folder at all.
+        assert!(read_subagent_messages(&transcript, "toolu_nope").unwrap().is_empty());
+        let lone = _dir.path().join("lone.jsonl");
+        std::fs::write(&lone, "").unwrap();
+        assert!(read_subagent_messages(&lone, "toolu_A").unwrap().is_empty());
+        // The main thread still leaves sidechain records out.
+        assert!(read_messages(&_dir.path().join("s1/subagents/agent-aaa111.jsonl")).unwrap().is_empty());
+    }
+
+    /// Against a real session on this machine:
+    /// `COCKPIT_SUBAGENT_TRANSCRIPT=<session>.jsonl COCKPIT_SUBAGENT_TOOL_USE=toolu_... cargo test -p cockpit-agents real_subagent -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_subagent_thread() {
+        let transcript = PathBuf::from(std::env::var("COCKPIT_SUBAGENT_TRANSCRIPT").unwrap());
+        let tool_use_id = std::env::var("COCKPIT_SUBAGENT_TOOL_USE").unwrap();
+        let messages = read_subagent_messages(&transcript, &tool_use_id).unwrap();
+        for m in &messages {
+            let kinds: Vec<&str> = m.blocks.iter().map(|b| match b {
+                Block::Text { .. } => "text",
+                Block::ToolCall { .. } => "tool_call",
+                Block::ToolResult { .. } => "tool_result",
+                _ => "other",
+            }).collect();
+            println!("{:?} {:?} {kinds:?}", m.role, m.id);
+        }
+        println!("{} messages", messages.len());
+        assert!(!messages.is_empty());
     }
 }

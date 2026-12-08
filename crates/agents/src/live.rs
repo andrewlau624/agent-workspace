@@ -564,6 +564,16 @@ pub struct LiveState {
     pub permission_mode: Option<PermissionMode>,
 }
 
+/// The end of what a background shell or Monitor wrote (`AgentService::task_output`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskOutput {
+    pub text: String,
+    /// `text` is only the end of a longer output.
+    pub truncated: bool,
+    /// Nothing more will be written: the task ended (or the session is no longer open here).
+    pub done: bool,
+}
+
 /// What rewinding the files to a prompt changes (`rewindFiles`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct RewindPreview {

@@ -22,4 +22,11 @@ pub trait AgentAdapter: Send + Sync {
     async fn interrupt(&self, id: &SessionId) -> Result<()>;
     /// Answers a pending permission or question.
     async fn reply(&self, req: &RequestId, reply: Reply) -> Result<()>;
+    /// Gives an existing session MCP servers (the `StartOpts::mcp_servers` shape) in `dir`, for a
+    /// harness that keeps them outside the session (OpenCode: per folder, until its server
+    /// restarts). Without `replace`, a server that is already connected is left alone. Harnesses
+    /// that take MCP servers only at start ignore this.
+    async fn attach_mcp(&self, _id: &SessionId, _dir: &Path, _servers: &serde_json::Value, _replace: bool) -> Result<()> {
+        Ok(())
+    }
 }

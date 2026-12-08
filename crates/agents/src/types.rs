@@ -1,4 +1,5 @@
 //! Types shared by every adapter and sent to the UI. Harness-specific shapes are normalized into these.
+use anyhow::Context;
 use cockpit_core::text_enum;
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use serde::{Deserialize, Serialize};
@@ -196,6 +197,69 @@ pub struct Attachment {
     pub data: String,
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Reads an image or PDF file into an attachment, by its extension (png, jpg, gif, webp, pdf).
+pub fn read_attachment(path: &std::path::Path) -> anyhow::Result<Attachment> {
+    let media_type = match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        _ => anyhow::bail!("{}: attach a png, jpg, gif, webp or pdf", path.display()),
+    };
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(Attachment { media_type: media_type.into(), data: base64(&bytes), name: path.file_name().map(|n| n.to_string_lossy().into_owned()) })
+}
+
+/// Standard base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Standard base64 (padding optional, whitespace ignored) back to bytes.
+pub fn decode_base64(text: &str) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => anyhow::bail!("not base64: {:?}", c as char),
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+/// The file extension `read_attachment` reads back as `media_type`.
+pub fn attachment_extension(media_type: &str) -> Option<&'static str> {
+    Some(match media_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "application/pdf" => "pdf",
+        _ => return None,
+    })
 }
 
 /// What became of a message that was sent.
@@ -540,6 +604,14 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for bytes in [&b""[..], b"a", b"ab", b"abc", b"png!", &[0u8, 255, 128, 7, 9][..]] {
+            assert_eq!(decode_base64(&base64(bytes)).unwrap(), bytes);
+        }
+        assert!(decode_base64("a$b").is_err());
+    }
     use serde_json::json;
 
     #[test]

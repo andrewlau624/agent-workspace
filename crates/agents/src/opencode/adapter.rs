@@ -421,6 +421,12 @@ impl AgentAdapter for OpenCodeAdapter {
     async fn start(&self, dir: &Path, prompt: &str, opts: StartOpts) -> Result<SessionId> {
         anyhow::ensure!(dir.is_dir(), "{} is not a directory", dir.display());
         let id = self.inner.client.create_session(dir).await?;
+        // Before the first prompt, so the first turn already has the tools. Replaced even when
+        // connected: who else works in the folder may have changed. A server that cannot be added
+        // leaves the session without it rather than failing a session that already exists.
+        if let Err(e) = self.add_mcp_servers(dir, mcp_configs(opts.mcp_servers.as_ref(), &id, &opts.connectors_off), true).await {
+            eprintln!("cockpit: opencode MCP servers not added: {e:#}");
+        }
         if let Some(model) = &opts.model {
             self.inner.client.set_model(&id, model).await?;
         }
@@ -461,6 +467,10 @@ impl AgentAdapter for OpenCodeAdapter {
         self.inner.tracker.lock().unwrap().pending.remove(req);
         Ok(())
     }
+
+    async fn attach_mcp(&self, id: &SessionId, dir: &Path, servers: &Value, replace: bool) -> Result<()> {
+        self.add_mcp_servers(dir, mcp_configs(Some(servers), id, &[]), replace).await
+    }
 }
 
 impl OpenCodeAdapter {
@@ -468,6 +478,41 @@ impl OpenCodeAdapter {
     pub async fn ensure_server(&self) -> Result<String> {
         self.inner.client.ensure_server().await.context("OpenCode server")
     }
+
+    /// Adds the servers to `dir`'s instance. Without `replace`, one that is already connected is
+    /// skipped, so a session sending again does not restart the process another session's call
+    /// may be running in.
+    async fn add_mcp_servers(&self, dir: &Path, configs: Vec<(String, Value)>, replace: bool) -> Result<()> {
+        if configs.is_empty() {
+            return Ok(());
+        }
+        let connected = if replace { Vec::new() } else { self.inner.client.connected_mcp(dir).await? };
+        for (name, config) in configs.iter().filter(|(name, _)| !connected.contains(name)) {
+            self.inner.client.add_mcp(dir, name, config).await.with_context(|| format!("MCP server {name}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// `opts.mcp_servers` (the Claude `mcpServers` shape: name → `{command, args, env}`) as OpenCode
+/// runtime MCP configs. OpenCode runs one MCP process per directory for every session there, so
+/// the session id goes in its environment the way the Claude sidecar sets it for its sessions:
+/// `COCKPIT_SESSION_ID`, unless the entry already sets it (an empty value means "find the session
+/// by cwd"). Remote (`url`) entries and connectors switched off for the session are skipped.
+fn mcp_configs(servers: Option<&Value>, session_id: &str, off: &[String]) -> Vec<(String, Value)> {
+    let Some(servers) = servers.and_then(Value::as_object) else { return Vec::new() };
+    servers
+        .iter()
+        .filter(|(name, _)| !off.contains(name))
+        .filter_map(|(name, server)| {
+            let command = server.get("command").and_then(Value::as_str)?;
+            let args = server.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            let mut env = server.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+            env.entry("COCKPIT_SESSION_ID").or_insert_with(|| json!(session_id));
+            let command: Vec<&str> = std::iter::once(command).chain(args).collect();
+            Some((name.clone(), json!({ "type": "local", "command": command, "environment": env })))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -505,6 +550,12 @@ pub(crate) mod tests {
             ("POST", p) if p.ends_with("/fork") => (200, json!({"data": {"id": "ses_fork", "fork": {"sessionID": SESSION, "boundary": {"type": "through", "messageID": "msg_2"}}}})),
             ("POST", p) if p.ends_with("/interrupt") => (200, json!({"interrupted": false})),
             ("POST", p) if p.ends_with("/model") => (200, json!({})),
+            ("PUT", p) if p.starts_with("/api/mcp/") => (204, Value::Null),
+            // A folder whose name says so has a connected cockpit server; one named "missing" has none to remove.
+            ("GET", "/api/mcp") if path.contains("connected") => (200, json!({"data": [{"name": "cockpit", "status": {"status": "connected"}}, {"name": "other", "status": {"status": "failed", "error": "x"}}]})),
+            ("GET", "/api/mcp") => (200, json!({"data": [{"name": "cockpit", "status": {"status": "failed", "error": "Connection closed"}}]})),
+            ("DELETE", p) if p.starts_with("/api/mcp/") && path.contains("missing") => (404, json!({"_tag": "McpServerNotFoundError", "server": "cockpit", "message": "not found"})),
+            ("DELETE", p) if p.starts_with("/api/mcp/") => (204, Value::Null),
             ("GET", "/api/permission/request") => (200, json!({"location": {"directory": "/work/app"}, "data": [
                 {"id": "per_1", "sessionID": SESSION, "action": "bash", "resources": ["rm -rf build"], "message": "Run rm -rf build?"}]})),
             ("GET", "/api/form/request") => (200, json!({"location": {"directory": "/work/app"}, "data": []})),
@@ -580,6 +631,57 @@ pub(crate) mod tests {
 
     fn event(kind: &str, data: Value) -> Value {
         json!({"id": "evt_x", "created": 1796585687877i64, "type": kind, "data": data})
+    }
+
+    /// The MCP servers the fixture server was given: (path with query, body).
+    pub(crate) fn mcp_puts(seen: &Seen) -> Vec<(String, Value)> {
+        seen.lock().unwrap().iter().filter(|(m, p, _)| m == "PUT" && p.starts_with("/api/mcp/")).map(|(_, p, b)| (p.clone(), b.clone())).collect()
+    }
+
+    #[test]
+    fn mcp_servers_become_opencode_configs_that_know_their_session() {
+        let servers = json!({
+            "cockpit": { "command": "/bin/cockpit", "args": ["mcp"], "env": { "COCKPIT_HOME": "/h" } },
+            "pinned": { "command": "x", "env": { "COCKPIT_SESSION_ID": "" } },
+            "remote": { "type": "http", "url": "https://example.com/mcp" },
+            "off": { "command": "y" },
+        });
+        let configs: HashMap<_, _> = mcp_configs(Some(&servers), "ses_1", &["off".into()]).into_iter().collect();
+        assert_eq!(configs.len(), 2, "remote and switched-off servers are skipped: {configs:?}");
+        assert_eq!(configs["cockpit"], json!({ "type": "local", "command": ["/bin/cockpit", "mcp"], "environment": { "COCKPIT_HOME": "/h", "COCKPIT_SESSION_ID": "ses_1" } }));
+        assert_eq!(configs["pinned"]["environment"], json!({ "COCKPIT_SESSION_ID": "" }), "an id the caller set (even empty) is kept");
+        assert!(mcp_configs(None, "ses_1", &[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn attaching_again_keeps_a_connected_server_and_replaces_a_dead_one() {
+        let (config, seen) = fixture_server(vec![]).await;
+        let adapter = OpenCodeAdapter::new(config.clone()).unwrap();
+        let servers = json!({ "cockpit": { "command": "cockpit", "args": ["mcp"] } });
+        adapter.attach_mcp(&"ses_1".into(), Path::new("/work/connected"), &servers, false).await.unwrap();
+        assert!(mcp_puts(&seen).is_empty(), "connected: left alone, so a call in flight is not cut off");
+        adapter.attach_mcp(&"ses_1".into(), Path::new("/work/restarted"), &servers, false).await.unwrap();
+        adapter.attach_mcp(&"ses_1".into(), Path::new("/work/connected"), &servers, true).await.unwrap();
+        let puts: Vec<String> = mcp_puts(&seen).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(puts.len(), 2, "{puts:?}");
+        assert!(puts[0].contains("restarted") && puts[1].contains("connected"), "{puts:?}");
+
+        let client = OpenCodeClient::new(config).unwrap();
+        assert!(client.remove_mcp(Path::new("/work/a"), "cockpit").await.unwrap());
+        assert!(!client.remove_mcp(Path::new("/work/missing"), "cockpit").await.unwrap(), "nothing to remove is not an error");
+    }
+
+    #[tokio::test]
+    async fn start_adds_mcp_servers_to_the_directory_before_prompting() {
+        let (config, seen) = fixture_server(vec![]).await;
+        let adapter = OpenCodeAdapter::new(config).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StartOpts { mcp_servers: Some(json!({ "cockpit": { "command": "cockpit", "args": ["mcp"] } })), ..Default::default() };
+        let id = adapter.start(dir.path(), "hi", opts).await.unwrap();
+        let url = reqwest::Url::parse_with_params("http://x/api/mcp/cockpit", [("location[directory]", dir.path().to_string_lossy())]).unwrap();
+        assert_eq!(mcp_puts(&seen), [(format!("{}?{}", url.path(), url.query().unwrap()), json!({ "config": { "type": "local", "command": ["cockpit", "mcp"], "environment": { "COCKPIT_SESSION_ID": id } } }))]);
+        let order: Vec<String> = seen.lock().unwrap().iter().map(|(m, p, _)| format!("{m} {}", p.split('?').next().unwrap())).collect();
+        assert_eq!(order, ["POST /api/session", "PUT /api/mcp/cockpit", &format!("POST /api/session/{id}/prompt")]);
     }
 
     fn posts(seen: &Seen) -> Vec<(String, Value)> {

@@ -341,6 +341,7 @@ export const mock: Backend = {
       if (timer) clearInterval(timer);
     };
   },
+  opencodeModels: async () => ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro", "opencode-go/kimi-k3"],
   modelsList: () =>
     delay([
       { value: "default", display_name: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", resolved_model: "claude-opus-5-5", supports_effort: true, effort_levels: ["low", "medium", "high", "xhigh", "max"], source: "cached" },

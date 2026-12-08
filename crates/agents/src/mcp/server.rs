@@ -23,7 +23,8 @@ use strum::{Display, EnumString};
 
 /// `payload.source` of inbox items created by MCP tools.
 pub const MCP_SOURCE: &str = "mcp";
-const SESSION_ENV: &[&str] = &["COCKPIT_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"];
+/// The variables the server reads its session id from, first non-empty wins.
+pub const SESSION_ENV: &[&str] = &["COCKPIT_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"];
 const DECISION_POLL: Duration = Duration::from_millis(400);
 
 text_enum!(NotifyLevel { Info, Success, Warning, Error });
@@ -341,9 +342,17 @@ impl CockpitMcp {
             Err(e) => failed(e),
         }
     }
-    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Optionally name an agent profile (for example Reviewer or Quick). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
+    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Optionally name an agent profile (for example Reviewer or Quick), a harness ('claude_code' or 'opencode') and a model (a Claude model id, or for OpenCode providerID/modelID): harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (both Claude Code children only). By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
     async fn spawn_session(&self, Parameters(p): Parameters<SpawnSessionParams>) -> Result<CallToolResult, McpError> {
-        match self.tools.spawn_session(&p.prompt, p.profile.as_deref()).await {
+        match self.tools.spawn_session(&p).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "List the agents a child session can run as: each agent profile (name, description, harness, model), the user's default child agent, whether OpenCode is installed and, if so, the OpenCode models (providerID/modelID). Call it before spawn_session when the user names an agent or a model, to pass the exact profile name or model id.")]
+    async fn list_agents(&self) -> Result<CallToolResult, McpError> {
+        match self.tools.list_agents().await {
             Ok(out) => ok(out),
             Err(e) => failed(e),
         }
@@ -358,13 +367,25 @@ impl CockpitMcp {
     }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct SpawnSessionParams {
     /// The child's whole task, self-contained: what to do, where, and what to report back.
     pub prompt: String,
     /// An agent profile by name (e.g. "Reviewer", "Quick"). Leave out for a plain session like yours.
     #[serde(default)]
     pub profile: Option<String>,
+    /// The agent runtime: "claude_code" or "opencode". Leave out for the profile's, else yours.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The model: a Claude model id, or for OpenCode providerID/modelID (e.g. "opencode-go/deepseek-v4.1"). Leave out for the profile's, else the default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Absolute paths of images or PDFs (png, jpg, gif, webp, pdf) to send with the prompt. Claude Code children only.
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// Also send the images the user pasted into your chat (their latest message that had any). Claude Code children only.
+    #[serde(default)]
+    pub parent_images: bool,
 }
 
 /// The decision card's choices for `spawn_session`; the first one approves.
@@ -375,52 +396,168 @@ const SPAWN_START_WAIT: Duration = Duration::from_secs(90);
 impl Tools {
     /// Asks the user (unless approval is switched off), queues the child for the app to start, and
     /// waits for it to have a session. The cap is checked before the user is asked.
-    pub async fn spawn_session(&self, prompt: &str, profile: Option<&str>) -> Result<String> {
+    pub async fn spawn_session(&self, p: &SpawnSessionParams) -> Result<String> {
         use crate::children::types::{ChildState, NewChild};
+        use cockpit_core::types::Harness;
         let children = crate::children::ChildService::new(&self.db);
         let parent = self.session_id().context("spawn_session only works inside a session Agent Cockpit knows about")?;
         anyhow::ensure!(self.parks().is_none(), "child sessions are not available in a headless automation run");
-        let new = NewChild { parent_session_id: parent.clone(), task: prompt.to_owned(), profile: profile.map(str::to_owned) };
-        let child = if children.settings()?.require_approval {
-            // Checked first so the user is not asked about something that would then be refused.
-            children.ensure_slot(&parent)?;
-            let profile_name = profile.map(|p| crate::profiles::ProfileService::new(&self.db).find(p).map(|p| p.input.name)).transpose()?;
-            let question = format!("Start a child session{}?", profile_name.as_deref().map(|n| format!(" ({n})")).unwrap_or_default());
-            let item = InboxService::new(&self.db).create(NewInboxItem {
-                kind: InboxKind::Decision,
-                session_id: Some(parent.clone()),
-                work_item_id: None,
-                title: question.clone(),
-                body: prompt.trim().to_owned(),
-                payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt.trim(), "profile": profile_name, "cwd": self.cwd }),
-            })?;
-            let child = match children.request(&new, Some(&item)) {
-                Ok(child) => child,
-                Err(e) => {
-                    InboxService::new(&self.db).dismiss(&item)?;
-                    return Err(e);
-                }
-            };
-            let answer = self.wait_for_decision(&item).await?;
-            let approved = answer.as_ref().and_then(|a| a.get("choice")).and_then(Value::as_str) == Some(SPAWN_OPTIONS[0]);
-            let child = children.decide(&child.id, approved)?;
-            if !approved {
-                return Ok(format!("The user did not approve starting this child session ({}). Do the task yourself or ask them what they prefer.", if answer.is_some() { "they chose not to" } else { "they dismissed the request" }));
-            }
-            child
-        } else {
-            children.request(&new, None)?
+        let harness = match p.harness.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(h) => Some(h.parse::<Harness>().map_err(|_| anyhow::anyhow!("harness must be claude_code or opencode, got {h:?}"))?),
+            None => None,
+        };
+        let parent_session = cockpit_core::sessions::SessionService::new(&self.db).get(&parent)?.with_context(|| format!("no session {parent}"))?;
+        // Saved pastes belong to the child they were saved for and are deleted when it starts; use parent_images instead.
+        let saved = self.home.join("child-images");
+        anyhow::ensure!(!p.images.iter().any(|i| std::path::Path::new(i).starts_with(&saved)), "images under {} are another child's saved pastes; pass parent_images: true to send what the user pasted", saved.display());
+        let mut new = NewChild { parent_session_id: parent.clone(), task: p.prompt.clone(), profile: p.profile.clone(), harness, model: p.model.clone(), images: p.images.clone() };
+        let pasted = match p.parent_images {
+            true => Some(self.save_parent_images(&parent_session)?),
+            false => None,
+        };
+        if let Some((_, paths)) = &pasted {
+            new.images.extend(paths.iter().cloned());
+        }
+        let result = self.request_child(&children, &new, &parent_session).await;
+        // Files saved for a child that was never recorded, or that the user denied, are of no use to anyone.
+        if let (Err(_) | Ok(Err(_)), Some((dir, _))) = (&result, &pasted) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let (child, changed) = match result? {
+            Ok(approved) => approved,
+            Err(refused) => return Ok(refused),
         };
         let deadline = tokio::time::Instant::now() + SPAWN_START_WAIT;
         loop {
             let now = children.get(&child.id)?;
             match now.state {
-                ChildState::Started => return Ok(format!("Started child session {} on branch {} in {}. It works on its own; call list_child_sessions to see its state and read its result.", now.session_id.unwrap_or_default(), now.branch.unwrap_or_default(), now.worktree_path.unwrap_or_default())),
+                ChildState::Started => return Ok(format!("Started child session {} on branch {} in {}.{changed} It works on its own; call list_child_sessions to see its state and read its result.", now.session_id.unwrap_or_default(), now.branch.unwrap_or_default(), now.worktree_path.unwrap_or_default())),
                 ChildState::Failed => anyhow::bail!("the child session could not be started: {}", now.error.unwrap_or_default()),
-                _ if tokio::time::Instant::now() >= deadline => return Ok(format!("Queued as child {}. Agent Cockpit starts it when the app is running; call list_child_sessions to see when it has.", now.id)),
+                _ if tokio::time::Instant::now() >= deadline => return Ok(format!("Queued as child {}.{changed} Agent Cockpit starts it when the app is running; call list_child_sessions to see when it has.", now.id)),
                 _ => tokio::time::sleep(DECISION_POLL).await,
             }
         }
+    }
+
+    /// Asks (unless approval is off) and records the child. `Ok(Err(text))` = the user said no.
+    /// With the child comes a sentence for the agent when the user picked another agent to run it as (else "").
+    async fn request_child(&self, children: &crate::children::ChildService<'_>, new: &crate::children::types::NewChild, parent: &cockpit_core::sessions::Session) -> Result<std::result::Result<(crate::children::types::ChildSession, String), String>> {
+        // Checked first so the user is not asked about something that would then be refused.
+        let runtime = children.runtime(new, parent.harness)?;
+        if !children.settings()?.require_approval {
+            return Ok(Ok((children.request(new, None)?, String::new())));
+        }
+        children.ensure_slot(&parent.id)?;
+        let question = format!("Start a child session{}?", runtime.describe());
+        let prompt = new.task.trim();
+        let body = match new.images.as_slice() {
+            [] => prompt.to_owned(),
+            images => format!("{prompt}\n\nImages: {}", images.join(", ")),
+        };
+        let profile_name = runtime.profile.as_ref().map(|p| p.input.name.clone());
+        let item = InboxService::new(&self.db).create(NewInboxItem {
+            kind: InboxKind::Decision,
+            session_id: Some(parent.id.clone()),
+            work_item_id: None,
+            title: question.clone(),
+            body,
+            payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt, "profile": profile_name, "harness": runtime.harness, "model": runtime.shown_model(), "images": new.images, "parent_harness": parent.harness, "cwd": self.cwd }),
+        })?;
+        let child = match children.request(new, Some(&item)) {
+            Ok(child) => child,
+            Err(e) => {
+                InboxService::new(&self.db).dismiss(&item)?;
+                return Err(e);
+            }
+        };
+        let answer = self.wait_for_decision(&item).await?;
+        let approved = answer.as_ref().and_then(|a| a.get("choice")).and_then(Value::as_str) == Some(SPAWN_OPTIONS[0]);
+        let run_as = answer.as_ref().and_then(|a| a.get("run_as")).filter(|_| approved);
+        let Some(run_as) = run_as else {
+            let child = children.decide(&child.id, approved)?;
+            if !approved {
+                return Ok(Err(format!("The user did not approve starting this child session ({}). Do the task yourself or ask them what they prefer.", if answer.is_some() { "they chose not to" } else { "they dismissed the request" })));
+            }
+            return Ok(Ok((child, String::new())));
+        };
+        // The agent the user picked on the card replaces the profile, harness and model the agent asked for.
+        let picked = match (run_as.get("profile_id").and_then(Value::as_str), run_as.get("like_parent").and_then(Value::as_bool)) {
+            (Some(profile), _) => Ok(crate::children::types::NewChild { profile: Some(profile.to_owned()), harness: None, model: None, ..new.clone() }),
+            (None, Some(true)) => Ok(crate::children::types::NewChild { profile: None, harness: Some(parent.harness), model: None, ..new.clone() }),
+            _ => Err(anyhow::anyhow!("unknown run_as {run_as}")),
+        };
+        match picked.and_then(|picked| children.approve_as(&child.id, &picked, parent.harness)) {
+            Ok((child, runtime)) => Ok(Ok((child, format!(" The user changed what it runs as: it runs{}, not as you asked.", runtime.describe())))),
+            Err(e) => {
+                let error = format!("the user approved it but picked an agent that cannot run it: {e:#}");
+                children.failed(&child.id, &error)?;
+                anyhow::bail!(error)
+            }
+        }
+    }
+
+    /// Saves the images and documents of the parent's latest user message that has any (pasted
+    /// into its chat, so not files anywhere) under the cockpit home, where the child reads them
+    /// when it starts. Returns the folder and the files.
+    fn save_parent_images(&self, parent: &cockpit_core::sessions::Session) -> Result<(PathBuf, Vec<String>)> {
+        use crate::claude::transcript;
+        anyhow::ensure!(parent.harness == cockpit_core::types::Harness::ClaudeCode, "parent_images only works from a Claude Code session");
+        let path = match parent.transcript_path.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+            Some(path) => path,
+            None => transcript::find_transcript(&transcript::default_projects_root(), &parent.id)?.context("your session's transcript was not found, so its pasted images cannot be read")?,
+        };
+        let pasted = transcript::last_user_attachments(&path)?;
+        anyhow::ensure!(!pasted.is_empty(), "no images were pasted into your chat; leave parent_images out");
+        let dir = self.home.join("child-images").join(cockpit_core::new_id());
+        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        let saved = pasted
+            .iter()
+            .enumerate()
+            .map(|(n, a)| {
+                let ext = crate::types::attachment_extension(&a.media_type).with_context(|| format!("a pasted {} cannot be passed on", a.media_type))?;
+                let file = dir.join(format!("pasted-{}.{ext}", n + 1));
+                std::fs::write(&file, crate::types::decode_base64(&a.data)?).with_context(|| format!("write {}", file.display()))?;
+                Ok(file.to_string_lossy().into_owned())
+            })
+            .collect::<Result<Vec<_>>>();
+        match saved {
+            Ok(saved) => Ok((dir, saved)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// What `list_agents` returns. OpenCode's models are listed only when it is installed, and a
+    /// failure to list them is reported rather than failing the tool.
+    pub async fn list_agents(&self) -> Result<String> {
+        let installed = crate::opencode::client::find_binary().is_some();
+        let models = match installed {
+            true => Some(match tokio::time::timeout(Duration::from_secs(15), crate::opencode::client::list_models()).await {
+                Ok(listed) => listed.map_err(|e| format!("{e:#}")),
+                Err(_) => Err("opencode models took too long".to_owned()),
+            }),
+            false => None,
+        };
+        Ok(serde_json::to_string_pretty(&self.agents_json(installed, models)?)?)
+    }
+
+    pub fn agents_json(&self, opencode_installed: bool, opencode_models: Option<std::result::Result<Vec<String>, String>>) -> Result<Value> {
+        let profiles = crate::profiles::ProfileService::new(&self.db);
+        let agent = |p: &crate::profiles::types::Profile| json!({ "id": p.id, "name": p.input.name, "description": p.input.description, "harness": p.input.harness, "model": p.input.model });
+        let listed: Vec<Value> = profiles.list()?.iter().map(|e| agent(&e.profile)).collect();
+        let default = crate::children::ChildService::new(&self.db).settings()?.default_profile.and_then(|id| profiles.get(&id).ok()).map(|p| agent(&p));
+        let (models, models_error) = match opencode_models {
+            Some(Ok(models)) => (Some(models), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        Ok(json!({
+            "profiles": listed,
+            "default_child_agent": default,
+            "opencode": { "installed": opencode_installed, "models": models, "models_error": models_error },
+        }))
     }
 
     pub fn list_child_sessions(&self) -> Result<String> {
@@ -431,7 +568,7 @@ impl Tools {
         }
         let rows: Vec<Value> = children
             .into_iter()
-            .map(|c| json!({ "session_id": c.session_id, "task": c.task, "profile": c.profile_name, "state": c.state, "session_state": c.session_state, "branch": c.branch, "worktree": c.worktree_path, "result": c.result, "error": c.error }))
+            .map(|c| json!({ "session_id": c.session_id, "task": c.task, "profile": c.profile_name, "harness": c.harness, "model": c.model, "state": c.state, "session_state": c.session_state, "branch": c.branch, "worktree": c.worktree_path, "result": c.result, "error": c.error }))
             .collect();
         Ok(serde_json::to_string_pretty(&rows)?)
     }
@@ -439,7 +576,7 @@ impl Tools {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree and list_child_sessions reads how your children are doing; wiki_search looks things up in the project's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing; wiki_search looks things up in the project's generated wiki."
 )]
 impl ServerHandler for CockpitMcp {}
 

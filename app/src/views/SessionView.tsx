@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
-import { Button, Dialog, Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
+import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { prTone, routeHash, sessionPr, sessionTitle } from "../lib/model";
 import { reportUsage, usageAge } from "../lib/usage";
@@ -81,51 +81,6 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   return <Open session={session} live={live} inspection={inspection} inTerminal={owner.data?.owner === "terminal"} ws={ws} setWs={setWs} show={show} toggle={toggle} onKeep={keep} />;
 }
 
-/** The children this session started: their state, branch and result, with a way in and a way to stop them. */
-function ChildrenDialog({ session, kids, onClose, onRefresh }: { session: Session; kids: import("../agentsApi").ChildSession[]; onClose: () => void; onRefresh: () => void }) {
-  const app = useApp();
-  const [stopping, setStopping] = useState(false);
-  const atWork = kids.some((k) => k.state === "started" && (k.session_state === "working" || k.session_state === "waiting"));
-  const stop = () => {
-    setStopping(true);
-    void api.childrenStop(session.id).then(
-      (ids) => {
-        setStopping(false);
-        app.notify(ids.length ? `Stopped ${ids.length} child session${ids.length === 1 ? "" : "s"}` : "Nothing to stop");
-        onRefresh();
-      },
-      (e) => (setStopping(false), app.fail(e)),
-    );
-  };
-  return (
-    <Dialog title="Child sessions" onClose={onClose} wide footer={<><Button onClick={onClose}>Close</Button>{atWork && <Button variant="danger" icon="stop" busy={stopping} onClick={stop}>Stop children</Button>}</>}>
-      <p className="set-note">Children work in their own git worktrees. The agent starts them with its spawn_session tool; approval is asked on Home first.</p>
-      <ul className="list">
-        {kids.map((k) => (
-          <li key={k.id} className="row">
-            <span className="row-main">
-              <span className="row-title">{k.title ?? k.task}</span>
-              <span className="row-meta">
-                {k.state === "started" ? (k.session_state ?? "started") : k.state}
-                {k.branch ? ` · ${k.branch}` : ""}
-                {k.result ? ` · ${k.result}` : k.error ? ` · ${k.error}` : ""}
-              </span>
-            </span>
-            <span className="row-end">
-              {k.session_id && (
-                <Button variant="ghost" icon="arrow-right" onClick={() => (onClose(), app.go({ view: "session", id: k.session_id! }))}>
-                  Open
-                </Button>
-              )}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {kids.length === 0 && <Empty>No child sessions yet</Empty>}
-    </Dialog>
-  );
-}
-
 type OpenProps = { session: Session; live: ReturnType<typeof useLive>; inspection: SessionInspection | undefined; inTerminal: boolean; ws: ReturnType<typeof useWorkspace>[0]; setWs: ReturnType<typeof useWorkspace>[1]; show: (tab: Tab) => void; toggle: (tab: Tab) => void; onKeep: (text: string) => void };
 function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, onKeep }: OpenProps) {
   const app = useApp();
@@ -133,7 +88,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   // Which agent started it, and the children it started.
   const agent = useQuery(() => api.sessionProfile(session.id), [session.id], `session-profile:${session.id}`);
   const kids = useQuery(() => api.childrenList(session.id), [session.id], `children:${session.id}`);
-  const [childrenOpen, setChildrenOpen] = useState(false);
+  const [agentFocus, setAgentFocus] = useState<string | null>(null);
+  const openAgent = (key: string | null) => (setAgentFocus(key), show("agents"));
+  const hasAgents = (kids.data?.length ?? 0) > 0 || Object.keys(live.tasks).length > 0 || live.messages.some((m) => m.blocks.some((b) => b.type === "tool_call" && b.name === "Agent"));
   // The pull request on the session's branch.
   const pr = sessionPr(session, app.items);
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
@@ -200,7 +157,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
               items={[
                 inStrip && { label: "Rename", icon: "edit", onSelect: () => renameTab(`s:${session.id}`) },
                 { label: "Terminal", icon: "terminal", onSelect: () => show("terminal") },
-                { label: kids.data?.length ? `Child sessions (${kids.data.length})` : "Child sessions", icon: "fork", onSelect: () => setChildrenOpen(true) },
+                hasAgents && { label: "Agents", icon: "fork", onSelect: () => openAgent(null) },
                 { label: "Notes", icon: "file", onSelect: () => show("notes") },
                 { label: "Inspector", icon: "gauge", onSelect: () => show("inspector") },
                 { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: { view: "session", id: session.id }, item: null, sessions: [session] }) },
@@ -243,10 +200,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </header>
         )}
 
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
-        {childrenOpen && <ChildrenDialog session={session} kids={kids.data ?? []} onClose={() => setChildrenOpen(false)} onRefresh={kids.reload} />}
+        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpen={show} onOpenAgent={openAgent} pr={pr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
-      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, places, inspection, unshaped: live.others, changes, pr, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
     </div>
   );
 }

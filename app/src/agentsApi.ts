@@ -195,6 +195,12 @@ export interface NewChild {
   task: string;
   /** A profile id or name. */
   profile?: string | null;
+  /** The agent runtime; null = the profile's, else the parent's. */
+  harness?: Harness | null;
+  /** Claude: a model id; OpenCode: providerID/modelID. null = the profile's, else the default. */
+  model?: string | null;
+  /** Absolute paths of images or PDFs sent with the first prompt (Claude Code only). */
+  images?: string[];
 }
 
 export interface ChildSession {
@@ -205,6 +211,12 @@ export interface ChildSession {
   task: string;
   profile_id: string | null;
   profile_name: string | null;
+  /** The runtime asked for; null = the profile's, else the parent's. */
+  harness?: Harness | null;
+  /** The model asked for; null = the profile's, else the default. */
+  model?: string | null;
+  /** Image and PDF paths sent with its first prompt. */
+  images?: string[];
   state: ChildState;
   workspace_id: string | null;
   worktree_path: string | null;
@@ -226,6 +238,8 @@ export interface ChildSettings {
   max_children: number;
   /** The agent's `spawn_session` tool asks with a decision card first (default true). */
   require_approval: boolean;
+  /** Profile id a child runs as when the agent names no agent, harness or model; null = like its parent. */
+  default_profile?: string | null;
 }
 
 /** One session's place in the nesting and its profile. Only sessions with a parent, children or a profile are listed. */

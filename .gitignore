@@ -13,3 +13,6 @@ app/src-tauri/binaries/
 # kept locally, not published
 sessh.txt
 docs/design-refs/
+
+# symlinked deps in extra worktrees
+node_modules

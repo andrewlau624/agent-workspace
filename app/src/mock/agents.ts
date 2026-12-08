@@ -39,6 +39,9 @@ const STARTERS = [
   starter("quick", "Quick", "⚡", "violet", "Small questions and simple edits on the cheapest model.", "Keep it short.", { model: "haiku", thinking: "off" }),
 ];
 
+/** One profile the user made, on OpenCode: a spawn card with images offers it disabled. */
+const PORTER = { ...starter("porter", "Porter", "🚚", "teal", "Ports code on OpenCode's cheaper models.", "", { harness: "opencode", model: "opencode-go/qwen3-coder" }), builtin_key: null };
+
 const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
   { id: "github", name: "GitHub", kind: "cli", description: "Pull requests, issues, checks and reviews through the gh CLI.", unlocks: ["Open and update pull requests", "Read issues, reviews and CI results"], transport: null, target: null, args: [], add_command: "gh auth login", needs: "The gh CLI, signed in.", docs_url: "https://cli.github.com/manual/gh_auth_login", verified: true },
   { id: "linear", name: "Linear", kind: "mcp", description: "Issues, projects and cycles in Linear.", unlocks: ["Read and search issues", "Create and update issues"], transport: "http", target: "https://mcp.linear.app/mcp", args: [], add_command: "claude mcp add --scope project --transport http linear https://mcp.linear.app/mcp", needs: "Sign in once after adding.", docs_url: "https://linear.app/docs/mcp", verified: false },
@@ -52,7 +55,7 @@ const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
 
 export function createAgentsMock(host: Host): AgentsBackend & { noteStart(session: Session, request: StartSessionRequest): void } {
   const later = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
-  let profiles: Profile[] = STARTERS.map((s, position) => ({ ...s, id: `prof-${s.builtin_key}`, position, created_at: host.now(), updated_at: host.now() }));
+  let profiles: Profile[] = [...STARTERS, PORTER].map((s, position) => ({ ...s, id: `prof-${s.builtin_key ?? s.name.toLowerCase()}`, position, created_at: host.now(), updated_at: host.now() }));
   const sessionProfiles = new Map<string, SessionProfile>();
   let connectors: Connector[] = [
     // As the real CLI lists them from the cockpit home: claude.ai's connectors first, local servers "Not checked" (the

@@ -1,5 +1,5 @@
 use cockpit_core::text_enum;
-use cockpit_core::types::SessionState;
+use cockpit_core::types::{Harness, SessionState};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
@@ -15,7 +15,7 @@ text_enum!(
 );
 
 /// What a spawn request names.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NewChild {
     pub parent_session_id: String,
     /// The child's first prompt.
@@ -23,6 +23,15 @@ pub struct NewChild {
     /// A profile id or name; `None` = the parent's harness with no preset.
     #[serde(default)]
     pub profile: Option<String>,
+    /// The agent runtime; `None` = the profile's, else the parent's.
+    #[serde(default)]
+    pub harness: Option<Harness>,
+    /// Claude Code: a model id; OpenCode: `providerID/modelID`. `None` = the profile's, else the harness default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Absolute paths of images or PDFs (png, jpg, gif, webp, pdf) sent with the first prompt; read when it starts.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// A child session and how it is doing, as its parent (or the list pane) sees it.
@@ -35,6 +44,17 @@ pub struct ChildSession {
     pub task: String,
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
+    /// The runtime it runs on: the one asked for, else its session's once started, else its
+    /// profile's; `None` = the parent's.
+    #[serde(default)]
+    pub harness: Option<Harness>,
+    /// The model it runs: the one asked for, else its session's once started, else its profile's;
+    /// `None` = the harness default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Image and PDF paths sent with its first prompt.
+    #[serde(default)]
+    pub images: Vec<String>,
     pub state: ChildState,
     pub workspace_id: Option<String>,
     pub worktree_path: Option<String>,
@@ -53,17 +73,21 @@ pub struct ChildSession {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChildSettings {
     /// How many children of one session may run at once.
     pub max_children: u32,
     /// `spawn_session` (the agent's tool) asks the user with a decision card first.
     pub require_approval: bool,
+    /// The profile (by id) a child runs as when the request names no profile, harness or model;
+    /// `None` = like its parent.
+    #[serde(default)]
+    pub default_profile: Option<String>,
 }
 
 impl Default for ChildSettings {
     fn default() -> Self {
-        ChildSettings { max_children: 3, require_approval: true }
+        ChildSettings { max_children: 3, require_approval: true, default_profile: None }
     }
 }
 
