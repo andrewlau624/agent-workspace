@@ -126,8 +126,31 @@ impl<'a> RepoService<'a> {
 
     pub fn status(&self) -> Result<GithubStatus> {
         let (login, last_synced_at, last_error) = self.status_state()?;
+        // The login is learned by a sync, and a sync with no linked repos stops before it asks, so with
+        // nothing linked yet `gh` itself is asked (and the answer kept) rather than reporting it signed out.
+        let login = match login {
+            Some(login) => Some(login),
+            None => gh_login().inspect(|l| {
+                let _ = self.remember_login(l);
+            }),
+        };
         Ok(GithubStatus { repos: self.list()?, login, last_synced_at, last_error })
     }
+
+    /// Keeps the `gh` login in the sync state without touching when the last sync ran or how it went.
+    fn remember_login(&self, login: &str) -> Result<()> {
+        let (_, at, error) = self.status_state()?;
+        let state = json!({ "at": at, "login": login, "error": error });
+        self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![SYNC_STATE, state.to_string()])?;
+        Ok(())
+    }
+}
+
+/// The active `gh` account's login; `None` when `gh` is missing, signed out or does not answer in time.
+fn gh_login() -> Option<String> {
+    let out = exec::run(Command::new("gh").args(["api", "user", "--jq", ".login"]), Some(std::time::Duration::from_secs(10))).ok()?;
+    let login = out.stdout.trim();
+    (out.success() && !login.is_empty() && !login.contains(char::is_whitespace)).then(|| login.to_owned())
 }
 
 #[cfg(test)]
