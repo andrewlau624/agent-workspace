@@ -9,7 +9,7 @@ import { MOCK_MODE } from "./mock/flag";
 import { Toasts, useToasts, type Toaster } from "./components/Toasts";
 import { isTyping, useQuery, useStored } from "./lib/hooks";
 import { buildEntries, parseRoute, RAIL, railOf, routeHash, sessionRoute, sessionTitle, WEEK, type Entry, type Prompts, type RailItem, type Route } from "./lib/model";
-import type { Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkItem } from "./types";
+import type { FolderChoice, Harness, InboxItem, PermissionMode, ProjectPatch, Session, WorkItem } from "./types";
 import type { Attachment } from "./liveTypes";
 import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
@@ -21,8 +21,10 @@ import { tokenPx } from "./lib/tokens";
 
 export interface StartOptions {
   prompt: string;
-  /** null or absent: no folder (a quick chat). */
+  /** null or absent: no folder named; with `folder` "auto" (the default) a project's session then starts where the project works. */
   cwd?: string | null;
+  /** "scratch": "No folder" was picked on purpose (a scratch folder, also in a project). */
+  folder?: FolderChoice;
   workItemId?: string;
   workspaceId?: string;
   harness?: Harness;
@@ -123,7 +125,7 @@ export function App() {
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));
-      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
+      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, folder: o.folder ?? "auto", profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
       void optimistic<Prompts, Session>("prompts", (p) => ({ ...p, [ghost]: o.prompt }), work).catch(() => {});
       return optimistic<Session[], Session>("sessions", (list) => [row, ...list], work, (session) => (list) => [session, ...list.filter((s) => s.id !== session.id)]).then(
         (session) => {
@@ -218,7 +220,8 @@ export function App() {
   const promote = useCallback(
     (session: Session) => {
       const name = sessionTitle(session, promptsRef.current).slice(0, 80);
-      const made = api.projectCreate({ title: name }).then((item) => api.sessionSetProject(session.id, item.id).then(() => item));
+      // The backend makes the project and gives it the session's folder (or keeps its worktree).
+      const made = api.sessionPromote({ session_id: session.id, title: name });
       const now = new Date().toISOString();
       const ghost = `${GHOST}${Date.now().toString(36)}`;
       const row = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, parent_id: null, needs_attention: false, changed_since_seen: false } as WorkItem;

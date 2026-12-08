@@ -5,7 +5,8 @@ import { api } from "../../api";
 import { routeHash, sessionRoute, sessionTitle } from "../../lib/model";
 import type { LiveEvent, Session } from "../../types";
 import { Glyph, sessionGlyph } from "../glyphs";
-import { InlineEdit, Menu } from "../ui";
+import { SessionMenu } from "../SessionMenu";
+import { InlineEdit } from "../ui";
 import { prefetchSession } from "./Kept";
 import { PaneRow } from "./ListPane";
 
@@ -80,7 +81,6 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
   const title = sessionTitle(session, app.prompts);
   const href = routeHash(sessionRoute(session));
   const glyph = sessionGlyph(session, blocked, app.items);
-  const projects = app.items.filter((i) => i.status === "open" && !i.parent_id && i.id !== session.work_item_id && app.entries.some((e) => e.item?.id === i.id && e.group !== "pickup")).slice(0, 5);
   if (renaming)
     return (
       <span className="pane-row pane-edit" data-child={child || undefined}>
@@ -100,17 +100,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
       draggable
       onDragStart={(e) => (e.dataTransfer.setData(DRAG, `session:${session.id}`), (e.dataTransfer.effectAllowed = "move"))}
       onWarm={() => prefetchSession(session.id)}
-      menu={
-        <Menu
-          items={[
-            { label: "Rename", icon: "edit", onSelect: () => setRenaming(true) },
-            { label: "Archive", icon: "archive", onSelect: () => app.archive({ key: `session:${session.id}`, route: sessionRoute(session), item: null, sessions: [session] }) },
-            session.work_item_id && { label: "Move out of project", icon: "move", onSelect: () => app.moveSession(session, null) },
-            !session.work_item_id && { label: "Make a project", icon: "layout", onSelect: () => app.promote(session) },
-            ...projects.map((p, n) => ({ label: p.title, icon: "layout" as const, section: n === 0 ? "Move to" : undefined, onSelect: () => app.moveSession(session, p.id) })),
-          ]}
-        />
-      }
+      menu={<SessionMenu session={session} onRename={() => setRenaming(true)} />}
     />
   );
 }

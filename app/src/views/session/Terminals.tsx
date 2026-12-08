@@ -9,7 +9,8 @@ import { Icon, IconButton, Menu, QueryError, type MenuItem } from "../../compone
 import { useAction, useQuery } from "../../lib/hooks";
 import { baseName } from "../../lib/model";
 import type { Session, TerminalInfo } from "../../types";
-import type { Place } from "../project/ProjectView";
+import { terminalFolders } from "../../lib/places";
+import { takeTerminalAsk, useTerminalAsked } from "../../lib/terminalAsk";
 import { usePanelMenu } from "./panel/menu";
 import { cssVar, tokenPx } from "../../lib/tokens";
 
@@ -31,13 +32,13 @@ const theme = () => ({ background: rgb("--term-bg"), foreground: rgb("--term-fg"
 // A terminal keeps the number it was given: closing "Shell 1" does not rename "Shell 2".
 const numbers = new Map<string, number>();
 const counters = new Map<string, number>();
-function label(t: TerminalInfo, named: boolean): string {
+function label(t: TerminalInfo, name: string | undefined): string {
   if (!numbers.has(t.id)) {
     const n = (counters.get(t.cwd) ?? 0) + 1;
     counters.set(t.cwd, n);
     numbers.set(t.id, n);
   }
-  return `${named ? baseName(t.cwd) : (t.cmd?.[0] ?? "Shell")} ${numbers.get(t.id)}`;
+  return `${name ?? t.cmd?.[0] ?? "Shell"} ${numbers.get(t.id)}`;
 }
 
 /**
@@ -98,11 +99,17 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
   }, [id, mount]);
 }
 
-/** The terminals of the session's folder (in a project: of every folder the project works in), one tab each. Opening the panel with none starts one. */
-export function Terminals({ session, places, onClose }: { session: Session; places?: Place[]; onClose?: () => void }) {
+/**
+ * The terminals of every place the session has (its folder, its project's, its child sessions', and every worktree git lists
+ * for their repos), one tab each. Opening the panel with none starts one; "Open terminal in…" from a session menu opens that one.
+ */
+export function Terminals({ session, onClose }: { session: Session; onClose?: () => void }) {
   const app = useApp();
-  const folders = [...new Set([session.cwd, ...(places ?? []).map((p) => p.path)])];
+  const places = useQuery(() => api.sessionPlaces(session.id), [session.id, session.cwd], `places:${session.id}`);
+  const choices = terminalFolders(session.cwd, places.data ?? []);
+  const folders = choices.map((c) => c.path);
   const several = folders.length > 1;
+  const named = (cwd: string) => (several ? (choices.find((c) => c.path === cwd)?.label ?? baseName(cwd)) : undefined);
   const list = useQuery(async () => (await Promise.all(folders.map((cwd) => api.terminalsList(cwd)))).flat(), [folders.join("\n")]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [run, busy] = useAction(app.fail);
@@ -123,16 +130,23 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
       list.reload();
     });
   const first = useRef(true);
+  const asked = useTerminalAsked(session.id);
   useEffect(() => {
-    if (!list.data || !first.current) return;
+    if (!list.data) return;
+    const ask = takeTerminalAsk(session.id);
+    if (ask) {
+      first.current = false;
+      return void open(ask.cwd);
+    }
+    if (!first.current) return;
     first.current = false;
     if (list.data.length === 0) void open();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list.data]);
+  }, [list.data, asked]);
 
   // One shell needs no tab row: "New terminal" is then in the panel's "…".
   const starts: MenuItem[] = several
-    ? [{ label: session.cwd ? baseName(session.cwd) : "Home", title: session.cwd ?? undefined, section: "New terminal", onSelect: () => void open(session.cwd) }, ...(places ?? []).filter((p) => p.path !== session.cwd).map((p) => ({ label: p.label, title: p.path, onSelect: () => void open(p.path) }))]
+    ? choices.map((c, n) => ({ label: c.label, title: c.title, section: n === 0 ? "New terminal" : undefined, onSelect: () => void open(c.path) }))
     : [{ label: "New terminal", icon: "terminal", disabled: busy, onSelect: () => void open() }];
   const inPanel = usePanelMenu(terminals.length < 2 ? starts : []);
 
@@ -143,8 +157,8 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
         {terminals.map((t) => (
           <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} title={t.cwd} onClick={() => setActiveId(t.id)}>
             <Icon name="terminal" />
-            <span className="tab-title">{label(t, several)}</span>
-            <button type="button" className="tab-close" aria-label={`Close ${label(t, several)}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
+            <span className="tab-title">{label(t, named(t.cwd))}</span>
+            <button type="button" className="tab-close" aria-label={`Close ${label(t, named(t.cwd))}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
               <Icon name="x" size="sm" />
             </button>
           </span>
@@ -161,7 +175,7 @@ export function Terminals({ session, places, onClose }: { session: Session; plac
         )}
       </div>
       )}
-      <QueryError error={list.error} retry={list.reload} />
+      <QueryError error={places.error ?? list.error} retry={places.error ? places.reload : list.reload} />
       {active && (
         <div className="term-mount" key={active.id}>
           <div className="term-host" ref={mount} />

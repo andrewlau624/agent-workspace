@@ -6,6 +6,7 @@ pub mod exec;
 pub mod github;
 pub mod headless;
 pub mod notify;
+pub mod places;
 pub mod project_sources;
 pub mod repos;
 pub mod scheduler;

@@ -1,0 +1,19 @@
+use serde::{Deserialize, Serialize};
+
+/// A folder a session can run in, or open a terminal in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Place {
+    /// Absolute and canonical.
+    pub path: String,
+    /// The repo it is a checkout of, as `Workspace::repo` names it (`owner/name` of a GitHub
+    /// origin, else the main checkout's directory name). `None`: not in a git repo.
+    pub repo: Option<String>,
+    /// The branch checked out there. `None` outside git or on a detached HEAD.
+    pub branch: Option<String>,
+    /// `name · branch` for a checkout, the folder's name otherwise.
+    pub label: String,
+    /// The app's workspace row for this folder, when it has one.
+    pub workspace_id: Option<String>,
+    /// The session's own folder (always false for a project's places).
+    pub is_cwd: bool,
+}

@@ -166,7 +166,7 @@ pub(crate) fn session_dir(cwd: Option<&str>) -> anyhow::Result<PathBuf> {
             None => PathBuf::from(cwd),
         },
         None => {
-            let dir = cockpit_core::paths::home().join("scratch").join(cockpit_core::new_id());
+            let dir = cockpit_core::paths::scratch().join(cockpit_core::new_id());
             std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
             dir
         }
@@ -188,6 +188,7 @@ fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
 #[tauri::command]
 pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
     let mut request = request;
+    request.check_folder()?;
     let workspace = match &request.workspace_id {
         Some(workspace) => Some(shape(workspace_place(&db, workspace))?),
         None => None,
@@ -198,7 +199,7 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     }
     // A project's session with no folder named starts where the project works.
     let mut place = workspace.unwrap_or_default();
-    if let (Some(item), None) = (request.work_item_id.clone(), &request.cwd) {
+    if let Some(item) = request.project_to_place().map(str::to_owned) {
         place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
         if let Some(warning) = &place.warning {
             eprintln!("cockpit: project worktrees not all set up: {warning}");

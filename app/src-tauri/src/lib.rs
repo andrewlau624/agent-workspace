@@ -168,6 +168,8 @@ pub fn run() {
             ops::project_generate_identity,
             ops::project_generate_links,
             ops::project_place,
+            ops::project_places,
+            ops::session_places,
             ops::work_item_start,
             ops::work_item_activity,
             ops::work_item_mark_seen,

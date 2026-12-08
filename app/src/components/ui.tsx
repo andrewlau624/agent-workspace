@@ -152,7 +152,7 @@ export interface MenuItem {
   section?: string;
 }
 /** The "…" of a row, card or screen: where every secondary action lives. Renders nothing when there are no items. */
-export function Menu({ items, label = "More", icon = "more", align = "end", trigger }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end"; /** Drawn in place of the icon: a quiet text trigger (the "New" row, the model picker). */ trigger?: ReactNode }) {
+export function Menu({ items, label = "More", icon = "more", align = "end", trigger, onOpen }: { items: (MenuItem | false | null | undefined | "")[]; label?: string; icon?: IconName; align?: "start" | "end"; /** Drawn in place of the icon: a quiet text trigger (the "New" row, the model picker). */ trigger?: ReactNode; /** Called as it opens: items that are costly to know are asked for then. */ onOpen?: () => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const list = items.filter(Boolean) as MenuItem[];
@@ -209,7 +209,7 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
   if (list.length === 0) return null;
   return (
     <span className="menu" ref={root} data-open={open || undefined} onClick={(e) => (e.stopPropagation(), e.preventDefault())} onDoubleClick={(e) => e.stopPropagation()}>
-      <button type="button" className={trigger ? "menu-trigger" : "icon-btn"} aria-label={label} title={trigger ? undefined : label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className={trigger ? "menu-trigger" : "icon-btn"} aria-label={label} title={trigger ? undefined : label} aria-haspopup="menu" aria-expanded={open} onClick={() => (!open && onOpen?.(), setOpen(!open))}>
         {trigger ?? <Icon name={icon} />}
       </button>
       {open && (

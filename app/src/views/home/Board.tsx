@@ -7,7 +7,9 @@ import { api } from "../../api";
 import { AnswerCard } from "../../components/AnswerCard";
 import { Section as LayoutSection } from "../../components/layout";
 import { Glyph, sessionGlyph } from "../../components/glyphs";
+import { SessionMenu } from "../../components/SessionMenu";
 import { prefetchSession } from "../../components/shell/Kept";
+import { InlineEdit } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useQuery } from "../../lib/hooks";
 import { ago, prTone, routeHash, sessionPr, sessionRoute, sessionTitle } from "../../lib/model";
@@ -29,6 +31,19 @@ function Row({ href, glyph, title, where, end, warm, action }: { href: string; g
       {action}
     </div>
   );
+}
+/** A session on Home, with the same "…" it has everywhere; "Rename" turns its title into the field. */
+function SessionHomeRow({ session, blocked, where, end }: { session: Session; blocked: boolean; where?: string; end?: string }) {
+  const app = useApp();
+  const [renaming, setRenaming] = useState(false);
+  const title = sessionTitle(session, app.prompts);
+  if (renaming)
+    return (
+      <div className="home-row">
+        <InlineEdit value={title} label="Name" editing onSave={(next) => (setRenaming(false), app.renameSession(session, next))} onCancel={() => setRenaming(false)} />
+      </div>
+    );
+  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.items)} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
 function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
   const [all, setAll] = useState(false);
@@ -72,7 +87,7 @@ export function HomeBoard() {
   const app = useApp();
   const project = (id: string | null) => (id ? app.items.find((i) => i.id === id)?.title : undefined);
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
-  const sessionRow = (s: Session, end?: string) => <Row key={s.id} href={routeHash(sessionRoute(s))} glyph={<Glyph {...sessionGlyph(s, blocked.has(s.id), app.items)} />} title={sessionTitle(s, app.prompts)} where={project(s.work_item_id)} end={end} warm={s.id} />;
+  const sessionRow = (s: Session, end?: string) => <SessionHomeRow key={s.id} session={s} blocked={blocked.has(s.id)} where={project(s.work_item_id)} end={end} />;
 
   const unseen = app.sessions.filter((s) => s.changed_since_seen && s.state !== "working" && !blocked.has(s.id));
   const running = app.sessions.filter((s) => s.state === "working" && !blocked.has(s.id));
