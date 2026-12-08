@@ -274,7 +274,7 @@ impl<'a> TelemetryService<'a> {
         e.str_field("tool_use_id").map_or_else(|| format!("hook:{}:{skill}:{prompt_index}", e.session_id), str::to_owned)
     }
 
-    fn hook_skill_start(&self, e: &HookEvent) -> Result<(Connection, String)> {
+    fn hook_skill_start(&self, e: &HookEvent) -> Result<(cockpit_core::db::Conn, String)> {
         let input = e.payload.get("tool_input").cloned().unwrap_or(Value::Null);
         let skill = input.get("skill").or(input.get("name")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).context("Skill tool call without a skill name")?.to_owned();
         let conn = self.db.conn()?;
@@ -393,13 +393,13 @@ impl<'a> TelemetryService<'a> {
     }
 
     pub fn inventory(&self) -> Result<Vec<SkillInfo>> {
-        store::inventory(&self.db.conn()?)
+        store::inventory(&*self.db.conn()?)
     }
 
     // ---- views -------------------------------------------------------------------------
 
     pub fn invocations(&self, skill: Option<&str>, limit: u32) -> Result<Vec<Invocation>> {
-        store::invocations(&self.db.conn()?, skill, limit)
+        store::invocations(&*self.db.conn()?, skill, limit)
     }
 
     pub fn report(&self) -> Result<SkillReport> {

@@ -90,7 +90,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const dragged = useRef<string | null>(null);
   const sessions = useMemo(() => app.sessions.filter((s) => s.work_item_id === itemId), [app.sessions, itemId]);
   const artifacts = useQuery(() => api.artifactsList({ work_item_id: itemId }), [itemId], `artifacts:${itemId}`);
-  const workspaces = useQuery(() => (isGhost(itemId) ? Promise.resolve([]) : api.workspacesList(itemId)), [itemId], `workspaces:${itemId}`);
+  const workspaces = useQuery(() => (isGhost(itemId) ? Promise.resolve([]) : api.workspacesList(itemId)), [itemId], `workspaces:${itemId}`, ["workspaces"]);
   const go = (next: string) => app.go({ view: "item", id: itemId, tab: next === "overview" ? "dashboard" : next });
   const closable = tab.startsWith("s:") || tab.startsWith("a:") || tab.startsWith("p:");
 

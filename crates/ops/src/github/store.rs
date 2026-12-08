@@ -86,12 +86,27 @@ impl GithubStore<'_> {
             .optional()?)
     }
 
+    /// Stores an answer. Writes nothing when the stored row already says the same; `fetched_at` alone moves only
+    /// for a row with a poll interval, the one thing that reads it as "asked at" (see `GithubService::fetch`).
     pub fn cache_put(&self, url: &str, row: &CacheRow) -> Result<()> {
-        self.db.conn()?.execute(
+        self.db.conn()?.prepare_cached(
             "INSERT INTO github_cache (url, etag, body, poll_interval, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, body = excluded.body, poll_interval = excluded.poll_interval, fetched_at = excluded.fetched_at",
-            params![url, row.etag, row.body, row.poll_interval, row.fetched_at],
-        )?;
+             ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, body = excluded.body, poll_interval = excluded.poll_interval, fetched_at = excluded.fetched_at
+             WHERE etag IS NOT excluded.etag OR body IS NOT excluded.body OR poll_interval IS NOT excluded.poll_interval
+                OR (excluded.poll_interval IS NOT NULL AND fetched_at IS NOT excluded.fetched_at)",
+        )?
+        .execute(params![url, row.etag, row.body, row.poll_interval, row.fetched_at])?;
+        Ok(())
+    }
+
+    /// A 304 for a cached row: the body stays; the ETag, poll interval and (with a poll interval) `fetched_at` are
+    /// refreshed only when they differ.
+    pub fn cache_not_modified(&self, url: &str, etag: Option<&str>, poll_interval: Option<u32>, fetched_at: &str) -> Result<()> {
+        self.db.conn()?.prepare_cached(
+            "UPDATE github_cache SET etag = ?2, poll_interval = ?3, fetched_at = CASE WHEN ?3 IS NULL THEN fetched_at ELSE ?4 END
+             WHERE url = ?1 AND (etag IS NOT ?2 OR poll_interval IS NOT ?3 OR (?3 IS NOT NULL AND fetched_at IS NOT ?4))",
+        )?
+        .execute(params![url, etag, poll_interval, fetched_at])?;
         Ok(())
     }
 
@@ -108,14 +123,17 @@ impl GithubStore<'_> {
     /// project's own `status` is set only for a new row; the caller recomputes it on a state change.
     pub fn upsert_work_item(&self, item: &ItemUpsert) -> Result<Upserted> {
         let conn = self.db.conn()?;
-        let existing: Option<(String, Option<UpstreamState>, Option<WorkItemRole>)> = conn.query_row("SELECT id, upstream_state, role FROM work_items WHERE url = ?1", [item.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let existing: Option<(String, Option<UpstreamState>, Option<WorkItemRole>)> = conn.prepare_cached("SELECT id, upstream_state, role FROM work_items WHERE url = ?1")?.query_row([item.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
         match existing {
             Some((id, previous, stored)) => {
                 let role = if rank(item.role) < rank(stored) { item.role } else { stored };
-                conn.execute(
-                    "UPDATE work_items SET title = CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END, upstream_state = ?3, updated_at = MAX(updated_at, ?4), closed_at = ?5, body = ?6, author = ?7, role = ?8, kind = ?9 WHERE id = ?1",
-                    params![id, item.title, item.state, item.updated_at, item.closed_at, item.body, item.author, role, item.kind],
-                )?;
+                // Only when GitHub says something new: an unchanged item writes nothing.
+                conn.prepare_cached(
+                    "UPDATE work_items SET title = CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END, upstream_state = ?3, updated_at = MAX(updated_at, ?4), closed_at = ?5, body = ?6, author = ?7, role = ?8, kind = ?9 WHERE id = ?1
+                       AND (CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END IS NOT title OR upstream_state IS NOT ?3 OR MAX(updated_at, ?4) IS NOT updated_at OR closed_at IS NOT ?5
+                            OR body IS NOT ?6 OR author IS NOT ?7 OR role IS NOT ?8 OR kind IS NOT ?9)",
+                )?
+                .execute(params![id, item.title, item.state, item.updated_at, item.closed_at, item.body, item.author, role, item.kind])?;
                 Ok(Upserted { id, previous: Some(previous.unwrap_or(UpstreamState::Open)), role })
             }
             None => {
@@ -138,21 +156,44 @@ impl GithubStore<'_> {
     }
 
     pub fn set_heads(&self, id: &str, head_ref: &str, head_sha: &str, base_ref: &str, head_repo: &str) -> Result<()> {
-        self.db.conn()?.execute("UPDATE work_items SET head_ref = ?2, head_sha = ?3, base_ref = ?4, head_repo = ?5 WHERE id = ?1", params![id, head_ref, head_sha, base_ref, head_repo])?;
+        self.db.conn()?.prepare_cached(
+            "UPDATE work_items SET head_ref = ?2, head_sha = ?3, base_ref = ?4, head_repo = ?5 WHERE id = ?1
+               AND (head_ref IS NOT ?2 OR head_sha IS NOT ?3 OR base_ref IS NOT ?4 OR head_repo IS NOT ?5)",
+        )?
+        .execute(params![id, head_ref, head_sha, base_ref, head_repo])?;
         Ok(())
     }
 
     pub fn set_review(&self, id: &str, decision: Option<&str>, unresolved_threads: Option<i64>) -> Result<()> {
-        self.db.conn()?.execute("UPDATE work_items SET review_decision = ?2, unresolved_threads = ?3 WHERE id = ?1", params![id, decision, unresolved_threads])?;
+        self.db.conn()?.prepare_cached(
+            "UPDATE work_items SET review_decision = ?2, unresolved_threads = ?3 WHERE id = ?1 AND (review_decision IS NOT ?2 OR unresolved_threads IS NOT ?3)",
+        )?
+        .execute(params![id, decision, unresolved_threads])?;
         Ok(())
     }
 
-    /// Replaces the pull request's check runs with the ones of its current head commit.
+    /// The pull request's stored check runs, by name.
+    pub fn checks(&self, id: &str) -> Result<Vec<CheckRow>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare_cached("SELECT name, status, conclusion, failed, url, started_at, completed_at FROM pr_checks WHERE work_item_id = ?1 ORDER BY name")?;
+        let rows = stmt
+            .query_map([id], |r| Ok(CheckRow { name: r.get(0)?, status: r.get(1)?, conclusion: r.get(2)?, failed: r.get(3)?, url: r.get(4)?, started_at: r.get(5)?, completed_at: r.get(6)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Replaces the pull request's check runs with the ones of its current head commit; writes nothing when they
+    /// are the ones stored.
     pub fn replace_checks(&self, id: &str, checks: &[CheckRow]) -> Result<()> {
+        let mut wanted = checks.to_vec();
+        wanted.sort_by(|a, b| a.name.cmp(&b.name));
+        if self.checks(id)? == wanted {
+            return Ok(());
+        }
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;
-        for c in checks {
+        for c in &wanted {
             tx.execute(
                 "INSERT OR REPLACE INTO pr_checks (work_item_id, name, status, conclusion, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![id, c.name, c.status, c.conclusion, c.failed, c.url, c.started_at, c.completed_at],

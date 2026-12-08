@@ -4,6 +4,7 @@
 pub mod archive;
 pub mod artifacts;
 pub mod canvas;
+pub mod changes;
 pub mod db;
 pub mod hook;
 pub mod inbox;

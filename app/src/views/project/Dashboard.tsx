@@ -117,7 +117,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const project = item;
   const [act, busy] = useAction(app.fail);
   const resources = useQuery(() => api.projectResources(item.id), [item.id], `resources:${item.id}`);
-  const activity = useQuery(() => api.projectActivity(item.id), [item.id], `activity:${item.id}`);
+  const activity = useQuery(() => api.projectActivity(item.id), [item.id], `activity:${item.id}`, ["work_items", "github_events", "pr_checks", "project_resources"]);
   // The session tree (children under their parent) and the findings of its latest reviews.
   const links = useQuery(() => api.sessionLinks(), [], "session-links");
   const reviews = useQuery(() => api.reviewsList({ work_item_id: item.id, limit: 50 }), [item.id], `project-reviews:${item.id}`);

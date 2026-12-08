@@ -11,6 +11,14 @@ use std::process::Command;
 
 /// `kv` key holding the state of the last whole sync: `{ at, login, error }`.
 const SYNC_STATE: &str = "github.sync";
+/// How stale the recorded time of an unchanged sync may get before it is written again.
+const SYNC_HEARTBEAT_SECS: i64 = 60;
+
+/// The recorded time at or before which an unchanged sync records its time again.
+fn heartbeat_before(at: &str) -> Result<String> {
+    let at: chrono::DateTime<chrono::Utc> = at.parse().with_context(|| format!("bad sync time {at}"))?;
+    Ok((at - chrono::Duration::seconds(SYNC_HEARTBEAT_SECS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
 
 pub struct RepoService<'a> {
     db: &'a Db,
@@ -99,19 +107,27 @@ impl<'a> RepoService<'a> {
         Ok(path)
     }
 
-    /// Records how the sync of one repo went.
+    /// Records how the sync of one repo went. A pass that went like the last one writes only when the stored time is
+    /// a `SYNC_HEARTBEAT_SECS` old (screens show it to the minute), so an unchanged 30-second sync writes nothing.
     pub fn record_sync(&self, repo: &str, at: &str, error: Option<&str>) -> Result<()> {
-        self.db.conn()?.execute(
-            "UPDATE github_repos SET last_synced_at = ?2, last_error = ?3, last_ok_at = CASE WHEN ?3 IS NULL THEN ?2 ELSE last_ok_at END WHERE repo = ?1",
-            params![repo, at, error],
-        )?;
+        self.db.conn()?.prepare_cached(
+            "UPDATE github_repos SET last_synced_at = ?2, last_error = ?3, last_ok_at = CASE WHEN ?3 IS NULL THEN ?2 ELSE last_ok_at END WHERE repo = ?1
+               AND (last_error IS NOT ?3 OR last_synced_at IS NULL OR last_synced_at <= ?4 OR (?3 IS NULL AND last_ok_at IS NULL))",
+        )?
+        .execute(params![repo, at, error, heartbeat_before(at)?])?;
         Ok(())
     }
 
-    /// Records how the sync as a whole went (`error`: it could not run at all).
+    /// Records how the sync as a whole went (`error`: it could not run at all), on the same terms as `record_sync`.
     pub fn record_run(&self, at: &str, login: Option<&str>, error: Option<&str>) -> Result<()> {
-        let previous = self.status_state()?;
-        let state = json!({ "at": at, "login": login.map(str::to_owned).or(previous.0), "error": error });
+        let (previous_login, previous_at, previous_error) = self.status_state()?;
+        let login = login.map(str::to_owned).or(previous_login.clone());
+        let cutoff = heartbeat_before(at)?;
+        let same = login == previous_login && error.map(str::to_owned) == previous_error && previous_at.is_some_and(|p| p > cutoff);
+        if same {
+            return Ok(());
+        }
+        let state = json!({ "at": at, "login": login, "error": error });
         self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![SYNC_STATE, state.to_string()])?;
         Ok(())
     }

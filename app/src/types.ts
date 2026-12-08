@@ -14,6 +14,13 @@ export type WorkspaceKind = "worktree" | "folder" | "none";
 export type InboxKind = "question" | "permission" | "decision" | "learning" | "notice" | "digest";
 export type InboxState = "open" | "answered" | "dismissed";
 
+// app/src-tauri/src/types.rs DbChanged: the tables whose rows changed (topics of cockpit_core::changes are table names).
+export interface DbChanged {
+  topics: string[];
+}
+/** The tables views declare they read (useQuery), so a change to any other table does not reload them. */
+export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources";
+
 // cockpit_core::sessions::Session
 export interface Session {
   id: string;

@@ -25,7 +25,7 @@ const CHECK_PATH = /^`?[\w.@/-]+\.\w+(?::\d+)?`?:\s+/;
 export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkItem; projectId: string; sessionId: string | null; changes: SessionChanges | null }) {
   const app = useApp();
   const checks = useQuery(() => api.workItemChecks(projectId), [projectId, pr.updated_at]);
-  const activity = useQuery(() => api.projectActivity(projectId, 100), [projectId, pr.updated_at]);
+  const activity = useQuery(() => api.projectActivity(projectId, 100), [projectId, pr.updated_at], undefined, ["work_items", "github_events", "pr_checks", "project_resources"]);
   const details = useQuery(
     () => (pr.repo && pr.number !== null ? api.prDetails(pr.repo, pr.number) : Promise.resolve(null)),
     [pr.repo, pr.number, pr.updated_at],

@@ -113,7 +113,7 @@ impl LearnService<'_> {
     /// Weekly review: proposes skill rewrites, rule→hook promotions and skill retirements.
     pub fn review_structure(&self, distiller: &dyn Distiller, evaluator: &dyn Evaluator) -> Result<StructureReport> {
         let mut report = StructureReport::default();
-        let telemetry = telemetry(&self.db.conn()?)?;
+        let telemetry = telemetry(&*self.db.conn()?)?;
         report.notes.push(format!("skill usage read from {}", telemetry.source));
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(UNUSED_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let candidates = self.store.candidates(None)?;

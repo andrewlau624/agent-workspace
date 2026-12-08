@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
+import type { DbChanged, Topic, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
@@ -14,8 +14,10 @@ const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 let seq = 0;
 const id = (prefix: string) => `${prefix}-${Date.now().toString(36)}${(seq++).toString(36)}`;
 
-const listeners = new Set<() => void>();
-const changed = () => listeners.forEach((l) => l());
+const listeners = new Set<(change: DbChanged) => void>();
+/** The mock does not track which table a write touched: every change names every topic. */
+const ALL: Topic[] = ["sessions", "work_items", "inbox_items", "github_events", "pr_checks", "workspaces", "project_resources"];
+const changed = () => listeners.forEach((l) => l({ topics: ALL }));
 
 const state = {
   sessions: [...data.sessions],

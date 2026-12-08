@@ -10,6 +10,7 @@ use crate::types::{
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use cockpit_core::types::{Harness, SessionState};
+use cockpit_core::Db;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -28,16 +29,24 @@ pub struct ClaudeAdapter {
     /// Sessions the sidecar has open, so they can be failed if it dies.
     live: Arc<Mutex<HashSet<SessionId>>>,
     reopen: Option<ReopenParams>,
+    /// Where session rows record their transcript path; without it every lookup scans the project folders.
+    sessions: Option<Db>,
 }
 
 impl ClaudeAdapter {
     pub fn new(projects_root: PathBuf, sidecar: Sidecar) -> Self {
-        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default(), reopen: None }
+        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default(), reopen: None, sessions: None }
     }
 
     /// Asked for every session the sidecar has to reopen (`send` to a cold session, `resume`).
     pub fn with_reopen_params(mut self, reopen: ReopenParams) -> Self {
         self.reopen = Some(reopen);
+        self
+    }
+
+    /// Looks a session's transcript up by the path its row recorded before scanning the project folders.
+    pub fn with_sessions(mut self, db: Db) -> Self {
+        self.sessions = Some(db);
         self
     }
 
@@ -67,12 +76,20 @@ impl ClaudeAdapter {
         Self::new(transcript::default_projects_root(), Sidecar::lazy())
     }
 
+    /// The session's transcript, `None` while it has none.
+    pub fn find_transcript(&self, id: &str) -> Result<Option<PathBuf>> {
+        match &self.sessions {
+            Some(db) => transcript::locate_transcript(db, &self.projects_root, id),
+            None => transcript::find_transcript(&self.projects_root, id),
+        }
+    }
+
     pub fn projects_root(&self) -> &Path {
         &self.projects_root
     }
 
     pub fn transcript_path(&self, id: &str) -> Result<PathBuf> {
-        transcript::find_transcript(&self.projects_root, id)?.with_context(|| format!("no Claude Code transcript for session {id} under {}", self.projects_root.display()))
+        self.find_transcript(id)?.with_context(|| format!("no Claude Code transcript for session {id} under {}", self.projects_root.display()))
     }
 
     /// New messages as the transcript file grows: the live view for sessions the app does not drive.
@@ -166,7 +183,7 @@ impl ClaudeAdapter {
     /// Claude Code's own title for the session, its first prompt and the last thing the agent said.
     /// All `None` while it has no transcript.
     pub fn names(&self, id: &str) -> Result<transcript::Names> {
-        match transcript::find_transcript(&self.projects_root, id)? {
+        match self.find_transcript(id)? {
             Some(path) => transcript::names(&path),
             None => Ok(transcript::Names::default()),
         }

@@ -89,7 +89,7 @@ impl<'a> SessionService<'a> {
     /// Most recently updated first. Leaves out archived sessions and the sessions of archived work items.
     pub fn list(&self, state: Option<SessionState>, limit: u32) -> Result<Vec<Session>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT {COLS} FROM sessions WHERE (?1 IS NULL OR state = ?1) AND archived_at IS NULL
                AND (work_item_id IS NULL OR work_item_id NOT IN (SELECT id FROM work_items WHERE archived_at IS NOT NULL))
              ORDER BY updated_at DESC, id LIMIT ?2"

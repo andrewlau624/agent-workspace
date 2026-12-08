@@ -6,7 +6,7 @@ use crate::claude::owner::{self, OwnerKind, Processes, SessionOwner, SystemProce
 use crate::claude::transcript::FollowFrom;
 use crate::claude::ClaudeAdapter;
 use crate::inspect::types::{Applied, Effort, InspectUpdate, ModelInfo, ModelsSource, SessionInspection, SettingChange};
-use crate::inspect::{store as settings, InspectService, LiveData};
+use crate::inspect::{store as settings, transcript, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
 use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
@@ -154,7 +154,7 @@ impl AgentService {
         // A session the sidecar reopens gets what it was started with and its transcript does not
         // record: the cockpit MCP server and its project's other folders.
         let reopen_db = db.clone();
-        let claude = ClaudeAdapter::discover().with_reopen_params(Arc::new(move |id| {
+        let claude = ClaudeAdapter::discover().with_sessions(db.clone()).with_reopen_params(Arc::new(move |id| {
             let mut params = serde_json::Map::new();
             if let Some(servers) = cockpit_mcp_servers() {
                 params.insert("mcpServers".into(), servers);
@@ -246,7 +246,7 @@ impl AgentService {
     /// empty conversation, not a missing one. An id the app does not know still fails to read.
     pub(crate) fn transcript_pending(&self, id: &str) -> bool {
         let Some(claude) = &self.claude else { return false };
-        matches!(crate::claude::transcript::find_transcript(claude.projects_root(), id), Ok(None))
+        matches!(crate::claude::transcript::locate_transcript(&self.db, claude.projects_root(), id), Ok(None))
             && (claude.is_live(id) || SessionService::new(&self.db).get(id).ok().flatten().is_some())
     }
 
@@ -452,6 +452,11 @@ impl AgentService {
     /// ran. Reads the transcript and the database, and asks the running Claude Code process when
     /// the session is open here; fields only that process knows are listed as unavailable otherwise.
     pub async fn inspect(&self, id: &str) -> Result<SessionInspection> {
+        self.inspect_reading(id, Arc::default()).await
+    }
+
+    /// `inspect`, reading the transcript through `reader`, which keeps what it read for the next call.
+    async fn inspect_reading(&self, id: &str, reader: Arc<std::sync::Mutex<transcript::Reader>>) -> Result<SessionInspection> {
         let claude = self.claude_for(id, "the session inspector")?.clone();
         let live = match claude.inspect_live(id).await {
             Ok(Some(answer)) => LiveData::Live(answer),
@@ -459,7 +464,7 @@ impl AgentService {
             Err(e) => LiveData::NotLive { reason: format!("the Claude sidecar did not answer: {e:#}") },
         };
         let (db, id) = (self.db.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || InspectService::new(&db, claude.projects_root()).inspect(&id, live)).await?
+        tokio::task::spawn_blocking(move || InspectService::new(&db, claude.projects_root()).inspect_with(&id, live, &mut reader.lock().unwrap())).await?
     }
 
     /// The inspection now, again whenever the transcript file changed or a turn ended, and in
@@ -474,6 +479,8 @@ impl AgentService {
             let signature = |claude: &ClaudeAdapter, id: &str| claude.transcript_path(id).ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.len(), m.modified().ok()));
             let mut tick = tokio::time::interval(INSPECT_POLL);
             let (mut seen, mut dirty) = (None, true);
+            // Kept across snapshots: a changed transcript is read from where the last snapshot stopped.
+            let reader = Arc::default();
             loop {
                 tokio::select! {
                     event = events.next() => {
@@ -500,7 +507,7 @@ impl AgentService {
                         (seen, dirty) = (now, false);
                         let Some(service) = service.upgrade() else { return };
                         // A session that cannot be inspected yet (no row, no transcript) is tried again on the next change.
-                        if let Ok(inspection) = service.inspect(&id).await {
+                        if let Ok(inspection) = service.inspect_reading(&id, Arc::clone(&reader)).await {
                             if tx.send(InspectUpdate::Snapshot { inspection: Box::new(inspection) }).await.is_err() {
                                 return;
                             }

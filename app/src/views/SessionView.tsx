@@ -95,7 +95,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const pr = sessionPr(session, app.items);
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
   // In a project: every folder its terminals may open in.
-  const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id]);
+  const workspaces = useQuery(() => (project ? api.workspacesList(project.id) : Promise.resolve([])), [project?.id], undefined, ["workspaces"]);
   const places = project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : undefined;
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });

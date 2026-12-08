@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// One numbered SQL script. Each crate owns a namespace and its own list.
 pub struct Migration {
@@ -15,13 +17,61 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { version: 4, sql: include_str!("../migrations/004_projects.sql") },
     Migration { version: 5, sql: include_str!("../migrations/005_seen.sql") },
     Migration { version: 6, sql: include_str!("../migrations/006_source_state.sql") },
+    Migration { version: 9, sql: include_str!("../migrations/009_changes.sql") },
 ];
 
-/// Handle to the database file. Cheap to clone; every call opens a short-lived
-/// connection (WAL + busy timeout), so hooks, the CLI and the app can write concurrently.
-#[derive(Clone, Debug)]
+/// Idle connections kept per `Db` for reuse; more can be open at once, the extra ones close when dropped.
+const IDLE: usize = 8;
+/// Statements each connection keeps prepared (`prepare_cached`).
+const STATEMENTS: usize = 64;
+
+/// Handle to the database file. Cheap to clone (clones share one pool). `conn` hands out a connection (WAL + busy
+/// timeout) that goes back to the pool when dropped, so hooks, the CLI and the app write concurrently without
+/// reopening the file and re-running the pragmas on every call, and `prepare_cached` statements survive between calls.
+#[derive(Clone)]
 pub struct Db {
     path: PathBuf,
+    idle: Arc<Mutex<Vec<Connection>>>,
+}
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Db").field("path", &self.path).finish()
+    }
+}
+
+/// A pooled connection: derefs to `rusqlite::Connection` and returns to its `Db`'s pool when dropped, unless a
+/// transaction is still open on it.
+pub struct Conn {
+    conn: Option<Connection>,
+    idle: Arc<Mutex<Vec<Connection>>>,
+}
+
+impl Deref for Conn {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("connection present until drop")
+    }
+}
+
+impl DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("connection present until drop")
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else { return };
+        if !conn.is_autocommit() {
+            return; // a transaction left open by the holder; closing the connection rolls it back
+        }
+        // A poisoned pool only means another holder panicked mid-push; the Vec itself is still sound.
+        let mut idle = self.idle.lock().unwrap_or_else(|p| p.into_inner());
+        if idle.len() < IDLE {
+            idle.push(conn);
+        }
+    }
 }
 
 impl Db {
@@ -30,7 +80,7 @@ impl Db {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
-        let db = Db { path: path.to_path_buf() };
+        let db = Db { path: path.to_path_buf(), idle: Arc::default() };
         db.migrate("core", CORE_MIGRATIONS)?;
         Ok(db)
     }
@@ -39,18 +89,38 @@ impl Db {
         Self::open(&crate::paths::db_path())
     }
 
-    pub fn conn(&self) -> Result<Connection> {
+    /// A connection from the pool, or a new one when none is idle.
+    pub fn conn(&self) -> Result<Conn> {
+        let pooled = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+        let conn = match pooled {
+            Some(conn) => conn,
+            None => self.open_conn()?,
+        };
+        Ok(Conn { conn: Some(conn), idle: self.idle.clone() })
+    }
+
+    /// A connection of its own, never pooled: for state that belongs to one holder (`PRAGMA data_version` counts
+    /// commits by *other* connections, so a watcher must not share its connection).
+    pub fn dedicated(&self) -> Result<Connection> {
+        self.open_conn()
+    }
+
+    fn open_conn(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path).with_context(|| format!("open {}", self.path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Keep the WAL file from staying at its high-water mark after a checkpoint.
+        conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENTS);
         Ok(conn)
     }
 
     /// Applies the migrations of one namespace that have not run yet, in version order.
     pub fn migrate(&self, namespace: &str, migrations: &[Migration]) -> Result<()> {
-        let mut conn = self.conn()?;
+        // Its own connection: migration scripts may change connection state that must not leak into the pool.
+        let mut conn = self.open_conn()?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (namespace TEXT NOT NULL, version INTEGER NOT NULL, applied_at TEXT NOT NULL, PRIMARY KEY (namespace, version))",
         )?;
@@ -62,12 +132,16 @@ impl Db {
         )?;
         let mut sorted: Vec<&Migration> = migrations.iter().filter(|m| m.version > done).collect();
         sorted.sort_by_key(|m| m.version);
+        let applied = !sorted.is_empty();
         for m in sorted {
             tx.execute_batch(m.sql).with_context(|| format!("migration {namespace}/{}", m.version))?;
             tx.execute(
                 "INSERT INTO schema_migrations (namespace, version, applied_at) VALUES (?1, ?2, ?3)",
                 rusqlite::params![namespace, m.version, crate::now()],
             )?;
+        }
+        if applied {
+            crate::changes::track_tables(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -99,5 +173,29 @@ mod tests {
         db.migrate("extra", &extra).unwrap();
         let n: u32 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
         assert_eq!(n as usize, CORE_MIGRATIONS.len() + 1); // every core migration once, plus the extra one once
+    }
+
+    #[test]
+    fn connections_are_reused_and_open_transactions_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let handle = |c: &Connection| unsafe { c.handle() } as usize; // identity only, never dereferenced
+        let first = handle(&db.conn().unwrap());
+        assert_eq!(handle(&db.conn().unwrap()), first, "a dropped connection is handed out again");
+        let clone = db.clone();
+        assert_eq!(handle(&clone.conn().unwrap()), first, "clones share the pool");
+
+        let mut held = db.conn().unwrap();
+        let other = db.conn().unwrap();
+        assert_ne!(handle(&other), handle(&held), "two holders get two connections");
+        let tx = held.transaction().unwrap();
+        tx.execute("INSERT INTO errors (ts, origin, message) VALUES ('t', 'o', 'm')", []).unwrap();
+        std::mem::forget(tx); // leave the transaction open on `held`
+        let leaked = handle(&held);
+        drop(held);
+        drop(other);
+        assert_ne!(handle(&db.conn().unwrap()), leaked, "a connection with an open transaction is not pooled");
+        let n: i64 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "the abandoned transaction rolled back");
     }
 }

@@ -5,7 +5,9 @@
 //! is skipped and never an error. Nothing here is a source of truth.
 use crate::types::{Block, Message, Role, SessionSummary, TodoItem, TodoStatus, ToolDetail};
 use anyhow::{Context, Result};
+use cockpit_core::sessions::SessionService;
 use cockpit_core::types::Harness;
+use cockpit_core::Db;
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -29,6 +31,17 @@ pub fn default_projects_root() -> PathBuf {
 /// The folder name Claude Code derives from a working directory: every non-alphanumeric char becomes `-`.
 pub fn project_slug(dir: &Path) -> String {
     dir.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// A session's transcript: the path its row recorded (hooks report it) when that file is there, else found by
+/// scanning the project folders under `root`. Prefer this over `find_transcript` wherever the database is at hand:
+/// the scan reads every project folder.
+pub fn locate_transcript(db: &Db, root: &Path, session_id: &str) -> Result<Option<PathBuf>> {
+    let recorded = SessionService::new(db).get(session_id)?.and_then(|s| s.transcript_path).map(PathBuf::from).filter(|p| p.is_file());
+    match recorded {
+        Some(path) => Ok(Some(path)),
+        None => find_transcript(root, session_id),
+    }
 }
 
 /// Finds a session's transcript in any project folder.
@@ -1024,6 +1037,34 @@ mod tests {
         assert_eq!(read_messages(&path).unwrap().len(), 3);
         assert!(find_transcript(root.path(), "nope").unwrap().is_none());
         assert!(find_transcript(root.path(), "../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_recorded_transcript_path_is_used_before_scanning() {
+        use cockpit_core::sessions::SessionSeen;
+        use cockpit_core::types::{SessionOrigin, SessionState};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let (empty_root, elsewhere) = (dir.path().join("projects"), dir.path().join("elsewhere"));
+        std::fs::create_dir_all(&empty_root).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let recorded = elsewhere.join("s1.jsonl");
+        std::fs::write(&recorded, "{}\n").unwrap();
+        let seen = |id, path: Option<&str>| SessionService::new(&db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::Terminal, state: SessionState::Idle, cwd: None, transcript_path: path }).unwrap();
+        seen("s1", Some(recorded.to_str().unwrap()));
+        // Nothing under the projects root: only the recorded path can find it.
+        assert_eq!(find_transcript(&empty_root, "s1").unwrap(), None);
+        assert_eq!(locate_transcript(&db, &empty_root, "s1").unwrap(), Some(recorded.clone()));
+
+        // A recorded file that is gone falls back to the scan.
+        std::fs::remove_file(&recorded).unwrap();
+        let project = empty_root.join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+        assert_eq!(locate_transcript(&db, &empty_root, "s1").unwrap(), Some(project.join("s1.jsonl")));
+        // No row at all: the scan, and its id check.
+        assert_eq!(locate_transcript(&db, &empty_root, "nobody").unwrap(), None);
+        assert!(locate_transcript(&db, &empty_root, "../x").is_err());
     }
 
     /// `n` assistant records with ids `m0..`, each about `pad` bytes.

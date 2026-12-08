@@ -36,7 +36,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   useEffect(() => (setProjectId(presetProject ?? null), setPicked(presetFolder)), [presetProject, presetFolder]);
 
   const project = app.items.find((i) => i.id === projectId) ?? null;
-  const workspaces = useQuery(() => (projectId ? api.workspacesList(projectId) : Promise.resolve([])), [projectId]);
+  const workspaces = useQuery(() => (projectId ? api.workspacesList(projectId) : Promise.resolve([])), [projectId], undefined, ["workspaces"]);
   const places = useMemo(() => (project ? projectPlaces(workspaces.data ?? [], app.sessions.filter((s) => s.work_item_id === project.id)) : []), [project, workspaces.data, app.sessions]);
   const place = picked === undefined ? places[0] : places.find((p) => p.path === picked);
   const folder = picked === undefined ? (place?.path ?? null) : picked;

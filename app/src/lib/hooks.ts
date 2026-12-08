@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api";
 import { cached, forget, register, store, subscribe } from "./cache";
+import { reads } from "./topics";
+import type { Topic } from "../types";
 import { humanError as message } from "./errors";
 
 /** False inside a session that is kept mounted but is not the one on screen (components/shell/Kept.tsx): its keys and commands sleep. */
@@ -15,13 +17,14 @@ export interface Query<T> {
 
 
 /**
- * Loads `fn` and reloads it whenever the backend reports a change. With a `key` the answer lives in the window's cache
+ * Loads `fn` and reloads it whenever the backend reports a change to one of `topics`, the tables `fn` reads (every
+ * change when omitted). With a `key` the answer lives in the window's cache
  * (lib/cache.ts): a view that mounts again draws the last answer on its first frame and reads again behind it, and
  * `optimistic` can change it ahead of the backend. Keeps the same reference when nothing changed, so a poll that
  * finds no difference re-renders nothing.
  */
 let anonymous = 0;
-export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?: string): Query<T> {
+export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?: string, topics?: readonly Topic[]): Query<T> {
   const own = useRef("");
   if (!own.current) own.current = `~${++anonymous}`;
   const k = key ?? own.current;
@@ -50,7 +53,8 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?
   useEffect(() => {
     let cancel = reload();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = api.onChange(() => {
+    const off = api.onChange((change) => {
+      if (!reads(topics, change.topics)) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
         cancel();
@@ -63,7 +67,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, k]);
+  }, [...deps, k, topics?.join()]);
 
   return { data, error, reload };
 }

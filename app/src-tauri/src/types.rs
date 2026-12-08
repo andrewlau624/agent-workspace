@@ -50,3 +50,9 @@ pub struct NewNote {
 
 /// Event name the watcher emits when another connection changed the database.
 pub const DB_CHANGED: &str = "cockpit://db-changed";
+
+/// The `DB_CHANGED` payload: the tables (`cockpit_core::changes` topics) whose rows changed since the last event.
+#[derive(Debug, Clone, Serialize)]
+pub struct DbChanged {
+    pub topics: Vec<String>,
+}
