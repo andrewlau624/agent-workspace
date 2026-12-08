@@ -41,6 +41,25 @@ fn skill_file(name: &str, draft: &RuleDraft, steps: &[String]) -> Vec<String> {
     lines
 }
 
+/// Owner of a remote URL on any host: `git@host:owner/repo.git`, `https://host/owner/repo`.
+fn remote_owner(url: &str) -> Option<String> {
+    let path = url.trim_end_matches('/').trim_end_matches(".git");
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest);
+    let path = path.split_once(':').filter(|(host, _)| !host.contains('/')).map_or(path, |(_, rest)| rest);
+    let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    parts.pop()?;
+    parts.pop().map(str::to_owned)
+}
+
+/// A repo is the user's own when it has no remote at all, or every remote's owner is one of `owners`.
+pub fn owned_by_user(root: &Path, owners: &[String]) -> bool {
+    let remotes = crate::apply::git(root, &["remote"]).unwrap_or_default();
+    remotes.lines().filter(|r| !r.is_empty()).all(|name| {
+        let url = crate::apply::git(root, &["remote", "get-url", name]).unwrap_or_default();
+        remote_owner(&url).is_some_and(|o| owners.iter().any(|w| w.eq_ignore_ascii_case(&o)))
+    })
+}
+
 /// Picks the target for one accepted correction.
 pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> Routed {
     let cwd = c.cwd.as_deref();
@@ -70,9 +89,11 @@ pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> 
     match draft.kind {
         RuleKind::CodeStyle => add(TargetKind::Profile, paths.profile_file(), Some(SECTION_CODE), vec![draft.line()]),
         RuleKind::ExplanationStyle => add(TargetKind::Profile, paths.profile_file(), Some(SECTION_EXPLANATIONS), vec![draft.line()]),
+        // A repo's AGENTS.md is shared with everyone who works in it: write it only in the user's own repos.
+        // In an org's or someone else's repo the convention goes to the user's lessons for that repo.
         RuleKind::ProjectConvention => match &repo {
-            Some(root) => add(TargetKind::AgentsMd, root.join("AGENTS.md"), Some(SECTION_CONVENTIONS), vec![draft.line()]),
-            None => lessons(),
+            Some(root) if owned_by_user(root, &paths.owners) => add(TargetKind::AgentsMd, root.join("AGENTS.md"), Some(SECTION_CONVENTIONS), vec![draft.line()]),
+            _ => lessons(),
         },
         RuleKind::Workflow if d.steps.len() >= 3 => {
             let name = slug(&draft.rule);

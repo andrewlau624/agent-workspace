@@ -174,7 +174,7 @@ Precedent: **claude-reflect** (queue-then-review) [V] + **ACE** paper (increment
    | Type | Target |
    |---|---|
    | code/explanation preference | `~/.agent-profile/profile.md` (imported by `~/.claude/CLAUDE.md` via `@`, and by OpenCode via config `instructions` — **verify**) |
-   | project convention | repo `AGENTS.md` / `.claude/rules/*.md` |
+   | project convention | repo `AGENTS.md` / `.claude/rules/*.md`, only in a repo the user owns (no remote, or owner in `[learn] owners`); otherwise the repo lessons store |
    | correction during a skill | that skill's `SKILL.md` |
    | repeated procedure | new skill via `skill-creator` |
    | never do X | a `PreToolUse` hook (prose isn't enforced) |

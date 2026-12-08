@@ -14,6 +14,8 @@ undone. Every step is a `cockpit learn` command. Never edit `~/.agent-profile/pr
 
 The policy is one line in `~/.cockpit/config.toml`: `[learn]` `auto_apply = "delta"` (the default),
 `"all"` (nothing waits) or `"none"` (everything waits).
+`[learn]` `owners = ["your-github-login"]` lists the accounts whose repos count as yours (default:
+`git config github.user`); only those repos, and repos with no remote, get learned lines in `AGENTS.md`.
 
 ## The user critiques something ("no, do X", "stop doing Y", "always Z")
 
@@ -86,7 +88,7 @@ with that reason until `prune` has made room.
 | Kind | Target |
 |---|---|
 | code or explanation preference | `~/.agent-profile/profile.md` (one git commit per rule) |
-| project convention | the repo's `AGENTS.md` |
+| project convention | the repo's `AGENTS.md` in a repo you own (no remote, or its owner is in `[learn] owners`); in an org's or someone else's repo, your lessons for that repo |
 | correction made while a skill was running | that skill's `SKILL.md` |
 | short behavioural rule | the lessons store (`lessons.py add`) |
 | repeated procedure of 3+ steps | a new skill (waits) |

@@ -24,22 +24,39 @@ impl AutoApply {
 
     /// A missing file or key is the default; a malformed file or an unknown value is an error.
     pub fn load(config: &Path) -> anyhow::Result<Self> {
-        #[derive(Deserialize)]
-        struct File {
-            learn: Option<Section>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Section {
-            auto_apply: Option<AutoApply>,
-        }
-        if !config.exists() {
-            return Ok(AutoApply::Delta);
-        }
-        let text = std::fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
-        let file: File = toml::from_str(&text).with_context(|| format!("parse {}", config.display()))?;
-        Ok(file.learn.and_then(|l| l.auto_apply).unwrap_or(AutoApply::Delta))
+        Ok(read_section(config)?.and_then(|l| l.auto_apply).unwrap_or(AutoApply::Delta))
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    auto_apply: Option<AutoApply>,
+    owners: Option<Vec<String>>,
+}
+
+/// The `[learn]` section of `config.toml`; `None` when the file or the section is missing.
+fn read_section(config: &Path) -> anyhow::Result<Option<Section>> {
+    #[derive(Deserialize)]
+    struct File {
+        learn: Option<Section>,
+    }
+    if !config.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
+    let file: File = toml::from_str(&text).with_context(|| format!("parse {}", config.display()))?;
+    Ok(file.learn)
+}
+
+/// Accounts whose repos count as the user's own: `[learn] owners` in config.toml, else
+/// `git config github.user`, else none (then only repos without a remote count as owned).
+pub fn load_owners(config: &Path) -> anyhow::Result<Vec<String>> {
+    if let Some(owners) = read_section(config)?.and_then(|l| l.owners) {
+        return Ok(owners);
+    }
+    let out = std::process::Command::new("git").args(["config", "--global", "github.user"]).output();
+    Ok(out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).filter(|s| !s.is_empty()).into_iter().collect())
 }
 
 /// Hard line budget for `profile.md` (spec §7: it is loaded into every session).
@@ -60,6 +77,9 @@ pub struct Paths {
     /// `$COCKPIT_LEARN_MODEL` or `haiku`.
     pub model: String,
     pub auto_apply: AutoApply,
+    /// Accounts that own the user's repos (`[learn] owners`). A learned convention is written to a repo's
+    /// shared AGENTS.md only in a repo they own; elsewhere it goes to the user's lessons for that repo.
+    pub owners: Vec<String>,
 }
 
 impl Paths {
@@ -74,6 +94,7 @@ impl Paths {
             claude_bin: text("COCKPIT_CLAUDE_BIN", "claude"),
             model: text("COCKPIT_LEARN_MODEL", "haiku"),
             auto_apply: AutoApply::load(&cockpit_core::paths::home().join("config.toml"))?,
+            owners: load_owners(&cockpit_core::paths::home().join("config.toml"))?,
         })
     }
 

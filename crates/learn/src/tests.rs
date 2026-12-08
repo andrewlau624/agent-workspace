@@ -41,7 +41,7 @@ fn env_with(auto_apply: AutoApply) -> Env {
     }
     git(&root.join("repo"), &["init", "-q", "-b", "main"]);
     std::fs::write(root.join("lessons.py"), FAKE_LESSONS).unwrap();
-    let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into(), auto_apply };
+    let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into(), auto_apply, owners: vec!["me".into()] };
     Env { tmp, db, paths }
 }
 
@@ -390,6 +390,28 @@ fn routes_each_kind_to_its_target() {
     assert!(svc.store().rules(Some(RuleState::Active)).unwrap().is_empty());
     let page = svc.learnings().unwrap();
     assert!(page.applied.is_empty() && page.waiting.is_empty());
+}
+
+#[test]
+fn a_convention_goes_to_agents_md_only_in_the_users_own_repo() {
+    let e = env();
+    let svc = e.svc();
+    let repo = e.root().join("repo");
+    let distill = || fake(vec![accept("Use pnpm for every package command", RuleKind::ProjectConvention, Scope::Project)]);
+    // Someone else's repo (an org's): the shared AGENTS.md is left alone, the rule goes to this user's repo lessons.
+    git(&repo, &["remote", "add", "origin", "git@github.com:some-org/shared.git"]);
+    e.note("we use pnpm in this repo", None, true);
+    let ids = svc.process(&distill(), 10).unwrap().proposed;
+    let p = svc.store().proposal(&ids[0]).unwrap();
+    assert_eq!((p.target_kind, p.target_path.as_str()), (TargetKind::Lessons, crate::route::LESSONS_REPO));
+    assert!(!repo.join("AGENTS.md").exists());
+    assert_eq!(e.lessons_calls(), [["add", "--evidence", "we use pnpm in this repo", "Use pnpm for every package command (why: because)"]]);
+    // The user's own repo (owner listed in `owners`, case and URL form ignored): AGENTS.md gets the line.
+    git(&repo, &["remote", "set-url", "origin", "https://github.com/Me/shared"]);
+    e.note("migrations live in db/migrate", None, true);
+    let ids = svc.process(&fake(vec![accept("Put migrations in db/migrate", RuleKind::ProjectConvention, Scope::Project)]), 10).unwrap().proposed;
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::AgentsMd);
+    assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "## Conventions\n\n- Put migrations in db/migrate (why: because; e.g. like so)\n");
 }
 
 #[test]
