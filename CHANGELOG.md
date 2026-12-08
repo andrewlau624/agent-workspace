@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 (2026-12-08)
+
+The first release with downloads and an update feed: 0.1.0 and 0.1.1 were published without files. It
+carries everything listed under 0.1.1.
+
+### Other
+
+- Release workflow: take the release id from the create call; never publish without assets
+
 ## 0.1.1 (2026-12-08)
 
 ### Other
