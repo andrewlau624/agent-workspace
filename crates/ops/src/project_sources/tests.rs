@@ -39,10 +39,11 @@ fn session(db: &Db, id: &str, project: &str, branch: &str, title: &str) {
 }
 
 #[test]
-fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches_without_look_alikes() {
+fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches() {
     let text = vec!["Fixes ENG-12 and OPS-7; uses UTF-8 and SHA-256, see eng-99 later. ENG-12 again.".to_owned()];
     let branches = vec!["andrew/eng-40-login".to_owned(), "feature-3-x".to_owned(), "main".to_owned(), "ab-1".to_owned()];
-    assert_eq!(linear_identifiers(&text, &branches), ["ENG-12", "OPS-7", "ENG-40", "AB-1"]);
+    // Candidates only: look-alikes ("UTF-8", "feature-3") are kept here and dropped when Linear does not know them.
+    assert_eq!(linear_identifiers(&text, &branches), ["ENG-12", "OPS-7", "UTF-8", "SHA-256", "ENG-40", "FEATURE-3", "AB-1"]);
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn links_and_artifacts_attach_what_the_project_is_missing() {
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     {
         let requests = runner.requests.lock().unwrap();
-        assert!(requests[0].prompt.contains("ENG-12") && !requests[0].prompt.contains("UTF-8"));
+        assert!(requests[0].prompt.contains("ENG-12"), "the candidates are asked about");
     }
     let calls = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
     assert!(calls.contains("pr list --repo acme/web --head andrew/eng-12-login --state all"));

@@ -28,8 +28,6 @@ const CANDIDATES: u32 = 30;
 const MAX_BRANCHES: usize = 8;
 const MAX_IDENTIFIERS: usize = 10;
 const MAX_SUMMARIES: usize = 3;
-/// Words shaped like a Linear identifier that are not one ("UTF-8", "SHA-256", "step-2").
-const NOT_TEAMS: &[&str] = &["UTF", "SHA", "ISO", "RFC", "CVE", "GPT", "HTTP", "TLS", "SSL", "IPV", "MD", "ES", "FEATURE", "FEAT", "FIX", "BUG", "ISSUE", "PR", "STEP", "PHASE", "PART", "CHORE", "RELEASE", "HOTFIX", "TOP", "COVID", "WEEK", "DAY", "LEVEL", "VERSION", "PAGE"];
 
 #[derive(Deserialize)]
 struct Identity {
@@ -222,7 +220,8 @@ impl<'a> ProjectSources<'a> {
             let mut stmt = conn.prepare("SELECT repo, branch FROM workspaces WHERE work_item_id = ?1 AND repo IS NOT NULL AND branch IS NOT NULL")?;
             branches.extend(stmt.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?);
         }
-        branches.retain(|(repo, branch)| repo.contains('/') && !is_default_branch(branch));
+        // Every branch is asked about: GitHub's answer decides (a default branch simply has no pull requests).
+        branches.retain(|(repo, _)| repo.contains('/'));
         branches.sort();
         branches.dedup();
         let mut found: Vec<(String, String, Option<String>)> = Vec::new(); // url, title, state
@@ -322,23 +321,19 @@ pub fn summary_title(repo: Option<&str>, number: Option<i64>) -> String {
     format!("{} #{} summary", repo.and_then(|r| r.rsplit('/').next()).unwrap_or("PR"), number.unwrap_or_default())
 }
 
-fn is_default_branch(branch: &str) -> bool {
-    matches!(branch, "main" | "master" | "trunk" | "develop" | "dev" | "HEAD")
-}
-
 fn first_line(text: &str) -> String {
     headless::clip(text.lines().next().unwrap_or_default().trim(), 200).0
 }
 
 /// Linear identifiers in prose (written in capitals, `ENG-123`) and in branch names (any case,
-/// `andrew/eng-123-fix-login`), first seen first, without duplicates or look-alikes ("UTF-8").
+/// `andrew/eng-123-fix-login`), first seen first, without duplicates. These are candidates: Linear
+/// decides which exist (a look-alike such as "UTF-8" is not found there and is not added).
 pub fn linear_identifiers(text: &[String], branches: &[String]) -> Vec<String> {
     let prose = regex::Regex::new(r"\b([A-Z][A-Z0-9]{1,9}-[0-9]{1,7})\b").expect("static regex");
     let branch = regex::Regex::new(r"(?i)(?:^|[/_-])([a-z][a-z0-9]{1,9}-[0-9]{1,7})(?:$|[/_-])").expect("static regex");
     let mut out: Vec<String> = Vec::new();
     let mut keep = |id: String| {
-        let team = id.split('-').next().unwrap_or_default();
-        if is_linear_identifier(&id) && !NOT_TEAMS.contains(&team) && !out.contains(&id) {
+        if is_linear_identifier(&id) && !out.contains(&id) {
             out.push(id);
         }
     };

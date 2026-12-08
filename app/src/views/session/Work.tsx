@@ -271,8 +271,7 @@ export function StepRow({ step, open, onToggle, tasks, onStopTask, onOpenAgent }
   );
 }
 
-type Phase = "explore" | "implement" | "test" | "command" | "agent" | "plan" | "connector" | "other" | "think";
-const TESTS = /\b(test|tests|pytest|jest|vitest|playwright|mocha|rspec|tsc|typecheck|lint|eslint|clippy|check|verify|build)\b/;
+type Phase = "explore" | "implement" | "command" | "agent" | "plan" | "connector" | "other" | "think";
 function phaseOf(step: Step): Phase {
   if (step.kind !== "call") return "think";
   switch (step.capability) {
@@ -283,7 +282,7 @@ function phaseOf(step: Step): Phase {
     case "edits":
       return "implement";
     case "runs":
-      return TESTS.test(str(step.input, "command") ?? "") ? "test" : "command";
+      return "command";
     case "spawns":
       return "agent";
     case "tracks":
@@ -333,15 +332,6 @@ function describe(g: Group, running: boolean): { phrase: string; add?: number; d
       for (const c of calls) if (c.detail?.kind === "file_change" && !c.failed) ((add += changeSize(c.detail).add), (del += changeSize(c.detail).del));
       const only = files.size === 1 ? [...files][0]!.split("/").pop()! : null;
       return { phrase: `${running ? "Editing" : "Edited"} ${only ?? many(files.size || calls.length, "file")}`, add, del };
-    }
-    case "test": {
-      const out = calls.map((c) => (c.detail?.kind === "command" ? `${c.detail.stdout}\n${c.detail.stderr}` : (c.result ?? ""))).join("\n");
-      const failedCount = out.match(/(\d+)\s+(?:tests?\s+)?failed/i);
-      const passed = out.match(/(\d+)\s+(?:tests?\s+)?passed/i);
-      const failed = calls.some((c) => c.failed) || (failedCount !== null && Number(failedCount[1]) > 0);
-      const done = calls.every((c) => c.result !== null || c.failed);
-      const result = !done ? undefined : failed ? { text: failedCount && Number(failedCount[1]) > 0 ? `${many(Number(failedCount[1]), "test")} failed` : "failed", ok: false } : { text: passed ? `${many(Number(passed[1]), "test")} passed` : "passed", ok: true };
-      return { phrase: running && !done ? "Testing" : "Tested", result };
     }
     case "command":
       return { phrase: `${running ? "Running" : "Ran"} ${many(calls.length, "command")}` };
@@ -401,7 +391,7 @@ export const Work = memo(function Work({ row, open, onToggle, tasks, onStopTask,
       {groups.map((g, n) => {
         const isOpen = open.has(g.key);
         const d = describe(g, row.running && n === groups.length - 1);
-        const failed = g.phase !== "test" && g.steps.some((s) => s.kind === "call" && s.failed);
+        const failed = g.steps.some((s) => s.kind === "call" && s.failed);
         return (
           <div key={g.key} className="work-group" data-phase={g.phase} data-open={isOpen || undefined}>
             <button type="button" className="work-head" aria-expanded={isOpen} onClick={() => onToggle(g.key)}>
