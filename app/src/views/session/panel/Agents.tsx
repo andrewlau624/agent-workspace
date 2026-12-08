@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import { useApp } from "../../../App";
 import { api } from "../../../api";
 import type { ChildSession } from "../../../agentsApi";
-import { Empty, Icon, Live as LiveDot } from "../../../components/ui";
+import { Button, Dialog, Empty, Icon, Live as LiveDot } from "../../../components/ui";
+import { keptWorktree } from "../../../lib/model";
 import { humanError } from "../../../lib/errors";
 import { Markdown } from "../../../components/Markdown";
 import type { Message, Session, TaskOutput } from "../../../types";
@@ -85,6 +86,12 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
       (e) => (setStopping(false), app.fail(e)),
     );
   };
+  // A kept worktree (its removal was refused, usually for uncommitted work) can be removed anyway, after a confirm.
+  const [removing, setRemoving] = useState<ChildSession | null>(null);
+  const removeWorktree = (k: ChildSession) => {
+    setRemoving(null);
+    api.childRemoveWorktree(k.id, true).then(() => app.notify(`Removed the worktree of ${k.title ?? k.task}`), app.fail);
+  };
   const open = entries.find((e) => e.key === focus) ?? subtasks(live.tasks, null).find((e) => e.key === focus);
   if (open) {
     // A subagent's own task goes back to that subagent.
@@ -111,9 +118,14 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
                   {childAgent(k)}
                   <span className="agents-desc"> · {k.title ?? k.task}</span>
                 </span>
-                <span className="row-meta">{[childState(k), k.branch, k.result ?? k.error].filter(Boolean).join(" · ") || " "}</span>
+                <span className="row-meta">{[childState(k), k.branch, keptWorktree(k) ? `Worktree kept: ${k.error}` : (k.result ?? k.error)].filter(Boolean).join(" · ") || " "}</span>
               </span>
               <span className="row-end">
+                {keptWorktree(k) && (
+                  <button type="button" className="link" onClick={(ev) => (ev.stopPropagation(), setRemoving(k))}>
+                    Remove worktree anyway
+                  </button>
+                )}
                 {k.state === "started" && k.session_state === "working" && <LiveDot />}
                 {k.session_id && <Icon name="arrow-right" size="sm" />}
               </span>
@@ -127,6 +139,22 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
         </button>
       )}
       {entries.length === 0 && kids.length === 0 && <Empty>Nothing has run under this session yet</Empty>}
+      {removing && (
+        <Dialog
+          title="Remove the worktree anyway?"
+          onClose={() => setRemoving(null)}
+          footer={
+            <>
+              <Button onClick={() => setRemoving(null)}>Keep it</Button>
+              <Button variant="danger" onClick={() => removeWorktree(removing)}>
+                Remove
+              </Button>
+            </>
+          }
+        >
+          <p>{removing.worktree_path ?? "The worktree"} was kept: {removing.error}. Removing it anyway deletes the folder and anything not committed in it.</p>
+        </Dialog>
+      )}
     </div>
   );
 }

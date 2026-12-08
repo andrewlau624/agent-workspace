@@ -14,6 +14,7 @@ import { ContextMenu, contextUse } from "./session/Inspector";
 import { useLive } from "./session/live";
 import { SettingsMenu, TagMenu, useInspection, useModeControl, useModelControl } from "./session/ModelMenu";
 import { Transcript } from "./session/Transcript";
+import { SessionConnectorsChip } from "./settings/ConnectorPicker";
 import { Counts } from "./session/Work";
 import { MIN_COLUMN, useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
 
@@ -146,6 +147,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
             )}
           </span>
           <span className="crumb-chips">
+            {claude && <SessionConnectorsChip session={session} />}
             {pr && (
               <button type="button" className="crumb-chip" title={pr.title} aria-label={`Pull request ${pr.number}`} data-top="pr" onClick={() => toggle("pr")}>
                 <Glyph kind="pr" tone={prTone(pr)} />#{pr.number}

@@ -13,6 +13,7 @@ import { modelName as nameOfModel, routeHash, type Route } from "../../lib/model
 import type { Effort, Harness, ModelInfo, PermissionMode } from "../../types";
 import { emptyProfile, listText, parseList } from "./draft";
 import { Page } from "../../components/layout";
+import { ConnectorPicker } from "../settings/ConnectorPicker";
 import "../../styles/library.css";
 
 const MODES: [PermissionMode, string, string][] = [
@@ -124,6 +125,8 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const [disallowed, setDisallowed] = useState(() => listText(entry.disallowed_tools));
   const [skills, setSkills] = useState(() => listText(entry.skills));
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The connector list runs `claude mcp list` (seconds): only once the section is opened.
+  const [showConnectors, setShowConnectors] = useState(false);
   const models = useQuery(() => api.modelsList(), []);
   const ocModels = useQuery(() => (draft.harness === "opencode" ? api.opencodeModels() : Promise.resolve([] as string[])), [draft.harness]);
   const [dirty, setDirty] = useState(false);
@@ -145,7 +148,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   useEffect(() => {
     if (!dirty || !draft.name.trim()) return;
     const t = setTimeout(() => {
-      const input: ProfileInput = { ...draft, allowed_tools: parseList(allowed), disallowed_tools: parseList(disallowed), skills: parseList(skills), mcp_servers: entry.mcp_servers };
+      const input: ProfileInput = { ...draft, allowed_tools: parseList(allowed), disallowed_tools: parseList(disallowed), skills: parseList(skills) };
       const before = saved;
       const burst = Date.now() - lastSave.current > UNDO_GAP_MS;
       lastSave.current = Date.now();
@@ -153,7 +156,7 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
       void api.profileUpdate(entry.id, input).then((next) => {
         setSaved(next);
         void revalidate("profiles");
-        if (burst) app.notify(`Saved ${next.name}`, { label: "Undo", run: () => void api.profileUpdate(entry.id, { ...pick(before), mcp_servers: entry.mcp_servers }).then((back) => (reset(back), setSaved(back), void revalidate("profiles")), app.fail) });
+        if (burst) app.notify(`Saved ${next.name}`, { label: "Undo", run: () => void api.profileUpdate(entry.id, pick(before)).then((back) => (reset(back), setSaved(back), void revalidate("profiles")), app.fail) });
       }, app.fail);
     }, SAVE_AFTER_MS);
     return () => clearTimeout(t);
@@ -311,6 +314,10 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
           </label>
           </>}
         </div>
+      </details>
+      <details className="agent-advanced" onToggle={(e) => setShowConnectors(e.currentTarget.open)}>
+        <summary>Connectors</summary>
+        {showConnectors && <ConnectorPicker target={{ kind: "profile", only: draft.mcp_servers, onChange: (only) => set("mcp_servers", only) }} />}
       </details>
       <span className="sr-only">{summary}</span>
 
