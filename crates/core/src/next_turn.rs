@@ -55,7 +55,6 @@ pub struct NextTurn {
     pub text: String,
     note_ids: Vec<i64>,
     ack_stop: bool,
-    queue_ids: Vec<String>,
     cursor: Option<String>,
 }
 
@@ -100,6 +99,11 @@ impl<'a> NextTurnService<'a> {
         Ok(())
     }
 
+    /// Takes one message off the mirrored queue (sent, or removed by the user). `false`: it was not there.
+    pub fn remove_queued(&self, session_id: &str, id: &str) -> Result<bool> {
+        Ok(self.db.conn()?.execute("DELETE FROM session_queue WHERE session_id = ?1 AND id = ?2", [session_id, id])? > 0)
+    }
+
     /// The mirrored queue, oldest first.
     pub fn queued(&self, session_id: &str) -> Result<Vec<QueuedText>> {
         let conn = self.db.conn()?;
@@ -119,15 +123,12 @@ impl<'a> NextTurnService<'a> {
         }
         let notes = self.pending(session_id)?;
         parts.extend(notes.iter().map(|(_, _, text)| text.clone()));
-        // A live process still holds its queue and delivers it itself.
+        // What the user queued while it was stopped follows as their own messages (`AgentService::send_turn`);
+        // only attachments did not survive the process, and the agent should know to ask for them.
         let queued = if facts.live { Vec::new() } else { self.queued(session_id)? };
-        if !queued.is_empty() {
-            let mut lines = vec!["The user sent these messages while you were stopped (oldest first); answer them now:".to_owned()];
-            for (n, q) in queued.iter().enumerate() {
-                let lost = if q.attachments > 0 { format!(" ({} attachment{} could not be kept; ask for them again if you need them)", q.attachments, if q.attachments == 1 { "" } else { "s" }) } else { String::new() };
-                lines.push(format!("{}. {}{lost}", n + 1, q.text.trim()));
-            }
-            parts.push(lines.join("\n"));
+        let lost: u32 = queued.iter().map(|q| q.attachments).sum();
+        if lost > 0 {
+            parts.push(format!("{lost} attachment{} the user queued while you were stopped could not be kept: their messages follow without them. Ask for them again if you need them.", if lost == 1 { "" } else { "s" }));
         }
         let mut cursor = None;
         if let Some(project) = project {
@@ -147,7 +148,7 @@ impl<'a> NextTurnService<'a> {
             return Ok(None);
         }
         let text = format!("Agent Workspace: what happened since your last turn.\n\n{}", parts.join("\n\n"));
-        Ok(Some(NextTurn { text, note_ids: notes.iter().map(|(id, _, _)| *id).collect(), ack_stop: stop.is_some(), queue_ids: queued.into_iter().map(|q| q.id).collect(), cursor }))
+        Ok(Some(NextTurn { text, note_ids: notes.iter().map(|(id, _, _)| *id).collect(), ack_stop: stop.is_some(), cursor }))
     }
 
     /// The note went out with a message: its notes are delivered, the stop acknowledged, the queued
@@ -159,9 +160,6 @@ impl<'a> NextTurnService<'a> {
             let tx = conn.transaction()?;
             for id in &turn.note_ids {
                 tx.execute("UPDATE session_notes SET delivered_at = ?2 WHERE id = ?1", params![id, now])?;
-            }
-            for id in &turn.queue_ids {
-                tx.execute("DELETE FROM session_queue WHERE id = ?1", [id])?;
             }
             tx.commit()?;
         }
@@ -244,15 +242,18 @@ mod tests {
 
         let facts = TurnFacts { live: false, unfinished_tool: Some("Bash: make ci-local".into()) };
         let turn = turns.compose("s1", &facts, None).unwrap().unwrap();
-        for part in ["the Claude Code process running you ended unexpectedly (the Claude sidecar exited)", "may not have finished: Bash: make ci-local", "died with the process", "- make ci-local [local_bash]", "The user answered after you stopped: SQLite.", "1. also fix the lint (1 attachment could not be kept"] {
+        for part in ["the Claude Code process running you ended unexpectedly (the Claude sidecar exited)", "may not have finished: Bash: make ci-local", "died with the process", "- make ci-local [local_bash]", "The user answered after you stopped: SQLite.", "1 attachment the user queued while you were stopped could not be kept"] {
             assert!(turn.text.contains(part), "missing {part:?} in:\n{}", turn.text);
         }
         // A live process keeps its own queue: not told twice.
-        assert!(!turns.compose("s1", &TurnFacts { live: true, ..facts.clone() }, None).unwrap().unwrap().text.contains("also fix the lint"));
+        assert!(!turn.text.contains("also fix the lint"), "the queued message itself is sent as the user's, not told");
+        assert!(!turns.compose("s1", &TurnFacts { live: true, ..facts.clone() }, None).unwrap().unwrap().text.contains("attachment"));
 
         turns.commit("s1", &turn).unwrap();
         assert!(SessionService::new(&db).get("s1").unwrap().unwrap().stop.unwrap().acknowledged_at.is_some());
-        assert!(turns.queued("s1").unwrap().is_empty() && turns.pending("s1").unwrap().is_empty());
+        assert!(turns.pending("s1").unwrap().is_empty());
+        assert_eq!(turns.queued("s1").unwrap().len(), 1, "the queue is taken off as its messages are sent, not by the note");
+        assert!(turns.remove_queued("s1", "q1").unwrap() && turns.queued("s1").unwrap().is_empty());
         assert_eq!(turns.compose("s1", &facts, None).unwrap(), None, "told once");
     }
 

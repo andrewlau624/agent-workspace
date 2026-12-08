@@ -6,6 +6,7 @@ use crate::compose::{self, store, FileSuggestion, PromptEntry};
 use crate::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use crate::types::{AgentEvent, Attachment, Message, PermissionMode, SendOutcome, SessionId, TodoItem};
 use anyhow::{Context, Result};
+use cockpit_core::next_turn::NextTurnService;
 use cockpit_core::sessions::SessionService;
 use futures::stream::BoxStream;
 use futures::StreamExt;
@@ -66,9 +67,9 @@ impl AgentService {
     /// The messages waiting for the running turn to end, oldest first.
     pub async fn queue(&self, id: &str) -> Result<Vec<QueuedMessage>> {
         let claude = self.claude_for(id, "the message queue")?;
-        // A session that is not open here has no queue.
+        // A session that is not running keeps the queue it had, saved (`session_queue`); its next turn sends it.
         if !claude.is_live(id) {
-            return Ok(Vec::new());
+            return Ok(NextTurnService::new(&self.db).queued(id)?.into_iter().map(|q| QueuedMessage { id: q.id, text: q.text, attachments: q.attachments, queued_at: q.queued_at }).collect());
         }
         let answer = claude.ask("queue_list", json!({ "sessionId": id })).await?;
         Ok(serde_json::from_value(answer.get("items").cloned().unwrap_or_default()).unwrap_or_default())
@@ -76,13 +77,25 @@ impl AgentService {
 
     /// Takes a message back out of the queue. `false`: it was no longer there (already sent).
     pub async fn queue_remove(&self, id: &str, queue_id: &str) -> Result<bool> {
-        Ok(self.claude_for(id, "the message queue")?.ask_live("queue_remove", id, json!({ "queueId": queue_id }), "removed").await?.is_some())
+        let claude = self.claude_for(id, "the message queue")?;
+        if !claude.is_live(id) {
+            return NextTurnService::new(&self.db).remove_queued(id, queue_id);
+        }
+        Ok(claude.ask_live("queue_remove", id, json!({ "queueId": queue_id }), "removed").await?.is_some())
     }
 
     /// Hands a queued message to Claude Code now instead of when the turn ends. Returns its message
     /// id, or `None` when it was no longer queued.
     pub async fn queue_send_now(&self, id: &str, queue_id: &str) -> Result<Option<String>> {
-        let answer = self.claude_for(id, "the message queue")?.ask_live("queue_send_now", id, json!({ "queueId": queue_id }), "sent").await?;
+        let claude = self.claude_for(id, "the message queue")?;
+        // Not running: sending now resumes it, and its saved queue (this message among it) goes out in order.
+        if !claude.is_live(id) {
+            let turns = NextTurnService::new(&self.db);
+            let Some(item) = turns.queued(id)?.into_iter().find(|q| q.id == queue_id) else { return Ok(None) };
+            turns.remove_queued(id, &item.id)?;
+            return Ok(self.send_turn(id, &item.text, &[], false).await?.uuid);
+        }
+        let answer = claude.ask_live("queue_send_now", id, json!({ "queueId": queue_id }), "sent").await?;
         Ok(answer.and_then(|a| a.get("uuid").and_then(Value::as_str).map(str::to_owned)))
     }
 

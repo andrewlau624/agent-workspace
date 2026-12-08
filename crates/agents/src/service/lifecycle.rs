@@ -63,9 +63,25 @@ impl AgentService {
         })
     }
 
-    /// Sends a message with the session's next-turn note (`cockpit_core::next_turn`): every message
-    /// to a session goes through here. The note is settled only once the harness took the message.
+    /// Every message to a session goes through here. A session that is not running still holds what
+    /// the user queued (`session_queue`): those go out first, oldest first, as the user's own messages,
+    /// then this one. The first message starts the turn and carries the next-turn note; the rest queue
+    /// behind it. Each queued message leaves the saved queue only once the harness took it.
     pub(super) async fn send_turn(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool) -> Result<SendOutcome> {
+        let live = self.claude.as_ref().is_some_and(|c| c.is_live(id));
+        let backlog = if live { Vec::new() } else { NextTurnService::new(&self.db).queued(id)? };
+        let mut queue = queue;
+        for item in backlog {
+            self.send_one(id, &item.text, &[], queue).await?;
+            NextTurnService::new(&self.db).remove_queued(id, &item.id)?;
+            queue = true;
+        }
+        self.send_one(id, text, attachments, queue).await
+    }
+
+    /// One message, with the session's next-turn note (`cockpit_core::next_turn`) when there is one.
+    /// The note is settled only once the harness took the message.
+    async fn send_one(&self, id: &str, text: &str, attachments: &[Attachment], queue: bool) -> Result<SendOutcome> {
         let harness = self.harness_of(id)?;
         let turn = match SessionService::new(&self.db).get(id)? {
             Some(session) => {
@@ -309,14 +325,23 @@ mod tests {
         let lost = row(&db, &id);
         assert!(lost.background_tasks.is_empty() && lost.stop.as_ref().unwrap().retry_at.is_some() && !service.claude.as_ref().unwrap().is_live(&id));
 
-        // The next message carries what happened: the cause, the tool call cut short, the task that died, the queued message.
+        // While it is stopped, the queue the user had is still there to see and to take back.
+        let saved = service.queue(&id).await.unwrap();
+        assert_eq!(saved.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["also fix the lint"]);
+
+        // The next message sends that queue first, as the user's own message carrying what happened
+        // (the cause, the tool call cut short, the task that died), then the new message queued behind it.
         service.send(&id, "go on").await.unwrap();
-        let sent = next(&mut peer, "send").await;
-        let note = sent["context"].as_str().unwrap();
-        for part in ["the Claude Code process running you ended unexpectedly (Claude Code process exited with code 1)", "may not have finished: Bash: make ci-local", "- make ci-local [local_bash]", "1. also fix the lint"] {
+        let first = next(&mut peer, "send").await;
+        assert_eq!((first["text"].as_str(), first.get("queue")), (Some("also fix the lint"), None), "it starts the turn");
+        let note = first["context"].as_str().unwrap();
+        for part in ["the Claude Code process running you ended unexpectedly (Claude Code process exited with code 1)", "may not have finished: Bash: make ci-local", "- make ci-local [local_bash]"] {
             assert!(note.contains(part), "missing {part:?} in:\n{note}");
         }
-        assert_eq!(sent["text"], "go on");
+        assert!(!note.contains("also fix the lint"), "the queued message is sent, not retold");
+        let then = next(&mut peer, "send").await;
+        assert_eq!((then["text"].as_str(), then["queue"].as_bool(), then.get("context").and_then(|c| c.as_str())), (Some("go on"), Some(true), None));
+        assert!(NextTurnService::new(&db).queued(&id).unwrap().is_empty(), "each queued message leaves the saved queue once sent");
         assert!(row(&db, &id).stop.unwrap().acknowledged_at.is_some(), "told once");
 
         // Hibernated at rest is no stop; the app quitting mid-turn is, and resumes on the next pass.
