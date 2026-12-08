@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
+import type { Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun } from "../types";
 import * as data from "./data";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
@@ -18,6 +18,7 @@ const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
 const state = {
+  launchDefaults: {} as Partial<Record<Harness, LaunchDefaults>>,
   sessions: [...data.sessions],
   inbox: [...data.inboxItems],
   workItems: [...data.workItems],
@@ -443,6 +444,11 @@ export const mock: Backend = {
   ...agentsMock,
   // Connector controls: ./connectorControls.ts.
   ...createConnectorControlsMock({ now: nowIso, changed, agents: agentsMock, sessions: () => state.sessions, workItems: () => state.workItems }),
+  launchDefaults: async (harness) => structuredClone(state.launchDefaults[harness] ?? { model: null, permission_mode: null }),
+  launchDefaultsSet: async (harness, defaults) => {
+    state.launchDefaults[harness] = { model: defaults.model?.trim() || null, permission_mode: defaults.permission_mode };
+    return structuredClone(state.launchDefaults[harness]);
+  },
   sessionStart: async (req) => {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,

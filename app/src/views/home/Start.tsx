@@ -5,7 +5,6 @@ import { Page } from "../../components/layout";
 import { Icon, Menu, type MenuItem } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
 import { baseName, HARNESS_LABEL, isScratch, recentFolders } from "../../lib/model";
-import { defaults } from "../../lib/modes";
 import type { Harness } from "../../types";
 import type { ProfileEntry } from "../../agentsApi";
 import { projectPlaces } from "../project/ProjectView";
@@ -22,7 +21,8 @@ const HARNESSES: Harness[] = ["claude_code", "opencode"];
  */
 export function HomeStart({ folder: presetFolder, project: presetProject, embedded, focus }: { folder?: string; project?: string; /** In a project: only the message box, and the session it starts is in that project. */ embedded?: boolean; focus?: boolean }) {
   const app = useApp();
-  const [choice, setChoice] = useState<Choice>(() => ({ model: defaults.model(), mode: defaults.mode() }));
+  // Only what is picked here goes to the backend, which fills the rest: the agent's, else your defaults (Settings).
+  const [choice, setChoice] = useState<Choice>({ model: null, mode: null });
   const [projectId, setProjectId] = useState<string | null>(presetProject ?? null);
   // undefined: not chosen, so a project's own folder applies. null: no folder, on purpose.
   const [picked, setPicked] = useState<string | null | undefined>(presetFolder);
@@ -47,8 +47,12 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   const commands = useCallback(() => api.sessionCommands({ cwd: folder ?? undefined }).then((l) => l.commands), [folder]);
   const profiles = useQuery(() => api.profilesList(), [], "profiles");
   const profile = profiles.data?.find((p) => p.id === profileId) ?? null;
-  const model = useModelControl({ choice, onChoice: setChoice });
-  const mode = useModeControl({ choice, onChoice: setChoice });
+  const launchDefaults = useQuery(() => api.launchDefaults(harness), [harness]);
+  // What the session will start with, as the backend resolves it: picked here, else the agent's, else your default.
+  const shown: Choice = { model: choice.model ?? profile?.model ?? launchDefaults.data?.model ?? null, mode: choice.mode ?? profile?.permission_mode ?? launchDefaults.data?.permission_mode ?? null };
+  const pickChoice = (next: Choice) => setChoice((now) => ({ model: next.model !== shown.model ? next.model : now.model, mode: next.mode !== shown.mode ? next.mode : now.mode }));
+  const model = useModelControl({ choice: shown, onChoice: pickChoice });
+  const mode = useModeControl({ choice: shown, onChoice: pickChoice });
 
   const send = (plan = false) => {
     const prompt = draft.trim();

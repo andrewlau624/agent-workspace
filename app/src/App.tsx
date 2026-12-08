@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { defaults } from "./lib/modes";
+import { moveLocalDefaults } from "./lib/modes";
 import { api } from "./api";
 import { CommandPalette, viewCommand } from "./components/CommandPalette";
 import { Rail, useRailRoute } from "./components/shell/Rail";
@@ -97,6 +97,8 @@ export function App() {
   const [toasts, toaster, dismissToast] = useToasts();
   const { fail, notify } = toaster;
 
+  // Defaults an earlier version kept in this window move to the backend, which applies them to every start.
+  useEffect(() => void moveLocalDefaults().catch(fail), [fail]);
   useEffect(() => {
     const onHash = () => (setRoute(parseRoute(location.hash)), setPeek(false));
     const onResize = () => setNarrow(window.innerWidth < NARROW);
@@ -123,7 +125,7 @@ export function App() {
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));
-      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? defaults.model(), permission_mode: o.permissionMode ?? defaults.mode(), work_item_id: row.work_item_id, workspace_id: row.workspace_id, profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
+      const work = api.sessionStart({ harness: row.harness, cwd: row.cwd, prompt: o.prompt, model: o.model ?? null, permission_mode: o.permissionMode ?? null, work_item_id: row.work_item_id, workspace_id: row.workspace_id, profile_id: o.profileId ?? null, ...(o.attachments?.length ? { attachments: o.attachments } : {}) });
       void optimistic<Prompts, Session>("prompts", (p) => ({ ...p, [ghost]: o.prompt }), work).catch(() => {});
       return optimistic<Session[], Session>("sessions", (list) => [row, ...list], work, (session) => (list) => [session, ...list.filter((s) => s.id !== session.id)]).then(
         (session) => {
@@ -229,10 +231,8 @@ export function App() {
   );
   const startWork = useCallback(
     async (item: WorkItem) => {
+      // The backend's launcher starts it with your defaults (Settings), like every other session.
       const started = await api.workItemStart(item.id);
-      // "Start" picks the place and the prompt; the mode is still yours (Settings).
-      const mode = defaults.mode();
-      if (mode) void api.sessionSetPermissionMode(started.session_id, mode).catch(fail);
       go({ view: "session", id: started.session_id });
     },
     [go],

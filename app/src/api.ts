@@ -72,6 +72,8 @@ import type {
   SkillRating,
   SkillsReport,
   StartSessionRequest,
+  LaunchDefaults,
+  Harness,
   SyncReport,
   TerminalEvent,
   TerminalInfo,
@@ -138,6 +140,9 @@ export interface Backend {
    */
   sessionSend(sessionId: string, text: string, attachments?: Attachment[]): Promise<SendOutcome>;
   sessionStart(request: StartSessionRequest): Promise<Session>;
+  /** What a new session of `harness` starts with when neither the composer nor its profile chose (Settings). */
+  launchDefaults(harness: Harness): Promise<LaunchDefaults>;
+  launchDefaultsSet(harness: Harness, defaults: LaunchDefaults): Promise<LaunchDefaults>;
   sessionResume(sessionId: string): Promise<void>;
   /** A copy of the session; with `upToMessageId` (a `Message.id`, Claude Code) the copy ends at that message. */
   sessionFork(sessionId: string, upToMessageId?: string): Promise<Session>;
@@ -426,6 +431,8 @@ const real: Backend = {
   recentsHidden: () => invoke("recents_hidden"),
   recentHide: (key) => invoke("recent_hide", { key }),
   sessionStart: (request) => invoke("session_start", { request }),
+  launchDefaults: (harness) => invoke("launch_defaults", { harness }),
+  launchDefaultsSet: (harness, defaults) => invoke("launch_defaults_set", { harness, defaults }),
   sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
   sessionFork: (sessionId, upToMessageId) => invoke("session_fork", { sessionId, upToMessageId: upToMessageId ?? null }),
   sessionInterrupt: (sessionId) => invoke("session_interrupt", { sessionId }),

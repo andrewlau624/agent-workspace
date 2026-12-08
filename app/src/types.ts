@@ -122,6 +122,11 @@ export interface StartSessionRequest {
   /** Connectors left out of this session only. Their processes are not started. */
   connectors_off?: string[];
 }
+/** What a new session of a harness starts with when neither the composer nor its profile chose (cockpit_agents::launch::LaunchDefaults). */
+export interface LaunchDefaults {
+  model: string | null;
+  permission_mode: PermissionMode | null;
+}
 
 // ───────── Part 2: assumed shapes (mock-backed) ─────────
 
