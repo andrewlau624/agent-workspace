@@ -127,14 +127,6 @@ export const sessionPlace = (s: Session) => (s.repo ? baseName(s.repo) : s.cwd &
 /** A session in a project is a tab of that project; a loose one stands on its own. */
 export const sessionRoute = (s: Pick<Session, "id" | "work_item_id">): Route => (s.work_item_id ? { view: "item", id: s.work_item_id, tab: `s:${s.id}` } : { view: "session", id: s.id });
 
-const DEFAULT_BRANCH = /^(main|master|trunk|develop)$/;
-/** The pull request on a session's branch, if there is one. */
-export function sessionPr(s: Session, items: WorkItem[]): WorkItem | undefined {
-  if (!s.branch || DEFAULT_BRANCH.test(s.branch)) return undefined;
-  return items.find((i) => i.kind === "pr" && i.head_ref === s.branch && (!s.repo || !i.repo || i.repo === s.repo || baseName(i.repo) === baseName(s.repo)));
-}
-/** A session on a branch of its own that has no pull request yet. */
-export const onBranch = (s: Session) => !!s.branch && !DEFAULT_BRANCH.test(s.branch);
 
 /** What a pull request's glyph says: its colour is its state. */
 export type PrTone = "open" | "attention" | "failed" | "merged" | "draft";

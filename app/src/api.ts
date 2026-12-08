@@ -49,6 +49,7 @@ import type {
   SessionOwner,
   SessionPlace,
   Place,
+  SessionPullRequests,
   StartedWork,
   WorkIntent,
   BragAdd,
@@ -249,6 +250,10 @@ export interface Backend {
   projectPlaces(workItemId: string): Promise<Place[]>;
   /** Every folder the session can open a terminal in: its own first, then its project's, its child sessions', and every worktree git lists for those repos. */
   sessionPlaces(sessionId: string): Promise<Place[]>;
+  /** The session's pull requests: the tracked ones whose head is the branch of one of its places, and its project's. The one on its own folder first, then the most recently updated. */
+  sessionPullRequests(sessionId: string): Promise<WorkItem[]>;
+  /** `sessionPullRequests` of each session, by id: what lists of sessions mark their rows with. */
+  sessionsPullRequests(sessionIds: string[]): Promise<SessionPullRequests[]>;
   /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
   projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
   /** The user looked at the project: what was said so far stops asking for attention. */
@@ -484,6 +489,8 @@ const real: Backend = {
   projectPlace: (workItemId) => invoke("project_place", { workItemId }),
   projectPlaces: (workItemId) => invoke("project_places", { workItemId }),
   sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
+  sessionPullRequests: (sessionId) => invoke("session_pull_requests", { sessionId }),
+  sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),

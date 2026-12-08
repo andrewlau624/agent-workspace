@@ -139,6 +139,16 @@ impl WorkItemStore<'_> {
         Ok(rows)
     }
 
+    /// The live (not archived) pull requests whose head is `branch` of `repo`: the repo the head commit
+    /// lives in (`head_repo`, GitHub's `owner/name`, which GitHub compares without case), so a fork's
+    /// pull request from its own `main` is not one of a checkout of the upstream's `main`.
+    pub fn pull_requests_from(&self, repo: &str, branch: &str) -> Result<Vec<WorkItem>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("{} WHERE w.kind = 'pr' AND w.archived_at IS NULL AND w.head_ref = ?2 AND w.head_repo = ?1 COLLATE NOCASE ORDER BY w.updated_at DESC, w.id", select()))?;
+        let rows = stmt.query_map([repo, branch], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn update(&self, id: &str, patch: &ProjectPatch) -> Result<()> {
         let now = cockpit_core::now();
         let mut conn = self.db.conn()?;

@@ -17,3 +17,10 @@ pub struct Place {
     /// The session's own folder (always false for a project's places).
     pub is_cwd: bool,
 }
+
+/// The pull requests of one session, by id, in `PlaceService::pull_requests` order.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionPullRequests {
+    pub session_id: String,
+    pub pull_request_ids: Vec<String>,
+}

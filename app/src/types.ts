@@ -329,6 +329,12 @@ export interface Place {
 
 /** What starting work asks the agent to do. Picks the prompt, built from the item's own data. */
 export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review";
+
+/** The pull requests of one session, by id, own folder's first (cockpit_ops::places::SessionPullRequests). */
+export interface SessionPullRequests {
+  session_id: string;
+  pull_request_ids: string[];
+}
 export interface StartedWork {
   work_item: WorkItem;
   session_id: string;

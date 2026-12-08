@@ -14,7 +14,7 @@ import type { PermissionMode } from "../../types";
 import type { Checkpoint, RewindPreview, Session, SessionInspection, WorkItem } from "../../types";
 import { Composer, useDraft, type Attached } from "./Composer";
 import type { Live } from "./live";
-import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
+import { buildRows, tokens, took, withNotices, withPrCards, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
 import { taskKind } from "./panel/Agents";
 
@@ -129,23 +129,17 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
 }
 
 /** A pull request the agent opened or updated. Its button opens the panel's PR tab; a pull request the app does not follow opens on GitHub. */
-function PrCard({ row, item, onOpen }: { row: Extract<Row, { kind: "pr" }>; item?: WorkItem; onOpen?: () => void }) {
+function PrCard({ pr, onOpen }: { pr: WorkItem; onOpen: () => void }) {
   return (
     <div className="pr-card" data-pr-card>
-      <span className="pr-card-title">{item?.title ?? `Pull request #${row.number}`}</span>
+      <span className="pr-card-title">{pr.title}</span>
       <span className="pr-card-meta">
-        <Glyph kind="pr" tone={item ? prTone(item) : "open"} />
-        {row.repo} #{row.number}
+        <Glyph kind="pr" tone={prTone(pr)} />
+        {pr.repo} #{pr.number}
       </span>
-      {onOpen ? (
-        <button type="button" className="btn btn-primary" onClick={onOpen}>
-          <span className="btn-label">View PR</span>
-        </button>
-      ) : (
-        <a className="btn btn-primary" href={row.url} target="_blank" rel="noreferrer">
-          <span className="btn-label">View PR</span>
-        </a>
-      )}
+      <button type="button" className="btn btn-primary" onClick={onOpen}>
+        <span className="btn-label">View PR</span>
+      </button>
     </div>
   );
 }
@@ -158,12 +152,12 @@ interface TranscriptProps {
   inTerminal?: boolean;
   /** "Keep this answer": saves an assistant message as a note. */
   onKeep?: (text: string) => void;
-  /** Opens the workspace on a tab (the inspector, a pull request, the changes). */
-  onOpen: (tab: "inspector" | "pr" | "changes") => void;
   /** Opens a subagent (Agent call id or task id) in the panel's Agents tab. */
   onOpenAgent?: (key: string) => void;
-  /** The pull request on the session's branch, if there is one: its card opens the PR tab. */
-  pr?: WorkItem;
+  /** The session's pull requests: one changed during a turn gets a card there. */
+  prs: readonly WorkItem[];
+  /** Opens the panel's pull request tab on one of them. */
+  onOpenPr: (id: string) => void;
   /** The session settings button of the message box (model, effort, mode). */
   settings?: ReactNode;
   /** The effort, said beside the send control. */
@@ -173,7 +167,7 @@ interface TranscriptProps {
   agentName?: string;
 }
 
-export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAgent, pr, settings, effort, mode, agentName }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs, onOpenPr, settings, effort, mode, agentName }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -206,7 +200,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAg
   const hasRunning = Object.values(live.tasks).some((t) => t.status === "running");
   const built = useMemo(() => buildRows(messages, live.aliases, working), [messages, live.aliases, working]);
   const rowList = useMemo(() => {
-    const rows = [...withNotices(built.rows, live.notices, stored, built.outputs)];
+    const rows = [...withNotices(withPrCards(built.rows, prs, working || hasRunning), live.notices, stored, built.outputs)];
     const at = Date.now();
     if (pending) rows.push({ key: "pending", kind: "user", at, id: null, text: pending.text, pending: true, attachments: pending.attachments });
     // Text being written: a provisional row that the stored message takes over under the same key.
@@ -214,7 +208,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAg
     if (working || live.activity.status === "compacting" || hasRunning) rows.push({ key: "now", kind: "now", at });
     else if (failure) rows.push({ key: "failed", kind: "failed", at });
     return rows;
-  }, [built, live.notices, live.blocks, live.activity.status, stored, pending, working, failure, hasRunning]);
+  }, [built, prs, live.notices, live.blocks, live.activity.status, stored, pending, working, failure, hasRunning]);
   const count = rowList.length;
   // The first assistant row after each message of yours (or at the very start) opens a turn and gets its identity line.
   const turnStarts = useMemo(() => {
@@ -353,7 +347,6 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAg
   const canFiles = Boolean(rewind?.checkpoint?.files && rewind.preview?.can_rewind !== false);
   const canTalk = Boolean(rewind?.checkpoint && rewind.checkpoint.resume_at !== null);
 
-  const cardItem = (row: Extract<Row, { kind: "pr" }>) => app.items.find((i) => i.kind === "pr" && i.repo === row.repo && i.number === row.number);
 
   return (
     <>
@@ -425,7 +418,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAg
                     <Markdown source={row.text} />
                   </div>
                 ) : row.kind === "pr" ? (
-                  <PrCard row={row} item={cardItem(row)} onOpen={pr && pr.number === row.number && pr.repo === row.repo ? () => onOpen("pr") : undefined} />
+                  <PrCard pr={row.pr} onOpen={() => onOpenPr(row.pr.id)} />
                 ) : row.kind === "denied" ? (
                   <p className="quiet-row" data-denied title={row.reason}>
                     <Icon name="shield" />

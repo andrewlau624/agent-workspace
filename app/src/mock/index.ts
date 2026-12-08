@@ -77,6 +77,16 @@ function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null)
   for (const x of sessions) add(x.cwd, x.repo, x.branch, x.workspace_id);
   return places;
 }
+/** No git here: a session's pull requests are the ones on the branch of it, its children, its project's sessions and worktrees, and its project's own. */
+function mockSessionPrs(sid: string): WorkItem[] {
+  const ses = sessionOf(sid);
+  const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
+  const heads = [...related.map((x) => ({ repo: x.repo, branch: x.branch, own: x.id === sid })), ...state.workspaces.filter((w) => ses.work_item_id && w.work_item_id === ses.work_item_id).map((w) => ({ repo: w.repo, branch: w.branch, own: false }))];
+  const own = (pr: WorkItem) => heads.some((h) => h.own && h.repo === pr.repo && h.branch === pr.head_ref);
+  const on = (pr: WorkItem) => heads.some((h) => h.repo && h.branch && h.repo === pr.repo && h.branch === pr.head_ref);
+  const member = (pr: WorkItem) => !!ses.work_item_id && (pr.id === ses.work_item_id || data.prOf[pr.id] === ses.work_item_id);
+  return state.workItems.filter((w) => w.kind === "pr" && (on(w) || member(w))).sort((a, b) => Number(own(b)) - Number(own(a)) || b.updated_at.localeCompare(a.updated_at));
+}
 const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
 const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
 const artifactOf = (aid: string): Artifact => need(state.artifacts.find((a) => a.id === aid), `artifact ${aid}`);
@@ -665,6 +675,8 @@ export const mock: Backend = {
     const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
     return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
   },
+  sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
+  sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id) }))),
   projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {
     Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });
