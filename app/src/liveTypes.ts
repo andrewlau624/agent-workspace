@@ -116,6 +116,13 @@ export interface LiveState {
   permission_mode: PermissionMode | null;
 }
 
+/** The end of what a background shell or Monitor wrote (`sessionTaskOutput`). */
+export interface TaskOutput {
+  text: string;
+  truncated: boolean; // only the end of a longer output
+  done: boolean; // nothing more will be written: stop polling
+}
+
 // ── tool results: cockpit_agents::types::ToolDetail (on `tool_result` blocks) ──
 export interface DiffHunk {
   old_start: number;

@@ -44,10 +44,12 @@ pub struct ChildSession {
     pub task: String,
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
-    /// The runtime asked for; `None` = the profile's, else the parent's.
+    /// The runtime it runs on: the one asked for, else its session's once started, else its
+    /// profile's; `None` = the parent's.
     #[serde(default)]
     pub harness: Option<Harness>,
-    /// The model asked for; `None` = the profile's, else the harness default.
+    /// The model it runs: the one asked for, else its session's once started, else its profile's;
+    /// `None` = the harness default.
     #[serde(default)]
     pub model: Option<String>,
     /// Image and PDF paths sent with its first prompt.

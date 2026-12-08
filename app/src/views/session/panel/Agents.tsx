@@ -1,13 +1,14 @@
 // Everything working under this session, in one list: its subagents (this turn's and earlier ones), the shells and
 // monitors it left running in the background, and the child sessions it started. A subagent opens to what it said
-// and did; a child session opens in its own view.
-import { useEffect, useMemo, useState } from "react";
+// and did, a shell or monitor to its output; a child session opens in its own view.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useApp } from "../../../App";
 import { api } from "../../../api";
 import type { ChildSession } from "../../../agentsApi";
 import { Empty, Icon, Live as LiveDot } from "../../../components/ui";
+import { humanError } from "../../../lib/errors";
 import { Markdown } from "../../../components/Markdown";
-import type { Message, Session } from "../../../types";
+import type { Message, Session, TaskOutput } from "../../../types";
 import type { Live, TaskRun } from "../live";
 import { SubagentBody, taskLine, useNow } from "../Work";
 
@@ -26,11 +27,28 @@ export interface AgentEntry {
   agent: boolean;
 }
 
-/** The session's subagents and background tasks, newest last: Agent calls from the transcript joined to live tasks. */
+/** What to call a task. Claude Code reports a Monitor as a local_bash task, so the tool that started it decides. */
+export const taskKind = (t: TaskRun, toolName?: string): string | null => (toolName === "Monitor" ? "Monitor" : (TASK_KIND[t.task_type ?? ""] ?? t.subagent_type));
+
+const taskEntry = (key: string, t: TaskRun, toolName?: string): AgentEntry => {
+  const agent = !t.task_type || t.task_type === "local_agent";
+  return { key, name: taskKind(t, toolName) ?? "Agent", description: t.description, task: t, result: null, agent };
+};
+
+/** The tasks a subagent started itself (its own background shells), by the subagent's task id; all of them with `null`. */
+const subtasks = (tasks: Record<string, TaskRun>, parentTaskId: string | null) =>
+  Object.entries(tasks)
+    .filter(([, t]) => (parentTaskId ? t.parent_task_id === parentTaskId : !!t.parent_task_id))
+    .map(([key, t]) => taskEntry(key, t));
+
+/** The session's subagents and background tasks, newest last: Agent calls from the transcript joined to live tasks.
+ *  A subagent's own tasks are listed under it (`subtasks`), not here. */
 export function agentEntries(messages: Message[], tasks: Record<string, TaskRun>): AgentEntry[] {
   const out = new Map<string, AgentEntry>();
   const results = new Map<string, string>();
+  const tools = new Map<string, string>();
   for (const m of messages) for (const b of m.blocks) if (b.type === "tool_result") results.set(b.tool_call_id, b.text);
+  else if (b.type === "tool_call") tools.set(b.id, b.name);
   for (const m of messages)
     for (const b of m.blocks)
       if (b.type === "tool_call" && b.name === "Agent") {
@@ -38,13 +56,13 @@ export function agentEntries(messages: Message[], tasks: Record<string, TaskRun>
         const task = tasks[b.id] ?? null;
         out.set(b.id, { key: b.id, name: task?.subagent_type ?? (typeof input.subagent_type === "string" ? input.subagent_type : "Agent"), description: (typeof input.description === "string" ? input.description : b.input_summary) || task?.description || "", task, result: results.get(b.id) ?? null, agent: true });
       }
-  for (const [key, t] of Object.entries(tasks)) {
-    if (out.has(key)) continue;
-    const agent = !t.task_type || t.task_type === "local_agent";
-    out.set(key, { key, name: TASK_KIND[t.task_type ?? ""] ?? t.subagent_type ?? "Agent", description: t.description, task: t, result: null, agent });
-  }
+  for (const [key, t] of Object.entries(tasks)) if (!out.has(key) && !t.parent_task_id) out.set(key, taskEntry(key, t, t.tool_use_id ? tools.get(t.tool_use_id) : undefined));
   return [...out.values()];
 }
+
+/** A shell or monitor: it opens to what it wrote. */
+const hasOutput = (e: AgentEntry) => !e.agent && (e.task?.task_type === "local_bash" || e.task?.task_type === "monitor");
+const opens = (e: AgentEntry) => e.agent || hasOutput(e);
 
 const statusWord = (e: AgentEntry) => (e.task?.status === "running" ? null : e.task?.status === "failed" ? "Failed" : e.task?.status === "stopped" ? "Stopped" : null);
 
@@ -54,7 +72,7 @@ const childState = (k: ChildSession) => (k.state === "started" ? (k.session_stat
 export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: Session; live: Live; kids: ChildSession[]; focus: string | null; onFocus: (key: string | null) => void }) {
   const app = useApp();
   const entries = useMemo(() => agentEntries(live.messages, live.tasks), [live.messages, live.tasks]);
-  const running = entries.some((e) => e.task?.status === "running");
+  const running = Object.values(live.tasks).some((t) => t.status === "running");
   const now = useNow(running);
   const stop = (taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail);
   const background = (toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).then((ok) => ok || app.notify("It had already finished"), app.fail);
@@ -67,42 +85,20 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
       (e) => (setStopping(false), app.fail(e)),
     );
   };
-  const open = entries.find((e) => e.key === focus);
-  if (open) return <AgentDetail session={session} entry={open} now={now} onBack={() => onFocus(null)} onStop={stop} onBackground={background} />;
-
-  const actions = (e: AgentEntry) =>
-    e.task?.status === "running" && (
-      <>
-        {!e.task.background && e.task.tool_use_id && (
-          <button type="button" className="link" title="Keep it running and give the conversation back" onClick={(ev) => (ev.stopPropagation(), background(e.task!.tool_use_id!))}>
-            Background
-          </button>
-        )}
-        <button type="button" className="link" onClick={(ev) => (ev.stopPropagation(), stop(e.task!.task_id))}>
-          Stop
-        </button>
-      </>
-    );
+  const open = entries.find((e) => e.key === focus) ?? subtasks(live.tasks, null).find((e) => e.key === focus);
+  if (open) {
+    // A subagent's own task goes back to that subagent.
+    const parent = open.task?.parent_task_id ? Object.keys(live.tasks).find((k) => live.tasks[k]!.task_id === open.task!.parent_task_id) : undefined;
+    const own = open.agent && open.task ? subtasks(live.tasks, open.task.task_id) : [];
+    return <AgentDetail session={session} entry={open} own={own} now={now} back={parent ? (entries.find((e) => e.key === parent)?.name ?? "Back") : "All"} onBack={() => onFocus(parent ?? null)} onOpen={onFocus} onStop={stop} onBackground={background} />;
+  }
 
   return (
     <div className="panel-body agents-panel" role="tabpanel">
       {entries.length > 0 && (
         <ul className="list" aria-label="Subagents and background tasks">
           {entries.map((e) => (
-            <li key={e.key} className="row agents-row" data-agent={e.key} role={e.agent ? "button" : undefined} tabIndex={e.agent ? 0 : undefined} onClick={e.agent ? () => onFocus(e.key) : undefined} onKeyDown={e.agent ? (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), onFocus(e.key)) : undefined}>
-              <span className="row-main">
-                <span className="row-title">
-                  {e.name}
-                  {e.description && <span className="agents-desc"> · {e.description}</span>}
-                </span>
-                <span className="row-meta">{[statusWord(e), e.task?.background && e.task.status === "running" ? "In the background" : null, e.task ? taskLine(e.task, now) : null].filter(Boolean).join(" · ") || (e.result ? "Done" : " ")}</span>
-              </span>
-              <span className="row-end">
-                {e.task?.status === "running" && <LiveDot />}
-                {actions(e)}
-                {e.agent && <Icon name="chevron-right" size="sm" />}
-              </span>
-            </li>
+            <EntryRow key={e.key} entry={e} now={now} onOpen={onFocus} onStop={stop} onBackground={background} />
           ))}
         </ul>
       )}
@@ -135,7 +131,39 @@ export function AgentsPanel({ session, live, kids, focus, onFocus }: { session: 
   );
 }
 
-function AgentDetail({ session, entry, now, onBack, onStop, onBackground }: { session: Session; entry: AgentEntry; now: number; onBack: () => void; onStop: (taskId: string) => void; onBackground: (toolUseId: string) => void }) {
+/** One subagent, shell or monitor: it opens when there is something to open; a running one can be stopped (or backgrounded). */
+function EntryRow({ entry: e, now, onOpen, onStop, onBackground }: { entry: AgentEntry; now: number; onOpen: (key: string) => void; onStop: (taskId: string) => void; onBackground: (toolUseId: string) => void }) {
+  return (
+    <li className="row agents-row" data-agent={e.key} role={opens(e) ? "button" : undefined} tabIndex={opens(e) ? 0 : undefined} onClick={opens(e) ? () => onOpen(e.key) : undefined} onKeyDown={opens(e) ? (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), onOpen(e.key)) : undefined}>
+      <span className="row-main">
+        <span className="row-title">
+          {e.name}
+          {e.description && <span className="agents-desc"> · {e.description}</span>}
+        </span>
+        <span className="row-meta">{[statusWord(e), e.task?.background && e.task.status === "running" ? "In the background" : null, e.task ? taskLine(e.task, now) : null].filter(Boolean).join(" · ") || (e.result ? "Done" : " ")}</span>
+      </span>
+      <span className="row-end">
+        {e.task?.status === "running" && <LiveDot />}
+        {e.task?.status === "running" && (
+          <>
+            {!e.task.background && e.task.tool_use_id && (
+              <button type="button" className="link" title="Keep it running and give the conversation back" onClick={(ev) => (ev.stopPropagation(), onBackground(e.task!.tool_use_id!))}>
+                Background
+              </button>
+            )}
+            <button type="button" className="link" onClick={(ev) => (ev.stopPropagation(), onStop(e.task!.task_id))}>
+              Stop
+            </button>
+          </>
+        )}
+        {opens(e) && <Icon name="chevron-right" size="sm" />}
+      </span>
+    </li>
+  );
+}
+
+function AgentDetail(props: { session: Session; entry: AgentEntry; own: AgentEntry[]; now: number; back: string; onBack: () => void; onOpen: (key: string) => void; onStop: (taskId: string) => void; onBackground: (toolUseId: string) => void }) {
+  const { session, entry, own, now, back, onBack, onOpen, onStop, onBackground } = props;
   const t = entry.task;
   const liveMessages = t?.messages ?? [];
   // A subagent of an earlier turn (or from before the app opened this session) is read from its own transcript.
@@ -147,12 +175,14 @@ function AgentDetail({ session, entry, now, onBack, onStop, onBackground }: { se
     return () => void (gone = true);
   }, [session.id, entry.key, entry.agent, liveMessages.length, t?.status]);
   const messages = liveMessages.length > 0 ? liveMessages : (stored ?? []);
+  const output = hasOutput(entry);
+  const body = useRef<HTMLDivElement>(null);
   return (
-    <div className="panel-body agents-panel" role="tabpanel">
+    <div ref={body} className="panel-body agents-panel" role="tabpanel">
       <div className="agents-head">
         <button type="button" className="link agents-back" onClick={onBack}>
           <Icon name="chevron-left" size="sm" />
-          All
+          {back}
         </button>
         <span className="agents-title">
           {entry.name}
@@ -160,6 +190,7 @@ function AgentDetail({ session, entry, now, onBack, onStop, onBackground }: { se
         </span>
         <span className="row-end">
           {t?.status === "running" && <LiveDot />}
+          {output && t && t.status !== "running" && <span>{t.status.charAt(0).toUpperCase() + t.status.slice(1)}</span>}
           {t && taskLine(t, now) && <span>{taskLine(t, now)}</span>}
           {t?.status === "running" && !t.background && t.tool_use_id && (
             <button type="button" className="link" onClick={() => onBackground(t.tool_use_id!)}>
@@ -173,9 +204,74 @@ function AgentDetail({ session, entry, now, onBack, onStop, onBackground }: { se
           )}
         </span>
       </div>
-      <SubagentBody task={t ?? undefined} messages={messages} />
-      {messages.length === 0 && t?.status !== "running" && stored !== null && !entry.result && <Empty>Its transcript was not kept</Empty>}
+      {own.length > 0 && (
+        <ul className="list agents-subtasks" aria-label="Its shells and monitors">
+          {own.map((c) => (
+            <EntryRow key={c.key} entry={c} now={now} onOpen={onOpen} onStop={onStop} onBackground={onBackground} />
+          ))}
+        </ul>
+      )}
+      {output && t ? (
+        <TaskOutputBody sessionId={session.id} task={t} scroller={body} />
+      ) : (
+        <SubagentBody task={t ?? undefined} messages={messages} />
+      )}
+      {!output && messages.length === 0 && t?.status !== "running" && stored !== null && !entry.result && <Empty>Its transcript was not kept</Empty>}
       {entry.result && <Markdown className="step-result" source={entry.result} />}
     </div>
+  );
+}
+
+const POLL_MS = 1500;
+
+/** What a shell or monitor wrote: polled while it runs, read once more in full (its last 64 KB) when it ends. */
+function TaskOutputBody({ sessionId, task, scroller }: { sessionId: string; task: TaskRun; scroller: RefObject<HTMLDivElement | null> }) {
+  const running = task.status === "running";
+  const [out, setOut] = useState<TaskOutput | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Once it ended, the full read waits for the backend to have the file the session reported: a few more tries.
+    let tries = running ? Infinity : 5;
+    const tick = () =>
+      api.sessionTaskOutput(sessionId, task.task_id).then(
+        (o) => {
+          if (gone) return;
+          setOut(o);
+          setError(null);
+          if (!o.done && --tries > 0) timer = setTimeout(tick, POLL_MS);
+        },
+        (e) => {
+          if (gone) return;
+          setError(humanError(e));
+          if (--tries > 0) timer = setTimeout(tick, POLL_MS);
+        },
+      );
+    void tick();
+    return () => ((gone = true), clearTimeout(timer));
+  }, [sessionId, task.task_id, running]);
+
+  // Stays at the end as it grows, unless the reader scrolled up.
+  const pinned = useRef(true);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onScroll = () => void (pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [scroller]);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && pinned.current && running) el.scrollTop = el.scrollHeight;
+  }, [out?.text, running, scroller]);
+
+  return (
+    <>
+      {task.summary && !running && <p className="row-meta agents-summary">{task.summary}</p>}
+      {out?.truncated && <p className="row-meta">Showing the end of the output</p>}
+      {out?.text ? <pre className="code step-code step-out agents-output">{out.text}</pre> : out && <Empty>{running ? "No output yet" : "It wrote nothing"}</Empty>}
+      {error && <p className="row-meta">{error}</p>}
+    </>
   );
 }

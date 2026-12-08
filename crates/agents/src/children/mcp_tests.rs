@@ -272,7 +272,10 @@ async fn the_default_child_agent_is_used_only_when_nothing_is_named() {
     InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[1] })).unwrap();
     task.await.unwrap().unwrap();
     let row = &children.list("parent").unwrap()[0];
-    assert_eq!((row.profile_id.as_deref(), row.harness, row.model.as_deref()), (Some(cheap.id.as_str()), None, None));
+    // Nothing was asked for, so what it runs on is the profile's, and that is what the parent reads.
+    assert_eq!((row.profile_id.as_deref(), row.harness, row.model.as_deref()), (Some(cheap.id.as_str()), Some(Harness::Opencode), Some("opencode-go/deepseek-v4.1")));
+    let listed = tools(&db, Some("parent")).list_child_sessions().unwrap();
+    assert!(listed.contains(r#""harness": "opencode""#) && listed.contains(r#""model": "opencode-go/deepseek-v4.1""#), "{listed}");
 }
 
 #[tokio::test]
@@ -324,4 +327,80 @@ async fn parent_images_passes_on_what_the_user_pasted() {
     // Nothing pasted: said so.
     std::fs::write(&transcript, user(json!("just text")) + "\n").unwrap();
     assert!(tools_home(&db).spawn_session(&pasted(None)).await.unwrap_err().to_string().contains("no images were pasted"));
+}
+
+/// A fresh database with the starter profiles, an OpenCode profile "Cheap" and a Claude Code parent.
+fn with_cheap() -> (tempfile::TempDir, Db, String) {
+    let (dir, db) = db();
+    let profiles = crate::profiles::ProfileService::new(&db);
+    profiles.seed().unwrap();
+    let mut input = profiles.find("reviewer").unwrap().input;
+    input.name = "Cheap".into();
+    input.harness = Harness::Opencode;
+    input.model = Some("opencode-go/deepseek-v4.1".into());
+    let cheap = profiles.create(&input).unwrap().id;
+    session(&db, "parent", SessionState::Working, Some("/repo"));
+    (dir, db, cheap)
+}
+
+#[tokio::test]
+async fn the_user_can_pick_another_agent_on_the_card() {
+    // Another profile: it replaces the profile, harness and model the agent asked for.
+    let (_dir, db, cheap) = with_cheap();
+    let task = tokio::spawn({
+        let db = db.clone();
+        async move { tools(&db, Some("parent")).spawn_session(&params("Review the diff", Some("reviewer"), Some("claude_code"), Some("opus"), &[])).await }
+    });
+    let card = open_card(&db).await;
+    assert_eq!(card.payload["parent_harness"].as_str(), Some("claude_code"));
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0], "run_as": { "profile_id": cheap } })).unwrap();
+    start_queued(&db).await;
+    let said = task.await.unwrap().unwrap();
+    assert!(said.contains("The user changed what it runs as: it runs (Cheap) on OpenCode with model opencode-go/deepseek-v4.1, not as you asked."), "{said}");
+    let child = &ChildService::new(&db).list("parent").unwrap()[0];
+    // The model is the profile's; the harness shown is the started session's own (a Claude Code row in this fixture).
+    assert_eq!((child.profile_name.as_deref(), child.harness, child.model.as_deref()), (Some("Cheap"), Some(Harness::ClaudeCode), Some("opencode-go/deepseek-v4.1")));
+    // The row itself still names no runtime, so the profile decides it when the child starts.
+    let asked: (Option<String>, Option<String>) = db.conn().unwrap().query_row("SELECT harness, model FROM child_sessions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(asked, (None, None));
+    assert_eq!(child_harness(&db, None, child.profile_id.as_deref(), Harness::ClaudeCode).unwrap(), Harness::Opencode);
+
+    // Like the parent: its harness, no profile, the harness's default model.
+    let (_dir, db, _) = with_cheap();
+    let task = tokio::spawn({
+        let db = db.clone();
+        async move { tools(&db, Some("parent")).spawn_session(&params("Port it", Some("Cheap"), None, None, &[])).await }
+    });
+    let card = open_card(&db).await;
+    InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0], "run_as": { "like_parent": true } })).unwrap();
+    start_queued(&db).await;
+    let said = task.await.unwrap().unwrap();
+    assert!(said.contains("it runs on Claude Code, not as you asked."), "{said}");
+    let child = &ChildService::new(&db).list("parent").unwrap()[0];
+    assert_eq!((child.profile_id.as_deref(), child.harness, child.model.as_deref()), (None, Some(Harness::ClaudeCode), None));
+}
+
+#[tokio::test]
+async fn an_agent_picked_on_the_card_that_cannot_run_the_child_fails_it() {
+    let (dir, db, cheap) = with_cheap();
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, b"png").unwrap();
+    let png = png.to_string_lossy().into_owned();
+    for run_as in [json!({ "profile_id": cheap }), json!({ "profile_id": "nobody" }), json!({ "something": "else" })] {
+        let task = tokio::spawn({
+            let (db, png) = (db.clone(), png.clone());
+            async move { tools(&db, Some("parent")).spawn_session(&params("Look", None, None, None, &[png])).await }
+        });
+        let card = open_card(&db).await;
+        InboxService::new(&db).answer(&card.id, &json!({ "choice": SPAWN_OPTIONS[0], "run_as": run_as })).unwrap();
+        let err = task.await.unwrap().unwrap_err().to_string();
+        assert!(err.starts_with("the user approved it but picked an agent that cannot run it"), "{err}");
+        let child = ChildService::new(&db).list("parent").unwrap().pop().unwrap();
+        assert_eq!(child.state, ChildState::Failed);
+        assert_eq!(child.error.as_deref(), Some(err.as_str()));
+    }
+    // OpenCode takes no images: said so.
+    let first = &ChildService::new(&db).list("parent").unwrap()[0];
+    assert!(first.error.as_deref().unwrap().contains("Claude Code child"), "{:?}", first.error);
+    assert!(ChildService::new(&db).claim(None).unwrap().is_none());
 }

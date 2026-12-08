@@ -3,7 +3,7 @@
 // Protocol: newline-delimited JSON-RPC 2.0 over stdio.
 //   requests  (stdin):  start, send, resume, fork, interrupt, close, list, messages, reply, ping, shutdown,
 //                       models, set_model, set_permission_mode, set_effort, inspect,
-//                       commands, account, mcp_status, plan_usage, live_state, stop_task, background_tasks,
+//                       commands, account, mcp_status, plan_usage, live_state, stop_task, task_output, background_tasks,
 //                       queue_list, queue_remove, queue_send_now, rewind_preview, rewind_files, rewind_conversation
 //   responses (stdout): { jsonrpc, id, result } | { jsonrpc, id, error: { code, message } }
 //   events    (stdout): { jsonrpc, method: "event", params: { type, sessionId, ... } }
@@ -930,6 +930,16 @@ async function handle(method: string, params: Json): Promise<unknown> {
       if (!session) return { stopped: false };
       await session.query.stopTask(requireString(params, "taskId"));
       return { stopped: true };
+    }
+    case "task_output": {
+      // The end of a background shell's or Monitor's output (its last 8 KiB), for a host to poll while it runs.
+      // `getTaskOutput` is on the SDK's Query object (the `get_task_output` control request) but not in its typings yet.
+      const session = live.get(requireString(params, "sessionId"));
+      if (!session) return { live: false };
+      const read = (session.query as unknown as { getTaskOutput(taskId: string): Promise<{ output: string; total_bytes: number; truncated: boolean }> }).getTaskOutput;
+      if (typeof read !== "function") throw new Error("this Agent SDK cannot read a task's output");
+      const answer = await read.call(session.query, requireString(params, "taskId"));
+      return { live: true, output: answer.output, truncated: answer.truncated };
     }
     case "background_tasks": {
       // Moves a running foreground tool call (or all of them) to the background.

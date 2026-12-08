@@ -179,6 +179,34 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Adds (or replaces) an MCP server at runtime in one directory's instance and connects it.
+    /// Nothing is written to a config file; the server is gone when the OpenCode server restarts.
+    pub async fn add_mcp(&self, dir: &Path, name: &str, config: &Value) -> Result<()> {
+        let path = format!("/api/mcp/{name}");
+        let request = self.request(Method::PUT, &path).query(&[("location[directory]", dir.to_string_lossy())]).json(&json!({ "config": config }));
+        self.send(request, &format!("PUT {path}")).await?;
+        Ok(())
+    }
+
+    /// The names of one directory's MCP servers that are connected.
+    pub async fn connected_mcp(&self, dir: &Path) -> Result<Vec<String>> {
+        let list = self.get("/api/mcp", &[("location[directory]", dir.to_string_lossy().into_owned())]).await?;
+        let servers = list.get("data").and_then(Value::as_array).context("opencode GET /api/mcp: no data")?;
+        Ok(servers.iter().filter(|s| s.pointer("/status/status").and_then(Value::as_str) == Some("connected")).filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_owned)).collect())
+    }
+
+    /// Removes a runtime MCP server from one directory's instance, stopping its process. `false`
+    /// when the directory had no server by that name.
+    pub async fn remove_mcp(&self, dir: &Path, name: &str) -> Result<bool> {
+        let path = format!("/api/mcp/{name}");
+        let request = self.request(Method::DELETE, &path).query(&[("location[directory]", dir.to_string_lossy())]);
+        match self.send(request, &format!("DELETE {path}")).await {
+            Ok(_) => Ok(true),
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub async fn prompt(&self, session_id: &str, text: &str) -> Result<()> {
         self.post(&format!("/api/session/{session_id}/prompt"), json!({ "text": text })).await?;
         Ok(())

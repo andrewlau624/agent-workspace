@@ -184,3 +184,7 @@ a.prx-name:hover { text-decoration: underline; text-underline-offset: var(--spac
 .agents-back { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
 .agents-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-stop-all { margin-top: var(--space-2); }
+/* A shell's or monitor's output: the panel scrolls it, not a box of its own */
+.agents-output { max-height: none; }
+.agents-summary { margin-bottom: var(--space-2); }
+.agents-subtasks { margin-bottom: var(--space-3); }

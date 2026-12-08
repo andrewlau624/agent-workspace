@@ -106,6 +106,7 @@ pub fn run() {
             agents::session_mcp_servers,
             agents::session_plan_usage,
             agents::session_stop_task,
+            agents::session_task_output,
             agents::session_background_task,
             agents::session_compact,
             agents::session_checklist,

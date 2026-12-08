@@ -44,6 +44,9 @@ pub struct AgentService {
     pending: Mutex<HashMap<String, PendingRequest>>,
     /// Sessions whose names were read from their transcript, with the `updated_at` they had then.
     named: Mutex<HashMap<String, String>>,
+    /// (session id, task id) → the output file the session reported when that task ended
+    /// (`task_notification`). `task_output` reads only these files.
+    task_files: Mutex<HashMap<(String, String), std::path::PathBuf>>,
     processes: Box<dyn Processes + Send + Sync>,
 }
 
@@ -55,6 +58,45 @@ pub fn cockpit_mcp_servers() -> Option<Value> {
     let exe = std::env::current_exe().ok();
     let bin = std::env::var_os("COCKPIT_BIN").map(std::path::PathBuf::from).or_else(|| exe.clone().filter(|p| p.file_stem().is_some_and(|s| s == "cockpit"))).or_else(|| exe.and_then(|p| Some(p.parent()?.join("cockpit"))).filter(|p| p.is_file()))?;
     Some(json!({ "cockpit": { "command": bin.to_string_lossy(), "args": ["mcp"], "env": { "COCKPIT_HOME": cockpit_core::paths::home().to_string_lossy() } } }))
+}
+
+/// Makes the cockpit server find its session by working directory instead of a fixed id: an
+/// OpenCode directory runs one MCP process for every session in it, so a fixed id would credit
+/// one session with another's calls. Every id variable the server reads (`SESSION_ENV`) is
+/// blanked: the empty `COCKPIT_SESSION_ID` keeps the adapter from adding one, and the others would
+/// otherwise come from the OpenCode server's own environment, which holds the ids of whatever
+/// Claude Code session started it. `CLAUDE_PROJECT_DIR` is the cwd the server matches
+/// (the folder as the session row has it).
+fn find_session_by_cwd(servers: &mut Value, dir: &Path) {
+    if let Some(env) = servers.pointer_mut("/cockpit/env").and_then(Value::as_object_mut) {
+        for key in crate::mcp::server::SESSION_ENV {
+            env.insert((*key).into(), json!(""));
+        }
+        env.insert("CLAUDE_PROJECT_DIR".into(), json!(dir.to_string_lossy()));
+    }
+}
+
+/// Whether an OpenCode session other than `except` that is neither ended nor archived works in
+/// `dir`. OpenCode runs one MCP process per folder for all of them.
+fn opencode_folder_in_use(db: &Db, dir: &Path, except: Option<&str>) -> Result<bool> {
+    let count: i64 = db.conn()?.query_row(
+        "SELECT COUNT(*) FROM sessions WHERE harness = ?1 AND cwd = ?2 AND state NOT IN (?3, ?4) AND archived_at IS NULL AND id <> ?5",
+        rusqlite::params![Harness::Opencode, dir.to_string_lossy(), SessionState::Done, SessionState::Failed, except.unwrap_or_default()],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// Stops the cockpit MCP server OpenCode runs for `dir` once no live OpenCode session other than
+/// `except` works there (call it after a session there is archived or its worktree removed). Talks
+/// to the OpenCode server directly, so callers without an `AgentService` can use it. `true` when a
+/// server was removed.
+pub async fn release_opencode_mcp(db: &Db, dir: &Path, except: Option<&str>) -> Result<bool> {
+    if opencode_folder_in_use(db, dir, except)? {
+        return Ok(false);
+    }
+    let client = crate::opencode::client::OpenCodeClient::new(crate::opencode::client::OpenCodeConfig::discover())?;
+    client.remove_mcp(dir, "cockpit").await
 }
 
 /// The folders of a session's project other than its own: the project's other folders and the
@@ -103,7 +145,7 @@ impl AgentService {
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), processes: Box::new(SystemProcesses) }
+        AgentService { db, adapters, claude, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses) }
     }
 
     /// Claude Code (`~/.claude/projects` + the sidecar, started on first drive call) and the shared OpenCode server.
@@ -285,8 +327,15 @@ impl AgentService {
         let origin = opts.origin.unwrap_or(SessionOrigin::App);
         let model = opts.model.clone();
         let permission_mode = opts.permission_mode;
-        if harness == Harness::ClaudeCode && opts.mcp_servers.is_none() {
+        if opts.mcp_servers.is_none() {
             opts.mcp_servers = cockpit_mcp_servers();
+        }
+        if harness == Harness::Opencode {
+            if let Some(servers) = opts.mcp_servers.as_mut().filter(|s| s.get("cockpit").is_some()) {
+                if opencode_folder_in_use(&self.db, dir, None)? {
+                    find_session_by_cwd(servers, dir);
+                }
+            }
         }
         let id = self.adapter(harness)?.start(dir, prompt, opts).await?;
         let cwd = dir.to_string_lossy();
@@ -301,6 +350,31 @@ impl AgentService {
             settings::set_permission_mode(&self.db, &id, mode)?;
         }
         Ok(id)
+    }
+
+    /// Gives an OpenCode session (in `dir`) `servers` (the cockpit server) again: its folder loses it when the
+    /// OpenCode server restarts or the last session there is archived. Without `replace` a connected
+    /// one is kept. Best effort: a failure is logged, never in the way of the message.
+    async fn attach_opencode_mcp(&self, id: &str, dir: &Path, servers: Option<Value>, replace: bool) {
+        let attach = async {
+            let Some(mut servers) = servers else { return Ok(()) };
+            let (own_off, _) = crate::connectors::policy::of_session(&self.db, id)?;
+            if crate::connectors::policy::with_paused(&self.db, &own_off)?.iter().any(|s| s == "cockpit") {
+                return Ok(());
+            }
+            if opencode_folder_in_use(&self.db, dir, Some(id))? {
+                find_session_by_cwd(&mut servers, dir);
+            }
+            self.adapter(Harness::Opencode)?.attach_mcp(&id.to_owned(), dir, &servers, replace).await
+        };
+        if let Err(e) = attach.await {
+            self.db.log_error("agents.opencode_mcp", &format!("{id}: {e:#}"));
+        }
+    }
+
+    /// The folder of an OpenCode session, for `attach_opencode_mcp`; `None` for other harnesses.
+    fn opencode_cwd(&self, id: &str) -> Result<Option<std::path::PathBuf>> {
+        Ok(SessionService::new(&self.db).get(id)?.filter(|s| s.harness == Harness::Opencode).and_then(|s| s.cwd).map(Into::into))
     }
 
     fn claude_for(&self, id: &str, what: &str) -> Result<&Arc<ClaudeAdapter>> {
@@ -444,16 +518,28 @@ impl AgentService {
     /// nothing here forks. Refused only while a terminal has the session open.
     pub async fn send(&self, id: &str, text: &str) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
+        if let Some(dir) = self.opencode_cwd(id)? {
+            self.attach_opencode_mcp(id, &dir, cockpit_mcp_servers(), false).await;
+        }
         self.adapter(self.harness_of(id)?)?.send(&id.to_owned(), text).await
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
+        if let Some(dir) = self.opencode_cwd(id)? {
+            self.attach_opencode_mcp(id, &dir, cockpit_mcp_servers(), false).await;
+        }
         self.adapter(self.harness_of(id)?)?.resume(&id.to_owned()).await
     }
 
     pub async fn fork(&self, id: &str) -> Result<SessionId> {
-        self.adapter(self.harness_of(id)?)?.fork(&id.to_owned()).await
+        let fork = self.adapter(self.harness_of(id)?)?.fork(&id.to_owned()).await?;
+        // The fork works in the same folder as its source, so the folder's server now serves two
+        // sessions and has to find its caller by folder.
+        if let Some(dir) = self.opencode_cwd(id)? {
+            self.attach_opencode_mcp(&fork, &dir, cockpit_mcp_servers(), true).await;
+        }
+        Ok(fork)
     }
 
     pub async fn interrupt(&self, id: &str) -> Result<()> {
@@ -567,6 +653,11 @@ impl AgentService {
             AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window),
             // The mode changed inside Claude Code (a plan was approved, a rule switched it): a reopen starts in it.
             AgentEvent::Live { session_id, event: crate::live::LiveEvent::Status { permission_mode: Some(mode), .. } } => settings::set_permission_mode(&self.db, session_id, *mode),
+            // Where an ended shell or Monitor left its output, for `task_output`.
+            AgentEvent::Live { session_id, event: crate::live::LiveEvent::TaskNotification { task_id, output_file, .. } } if !output_file.is_empty() => {
+                self.task_files.lock().unwrap().insert((session_id.clone(), task_id.clone()), output_file.into());
+                Ok(())
+            }
             // Connector calls are counted as their messages arrive (`connectors::usage`).
             AgentEvent::Message { message, .. } => crate::connectors::usage::record_message(&self.db, message),
             AgentEvent::Finished { .. } | AgentEvent::Usage(_) | AgentEvent::Init(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
@@ -680,6 +771,81 @@ mod tests {
         crate::init(&db).unwrap();
         let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
         (Arc::new(AgentService::new(db.clone(), Some(claude), vec![])), peer, dir, db)
+    }
+
+    #[tokio::test]
+    async fn opencode_sessions_get_the_cockpit_server_with_their_id_unless_they_share_a_folder() {
+        use crate::opencode::adapter::tests::{fixture_server, mcp_puts};
+        let (config, seen) = fixture_server(vec![]).await;
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open(&home.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let service = AgentService::new(db.clone(), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
+        let cockpit = || StartOpts { mcp_servers: Some(json!({ "cockpit": { "command": "cockpit", "args": ["mcp"], "env": { "COCKPIT_HOME": "/h" } } })), ..Default::default() };
+        let (alone, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+        let id = service.start(Harness::Opencode, alone.path(), "hi", cockpit()).await.unwrap();
+        assert_eq!(mcp_puts(&seen)[0].1["config"]["environment"], json!({ "COCKPIT_HOME": "/h", "COCKPIT_SESSION_ID": id }), "alone in its folder: the server is told the session");
+
+        let other_cwd = shared.path().to_string_lossy();
+        SessionService::new(&db).seen(&SessionSeen { id: "ses_other", harness: Harness::Opencode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(&other_cwd), transcript_path: None }).unwrap();
+        service.start(Harness::Opencode, shared.path(), "hi", cockpit()).await.unwrap();
+        assert_eq!(
+            mcp_puts(&seen)[1].1["config"]["environment"],
+            json!({ "COCKPIT_HOME": "/h", "COCKPIT_SESSION_ID": "", "CLAUDE_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PROJECT_DIR": other_cwd }),
+            "another session works there: the shared server finds the caller by folder"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_opencode_session_gets_the_cockpit_server_back_and_an_unused_folder_lets_it_go() {
+        use crate::opencode::adapter::tests::{fixture_server, mcp_puts};
+        let (config, seen) = fixture_server(vec![]).await;
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open(&home.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let service = AgentService::new(db.clone(), None, vec![Arc::new(OpenCodeAdapter::new(config).unwrap())]);
+        let servers = || Some(json!({ "cockpit": { "command": "cockpit", "args": ["mcp"], "env": {} } }));
+        let seen_in = |id: &str, cwd: &str| SessionService::new(&db).seen(&SessionSeen { id, harness: Harness::Opencode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some(cwd), transcript_path: None }).unwrap();
+
+        // The fixture's folders hold a dead server (the OpenCode server restarted): it is added again, with the session's id.
+        seen_in("ses_a", "/work/restarted");
+        service.attach_opencode_mcp("ses_a", Path::new("/work/restarted"), servers(), false).await;
+        assert_eq!(mcp_puts(&seen)[0].1["config"]["environment"], json!({ "COCKPIT_SESSION_ID": "ses_a" }));
+        // Still connected: left alone.
+        seen_in("ses_c", "/work/connected");
+        service.attach_opencode_mcp("ses_c", Path::new("/work/connected"), servers(), false).await;
+        assert_eq!(mcp_puts(&seen).len(), 1);
+        // A second live session in the folder (a fork): found by folder from now on.
+        service.attach_opencode_mcp("ses_fork", Path::new("/work/restarted"), servers(), true).await;
+        assert_eq!(mcp_puts(&seen)[1].1["config"]["environment"]["COCKPIT_SESSION_ID"], json!(""));
+        assert_eq!(service.opencode_cwd("ses_a").unwrap(), Some("/work/restarted".into()));
+        assert_eq!(service.opencode_cwd("sess-claude").unwrap(), None);
+
+        // The folder is in use while a live session other than the one leaving works there.
+        let dir = Path::new("/work/restarted");
+        assert!(opencode_folder_in_use(&db, dir, None).unwrap());
+        assert!(!opencode_folder_in_use(&db, dir, Some("ses_a")).unwrap(), "only ses_a works there");
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "ses_a").unwrap();
+        assert!(!opencode_folder_in_use(&db, dir, None).unwrap(), "an archived session does not hold the folder");
+        assert!(!release_opencode_mcp(&db, Path::new("/work/connected"), None).await.unwrap(), "ses_c still works there: nothing is removed, and OpenCode is not asked");
+    }
+
+    #[tokio::test]
+    async fn task_output_reads_only_the_file_the_session_reported() {
+        let (service, _peer, dir, _db) = service();
+        let file = dir.path().join("b1.output");
+        std::fs::write(&file, "building\ndone\n").unwrap();
+        let ended = |session: &str| AgentEvent::Live {
+            session_id: session.to_owned(),
+            event: crate::live::LiveEvent::TaskNotification { task_id: "b1".into(), tool_use_id: None, status: "completed".into(), task_type: None, output_file: file.to_string_lossy().into_owned(), summary: String::new(), usage: None, duration_ms: None },
+        };
+        // Not reported yet, and the session is not open here: nothing, and nothing more to come.
+        assert_eq!(service.task_output("s1", "b1").await.unwrap(), crate::live::TaskOutput { text: String::new(), truncated: false, done: true });
+        service.apply(&ended("s1")).unwrap();
+        assert_eq!(service.task_output("s1", "b1").await.unwrap(), crate::live::TaskOutput { text: "building\ndone\n".into(), truncated: false, done: true });
+        // The same task id under another session does not reach that file.
+        assert_eq!(service.task_output("s2", "b1").await.unwrap().text, "");
     }
 
     /// A service whose process table is `processes`, with one Claude transcript `term-1` recorded in `/work/app`.

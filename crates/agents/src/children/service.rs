@@ -19,8 +19,9 @@ const SELECT: &str = "SELECT c.id, c.parent_session_id, c.session_id, c.task, c.
     COALESCE(sp.profile_name, (SELECT name FROM agent_profiles p WHERE p.id = c.profile_id)),
     c.state, c.workspace_id, c.worktree_path, c.branch, c.error, c.worktree_removed_at IS NOT NULL,
     s.state, COALESCE(s.title, s.harness_title, s.first_prompt), s.summary, s.archived_at IS NOT NULL, c.created_at, c.updated_at,
-    c.harness, c.model, c.images
-  FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id";
+    COALESCE(c.harness, s.harness, ap.harness), COALESCE(c.model, s.model, ap.model), c.images
+  FROM child_sessions c LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN session_profiles sp ON sp.session_id = c.session_id
+  LEFT JOIN agent_profiles ap ON ap.id = c.profile_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<ChildSession> {
     Ok(ChildSession {
@@ -217,6 +218,18 @@ impl<'a> ChildService<'a> {
         let to = if approved { ChildState::Queued } else { ChildState::Denied };
         anyhow::ensure!(self.set_state(id, ChildState::AwaitingApproval, to, None)?, "child session {id} is not waiting for approval");
         self.get(id)
+    }
+
+    /// The decision card was approved with another agent picked on it: `new` (what the user chose in
+    /// place of what the agent asked for) is checked like a request, recorded, and the child queues.
+    pub fn approve_as(&self, id: &str, new: &NewChild, parent: Harness) -> Result<(ChildSession, Runtime)> {
+        let runtime = self.runtime(new, parent)?;
+        let n = self.db.conn()?.execute(
+            "UPDATE child_sessions SET profile_id = ?3, harness = ?4, model = ?5, state = ?6, error = NULL, updated_at = ?7 WHERE id = ?1 AND state = ?2",
+            params![id, ChildState::AwaitingApproval, runtime.profile.as_ref().map(|p| &p.id), new.harness, runtime.model, ChildState::Queued, cockpit_core::now()],
+        )?;
+        anyhow::ensure!(n == 1, "child session {id} is not waiting for approval");
+        Ok((self.get(id)?, runtime))
     }
 
     /// Takes one queued child to start (`id` = that one, else the oldest). `None` when there is none;

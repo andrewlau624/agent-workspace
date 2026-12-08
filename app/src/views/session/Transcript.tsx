@@ -16,7 +16,7 @@ import { Composer, useDraft, type Attached } from "./Composer";
 import type { Live } from "./live";
 import { buildRows, tokens, took, withNotices, type Row, type Step } from "./rows";
 import { Counts, PinnedChecklist, taskLine, useNow, Work } from "./Work";
-import { TASK_KIND } from "./panel/Agents";
+import { taskKind } from "./panel/Agents";
 
 const MARK = new URL("../../../src-tauri/icons/128x128.png", import.meta.url).href;
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -60,7 +60,8 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
   const now = useNow(true);
   const [open, setOpen] = useState(false);
   const a = live.activity;
-  const running = Object.values(live.tasks).filter((t) => t.status === "running");
+  // A subagent's own shells are its business: they show inside it, not as rows of their own.
+  const running = Object.values(live.tasks).filter((t) => t.status === "running" && !t.parent_task_id);
   const top = live.blocks.filter((b) => b.parent_tool_use_id === null);
   const thinking = [...top].reverse().find((b) => b.block === "thinking");
   const last = top[top.length - 1];
@@ -71,7 +72,7 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
     ? `Retrying ${a.retry.attempt}/${a.retry.max}${a.retry.until > now ? ` in ${Math.ceil((a.retry.until - now) / 1000)}s` : ""}`
     : a.status === "compacting"
       ? "Compacting"
-      : a.tool && !(running.length > 0 && /^(Agent|Task)$/.test(a.tool.name))
+      : a.tool && !(/^(Agent|Task)$/.test(a.tool.name) && (running.length > 0 || live.tasks[a.tool.id]))
         ? [call?.name ?? a.tool.name, call?.summary].filter(Boolean).join(" ")
         : running.length > 0
           ? null
@@ -82,8 +83,6 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
               : "Working";
   const elapsed = live.since !== null && now - live.since >= 1000 ? took(now - live.since) : null;
   const canOpen = Boolean(thinking?.text.trim());
-  // A shell command or subagent that is taking a while can be moved out of the way; the turn goes on.
-  const movable = onBackground && working && a.tool && /^(Bash|Agent|Task)$/.test(a.tool.name) && !running.some((t) => t.tool_use_id === a.tool!.id) ? a.tool.id : null;
   return (
     <div className="now" role="status" data-now>
       {label && (
@@ -100,11 +99,6 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
             </span>
           )}
           {elapsed && <span className="now-time">{elapsed}</span>}
-          {movable && (
-            <button type="button" className="link" title="Keep it running in the background and go on" onClick={() => onBackground!(movable)}>
-              Background
-            </button>
-          )}
         </div>
       )}
       {running.map((t) => (
@@ -116,7 +110,7 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
               <Icon name="chevron-right" size="sm" />
             </button>
           ) : (
-            <span className="now-label">{[TASK_KIND[t.task_type ?? ""] ?? t.subagent_type, t.description].filter(Boolean).join(" · ") || "Agent"}</span>
+            <span className="now-label">{[taskKind(t, t.tool_use_id ? calls.get(t.tool_use_id)?.name : undefined), t.description].filter(Boolean).join(" · ") || "Agent"}</span>
           )}
           {taskLine(t, now) && <span className="now-time">{taskLine(t, now)}</span>}
           {onBackground && !t.background && t.tool_use_id && (
@@ -278,7 +272,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpen, onOpenAg
       }),
     [],
   );
-  const backgroundTask = useCallback((toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).catch(app.fail), [session.id, app.fail]);
+  const backgroundTask = useCallback((toolUseId: string) => void api.sessionBackgroundTask(session.id, toolUseId).then((ok) => ok || app.notify("It had already finished"), app.fail), [session.id, app.fail]);
   const stopTask = useCallback((taskId: string) => void api.sessionStopTask(session.id, taskId).catch(app.fail), [session.id, app.fail]);
 
   const deliver = (text: string, files: Attached[] = []) => {

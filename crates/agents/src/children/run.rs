@@ -202,6 +202,14 @@ pub async fn remove_worktree(db: &Db, worktrees: Arc<dyn Worktrees>, child_id: &
             anyhow::bail!("{message}");
         }
     }
+    // OpenCode keeps a cockpit MCP process for the folder; with the folder gone nothing can use it.
+    // The folder as the session was started in it, which is where the server was registered.
+    let session_cwd = child.session_id.as_deref().map(|id| SessionService::new(db).get(id)).transpose()?.flatten().and_then(|s| s.cwd);
+    if let (Some(Harness::Opencode), Some(path)) = (child.harness, session_cwd.or(child.worktree_path.clone())) {
+        if let Err(e) = crate::service::release_opencode_mcp(db, Path::new(&path), child.session_id.as_deref()).await {
+            db.log_error("children.release_mcp", &format!("{child_id}: {e:#}"));
+        }
+    }
     children.get(child_id)
 }
 

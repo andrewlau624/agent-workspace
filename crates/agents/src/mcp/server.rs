@@ -23,7 +23,8 @@ use strum::{Display, EnumString};
 
 /// `payload.source` of inbox items created by MCP tools.
 pub const MCP_SOURCE: &str = "mcp";
-const SESSION_ENV: &[&str] = &["COCKPIT_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"];
+/// The variables the server reads its session id from, first non-empty wins.
+pub const SESSION_ENV: &[&str] = &["COCKPIT_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"];
 const DECISION_POLL: Duration = Duration::from_millis(400);
 
 text_enum!(NotifyLevel { Info, Success, Warning, Error });
@@ -422,28 +423,29 @@ impl Tools {
         if let (Err(_) | Ok(Err(_)), Some((dir, _))) = (&result, &pasted) {
             let _ = std::fs::remove_dir_all(dir);
         }
-        let child = match result? {
-            Ok(child) => child,
+        let (child, changed) = match result? {
+            Ok(approved) => approved,
             Err(refused) => return Ok(refused),
         };
         let deadline = tokio::time::Instant::now() + SPAWN_START_WAIT;
         loop {
             let now = children.get(&child.id)?;
             match now.state {
-                ChildState::Started => return Ok(format!("Started child session {} on branch {} in {}. It works on its own; call list_child_sessions to see its state and read its result.", now.session_id.unwrap_or_default(), now.branch.unwrap_or_default(), now.worktree_path.unwrap_or_default())),
+                ChildState::Started => return Ok(format!("Started child session {} on branch {} in {}.{changed} It works on its own; call list_child_sessions to see its state and read its result.", now.session_id.unwrap_or_default(), now.branch.unwrap_or_default(), now.worktree_path.unwrap_or_default())),
                 ChildState::Failed => anyhow::bail!("the child session could not be started: {}", now.error.unwrap_or_default()),
-                _ if tokio::time::Instant::now() >= deadline => return Ok(format!("Queued as child {}. Agent Cockpit starts it when the app is running; call list_child_sessions to see when it has.", now.id)),
+                _ if tokio::time::Instant::now() >= deadline => return Ok(format!("Queued as child {}.{changed} Agent Cockpit starts it when the app is running; call list_child_sessions to see when it has.", now.id)),
                 _ => tokio::time::sleep(DECISION_POLL).await,
             }
         }
     }
 
     /// Asks (unless approval is off) and records the child. `Ok(Err(text))` = the user said no.
-    async fn request_child(&self, children: &crate::children::ChildService<'_>, new: &crate::children::types::NewChild, parent: &cockpit_core::sessions::Session) -> Result<std::result::Result<crate::children::types::ChildSession, String>> {
+    /// With the child comes a sentence for the agent when the user picked another agent to run it as (else "").
+    async fn request_child(&self, children: &crate::children::ChildService<'_>, new: &crate::children::types::NewChild, parent: &cockpit_core::sessions::Session) -> Result<std::result::Result<(crate::children::types::ChildSession, String), String>> {
         // Checked first so the user is not asked about something that would then be refused.
         let runtime = children.runtime(new, parent.harness)?;
         if !children.settings()?.require_approval {
-            return Ok(Ok(children.request(new, None)?));
+            return Ok(Ok((children.request(new, None)?, String::new())));
         }
         children.ensure_slot(&parent.id)?;
         let question = format!("Start a child session{}?", runtime.describe());
@@ -459,7 +461,7 @@ impl Tools {
             work_item_id: None,
             title: question.clone(),
             body,
-            payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt, "profile": profile_name, "harness": runtime.harness, "model": runtime.shown_model(), "images": new.images, "cwd": self.cwd }),
+            payload: json!({ "source": MCP_SOURCE, "tool": "spawn_session", "question": question, "options": SPAWN_OPTIONS, "context": prompt, "profile": profile_name, "harness": runtime.harness, "model": runtime.shown_model(), "images": new.images, "parent_harness": parent.harness, "cwd": self.cwd }),
         })?;
         let child = match children.request(new, Some(&item)) {
             Ok(child) => child,
@@ -470,11 +472,28 @@ impl Tools {
         };
         let answer = self.wait_for_decision(&item).await?;
         let approved = answer.as_ref().and_then(|a| a.get("choice")).and_then(Value::as_str) == Some(SPAWN_OPTIONS[0]);
-        let child = children.decide(&child.id, approved)?;
-        if !approved {
-            return Ok(Err(format!("The user did not approve starting this child session ({}). Do the task yourself or ask them what they prefer.", if answer.is_some() { "they chose not to" } else { "they dismissed the request" })));
+        let run_as = answer.as_ref().and_then(|a| a.get("run_as")).filter(|_| approved);
+        let Some(run_as) = run_as else {
+            let child = children.decide(&child.id, approved)?;
+            if !approved {
+                return Ok(Err(format!("The user did not approve starting this child session ({}). Do the task yourself or ask them what they prefer.", if answer.is_some() { "they chose not to" } else { "they dismissed the request" })));
+            }
+            return Ok(Ok((child, String::new())));
+        };
+        // The agent the user picked on the card replaces the profile, harness and model the agent asked for.
+        let picked = match (run_as.get("profile_id").and_then(Value::as_str), run_as.get("like_parent").and_then(Value::as_bool)) {
+            (Some(profile), _) => Ok(crate::children::types::NewChild { profile: Some(profile.to_owned()), harness: None, model: None, ..new.clone() }),
+            (None, Some(true)) => Ok(crate::children::types::NewChild { profile: None, harness: Some(parent.harness), model: None, ..new.clone() }),
+            _ => Err(anyhow::anyhow!("unknown run_as {run_as}")),
+        };
+        match picked.and_then(|picked| children.approve_as(&child.id, &picked, parent.harness)) {
+            Ok((child, runtime)) => Ok(Ok((child, format!(" The user changed what it runs as: it runs{}, not as you asked.", runtime.describe())))),
+            Err(e) => {
+                let error = format!("the user approved it but picked an agent that cannot run it: {e:#}");
+                children.failed(&child.id, &error)?;
+                anyhow::bail!(error)
+            }
         }
-        Ok(Ok(child))
     }
 
     /// Saves the images and documents of the parent's latest user message that has any (pasted

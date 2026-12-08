@@ -21,6 +21,7 @@ import type {
   RewindOptions,
   RewindOutcome,
   RewindPreview,
+  TaskOutput,
   SessionChanges,
   SendOutcome,
   TodoItem,
@@ -182,6 +183,8 @@ export interface Backend {
   sessionPlanUsage(sessionId: string): Promise<unknown>;
   /** Stops one subagent or background task. false: the session is not open in the app. */
   sessionStopTask(sessionId: string, taskId: string): Promise<boolean>;
+  /** The end of what a background shell or Monitor wrote (the last 64 KB once it ended). Only the session's own tasks. */
+  sessionTaskOutput(sessionId: string, taskId: string): Promise<TaskOutput>;
   /** Moves a running tool call (or all of them) to the background so the turn goes on. */
   sessionBackgroundTask(sessionId: string, toolUseId?: string): Promise<boolean>;
   /** Compacts the conversation now, keeping what `instructions` asks for. */
@@ -390,6 +393,7 @@ const real: Backend = {
   sessionMcpServers: (sessionId) => invoke("session_mcp_servers", { sessionId }),
   sessionPlanUsage: (sessionId) => invoke("session_plan_usage", { sessionId }),
   sessionStopTask: (sessionId, taskId) => invoke("session_stop_task", { sessionId, taskId }),
+  sessionTaskOutput: (sessionId, taskId) => invoke("session_task_output", { sessionId, taskId }),
   sessionBackgroundTask: (sessionId, toolUseId) => invoke("session_background_task", { sessionId, toolUseId: toolUseId ?? null }),
   sessionCompact: (sessionId, instructions) => invoke("session_compact", { sessionId, instructions: instructions ?? null }),
   sessionChecklist: (sessionId) => invoke("session_checklist", { sessionId }),

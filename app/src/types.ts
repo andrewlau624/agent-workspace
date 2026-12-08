@@ -138,6 +138,9 @@ export interface InboxPayload {
   options?: string[]; // decision (MCP request_decision)
   level?: string; // notice
   notification_type?: string; // notice from a harness hook: the session is waiting for the user (idle_prompt, agent_needs_input, …)
+  tool?: string; // decision from an MCP tool: "spawn_session" asks to start a child session
+  images?: string[]; // spawn_session: images sent with the child's first prompt (only Claude Code takes them)
+  parent_harness?: Harness; // spawn_session: what "Like the parent" runs on
 }
 // cockpit_agents::types::Question
 export interface QuestionOption {
@@ -169,7 +172,10 @@ export type Reply =
 /** decision: the MCP tool hands the JSON to the agent as is. */
 export interface DecisionAnswer {
   choice: string;
+  /** spawn_session, approved: the agent the user picked on the card instead of what was asked for. */
+  run_as?: RunAs;
 }
+export type RunAs = { profile_id: string } | { like_parent: true };
 export type InboxAnswer = Reply | DecisionAnswer;
 
 

@@ -3,7 +3,7 @@
 use super::AgentService;
 use crate::claude::transcript::{self, Checkpoint, FollowFrom};
 use crate::compose::{self, store, FileSuggestion, PromptEntry};
-use crate::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview};
+use crate::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use crate::types::{AgentEvent, Attachment, Message, PermissionMode, SendOutcome, SessionId, TodoItem};
 use anyhow::{Context, Result};
 use cockpit_core::sessions::SessionService;
@@ -137,6 +137,27 @@ impl AgentService {
     /// Stops one subagent or background task of a session. `false`: the session is not open here.
     pub async fn stop_task(&self, id: &str, task_id: &str) -> Result<bool> {
         Ok(self.claude_for(id, "stopping a task")?.ask_live("stop_task", id, json!({ "taskId": task_id }), "stopped").await?.is_some())
+    }
+
+    /// The end of what a background shell or Monitor of a session wrote. An ended task is read
+    /// (its last `TASK_OUTPUT_CAP` bytes) from the output file the session itself reported for it
+    /// (`task_files`); the caller names a task, never a path. A running one is asked of Claude Code
+    /// (`get_task_output`: its last 8 KiB, refused for a task that is not a shell or Monitor of
+    /// that session). A session that is not open here has nothing more to say: `done`.
+    pub async fn task_output(&self, id: &str, task_id: &str) -> Result<TaskOutput> {
+        let file = self.task_files.lock().unwrap().get(&(id.to_owned(), task_id.to_owned())).cloned();
+        if let Some(path) = file {
+            let (text, truncated) = read_tail(&path, TASK_OUTPUT_CAP).with_context(|| format!("reading the output of task {task_id}"))?;
+            return Ok(TaskOutput { text, truncated, done: true });
+        }
+        let Some(answer) = self.claude_for(id, "task output")?.ask_live("task_output", id, json!({ "taskId": task_id }), "live").await? else {
+            return Ok(TaskOutput { done: true, ..Default::default() });
+        };
+        Ok(TaskOutput {
+            text: answer.get("output").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            truncated: answer.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            done: false,
+        })
     }
 
     /// Moves a running tool call (or, with `None`, every running one) to the background, so the
@@ -279,5 +300,51 @@ impl AgentService {
     /// `mcp_reconnect`), answered as the sidecar gave it. `None`: the session is not open here.
     pub async fn mcp_live(&self, id: &str, method: &str, params: Value) -> Result<Option<Value>> {
         self.claude_for(id, "connectors")?.ask_live(method, id, params, "live").await
+    }
+}
+
+/// How much of an ended task's output `task_output` reads: its last 64 KiB.
+const TASK_OUTPUT_CAP: u64 = 64 * 1024;
+
+/// The last `cap` bytes of `path` as text, and whether there was more before them. A cut tail
+/// starts at its first whole line. A file that is gone reads as empty; anything but a plain file
+/// (a FIFO would block) is refused.
+fn read_tail(path: &Path, cap: u64) -> Result<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), false)),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(meta.is_file(), "{} is not a file", path.display());
+    let mut file = std::fs::File::open(path)?;
+    let truncated = meta.len() > cap;
+    if truncated {
+        file.seek(SeekFrom::Start(meta.len() - cap))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(cap).read_to_end(&mut bytes)?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        if let Some(newline) = text.find('\n') {
+            text.drain(..=newline);
+        }
+    }
+    Ok((text, truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_tail_keeps_the_end_from_a_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.output");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(read_tail(&path, 1024).unwrap(), ("one\ntwo\nthree\n".to_owned(), false));
+        assert_eq!(read_tail(&path, 8).unwrap(), ("three\n".to_owned(), true));
+        assert_eq!(read_tail(&dir.path().join("gone"), 8).unwrap(), (String::new(), false));
+        assert!(read_tail(dir.path(), 8).is_err());
     }
 }

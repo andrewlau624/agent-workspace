@@ -190,6 +190,14 @@ pub async fn dev_control() -> CmdResult<Option<String>> {
 }
 
 /// Archives or restores a session (`kind` = "session") or a work item ("item").
+/// The folders of a project's OpenCode sessions.
+fn opencode_folders_of(db: &Db, item: &str) -> anyhow::Result<Vec<String>> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare("SELECT DISTINCT cwd FROM sessions WHERE work_item_id = ?1 AND harness = ?2 AND cwd IS NOT NULL")?;
+    let rows = stmt.query_map(rusqlite::params![item, cockpit_core::types::Harness::Opencode.to_string()], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 #[tauri::command]
 pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: bool) -> CmdResult<()> {
     use cockpit_core::archive::{Archivable, ArchiveService};
@@ -199,7 +207,22 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
         other => return Err(format!("cannot archive a {other}")),
     };
     let svc = ArchiveService::new(&db);
-    shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })
+    shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })?;
+    // An archived OpenCode session no longer needs the cockpit MCP process OpenCode keeps for its
+    // folder (it is added back if the session is sent to again).
+    // A project's OpenCode folders likewise; each is kept while a live session still works in it.
+    if archived {
+        let cwds: Vec<String> = match kind {
+            Archivable::Session => cockpit_core::sessions::SessionService::new(&db).get(&id).ok().flatten().filter(|s| s.harness == cockpit_core::types::Harness::Opencode).and_then(|s| s.cwd).into_iter().collect(),
+            Archivable::WorkItem => opencode_folders_of(&db, &id).unwrap_or_default(),
+        };
+        for cwd in cwds {
+            if let Err(e) = cockpit_agents::service::release_opencode_mcp(&db, std::path::Path::new(&cwd), None).await {
+                db.log_error("archive.release_mcp", &format!("{id}: {e:#}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -6,7 +6,7 @@ use anyhow::Context;
 use cockpit_agents::claude::transcript::FollowFrom;
 use cockpit_agents::claude::transcript::Checkpoint;
 use cockpit_agents::compose::{FileSuggestion, PromptEntry};
-use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview};
+use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, StartOpts, TodoItem};
 use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
@@ -303,6 +303,12 @@ pub async fn session_plan_usage(agents: State<'_, Agents>, session_id: String) -
 #[tauri::command]
 pub async fn session_stop_task(agents: State<'_, Agents>, session_id: String, task_id: String) -> CmdResult<bool> {
     shape(agents.stop_task(&session_id, &task_id).await)
+}
+
+/// The end of what a background shell or Monitor of the session wrote, by its task id.
+#[tauri::command]
+pub async fn session_task_output(agents: State<'_, Agents>, session_id: String, task_id: String) -> CmdResult<TaskOutput> {
+    shape(agents.task_output(&session_id, &task_id).await)
 }
 
 #[tauri::command]
