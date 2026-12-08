@@ -35,9 +35,11 @@ jobs:
         id: create
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # The id comes from the create call itself: the release list lags behind a just-created draft, and an
+        # empty id makes tauri-action build without uploading anything (v0.1.0 and v0.1.1 shipped empty).
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agent Workspace $GITHUB_REF_NAME" --notes-file notes.md
-          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -1)"
+          id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="Agent Workspace $GITHUB_REF_NAME" -F draft=true -f body="$(cat notes.md)" --jq .id)"
+          if [ -z "$id" ]; then echo "::error::no release id from the create call"; exit 1; fi
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
 
   build:
@@ -95,4 +97,11 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        # Never publish a release the updater cannot use: both apps and latest.json must be attached.
+        run: |
+          names="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --jq '.[].name')"
+          echo "$names"
+          echo "$names" | grep -qx latest.json || { echo "::error::the release has no latest.json"; exit 1; }
+          [ "$(echo "$names" | grep -c '\.app\.tar\.gz$')" -ge 2 ] || { echo "::error::the release lacks an updater bundle for both Macs"; exit 1; }
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true --jq .html_url
