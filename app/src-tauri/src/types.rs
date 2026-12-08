@@ -1,6 +1,7 @@
 //! Shapes that exist only at the app boundary. Everything else crosses as the
 //! `cockpit_core` structs themselves; app/src/types.ts mirrors both by hand.
 use cockpit_agents::types::PermissionMode;
+use cockpit_core::remedy::{remedy_of, Remedy};
 use cockpit_core::types::Harness;
 use serde::{Deserialize, Serialize};
 
@@ -50,3 +51,63 @@ pub struct NewNote {
 
 /// Event name the watcher emits when another connection changed the database.
 pub const DB_CHANGED: &str = "cockpit://db-changed";
+
+/// How a command fails: its message, and what the user can do about it when the error carries an
+/// `Actionable` (`cockpit_core::remedy`). Without a remedy it crosses as the plain string every
+/// command has always rejected with; with one, as `{ message, remedy }` (`api.ts` turns it into a
+/// `CommandError`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CmdError {
+    pub message: String,
+    pub remedy: Option<Remedy>,
+}
+
+impl CmdError {
+    /// The whole error chain, and the remedy found anywhere in it.
+    pub fn from_anyhow(error: &anyhow::Error) -> Self {
+        CmdError { message: format!("{error:#}"), remedy: remedy_of(error) }
+    }
+}
+
+impl From<String> for CmdError {
+    fn from(message: String) -> Self {
+        CmdError { message, remedy: None }
+    }
+}
+
+/// For callers that still reject with a plain string: they keep the message.
+impl From<CmdError> for String {
+    fn from(error: CmdError) -> Self {
+        error.message
+    }
+}
+
+impl Serialize for CmdError {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        match &self.remedy {
+            None => s.serialize_str(&self.message),
+            Some(remedy) => {
+                let mut out = s.serialize_struct("CmdError", 2)?;
+                out.serialize_field("message", &self.message)?;
+                out.serialize_field("remedy", remedy)?;
+                out.end()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cockpit_core::remedy::Actionable;
+
+    #[test]
+    fn an_error_crosses_as_a_string_unless_it_says_what_to_do() {
+        let plain = CmdError::from_anyhow(&anyhow::anyhow!("no session s1"));
+        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!("no session s1"));
+        let link = Remedy::LinkRepository { repo: "acme/web".into() };
+        let actionable = anyhow::Error::from(Actionable { message: "no clone".into(), remedy: link }).context("starting work");
+        assert_eq!(serde_json::to_value(CmdError::from_anyhow(&actionable)).unwrap(), serde_json::json!({"message": "starting work: no clone", "remedy": {"action": "link_repository", "repo": "acme/web"}}));
+    }
+}

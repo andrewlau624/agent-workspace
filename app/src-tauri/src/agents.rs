@@ -10,6 +10,7 @@ use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpSe
 use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, StartOpts, TodoItem};
 use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
+use cockpit_core::attention::record_problem;
 use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use cockpit_core::Db;
@@ -185,6 +186,9 @@ fn session_row(db: &Db, id: &str) -> anyhow::Result<Session> {
     SessionService::new(db).get(id)?.with_context(|| format!("session {id} has no row"))
 }
 
+/// `errors.origin` of what went wrong setting up a new session's place.
+const PLACE_PROBLEM: &str = "session.place";
+
 #[tauri::command]
 pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
     let mut request = request;
@@ -200,9 +204,6 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     let mut place = workspace.unwrap_or_default();
     if let (Some(item), None) = (request.work_item_id.clone(), &request.cwd) {
         place = crate::ops::project_place_for_session(db.inner().clone(), item).await?;
-        if let Some(warning) = &place.warning {
-            eprintln!("cockpit: project worktrees not all set up: {warning}");
-        }
         request.cwd = place.cwd.clone();
         request.workspace_id = place.workspace_id.clone();
         request.additional_dirs.extend(place.additional_dirs.clone());
@@ -221,6 +222,11 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     let opts = StartOpts { model: request.model, permission_mode: request.permission_mode, additional_dirs: request.additional_dirs, attachments: request.attachments, connectors_off: request.connectors_off, policy_project: request.work_item_id.clone(), context, env, ..Default::default() };
     let id = shape(cockpit_agents::profiles::start(&agents, &db, request.profile_id.as_deref(), request.harness, &dir, &request.prompt, opts).await)?;
     let sessions = SessionService::new(&db);
+    // What could not be set up (a repo with no linked clone) is the session's problem: the attention feed
+    // shows it as a banner in the session, with its remedy. The agent hears it in its brief.
+    for warning in &place.warnings {
+        shape(record_problem(&db, PLACE_PROBLEM, warning, Some(&id), request.work_item_id.as_deref()))?;
+    }
     if opening_only {
         // Opened without a first message: no turn is running, and no state event will say so.
         let cwd = dir.to_string_lossy();

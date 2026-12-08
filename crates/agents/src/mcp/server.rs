@@ -10,8 +10,9 @@
 use anyhow::{Context, Result};
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
-use cockpit_core::types::{InboxKind, InboxState, SessionState};
-use cockpit_core::{text_enum, Db};
+use cockpit_core::types::{InboxKind, InboxState, NotifyLevel, SessionState};
+use cockpit_core::Db;
+use rusqlite::OptionalExtension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
@@ -19,15 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
-use strum::{Display, EnumString};
 
 /// `payload.source` of inbox items created by MCP tools.
 pub const MCP_SOURCE: &str = "mcp";
 /// The variables the server reads its session id from, first non-empty wins.
 pub const SESSION_ENV: &[&str] = &["COCKPIT_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"];
 const DECISION_POLL: Duration = Duration::from_millis(400);
-
-text_enum!(NotifyLevel { Info, Success, Warning, Error });
 
 /// The tools, independent of the MCP transport.
 #[derive(Debug, Clone)]
@@ -90,13 +88,22 @@ impl Tools {
         .ok()
     }
 
+    /// The project the session belongs to, so its notices and decisions show under that project too.
+    fn project_of(&self, session_id: Option<&str>) -> Result<Option<String>> {
+        let Some(id) = session_id else { return Ok(None) };
+        let found: Option<Option<String>> = self.db.conn()?.query_row("SELECT work_item_id FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(found.flatten())
+    }
+
+    /// An `AgentNotice` in the attention feed, as heavy as its level says.
     pub fn notify(&self, message: &str, level: NotifyLevel) -> Result<String> {
         anyhow::ensure!(!message.trim().is_empty(), "message is empty");
         let title = message.lines().next().unwrap_or_default();
+        let session_id = self.session_id();
         InboxService::new(&self.db).create(NewInboxItem {
             kind: InboxKind::Notice,
-            session_id: self.session_id(),
-            work_item_id: None,
+            work_item_id: self.project_of(session_id.as_deref())?,
+            session_id,
             title: crate::claude::transcript::truncate(title, 100),
             body: message.to_owned(),
             payload: json!({ "source": MCP_SOURCE, "level": level, "cwd": self.cwd }),
@@ -106,10 +113,11 @@ impl Tools {
     /// Creates the inbox Decision and returns its id; `wait_for_decision` blocks on it.
     pub fn request_decision(&self, question: &str, options: &[String], context: Option<&str>) -> Result<String> {
         anyhow::ensure!(!question.trim().is_empty(), "question is empty");
+        let session_id = self.session_id();
         InboxService::new(&self.db).create(NewInboxItem {
             kind: InboxKind::Decision,
-            session_id: self.session_id(),
-            work_item_id: None,
+            work_item_id: self.project_of(session_id.as_deref())?,
+            session_id,
             title: crate::claude::transcript::truncate(question, 140),
             body: context.unwrap_or_default().to_owned(),
             // `workflow_run` is how the automation's run finds the question it is parked on.
@@ -642,6 +650,21 @@ mod tests {
         assert_eq!((item.kind, item.title.as_str(), item.session_id.as_deref()), (InboxKind::Notice, "Build finished", Some("s1")));
         assert_eq!((item.payload["level"].as_str(), item.payload["source"].as_str()), (Some("warning"), Some("mcp")));
         assert!(tools.notify("  ", NotifyLevel::Info).is_err());
+        assert_eq!(item.work_item_id, None, "a session in no project");
+    }
+
+    #[test]
+    fn a_notice_and_a_decision_belong_to_the_sessions_project() {
+        let (_dir, db, tools) = tools(Some("s1"));
+        let now = cockpit_core::now();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES ('w1', 'manual', 'P', 'open', ?1, ?1)", [&now]).unwrap();
+        conn.execute("INSERT INTO sessions (id, harness, origin, state, work_item_id, started_at, updated_at) VALUES ('s1', 'claude_code', 'app', 'working', 'w1', ?1, ?1)", [&now]).unwrap();
+        let notice = tools.notify("Deployed", NotifyLevel::Success).unwrap();
+        let decision = tools.request_decision("Ship?", &["yes".into(), "no".into()], None).unwrap();
+        for id in [notice, decision] {
+            assert_eq!(InboxService::new(&db).get(&id).unwrap().unwrap().work_item_id.as_deref(), Some("w1"));
+        }
     }
 
     #[test]

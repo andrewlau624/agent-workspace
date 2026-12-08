@@ -2,6 +2,7 @@
 //! parses its arguments, calls a service of one of the cockpit crates, and shapes the result.
 //! One module per backend crate; see app/WIRING.md.
 mod agents;
+mod attention;
 mod background;
 mod boot;
 mod cli_sync;
@@ -66,6 +67,8 @@ pub fn run() {
             commands::inbox_dismiss,
             commands::session_rename,
             commands::session_mark_seen,
+            attention::attention_list,
+            attention::attention_mark_seen,
             commands::session_set_project,
             commands::search,
             commands::artifacts_list,

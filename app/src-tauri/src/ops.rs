@@ -1,6 +1,7 @@
 //! Tauri commands backed by `cockpit_ops`: parse → service → shape. No logic here.
 use chrono::{Local, Utc};
 use cockpit_core::Db;
+use crate::types::CmdError;
 use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
@@ -23,18 +24,18 @@ use std::time::Duration;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Manager, State};
 
-type CmdResult<T> = Result<T, String>;
+type CmdResult<T> = Result<T, CmdError>;
 
-/// The UI shows the whole error chain; nothing is swallowed.
+/// The UI shows the whole error chain, with what to do about it when the error says; nothing is swallowed.
 fn shape<T>(r: anyhow::Result<T>) -> CmdResult<T> {
-    r.map_err(|e| format!("{e:#}"))
+    r.map_err(|e| CmdError::from_anyhow(&e))
 }
 
 /// Runs work that waits on git, `gh` or an agent off the async runtime's worker threads.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
     match tauri::async_runtime::spawn_blocking(f).await {
         Ok(result) => shape(result),
-        Err(e) => Err(format!("background task failed: {e}")),
+        Err(e) => Err(format!("background task failed: {e}").into()),
     }
 }
 
