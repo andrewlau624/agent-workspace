@@ -895,6 +895,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_item_quiet_for_a_month_is_stale_until_its_checks_or_events_move() {
+        let (_dir, db) = test_db();
+        let svc = WorkItemService::new(&db);
+        tracked(&db, "pr9", "pr", "acme/web", 9, "Old idea, kept just in case", Some("feat/old"));
+        let conn = db.conn().unwrap();
+        let old = (chrono::Utc::now() - chrono::Duration::days(90)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        conn.execute("UPDATE work_items SET updated_at = ?1 WHERE id = 'pr9'", [&old]).unwrap();
+        let item = svc.get("pr9").unwrap().unwrap();
+        assert_eq!((item.activity_at.as_str(), item.stale), (old.as_str(), true));
+        // A CI run on it brings it back.
+        let now = cockpit_core::now();
+        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, started_at, completed_at) VALUES ('pr9', 'test', 'completed', 'success', 0, ?1, ?1)", [&now]).unwrap();
+        let item = svc.get("pr9").unwrap().unwrap();
+        assert_eq!((item.activity_at.as_str(), item.stale), (now.as_str(), false));
+    }
+
+    #[test]
     fn each_intent_asks_from_what_is_stored_about_the_pull_request() {
         let (_dir, db) = test_db();
         let svc = WorkItemService::new(&db);

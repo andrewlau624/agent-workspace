@@ -32,7 +32,7 @@ const D = 1440;
 /** The audit round's fields, at what an untouched item has. */
 const wi = (p: Pick<WorkItem, "id" | "source" | "kind" | "title" | "url" | "repo" | "number" | "status" | "created_at" | "updated_at"> & Partial<WorkItem>): WorkItem => ({
   description: "", pinned_at: null, upstream_state: p.source === "github" ? (p.status === "done" ? "open" : p.status) : null, role: p.source === "github" ? "author" : null, author: null, body: null,
-  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, ...p,
+  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: p.updated_at, stale: false, ...p,
 });
 
 export const workItems: WorkItem[] = [
@@ -43,6 +43,8 @@ export const workItems: WorkItem[] = [
   wi({ id: "wi-infra-77", source: "github", kind: "pr", title: "Bump runner images for 2.4", url: "https://github.com/acme/infra/pull/77", repo: "acme/infra", number: 77, status: "open", head_ref: "release/2.4-runners", base_ref: "main", created_at: ago(25 * H), updated_at: ago(40) }),
   wi({ id: "wi-415", source: "github", kind: "pr", title: "Re-subscribe the retry consumer after a Redis reconnect", url: "https://github.com/acme/ledger-api/pull/415", repo: "acme/ledger-api", number: 415, status: "open", head_ref: "fix/retry-reconnect", base_ref: "main", created_at: ago(3 * H), updated_at: ago(50) }),
   wi({ id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) }),
+  // Left open months ago, just in case: folded under "Older" on Home.
+  wi({ id: "wi-266", source: "github", kind: "pr", title: "Experiment: streaming CSV writer", url: "https://github.com/acme/console/pull/266", repo: "acme/console", number: 266, status: "open", head_ref: "exp/streaming-csv", base_ref: "main", created_at: ago(140 * D), updated_at: ago(95 * D), stale: true }),
   wi({ id: "wi-m1", source: "manual", kind: null, title: "Draft the Q1 on-call handbook", url: null, repo: null, number: null, status: "open", created_at: ago(4 * D), updated_at: ago(26 * H) }),
   wi({ id: "wi-405", source: "github", changed_since_seen: true, kind: "pr", title: "Drop the legacy webhooks table", url: "https://github.com/acme/ledger-api/pull/405", repo: "acme/ledger-api", number: 405, status: "merged", created_at: ago(9 * D), updated_at: ago(2 * D) }),
 ];

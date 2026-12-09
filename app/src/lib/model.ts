@@ -288,7 +288,7 @@ function foldRows(entries: Entry[], rows: WorkRows): Entry[] {
 /** Home's "Pull requests": one row per home row that holds open pull requests (not the cards waiting to be picked up),
  * each with its open ones, the one that wants the user most first; the rows that want the user first. */
 export function prGroups(entries: Entry[]): { entry: Entry; prs: RowPart[] }[] {
-  const urgent = (a: WorkItem, b: WorkItem) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at);
+  const urgent = (a: WorkItem, b: WorkItem) => Number(b.needs_attention) - Number(a.needs_attention) || b.activity_at.localeCompare(a.activity_at);
   return entries
     .filter((e) => !e.done && e.group !== "pickup")
     .map((entry) => ({ entry, prs: entry.parts.filter((p) => p.item.kind === "pr" && p.item.status === "open").sort((a, b) => urgent(a.item, b.item)) }))

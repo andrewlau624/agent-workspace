@@ -276,7 +276,7 @@ pub(super) mod tests {
         assert_eq!(home("stacked"), (RowKey::item(&project.id), HomeRule::Stack), "a stack follows its base");
 
         // Rows: every tracked PR's home, the other chats that touched it, and the rows' tickets.
-        crate::project_sources::store::put(&db, "chat", "ENG-12", Some(&crate::project_sources::LinearIssue { identifier: "ENG-12".into(), title: "Speed".into(), url: "https://linear.app/acme/issue/ENG-12".into(), state: None })).unwrap();
+        crate::project_sources::store::put(&db, "chat", "ENG-12", Some(&crate::project_sources::LinearIssue { identifier: "ENG-12".into(), title: "Speed".into(), url: "https://linear.app/acme/issue/ENG-12".into(), state: None, updated_at: None, cycle: None })).unwrap();
         let rows = graph().rows().unwrap();
         let of = |id: &str| rows.homes.iter().find(|h| h.work_item_id == id).unwrap().clone();
         assert_eq!(of("server7169").also_touched, ["chat"]);

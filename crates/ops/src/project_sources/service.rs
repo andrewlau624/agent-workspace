@@ -4,7 +4,21 @@
 //! (see `linear.rs`), both read only. Model calls are single, cheap and budgeted.
 use super::linear::Linear;
 use super::store;
-use super::types::{LinksReport, LinearIssue, ProjectIdentity, SessionTicket, SourceCandidate};
+use super::types::{CyclePhase, LinksReport, LinearIssue, ProjectIdentity, SessionTicket, SourceCandidate};
+
+/// Nothing changed on an item for this long: Home folds it under "Older" (about two Linear cycles, so it missed
+/// both the current and the previous one). A ticket in the current cycle is never stale.
+pub const STALE_AFTER_DAYS: i64 = 30;
+
+/// Whether an item last changed at `updated_at` (RFC 3339) is stale at `now`. One the service gave no time for is not.
+pub fn is_stale(updated_at: Option<&str>, phase: Option<CyclePhase>, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+    if phase == Some(CyclePhase::Current) {
+        return Ok(false);
+    }
+    let Some(at) = updated_at else { return Ok(false) };
+    let at = chrono::DateTime::parse_from_rfc3339(at).with_context(|| format!("`{at}` is not a time"))?;
+    Ok(now.signed_duration_since(at) > chrono::Duration::days(STALE_AFTER_DAYS))
+}
 use crate::headless::{self, Ask};
 use crate::places::service::PlaceService;
 use crate::repos::service::RepoService;
@@ -82,11 +96,14 @@ impl<'a> ProjectSources<'a> {
     pub fn candidates(&self, service: &str, refresh: bool) -> Result<Vec<SourceCandidate>> {
         match service {
             "github" => {
+                let now = chrono::Utc::now();
                 let mut out = Vec::new();
                 for (what, kind) in [("prs", "pr"), ("issues", "issue")] {
                     for v in self.gh.search_open(what, CANDIDATES)? {
                         let (Some(url), Some(number)) = (v["url"].as_str(), v["number"].as_i64()) else { continue };
                         let repo = v["repository"]["nameWithOwner"].as_str().map(str::to_owned).or_else(|| github_item(url).map(|p| p.0));
+                        let updated_at = v["updatedAt"].as_str().map(str::to_owned);
+                        let stale = is_stale(updated_at.as_deref(), None, now)?;
                         out.push(SourceCandidate {
                             service: "github".into(),
                             kind: kind.into(),
@@ -96,16 +113,28 @@ impl<'a> ProjectSources<'a> {
                             repo,
                             state: v["state"].as_str().map(str::to_lowercase),
                             is_draft: v["isDraft"].as_bool().unwrap_or(false),
+                            updated_at,
+                            cycle: None,
+                            cycle_phase: None,
+                            stale,
                         });
                     }
                 }
                 Ok(out)
             }
-            "linear" => Ok(self
-                .in_scratch(|dir| self.linear().open_issues(dir, refresh))?
-                .into_iter()
-                .map(|i| SourceCandidate { service: "linear".into(), kind: "issue".into(), title: i.title, url: i.url, identifier: i.identifier, repo: None, state: i.state, is_draft: false })
-                .collect()),
+            "linear" => {
+                let now = chrono::Utc::now();
+                let mut out = Vec::new();
+                for i in self.in_scratch(|dir| self.linear().open_issues(dir, refresh))? {
+                    // The phase is worked out now, not when the issue was read: a cached cycle ends while it is cached.
+                    let cycle_phase = i.cycle.as_ref().map(|c| c.phase(now)).transpose()?;
+                    let stale = is_stale(i.updated_at.as_deref(), cycle_phase, now)?;
+                    out.push(SourceCandidate { service: "linear".into(), kind: "issue".into(), title: i.title, url: i.url, identifier: i.identifier, repo: None, state: i.state, is_draft: false, updated_at: i.updated_at, cycle: i.cycle, cycle_phase, stale });
+                }
+                // The current cycle first, then the next ones, then no cycle, then past ones; the newest change first within each.
+                out.sort_by(|a, b| CyclePhase::rank(a.cycle_phase).cmp(&CyclePhase::rank(b.cycle_phase)).then_with(|| b.updated_at.cmp(&a.updated_at)));
+                Ok(out)
+            }
             other => bail!("unknown source service `{other}`: github or linear"),
         }
     }

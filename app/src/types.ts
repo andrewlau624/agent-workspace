@@ -311,6 +311,10 @@ export interface WorkItem {
   unresolved_threads: number | null; // null = not known
   /** Failed check runs on its own head commit (a pull request; 0 otherwise). */
   checks_failed: number;
+  /** Its last real activity: its own update, its members' check runs and GitHub events (cockpit_ops WorkItem::activity_at). */
+  activity_at: string;
+  /** No activity for 30 days: Home folds it under "Older". */
+  stale: boolean;
   seen_at: string | null;
   /** The project this issue or pull request is attached to: it is shown inside that project, not as a card. */
   parent_id: string | null;

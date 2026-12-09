@@ -183,7 +183,7 @@ export function App() {
       // The project is listed and open before the backend has made it; the real one takes its place.
       const ghost = `${GHOST}${Date.now().toString(36)}`;
       const now = new Date().toISOString();
-      const row: WorkItem = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: now, parent_id: null, needs_attention: false, changed_since_seen: false };
+      const row: WorkItem = { id: ghost, source: "manual", kind: null, title: name, url: null, repo: null, number: null, status: "open", created_at: now, updated_at: now, description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: now, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: now, stale: false };
       const from = location.hash;
       go({ view: "item", id: ghost });
       optimistic<WorkItem[], WorkItem>("items", (list) => [row, ...list], api.projectCreate({ title: name }), (item) => (list) => [item, ...list.filter((i) => i.id !== item.id)]).then(
