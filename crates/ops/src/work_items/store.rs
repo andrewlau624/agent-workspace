@@ -149,6 +149,23 @@ impl WorkItemStore<'_> {
         Ok(rows)
     }
 
+    /// The live (not archived) pull requests of `repo` whose base is `branch`: the ones stacked on the pull request whose head it is.
+    pub fn pull_requests_onto(&self, repo: &str, branch: &str) -> Result<Vec<WorkItem>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("{} WHERE w.kind = 'pr' AND w.archived_at IS NULL AND w.base_ref = ?2 AND w.repo = ?1 COLLATE NOCASE ORDER BY w.updated_at DESC, w.id", select()))?;
+        let rows = stmt.query_map([repo, branch], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Every resource of this kind as (project, value), oldest first: the projects holding a Linear ticket are the ones
+    /// whose value parses to its URL.
+    pub fn resources_of_kind(&self, kind: ResourceKind) -> Result<Vec<(String, String)>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT work_item_id, value FROM project_resources WHERE kind = ?1 ORDER BY created_at, work_item_id")?;
+        let rows = stmt.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        Ok(rows)
+    }
+
     /// The live (not archived) tracked pull request `number` of `repo` (`owner/name`, compared without case as GitHub does).
     pub fn live_pull_request(&self, repo: &str, number: i64) -> Result<Option<WorkItem>> {
         let sql = format!("{} WHERE w.source = 'github' AND w.kind = 'pr' AND w.archived_at IS NULL AND w.repo = ?1 COLLATE NOCASE AND w.number = ?2 ORDER BY w.created_at LIMIT 1", select());

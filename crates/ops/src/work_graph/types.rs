@@ -59,3 +59,108 @@ pub struct WorkRows {
     pub homes: Vec<ItemHome>,
     pub tickets: Vec<RowTicket>,
 }
+
+cockpit_core::text_enum!(
+    /// What a node of the work graph is. A project that is a pull request or issue of its own is that `Pr` or `Issue`.
+    NodeKind { Project, Session, Pr, Issue, LinearIssue, Branch, Worktree, Repo, Run }
+);
+
+cockpit_core::text_enum!(
+    /// How two nodes relate (`from` → `to`): a session `InProject` a project; a pull request, issue or ticket `MemberOf`
+    /// a project; a session `ActedOn` a pull request (its transcript's pr-link, or the user's link); a branch `HeadOf` a
+    /// pull request; a pull request `StackedOn` the one whose head is its base; `Closes` / `AttachedTo` (a pull request to
+    /// an issue / a Linear ticket); a session `ChildOf` / `ForkOf` the one that started it; a run `RunFor` a project and
+    /// `RanIn` its session; a worktree `WorktreeOf` a project; a session or worktree `At` the branch its own folder has
+    /// checked out (or the worktree the session runs in).
+    Relation { InProject, MemberOf, ActedOn, HeadOf, StackedOn, Closes, AttachedTo, ChildOf, ForkOf, RunFor, RanIn, WorktreeOf, At }
+);
+
+cockpit_core::text_enum!(
+    /// Where an edge comes from: what the user (or an agent, `Agent`: a session it started, a run it made) linked, a
+    /// chat's transcript, GitHub's or Linear's own data, or git.
+    EdgeSource { User, Agent, Transcript, Github, Linear, Git }
+);
+
+impl From<cockpit_core::session_links::LinkSource> for EdgeSource {
+    fn from(source: cockpit_core::session_links::LinkSource) -> Self {
+        match source {
+            cockpit_core::session_links::LinkSource::Transcript => EdgeSource::Transcript,
+            cockpit_core::session_links::LinkSource::User => EdgeSource::User,
+        }
+    }
+}
+
+cockpit_core::text_enum!(
+    /// A case the grouping rules decide that a reader could get wrong: one pull request several chats acted on, one chat
+    /// with pull requests in several repos, a chat's pull request the app does not track, one branch name in two repos.
+    AmbiguityKind { SeveralChats, ManyRepos, Untracked, SameBranchName }
+);
+
+/// A node: its kind and its id within the kind (a session's or project's id, `owner/name#123` for a pull request or
+/// issue, a Linear ticket's URL, `owner/name:branch` for a branch, a worktree's folder, a run's id).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NodeKey {
+    pub kind: NodeKind,
+    pub id: String,
+}
+
+/// A node of the graph, as the reader needs it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub key: NodeKey,
+    pub title: String,
+    pub url: Option<String>,
+    /// A pull request's or issue's status, a session's state, a ticket's state, a run's status.
+    pub state: Option<String>,
+    /// A pull request's or issue's author (GitHub login).
+    pub author: Option<String>,
+    /// How the user relates to a tracked pull request or issue (`author`, `review`, ...).
+    pub role: Option<String>,
+    /// The row of Home it shows on, when it has one.
+    pub home: Option<RowKey>,
+}
+
+/// A typed relation between two nodes, where it comes from and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Edge {
+    pub from: NodeKey,
+    pub to: NodeKey,
+    pub relation: Relation,
+    pub source: EdgeSource,
+    /// When it was first seen (a pr-link's record time), when known.
+    pub at: Option<String>,
+}
+
+/// A hard case in the graph and the rule that decided it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ambiguity {
+    pub kind: AmbiguityKind,
+    pub nodes: Vec<NodeKey>,
+    /// The rule applied, said for the reader.
+    pub rule: String,
+}
+
+/// What `WorkGraphService::graph` starts from: one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Anchor {
+    Session(String),
+    /// A project, or a pull request or issue that is one, by work item id.
+    Project(String),
+    /// A GitHub pull request or issue, or a Linear ticket (`cockpit_core::refs::parse`).
+    Url(String),
+    Branch { repo: String, branch: String },
+    /// A folder: a worktree, a clone, a session's own folder.
+    Path(String),
+}
+
+/// The work around an anchor: what it is, its home row, the nodes within `depth` relations of it, the relations, and
+/// the hard cases among them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkGraph {
+    pub anchor: NodeKey,
+    /// The anchor's row on Home; `None` when it has none (a ticket, an untracked pull request, a branch with none).
+    pub home: Option<RowKey>,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub ambiguities: Vec<Ambiguity>,
+}

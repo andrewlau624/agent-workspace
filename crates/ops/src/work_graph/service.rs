@@ -18,25 +18,28 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// How many of the most recently updated sessions are asked which branch their own folder has checked out (rule 3).
-const OWN_PLACE_SESSIONS: u32 = 300;
+pub(super) const OWN_PLACE_SESSIONS: u32 = 300;
 /// Sessions nest (a child's child); deeper than this is a loop in the data.
 const MAX_DEPTH: usize = 32;
 
 pub struct WorkGraphService<'a> {
-    db: &'a Db,
-    places: PlaceService<'a>,
+    pub(super) db: &'a Db,
+    pub(super) places: PlaceService<'a>,
     /// Session → its home row (`None`: a workflow run's session with nowhere to go), for the life of the service.
     session_homes: RefCell<HashMap<String, Option<RowKey>>>,
     /// Pull request id → the session whose own folder has its head checked out off the default branch (rule 3).
     own_places: OnceCell<HashMap<String, String>>,
+    /// The recent sessions whose own folder is on a branch off its repo's default one: (session, repo, branch), the
+    /// earliest started first.
+    own_branches: OnceCell<Vec<(String, String, String)>>,
 }
 
 impl<'a> WorkGraphService<'a> {
     pub fn new(db: &'a Db, scratch: PathBuf) -> Self {
-        Self { db, places: PlaceService::new(db, scratch), session_homes: RefCell::default(), own_places: OnceCell::new() }
+        Self { db, places: PlaceService::new(db, scratch), session_homes: RefCell::default(), own_places: OnceCell::new(), own_branches: OnceCell::new() }
     }
 
-    fn store(&self) -> WorkItemStore<'a> {
+    pub(super) fn store(&self) -> WorkItemStore<'a> {
         WorkItemStore { db: self.db }
     }
 
@@ -71,7 +74,7 @@ impl<'a> WorkGraphService<'a> {
         self.home_of(&item, 0)
     }
 
-    fn home_of(&self, item: &WorkItem, depth: usize) -> Result<(RowKey, HomeRule)> {
+    pub(super) fn home_of(&self, item: &WorkItem, depth: usize) -> Result<(RowKey, HomeRule)> {
         let store = self.store();
         // 1. Attached to a project.
         let project = store.project_of(&item.id)?;
@@ -112,17 +115,30 @@ impl<'a> WorkGraphService<'a> {
         if let Some(map) = self.own_places.get() {
             return Ok(map);
         }
-        let mut sessions = SessionService::new(self.db).list(None, OWN_PLACE_SESSIONS)?;
-        sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
         let store = self.store();
         let mut map = HashMap::new();
-        for session in &sessions {
-            let Some((repo, branch)) = session.cwd.as_deref().map(|cwd| self.places.own_feature_branch(cwd)).transpose()?.flatten() else { continue };
-            for pr in store.pull_requests_from(&repo, &branch)? {
-                map.entry(pr.id).or_insert_with(|| session.id.clone());
+        for (session, repo, branch) in self.own_branches()? {
+            for pr in store.pull_requests_from(repo, branch)? {
+                map.entry(pr.id).or_insert_with(|| session.clone());
             }
         }
         Ok(self.own_places.get_or_init(|| map))
+    }
+
+    /// The recent sessions whose own folder is on a feature branch: (session, repo, branch), the earliest started first.
+    pub(super) fn own_branches(&self) -> Result<&[(String, String, String)]> {
+        if let Some(found) = self.own_branches.get() {
+            return Ok(found);
+        }
+        let mut sessions = SessionService::new(self.db).list(None, OWN_PLACE_SESSIONS)?;
+        sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+        let mut found = vec![];
+        for session in &sessions {
+            if let Some((repo, branch)) = session.cwd.as_deref().map(|cwd| self.places.own_feature_branch(cwd)).transpose()?.flatten() {
+                found.push((session.id.clone(), repo, branch));
+            }
+        }
+        Ok(self.own_branches.get_or_init(|| found))
     }
 
     /// Every live tracked pull request's and issue's home, the other chats that touched it, and the rows' tickets.
@@ -174,7 +190,7 @@ impl<'a> WorkGraphService<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::test_db;
     use crate::work_items::WorkItemService;
@@ -185,23 +201,23 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    fn session(db: &Db, id: &str, cwd: &Path, origin: SessionOrigin) {
+    pub(in crate::work_graph) fn session(db: &Db, id: &str, cwd: &Path, origin: SessionOrigin) {
         std::fs::create_dir_all(cwd).unwrap();
         SessionService::new(db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin, state: SessionState::Idle, cwd: cwd.to_str(), transcript_path: None }).unwrap();
     }
 
-    fn pr(db: &Db, id: &str, repo: &str, number: i64, head: &str, base: &str) {
+    pub(in crate::work_graph) fn pr(db: &Db, id: &str, repo: &str, number: i64, head: &str, base: &str) {
         db.conn().unwrap().execute(
             "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, role, head_ref, head_repo, base_ref, created_at, updated_at) VALUES (?1, 'github', 'pr', ?1, ?2, ?3, ?4, 'open', 'open', 'author', ?5, ?3, ?6, ?7, ?7)",
             rusqlite::params![id, format!("https://github.com/{repo}/pull/{number}"), repo, number, head, base, cockpit_core::now()],
         ).unwrap();
     }
 
-    fn link(db: &Db, session: &str, repo: &str, number: i64, at: &str) {
+    pub(in crate::work_graph) fn link(db: &Db, session: &str, repo: &str, number: i64, at: &str) {
         SessionLinkService::new(db).record(session, &format!("https://github.com/{repo}/pull/{number}"), LinkSource::Transcript, Some(at)).unwrap();
     }
 
-    fn git(cwd: &Path, args: &[&str]) {
+    pub(in crate::work_graph) fn git(cwd: &Path, args: &[&str]) {
         crate::exec::run_ok(Command::new("git").arg("-C").arg(cwd).args(args)).unwrap();
     }
 
