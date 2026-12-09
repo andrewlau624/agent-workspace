@@ -223,6 +223,8 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .prx-line[data-tone="merged"] .prx-state { color: var(--branch); }
 .prx-repo::before { content: "·"; margin-right: var(--space-2); }
 .prx-repo a:hover { text-decoration: underline; text-underline-offset: var(--space-0); }
+.prx-line > .icon-btn { margin-left: auto; }
+a.tag:hover { color: var(--ink); }
 .prx-title { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-xl); font-weight: var(--w-semibold); line-height: var(--lh-xl); letter-spacing: var(--track-title); }
 .prx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: calc(-1 * var(--space-1)); color: var(--ink-3); font-size: var(--text-sm); }
 .prx-refs, .prx-size { display: inline-flex; align-items: center; gap: var(--space-2); }

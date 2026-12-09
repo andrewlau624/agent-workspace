@@ -76,6 +76,7 @@ export function WorkView() {
   const menu = (e: Entry) => (
     <Menu
       items={[
+        pr(e)?.url && { label: `Open #${pr(e)!.number} on GitHub`, icon: "external", onSelect: () => window.open(pr(e)!.url!, "_blank", "noreferrer") },
         e.item!.source === "manual" && { label: e.done ? "Reopen" : "Mark done", icon: "check", onSelect: () => app.updateProject(e.item!, { done: !e.done }) },
         { label: "Archive", icon: "archive", onSelect: () => app.archive(e) },
       ]}

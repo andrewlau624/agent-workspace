@@ -4,7 +4,7 @@ import { api } from "../../../api";
 import { AddressAction } from "../../../components/AddressAction";
 import { Glyph } from "../../../components/glyphs";
 import { Markdown } from "../../../components/Markdown";
-import { Button, Dialog, Empty, Icon, Menu, QueryError, type MenuItem } from "../../../components/ui";
+import { Button, Dialog, Empty, Icon, IconButton, Menu, QueryError, type MenuItem } from "../../../components/ui";
 import { optimistic } from "../../../lib/cache";
 import { useAction, useQuery } from "../../../lib/hooks";
 import { prIntents } from "../../../lib/intent";
@@ -67,6 +67,8 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const reviewOpen = prIntents(pr).includes("address_review") && !said.some((a) => a.intent === "address_review");
   const tone = prTone(pr);
   const d = details.data;
+  // The Linear tickets of the row this pull request lives in (`work_rows`).
+  const tickets = app.entries.find((e) => e.parts.some((p) => p.item.id === pr.id))?.tickets ?? [];
 
   const reload = () => (details.reload(), reviews.reload(), findings.reload());
   const analyze = () => {
@@ -136,6 +138,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
             )}
           </span>
         )}
+        {pr.url && <IconButton icon="external" label="Open on GitHub" onClick={() => window.open(pr.url!, "_blank", "noreferrer")} />}
       </p>
       <h3 className="prx-title">{pr.title}</h3>
       <p className="prx-meta">
@@ -154,6 +157,11 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
           </span>
         )}
         {pr.review_decision && REVIEW[pr.review_decision] && <span>{REVIEW[pr.review_decision]}</span>}
+        {tickets.map((t) => (
+          <a key={t.url} className="tag" href={t.url} target="_blank" rel="noreferrer" title={[t.title, t.state].filter(Boolean).join(" · ")}>
+            {t.identifier ?? t.title}
+          </a>
+        ))}
         {state === "open" && reviewOpen && <AddressAction itemId={pr.id} intent="address_review" />}
       </p>
 

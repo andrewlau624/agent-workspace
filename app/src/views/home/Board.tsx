@@ -30,7 +30,7 @@ const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
   pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
-function Row({ href, glyph, title, where, after, end, age, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; /** A quiet mark after `where`, never clipped by it. */ after?: ReactNode; end?: string; age?: string; warm?: string; action?: ReactNode }) {
+function Row({ href, glyph, title, where, after, end, age, warm, action, menu }: { href: string; glyph: ReactNode; title: string; where?: string; /** A quiet mark after `where`, never clipped by it. */ after?: ReactNode; end?: string; age?: string; warm?: string; action?: ReactNode; /** The row's "…", shown on hover. */ menu?: ReactNode }) {
   return (
     <div className="home-row">
       <a className="home-link" href={href} {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})} onPointerEnter={warm ? () => prefetchSession(warm) : undefined} onFocus={warm ? () => prefetchSession(warm) : undefined}>
@@ -46,6 +46,7 @@ function Row({ href, glyph, title, where, after, end, age, warm, action }: { hre
         )}
       </a>
       {action}
+      {menu}
     </div>
   );
 }
@@ -262,6 +263,7 @@ export function HomeBoard() {
               end={prPhrase(pr)}
               age={latest ? ago(latest) : undefined}
               action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
+              menu={<Menu items={parts.map(({ item }) => item.url && { label: parts.length === 1 ? "Open on GitHub" : `Open #${item.number} on GitHub`, icon: "external" as const, onSelect: () => window.open(item.url!, "_blank", "noreferrer") })} />}
             />
           );
         }}
