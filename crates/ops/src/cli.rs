@@ -175,6 +175,58 @@ pub enum ItemCmd {
     Unarchive { id: String },
     /// Delete the item with its canvas and artifact rows. Its sessions stay, unlinked.
     Remove { id: String },
+    /// The work around one chat, project, link (pull request, issue, Linear ticket), branch or folder: the nodes one or
+    /// two typed relations out, each relation with its source, its home row and the hard cases (MCP `work_graph`).
+    #[command(group(clap::ArgGroup::new("anchor").required(true).args(["session", "project", "url", "repo", "path"])))]
+    Graph {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        /// With --branch: a branch of this repo (`owner/name`).
+        #[arg(long, requires = "branch")]
+        repo: Option<String>,
+        #[arg(long, requires = "repo")]
+        branch: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=2))]
+        depth: u8,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every row of Home with its chats, pull requests and tickets; the live ones unless --include-done (MCP `work_rows`).
+    Rows {
+        #[arg(long)]
+        include_done: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Link two of a chat, a project and a URL: a chat into a project, a pull request, issue or Linear ticket onto a
+    /// project, or a pull request onto a chat (MCP `work_link`). Prints the relation made.
+    Relate {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take off what `relate` makes (MCP `work_unlink`). Prints the relation taken off.
+    Unlink {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -606,6 +658,16 @@ fn workspace_cmd(db: &Db, cmd: WorkspaceCmd) -> Result<()> {
     Ok(())
 }
 
+/// A relation `relate` or `unlink` changed, as JSON or one line.
+fn print_edge(edge: &crate::work_graph::Edge, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(edge)?);
+    } else {
+        println!("{}:{} -{}({})-> {}:{}", edge.from.kind, edge.from.id, edge.relation, edge.source, edge.to.kind, edge.to.id);
+    }
+    Ok(())
+}
+
 fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
     use cockpit_core::archive::{Archivable, ArchiveService};
     let svc = crate::work_items::WorkItemService::new(db);
@@ -652,6 +714,47 @@ fn item_cmd(db: &Db, cmd: ItemCmd) -> Result<()> {
         ItemCmd::Archive { id } => println!("{}", serde_json::to_string_pretty(&svc.finish(&Config::load()?, &id)?)?),
         ItemCmd::Unarchive { id } => ArchiveService::new(db).unarchive(Archivable::WorkItem, &id)?,
         ItemCmd::Remove { id } => svc.remove(&id)?,
+        ItemCmd::Graph { session, project, url, repo, branch, path, depth, json } => {
+            use crate::work_graph::Anchor;
+            let anchor = match (session, project, url, repo.zip(branch), path) {
+                (Some(id), ..) => Anchor::Session(id),
+                (_, Some(id), ..) => Anchor::Project(id),
+                (_, _, Some(url), ..) => Anchor::Url(url),
+                (_, _, _, Some((repo, branch)), _) => Anchor::Branch { repo, branch },
+                (.., Some(path)) => Anchor::Path(path),
+                _ => bail!("name one of --session, --project, --url, --repo with --branch, --path"),
+            };
+            let graph = crate::work_graph::WorkGraphService::new(db, cockpit_core::paths::scratch()).graph(&anchor, depth)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&graph)?);
+            } else {
+                let home = graph.home.as_ref().map(|h| format!("{}:{}", h.kind, h.id)).unwrap_or_else(|| "none".into());
+                println!("{}:{}  home {home}", graph.anchor.kind, graph.anchor.id);
+                for n in &graph.nodes {
+                    println!("  {}:{}  {}  {}", n.key.kind, n.key.id, n.state.as_deref().unwrap_or("-"), n.title);
+                }
+                for e in &graph.edges {
+                    println!("  {}:{} -{}({})-> {}:{}  {}", e.from.kind, e.from.id, e.relation, e.source, e.to.kind, e.to.id, e.at.as_deref().unwrap_or(""));
+                }
+                for a in &graph.ambiguities {
+                    println!("  ! {}: {}", a.kind, a.rule);
+                }
+            }
+        }
+        ItemCmd::Rows { include_done, json } => {
+            let rows = crate::work_graph::WorkGraphService::new(db, cockpit_core::paths::scratch()).row_list(include_done)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else {
+                for r in rows {
+                    let prs = r.prs.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ");
+                    let tickets = r.tickets.iter().map(|t| t.identifier.as_deref().unwrap_or(&t.title)).collect::<Vec<_>>().join(", ");
+                    println!("{}:{}  {}  {}  chats {}  prs [{prs}]  tickets [{tickets}]", r.key.kind, r.key.id, if r.live { "live" } else { "done" }, r.title, r.sessions.len());
+                }
+            }
+        }
+        ItemCmd::Relate { session, project, url, json } => print_edge(&crate::work_graph::WorkGraphService::new(db, cockpit_core::paths::scratch()).link(&crate::work_graph::LinkPair::from_ends(session, project, url)?)?, json)?,
+        ItemCmd::Unlink { session, project, url, json } => print_edge(&crate::work_graph::WorkGraphService::new(db, cockpit_core::paths::scratch()).unlink(&crate::work_graph::LinkPair::from_ends(session, project, url)?)?, json)?,
     }
     Ok(())
 }

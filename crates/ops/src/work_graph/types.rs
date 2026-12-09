@@ -164,3 +164,38 @@ pub struct WorkGraph {
     pub edges: Vec<Edge>,
     pub ambiguities: Vec<Ambiguity>,
 }
+
+/// A row of Home as a survey lists it (`WorkGraphService::row_list`): what it is, its chats, the pull requests and issues
+/// whose home it is (`owner/name#123`), its tickets, and whether anything in it is still going.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub key: RowKey,
+    pub title: String,
+    /// Session ids, the row's own first.
+    pub sessions: Vec<String>,
+    pub prs: Vec<NodeKey>,
+    pub tickets: Vec<RowTicket>,
+    /// An open project, pull request or issue, or a chat that has not ended.
+    pub live: bool,
+}
+
+/// Two things to link or unlink (`WorkGraphService::link` / `unlink`), one of the pairs the user may change: a chat and
+/// a project; a pull request, issue or Linear ticket and a project; a chat and a pull request it worked on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkPair {
+    SessionProject { session: String, project: String },
+    ItemProject { url: String, project: String },
+    SessionPullRequest { session: String, url: String },
+}
+
+impl LinkPair {
+    /// The pair named by exactly two of a session id, a project id and a URL.
+    pub fn from_ends(session: Option<String>, project: Option<String>, url: Option<String>) -> anyhow::Result<Self> {
+        match (session, project, url) {
+            (Some(session), Some(project), None) => Ok(LinkPair::SessionProject { session, project }),
+            (None, Some(project), Some(url)) => Ok(LinkPair::ItemProject { url, project }),
+            (Some(session), None, Some(url)) => Ok(LinkPair::SessionPullRequest { session, url }),
+            _ => anyhow::bail!("name exactly two of a session, a project and a URL"),
+        }
+    }
+}
