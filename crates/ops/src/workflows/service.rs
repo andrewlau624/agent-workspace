@@ -28,6 +28,16 @@ use std::time::Duration;
 /// Characters of output kept on a run row.
 pub const OUTPUT_TAIL_CHARS: usize = 4_000;
 
+/// Every workflow file in `dir`, sorted by name, each parsed or carrying its validation error (none when `dir` is missing).
+pub fn load_dir(dir: &Path) -> Result<Vec<(PathBuf, Result<Workflow>)>> {
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml")).collect();
+    paths.sort();
+    Ok(paths.into_iter().map(|p| { let wf = Workflow::load(&p); (p, wf) }).collect())
+}
+
 pub struct WorkflowService<'a> {
     pub(super) db: &'a Db,
     pub(super) dir: PathBuf,
@@ -214,12 +224,7 @@ impl<'a> WorkflowService<'a> {
 
     /// Every workflow file, sorted by name, each parsed or carrying its validation error.
     pub fn load_all(&self) -> Result<Vec<(PathBuf, Result<Workflow>)>> {
-        if !self.dir.is_dir() {
-            return Ok(vec![]);
-        }
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(&self.dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml")).collect();
-        paths.sort();
-        Ok(paths.into_iter().map(|p| { let wf = Workflow::load(&p); (p, wf) }).collect())
+        load_dir(&self.dir)
     }
 
     pub fn load(&self, name: &str) -> Result<Workflow> {

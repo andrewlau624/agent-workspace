@@ -45,7 +45,7 @@ function Scope({ a, repos, onChange }: { a: Automation; repos: LinkedRepo[]; onC
     const known = repos.some((r) => r.repo === value);
     return (
       <select className="auto-scope" aria-label={`Repositories for ${title(a.name)}`} value={value} onChange={(e) => onChange({ repos: e.target.value ? [e.target.value] : [] })}>
-        <option value="">All repos</option>
+        <option value="">{repos.length ? "All repos" : "No repos linked"}</option>
         {value && !known && <option value={value}>{w.trigger.repos.join(", ")}</option>}
         {repos.map((r) => (
           <option key={r.repo} value={r.repo}>

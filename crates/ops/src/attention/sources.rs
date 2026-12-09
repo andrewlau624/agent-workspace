@@ -3,11 +3,14 @@
 use crate::github::GithubEventKind;
 use crate::repos::RepoService;
 use crate::work_items::store::{ATTENTION_KINDS, MEMBERS, PARENT};
-use crate::workflows::RunStatus;
+use crate::scheduler::Trigger;
+use crate::workflows::{load_dir, RunStatus};
 use anyhow::Result;
 use cockpit_core::attention::{AttentionItem, AttentionKind, AttentionSource, SettingsSection, Severity, Subject};
+use cockpit_core::lifecycle::rfc3339;
 use cockpit_core::Db;
 use rusqlite::params;
+use std::path::Path;
 
 /// Open projects (not archived, not attached to another one) and their own open pull requests and issues
 /// (not ones the user only reviews): failed checks, requested changes, open review threads, and what was
@@ -98,7 +101,8 @@ impl AttentionSource for AutomationSource {
     }
 }
 
-/// The GitHub sync: a failure that stops it as a whole, and each linked repository that fails to sync.
+/// The GitHub sync: a failure that stops it as a whole, each linked repository that fails to sync, and each automation
+/// that starts on GitHub events while no repository is linked (so it can never start).
 pub struct SyncSource;
 
 impl AttentionSource for SyncSource {
@@ -116,8 +120,35 @@ impl AttentionSource for SyncSource {
             let (repo, error, since) = row?;
             out.push(AttentionItem::new(format!("sync:{repo}"), AttentionKind::SyncFailed, subject.clone(), Severity::Warning, format!("{repo} does not sync"), error, since));
         }
+        out.extend(no_repo_items(db, &cockpit_core::paths::workflows_dir())?);
         Ok(out)
     }
+}
+
+/// An enabled automation started by GitHub events, while no repository is linked: dated by its file.
+fn no_repo_items(db: &Db, workflows: &Path) -> Result<Vec<AttentionItem>> {
+    if !RepoService::new(db).list()?.is_empty() {
+        return Ok(vec![]);
+    }
+    let subject = Subject::Settings { section: SettingsSection::Repositories };
+    let mut out = vec![];
+    for (path, workflow) in load_dir(workflows)? {
+        let Ok(workflow) = workflow else { continue };
+        if !workflow.enabled || !matches!(workflow.trigger, Trigger::Github { .. }) {
+            continue;
+        }
+        let modified = std::fs::metadata(&path)?.modified()?;
+        out.push(AttentionItem::new(
+            format!("sync:no-repo:{}", workflow.name),
+            AttentionKind::SyncFailed,
+            subject.clone(),
+            Severity::Warning,
+            format!("{} is on, but no repository is linked", workflow.name),
+            "It starts on GitHub events from linked repositories; link one in Settings → Repositories.".to_owned(),
+            rfc3339(modified.into()),
+        ));
+    }
+    Ok(out)
 }
 
 /// This crate's sources, read after `cockpit_core::attention::CORE_SOURCES`.
@@ -195,5 +226,20 @@ mod tests {
         assert_eq!(items.iter().map(|i| (i.key.as_str(), i.created_at.as_str(), &i.subject)).collect::<Vec<_>>(), vec![("sync", "2026-03-01T00:01:00Z", &Subject::Settings { section: SettingsSection::Repositories })]);
         db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at, last_ok_at, last_error) VALUES ('acme/web', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z', 'HTTP 404')", []).unwrap();
         assert_eq!(SyncSource.items(&db).unwrap().iter().find(|i| i.key == "sync:acme/web").map(|i| i.created_at.as_str()), Some("2026-02-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_github_automation_with_no_linked_repository_says_so() {
+        let (dir, db) = test_db();
+        let workflows = dir.path().join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let write = |name: &str, trigger: &str, enabled: bool| std::fs::write(workflows.join(format!("{name}.yaml")), format!("name: {name}\ntrigger: {trigger}\nenabled: {enabled}\nprompt: go\n")).unwrap();
+        write("ci-fix", "{ github: [ci_failed] }", true);
+        write("pr-feedback", "{ github: [pr_review] }", false);
+        write("nightly", "{ at: \"03:00\" }", true);
+        let items = no_repo_items(&db, &workflows).unwrap();
+        assert_eq!(items.iter().map(|i| (i.key.as_str(), i.kind, i.severity, &i.subject, i.title.as_str())).collect::<Vec<_>>(), vec![("sync:no-repo:ci-fix", AttentionKind::SyncFailed, Severity::Warning, &Subject::Settings { section: SettingsSection::Repositories }, "ci-fix is on, but no repository is linked")]);
+        db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at) VALUES ('acme/web', '2026-01-01T00:00:00Z')", []).unwrap();
+        assert!(no_repo_items(&db, &workflows).unwrap().is_empty(), "a linked repository lets it start");
     }
 }
