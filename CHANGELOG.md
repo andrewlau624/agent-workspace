@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 (2026-12-09)
+
+### Added
+
+- Chats know their pull requests: every pull request a chat opens, pushes to or comments on is read from its transcript (hosted and terminal chats alike, a chat's child sessions included), so chats that start in a scratch folder show their PRs.
+- Pull requests, tickets and chats group together: each pull request has one home row (its project, else the chat that first acted on it, else the chat on its branch, else the pull request it is stacked on). Home shows a chat's pull requests and Linear tickets as one row; a pull request another chat also touched carries a quiet chip. A project now attaches the pull requests its chats worked on.
+- The GitHub sync follows the repositories of your chats' pull requests by itself (finding the local clone when there is one, never one you unlinked), so automations such as ci-fix get their events. A followed repository with no clone is named in Needs you.
+- Chats outside projects get the Linear tickets of their pull requests.
+- Work Mapper, a new built-in agent: maps a piece of work from a ticket, pull request, chat, branch, project or folder, explains why things are or are not grouped, and fixes a grouping only after you approve it. Agents get `work_graph`, `work_rows`, `work_link` and `work_unlink`; the CLI gets `cockpit item graph`, `rows`, `relate` and `unlink`.
+- Home: Linear tickets show their cycle and the current cycle comes first; every row shows how long since its last activity; pull requests and tickets quiet for a month fold under a collapsed "Older" (a CI run, push or review brings one back; one that needs you stays listed).
+- /learn improves automations: a correction about how an automation works, said in a session it started, becomes a line in that automation's prompt, checked to still validate, shown on Learnings and undoable. Your taste (code and explanation style) still goes to your profile. A `/learn` note is tied to the session it was written in.
+- Installing an update waits for working sessions to finish before restarting; Settings › About shows how many and offers "Restart now".
+
+### Fixed
+
+- A learned rule for a skill linked from another checkout (such as the app's own `learn`) no longer branches that checkout: one-line changes write through, rewrites are shown with the reason they cannot apply.
+
 ## 0.1.11 (2026-12-09)
 
 ### Added
