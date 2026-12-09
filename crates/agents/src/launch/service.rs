@@ -233,7 +233,8 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
 pub const WAITING_GUIDANCE: &str = "This session is supervised by Agent Workspace, which times every tool call. \
 Anything that waits or runs for more than a minute (watching CI or a deploy, a long test suite or build, a dev server) \
 runs in the background, and you wait for its completion notification: continue with work that does not depend on it, \
-or end your turn and say what you are waiting on. Never hold a turn in a foreground sleep or poll loop.";
+or end your turn and say what you are waiting on. To wait on a pull request's CI checks, call the cockpit \
+`watch_checks` tool: the app wakes you when they finish. Never hold a turn in a foreground sleep or poll loop.";
 
 /// The session's appended instructions: the waiting guidance where the harness can act on it, then the profile's.
 fn with_waiting_guidance(caps: Capabilities, profile: Option<String>) -> Option<String> {

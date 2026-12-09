@@ -1,5 +1,5 @@
 //! `cockpit mcp`: a stdio MCP server (official Rust SDK, https://github.com/modelcontextprotocol/rust-sdk)
-//! giving every harness the same four tools (spec §5). The tool logic lives in `Tools`, which has no
+//! giving every harness its tools (spec §5). The tool logic lives in `Tools`, which has no
 //! MCP in it and is what the tests exercise; `CockpitMcp` is the thin protocol wrapper.
 //!
 //! Session id: Claude Code does not document any session id for stdio MCP servers (checked
