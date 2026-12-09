@@ -8,6 +8,7 @@ use crate::workflows::{load_dir, RunStatus};
 use anyhow::Result;
 use cockpit_core::attention::{AttentionItem, AttentionKind, AttentionSource, SettingsSection, Severity, Subject};
 use cockpit_core::lifecycle::rfc3339;
+use cockpit_core::remedy::Remedy;
 use cockpit_core::Db;
 use rusqlite::params;
 use std::path::Path;
@@ -127,23 +128,47 @@ impl AttentionSource for SyncSource {
 
 /// An enabled automation started by GitHub events, while no repository is linked: dated by its file.
 fn no_repo_items(db: &Db, workflows: &Path) -> Result<Vec<AttentionItem>> {
-    if !RepoService::new(db).list()?.is_empty() {
-        return Ok(vec![]);
-    }
+    let repos = RepoService::new(db);
     let subject = Subject::Settings { section: SettingsSection::Repositories };
-    let mut out = vec![];
+    let mut on = vec![];
     for (path, workflow) in load_dir(workflows)? {
         let Ok(workflow) = workflow else { continue };
-        if !workflow.enabled || !matches!(workflow.trigger, Trigger::Github { .. }) {
-            continue;
+        if workflow.enabled && matches!(workflow.trigger, Trigger::Github { .. }) {
+            on.push((path, workflow.name));
         }
+    }
+    if on.is_empty() {
+        return Ok(vec![]);
+    }
+    // A repo followed for a chat's pull request gets its events, but an automation cannot cut a worktree without a clone.
+    if !repos.list()?.is_empty() {
+        let names = on.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+        return Ok(repos
+            .followed_without_clone()?
+            .into_iter()
+            .map(|(repo, followed_at)| AttentionItem {
+                remedy: Some(Remedy::LinkRepository { repo: repo.clone() }),
+                ..AttentionItem::new(
+                    format!("sync:no-clone:{repo}"),
+                    AttentionKind::SyncFailed,
+                    subject.clone(),
+                    Severity::Warning,
+                    format!("{repo} has no local clone"),
+                    format!("A chat opened a pull request in {repo}, so its GitHub events reach {names}, which need a clone to work in: link its clone in Settings → Repositories."),
+                    followed_at,
+                )
+            })
+            .collect());
+    }
+    let mut out = vec![];
+    for (path, name) in on {
         let modified = std::fs::metadata(&path)?.modified()?;
         out.push(AttentionItem::new(
-            format!("sync:no-repo:{}", workflow.name),
+            format!("sync:no-repo:{name}"),
             AttentionKind::SyncFailed,
             subject.clone(),
             Severity::Warning,
-            format!("{} is on, but no repository is linked", workflow.name),
+            format!("{name} is on, but no repository is linked"),
             "It starts on GitHub events from linked repositories; link one in Settings → Repositories.".to_owned(),
             rfc3339(modified.into()),
         ));
@@ -241,5 +266,15 @@ mod tests {
         assert_eq!(items.iter().map(|i| (i.key.as_str(), i.kind, i.severity, &i.subject, i.title.as_str())).collect::<Vec<_>>(), vec![("sync:no-repo:ci-fix", AttentionKind::SyncFailed, Severity::Warning, &Subject::Settings { section: SettingsSection::Repositories }, "ci-fix is on, but no repository is linked")]);
         db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at) VALUES ('acme/web', '2026-01-01T00:00:00Z')", []).unwrap();
         assert!(no_repo_items(&db, &workflows).unwrap().is_empty(), "a linked repository lets it start");
+
+        // A repo followed for a chat's pull request, with no clone: named, until a clone is found.
+        let repos = RepoService::new(&db);
+        repos.follow("acme/api", None).unwrap();
+        let items = no_repo_items(&db, &workflows).unwrap();
+        assert_eq!(items.iter().map(|i| (i.key.as_str(), i.title.as_str())).collect::<Vec<_>>(), [("sync:no-clone:acme/api", "acme/api has no local clone")]);
+        assert!(items[0].reason.contains("ci-fix"), "{}", items[0].reason);
+        assert_eq!(items[0].remedy, Some(cockpit_core::remedy::Remedy::LinkRepository { repo: "acme/api".into() }));
+        repos.follow("acme/api", Some(dir.path())).unwrap();
+        assert!(no_repo_items(&db, &workflows).unwrap().is_empty());
     }
 }

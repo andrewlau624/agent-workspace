@@ -7,12 +7,35 @@ use crate::work_items::{ResourceKind, WorkItem, WorkItemKind};
 use crate::workspaces::store::WorkspaceStore;
 use crate::workspaces::WorkspaceService;
 use anyhow::{Context, Result};
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// What git said about a folder's own checkout (`PlaceService::own_feature_branch`), for the life of the process, with the
+/// files whose change would change the answer.
+static OWN_BRANCHES: Mutex<Option<HashMap<PathBuf, OwnBranch>>> = Mutex::new(None);
+
+/// One folder's answer and what it was read at.
+#[derive(Clone)]
+struct OwnBranch {
+    /// The modification times the answer holds for: the checkout's `HEAD` (a switch of branch rewrites it), its repo's
+    /// `refs/remotes/origin/HEAD` (the default branch) and `config` (the remote); the folder's own when it is not in git.
+    stamps: Vec<Option<SystemTime>>,
+    /// The files `stamps` are of.
+    files: Vec<PathBuf>,
+    /// `(repo, branch)` when the folder is on a branch that is not its repo's default one.
+    answer: Option<(String, String)>,
+}
+
+fn stamps(files: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    files.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
+}
 
 /// The places of a session or a project: every folder the app knows for it (the session's own
 /// folder and worktree, its project's worktrees, folders and sessions, the folders of the sessions
@@ -35,6 +58,8 @@ struct GitAnswers {
     worktrees: HashMap<PathBuf, Vec<Worktree>>,
     /// Shared git dir → its default branch (`origin/HEAD`), `None` when the repo has none.
     default_branches: HashMap<PathBuf, Option<String>>,
+    /// Shared git dir → its `owner/name` (`WorkspaceService::repo_label`).
+    labels: HashMap<PathBuf, String>,
 }
 
 /// A folder the app knows, with the workspace row it came from.
@@ -65,12 +90,17 @@ impl<'a> PlaceService<'a> {
     /// The session's pull requests: every tracked one whose head is the branch checked out in one of
     /// its places (`for_session`: its folders, its project's, its child sessions'), and the ones its
     /// project holds. Matched on (repo, branch) as GitHub records the head; a place whose repo is not
-    /// a GitHub `owner/name` has none. The one on the session's own folder first, then the most recently updated.
+    /// a GitHub `owner/name` has none. The pull requests it or its child sessions acted on (`cockpit_core::session_links`,
+    /// its transcript's `pr-link` records) count as its own: the tracked live ones. The ones on the session's own folder
+    /// or linked first, then the most recently updated.
     pub fn pull_requests(&self, session_id: &str) -> Result<Vec<WorkItem>> {
         let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
         let store = WorkItemStore { db: self.db };
         let mut own: Vec<WorkItem> = vec![];
         let mut rest: Vec<WorkItem> = vec![];
+        for link in SessionLinkService::new(self.db).of_session(session_id)? {
+            own.extend(store.live_pull_request(&link.repo, link.number)?);
+        }
         for place in self.for_session(session_id)? {
             let (Some(repo), Some(branch)) = (&place.repo, &place.branch) else { continue };
             let found = store.pull_requests_from(repo, branch)?;
@@ -99,6 +129,61 @@ impl<'a> PlaceService<'a> {
             Some(default) if default != branch => Some(branch),
             _ => None,
         })
+    }
+
+    /// The `(repo, branch)` checked out in this folder itself (not its project's, children's or sibling worktrees), when
+    /// git says the branch is not the repo's default one; `None` for a scratch folder, a folder that is gone or not in
+    /// git, or a detached or default checkout. Git is asked once per folder per process, and again only when the
+    /// checkout's `HEAD` or its repo's `origin/HEAD` or `config` changes, so reading it for hundreds of chats costs a
+    /// few `stat`s each.
+    pub fn own_feature_branch(&self, cwd: &str) -> Result<Option<(String, String)>> {
+        let path = Path::new(cwd);
+        if !path.is_dir() || self.is_scratch(cwd) {
+            return Ok(None);
+        }
+        let path = PathBuf::from(canonical(path)?);
+        let known = OWN_BRANCHES.lock().expect("own branches lock").as_ref().and_then(|m| m.get(&path).cloned());
+        if let Some(known) = known.filter(|k| stamps(&k.files) == k.stamps) {
+            return Ok(known.answer);
+        }
+        let read = self.read_own_feature_branch(&path)?;
+        OWN_BRANCHES.lock().expect("own branches lock").get_or_insert_with(HashMap::new).insert(path, read.clone());
+        Ok(read.answer)
+    }
+
+    fn read_own_feature_branch(&self, path: &Path) -> Result<OwnBranch> {
+        // One git run: the checkout's git dir, its repo's shared one, and what `HEAD` names (`HEAD` itself when detached).
+        let out = exec::run(Command::new("git").arg("-C").arg(path).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--symbolic-full-name", "HEAD"]), None)?;
+        let mut lines = out.stdout.lines();
+        let (true, Some(git_dir), Some(common), Some(head)) = (out.success(), lines.next(), lines.next(), lines.next()) else {
+            // Not in git (or no commit yet): it may become a checkout (`git init` here changes the folder).
+            let files = vec![path.to_owned()];
+            return Ok(OwnBranch { stamps: stamps(&files), files, answer: None });
+        };
+        let (git_dir, common) = (PathBuf::from(git_dir.trim()), std::fs::canonicalize(common.trim()).with_context(|| format!("resolve the git dir of {}", path.display()))?);
+        let files = vec![git_dir.join("HEAD"), common.join("refs/remotes/origin/HEAD"), common.join("config")];
+        let stamped = stamps(&files);
+        let branch = head.trim().strip_prefix("refs/heads/").map(str::to_owned);
+        let answer = match branch {
+            // As `feature_branch`: a repo with no `origin/HEAD` has no default branch to be off.
+            Some(branch) if self.default_branch(&common)?.is_some_and(|d| d != branch) => {
+                // Labelled from the main worktree, as `resolve` does, so both read the same label for the repo.
+                let main = self.worktree_list(&common, path)?.first().map(|w| w.path.clone()).unwrap_or_else(|| path.to_owned());
+                Some((self.repo_label(&common, &main), branch))
+            }
+            _ => None,
+        };
+        Ok(OwnBranch { stamps: stamped, files, answer })
+    }
+
+    /// The repo's `owner/name` (its folder's name when it has no GitHub remote), once per repo.
+    fn repo_label(&self, common_dir: &Path, path: &Path) -> String {
+        if let Some(known) = self.git.borrow().labels.get(common_dir) {
+            return known.clone();
+        }
+        let label = WorkspaceService::repo_label(path);
+        self.git.borrow_mut().labels.insert(common_dir.to_owned(), label.clone());
+        label
     }
 
     /// Where the session can open a terminal: its own folder first, then the rest.
@@ -139,7 +224,7 @@ impl<'a> PlaceService<'a> {
     }
 
     /// A folder the app made for a session started with no folder.
-    fn is_scratch(&self, path: &str) -> bool {
+    pub(crate) fn is_scratch(&self, path: &str) -> bool {
         std::fs::canonicalize(&self.scratch).is_ok_and(|root| Path::new(path).starts_with(root))
     }
 
@@ -228,7 +313,8 @@ impl<'a> PlaceService<'a> {
                 None => {
                     let worktrees = self.worktree_list(&common_dir, &path)?;
                     let main = worktrees.first().map(|w| w.path.clone()).unwrap_or_else(|| path.clone());
-                    repos.push(Repo { common_dir, label: WorkspaceService::repo_label(&main), worktrees });
+                    let label = self.repo_label(&common_dir, &main);
+                    repos.push(Repo { common_dir, label, worktrees });
                     let repo = repos.last().expect("just pushed");
                     for worktree in &repo.worktrees {
                         add(&worktree.path, Some(repo), None)?;
@@ -350,6 +436,7 @@ mod tests {
     use crate::work_items::WorkItemService;
     use crate::workspaces::service::tests::temp_repo;
     use crate::workspaces::CreateWorktree;
+    use cockpit_core::session_links::LinkSource;
     use cockpit_core::sessions::SessionSeen;
     use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 
@@ -506,6 +593,18 @@ mod tests {
         ]);
         assert!(svc.pull_requests("missing").is_err());
 
+        // A chat whose transcript links to pull requests (it `cd`'d into a clone from a scratch folder) has them as its own,
+        // the tracked live ones: not one GitHub never told about, not an archived one; and its child sessions' too.
+        let links = SessionLinkService::new(&db);
+        for (session, number) in [("loose", 6), ("loose", 99), ("loose", 5)] {
+            links.record(session, &format!("https://github.com/O/App/pull/{number}"), LinkSource::Transcript, None).unwrap();
+        }
+        assert_eq!(svc.pull_requests_by_session(&["loose".into()]).unwrap()[0].pull_request_ids, ["pr6"]);
+        session(&db, "kid", &loose);
+        SessionService::new(&db).set_field("kid", "parent_session_id", Some("s")).unwrap();
+        links.record("kid", "https://github.com/o/app/pull/6", LinkSource::Transcript, None).unwrap();
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr6", "pr1", "pr4", "pr2"], "a child's links count as its parent's own");
+
         // Once git knows the default branch: `feat/a` is a feature branch, the main checkout on it is not.
         let main_branch = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["branch", "--show-current"]).output().unwrap().stdout).unwrap().trim().to_owned();
         git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", &format!("refs/remotes/origin/{main_branch}")]);
@@ -513,6 +612,27 @@ mod tests {
         let fresh = PlaceService::new(&db, dir.path().join("scratch"));
         assert_eq!(fresh.feature_branch("s").unwrap().as_deref(), Some("feat/a"));
         assert_eq!(fresh.feature_branch("on-main").unwrap(), None, "the repo's default branch is not a feature branch");
+    }
+
+    #[test]
+    fn a_folders_own_feature_branch_is_read_again_when_its_checkout_changes() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/app.git"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+        let cwd = repo.to_str().unwrap();
+        let own = || PlaceService::new(&db, dir.path().join("scratch")).own_feature_branch(cwd).unwrap();
+        assert_eq!(own(), None, "the default branch is no one's");
+        git(&repo, &["checkout", "-q", "-b", "feat/a"]);
+        assert_eq!(own(), Some(("o/app".to_owned(), "feat/a".to_owned())), "a switch of branch is seen by the next read");
+        assert_eq!(own(), Some(("o/app".to_owned(), "feat/a".to_owned())));
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat/a"]);
+        assert_eq!(own(), None, "so is a new default branch");
+        git(&repo, &["checkout", "-q", "--detach"]);
+        assert_eq!(own(), None, "a detached checkout is on no branch");
+        let scratch = dir.path().join("scratch").join("s1");
+        std::fs::create_dir_all(&scratch).unwrap();
+        assert_eq!(PlaceService::new(&db, dir.path().join("scratch")).own_feature_branch(scratch.to_str().unwrap()).unwrap(), None);
     }
 
     #[test]

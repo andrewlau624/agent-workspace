@@ -3,7 +3,8 @@
 //! artifacts it is missing. GitHub is read through `gh` and Linear through the Linear connector
 //! (see `linear.rs`), both read only. Model calls are single, cheap and budgeted.
 use super::linear::Linear;
-use super::types::{LinksReport, LinearIssue, ProjectIdentity, SourceCandidate};
+use super::store;
+use super::types::{LinksReport, LinearIssue, ProjectIdentity, SessionTicket, SourceCandidate};
 use crate::headless::{self, Ask};
 use crate::places::service::PlaceService;
 use crate::repos::service::RepoService;
@@ -14,6 +15,7 @@ use crate::workflows::AgentRunner;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::artifacts::{ArtifactKind, ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::refs::{self, is_linear_identifier, Ref};
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
@@ -267,6 +269,12 @@ impl<'a> ProjectSources<'a> {
                 Err(e) => report.skipped.push(format!("GitHub could not be read for {repo} {branch}: {}", first_line(&e.to_string()))),
             }
         }
+        // The pull requests its sessions (and their children) acted on: their transcripts' pr-links. Rule 2 of the work
+        // graph homes them to this project already; attaching makes the membership explicit and tracked.
+        let links = SessionLinkService::new(self.db);
+        for s in &sessions {
+            found.extend(links.of_session(&s.id)?.into_iter().map(|l| (l.url, String::new(), None)));
+        }
         let store = WorkItemStore { db: self.db };
         for (url, title, state) in found {
             let Some((repo, number, _, canonical)) = github_item(&url) else { continue };
@@ -306,17 +314,14 @@ impl<'a> ProjectSources<'a> {
             Some(Ref::Linear { identifier, .. }) => Some(identifier),
             _ => None,
         }).collect();
-        let wanted: Vec<String> = linear_identifiers(&text, &branch_names).into_iter().filter(|id| !have.contains(id)).take(MAX_IDENTIFIERS).collect();
-        if !wanted.is_empty() {
-            match self.in_scratch(|dir| self.linear().issues(dir, &wanted)) {
-                Ok(issues) => {
-                    for issue in issues {
-                        let added = items.add_resource(project_id, ResourceKind::Linear, &issue.url, Some(&issue.title), false)?;
-                        report.added.push(items.set_resource_detail(project_id, &added.id, None, issue.state.as_deref())?);
-                    }
+        match self.find_linear(&text, &branch_names, &have) {
+            Ok((_, issues)) => {
+                for issue in issues {
+                    let added = items.add_resource(project_id, ResourceKind::Linear, &issue.url, Some(&issue.title), false)?;
+                    report.added.push(items.set_resource_detail(project_id, &added.id, None, issue.state.as_deref())?);
                 }
-                Err(e) => report.skipped.push(format!("Linear could not be read: {}", first_line(&format!("{e:#}")))),
             }
+            Err(e) => report.skipped.push(format!("Linear could not be read: {}", first_line(&format!("{e:#}")))),
         }
 
         // Artifacts: a summary of each open pull request of the project that has none.
@@ -337,6 +342,45 @@ impl<'a> ProjectSources<'a> {
             }
         }
         Ok(report)
+    }
+
+    /// The Linear issues named in `text` (capitals) and `branches` (any case) that are not in `have`, read through the
+    /// Linear connector (no run when there is nothing to ask): the identifiers asked about, and the issues Linear found.
+    fn find_linear(&self, text: &[String], branches: &[String], have: &[String]) -> Result<(Vec<String>, Vec<LinearIssue>)> {
+        let wanted: Vec<String> = linear_identifiers(text, branches).into_iter().filter(|id| !have.contains(id)).take(MAX_IDENTIFIERS).collect();
+        if wanted.is_empty() {
+            return Ok((wanted, vec![]));
+        }
+        let issues = self.in_scratch(|dir| self.linear().issues(dir, &wanted))?;
+        Ok((wanted, issues))
+    }
+
+    /// Finds the Linear tickets of a chat outside projects (a project's are its resources, `generate_links`): the
+    /// identifiers in its title and summary, and in the branches of its places and of the pull requests it (or a child)
+    /// acted on (`cockpit_core::session_links`; the tracked ones' head branches). Each identifier is asked about once per
+    /// chat. Returns the chat's tickets.
+    pub fn chat_tickets(&self, session_id: &str) -> Result<Vec<SessionTicket>> {
+        let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
+        if session.work_item_id.is_none() {
+            let text: Vec<String> = [session.title.clone(), session.summary.clone()].into_iter().flatten().collect();
+            let mut branches: Vec<String> = session.branch.clone().into_iter().collect();
+            branches.extend(PlaceService::new(self.db, cockpit_core::paths::scratch()).for_session(session_id)?.into_iter().filter_map(|p| p.branch));
+            let prs = WorkItemStore { db: self.db };
+            for link in SessionLinkService::new(self.db).of_session(session_id)? {
+                branches.extend(prs.live_pull_request(&link.repo, link.number)?.and_then(|pr| pr.head_ref));
+            }
+            let asked = store::asked(self.db, session_id)?;
+            let (wanted, issues) = self.find_linear(&text, &branches, &asked)?;
+            for identifier in &wanted {
+                store::put(self.db, session_id, identifier, issues.iter().find(|i| &i.identifier == identifier))?;
+            }
+        }
+        store::found(self.db, Some(&[session_id.to_owned()]))
+    }
+
+    /// The tickets found for these chats (`chat_tickets`), by session then identifier. Asks nothing.
+    pub fn tickets_of(&self, session_ids: &[String]) -> Result<Vec<SessionTicket>> {
+        store::found(self.db, Some(session_ids))
     }
 }
 

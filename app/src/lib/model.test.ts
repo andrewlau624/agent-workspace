@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
-import type { Session, WorkflowRun } from "../types";
-import { keptWorktree, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
+import { buildEntries, groupWhere, keptWorktree, prGroups, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -29,4 +29,32 @@ test("a session's line names the call its turn waits on and how long, over its b
   expect(runningCallLine({ ...s, running_call: { ...call, summary: "cargo test", started_at: "2026-12-08T10:12:00Z" } }, now)).toBe("Bash · 30s · cargo test");
   expect(sessionNote({ ...s, stop: { cause: "turn_failed", detail: null, stopped_at: "2026-12-08T09:00:00Z", retry_at: null, acknowledged_at: null } }, now)).toBe("Bash · 13m · gh run watch 12345678 --exit-st…");
   expect(runningCallLine({ ...s, running_call: null }, now)).toBeNull();
+});
+
+test("a chat's two pull requests and its ticket are one row; an unrelated pull request is its own", () => {
+  const at = "2026-12-08T10:00:00Z";
+  const chat = { id: "chat", state: "idle", title: "Agent speed up", origin: "terminal", cwd: "/Users/me/.cockpit/scratch/chat", repo: null, work_item_id: null, updated_at: at, stop: null, background_tasks: [], running_call: null } as unknown as Session;
+  const pr = (id: string, repo: string, number: number, needs = false) => ({ id, source: "github", kind: "pr", title: `PR ${id}`, repo, number, status: "open", parent_id: null, needs_attention: needs, changed_since_seen: false, updated_at: at }) as unknown as WorkItem;
+  const items = [pr("server7164", "acme/server", 7164), pr("site1091", "acme/site", 1091, true), pr("docs5", "acme/docs", 5)];
+  const home = (id: string, row: string) => ({ work_item_id: id, home: { kind: row === id ? "item" : "session", id: row } as const, rule: row === id ? ("itself" as const) : ("session_link" as const), also_touched: [] as string[] });
+  const rows: WorkRows = {
+    homes: [home("server7164", "chat"), { ...home("site1091", "chat"), also_touched: ["other"] }, home("docs5", "docs5")],
+    tickets: [{ row: { kind: "session", id: "chat" }, identifier: "ENG-12", url: "https://linear.app/acme/issue/ENG-12", title: "Speed", state: null }],
+  };
+  const entries = buildEntries([chat], items, [], {}, rows);
+  expect(entries.map((e) => e.key).sort()).toEqual(["item:docs5", "session:chat"]);
+  const row = entries.find((e) => e.key === "session:chat")!;
+  expect(row.parts.map((p) => [p.item.id, p.alsoTouched])).toEqual([["server7164", []], ["site1091", ["other"]]]);
+  expect(row.tickets.map((t) => t.identifier)).toEqual(["ENG-12"]);
+  expect(row.mark).toBe("needs");
+
+  // Home's "Pull requests": the chat's row with its two (the one that needs the user first), then the loose one waits in "To pick up".
+  expect(prGroups(entries).map((g) => [g.entry.key, g.prs.map((p) => p.item.id)])).toEqual([["session:chat", ["site1091", "server7164"]]]);
+  // The row names its refs and ticket first; the other chat is a chip of its own, and that chat sees where the PR lives.
+  expect(groupWhere(row, row.parts)).toBe("server #7164, site #1091 · ENG-12");
+  expect(touchedBy(row.parts, [chat], {})).toEqual(["chat other"]);
+  expect(touchedElsewhere(entries, "other").map(({ part, home }) => [part.item.id, home.key])).toEqual([["site1091", "session:chat"]]);
+  expect(touchedElsewhere(entries, "chat")).toEqual([]);
+  // Without the grouping (not loaded yet) every pull request is its own card, as before.
+  expect(buildEntries([chat], items, [], {}).map((e) => e.key).sort()).toEqual(["item:docs5", "item:server7164", "item:site1091", "session:chat"]);
 });

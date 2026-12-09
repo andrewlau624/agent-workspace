@@ -275,3 +275,59 @@ fn a_session_joining_a_project_links_its_github_repo_and_ignores_other_checkouts
     svc.session_joined(&project.id, "s1").unwrap();
     assert!(repos.list().unwrap().is_empty(), "a repository the user unlinked is not linked again");
 }
+
+#[test]
+fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let now = cockpit_core::now();
+    // A chat in a scratch folder (no project) that opened acme/web#7 from the branch naming ENG-12; its title names OPS-7.
+    let scratch = tmp.path().join("scratch-chat");
+    std::fs::create_dir_all(&scratch).unwrap();
+    db.conn().unwrap().execute("INSERT INTO sessions (id, harness, origin, state, cwd, title, started_at, updated_at) VALUES ('chat', 'claude_code', 'app', 'idle', ?1, 'Also OPS-7', ?2, ?2)", params![scratch.to_string_lossy(), now]).unwrap();
+    db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, head_ref, created_at, updated_at) VALUES ('pr7', 'github', 'pr', 'Add login', 'https://github.com/acme/web/pull/7', 'acme/web', 7, 'open', 'open', 'andrew/eng-12-login', ?1, ?1)", [&now]).unwrap();
+    cockpit_core::session_links::SessionLinkService::new(&db).record("chat", "https://github.com/acme/web/pull/7", cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })));
+
+    let tickets = svc.chat_tickets("chat").unwrap();
+    assert_eq!(tickets, [SessionTicket { session_id: "chat".into(), identifier: "ENG-12".into(), url: "https://linear.app/acme/issue/ENG-12".into(), title: "Fix login".into(), state: Some("In Progress".into()) }]);
+    let prompt = runner.requests.lock().unwrap()[0].prompt.clone();
+    assert!(prompt.contains("OPS-7") && prompt.contains("ENG-12"), "{prompt}");
+
+    // Each identifier is asked about once per chat: OPS-7, which Linear did not know, too.
+    assert_eq!(svc.chat_tickets("chat").unwrap().len(), 1);
+    assert_eq!(runner.requests.lock().unwrap().len(), 1);
+    assert_eq!(store::found(&db, None).unwrap().len(), 1);
+
+    // A chat in a project leaves its tickets to the project's links.
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    session(&db, "in-project", &project.id, "andrew/eng-40-x", "ENG-40");
+    assert!(svc.chat_tickets("in-project").unwrap().is_empty());
+    assert_eq!(runner.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_project_attaches_the_pull_requests_its_chats_acted_on() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Review fixes").unwrap();
+    let other = WorkItemService::new(&db).create("Elsewhere").unwrap();
+    // A chat in a scratch folder: no branch to ask GitHub about, only its transcript's pr-links (real case: 0 resources
+    // while its chat had pr-linked three PRs).
+    let scratch = tmp.path().join("scratch-chat");
+    std::fs::create_dir_all(&scratch).unwrap();
+    session_in(&db, "chat", &project.id, &scratch, "Fix review comments");
+    let links = cockpit_core::session_links::SessionLinkService::new(&db);
+    for n in [7149, 7153] {
+        links.record("chat", &format!("https://github.com/acme/server/pull/{n}"), cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
+    }
+    // One of them the user put in another project: left there.
+    WorkItemService::new(&db).add_resource(&other.id, ResourceKind::Github, "https://github.com/acme/server/pull/7153", None, false).unwrap();
+
+    let report = svc.generate_links(&project.id, None).unwrap();
+    assert_eq!(report.added.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["https://github.com/acme/server/pull/7149"]);
+    assert!(runner.requests.lock().unwrap().is_empty(), "no Linear identifiers: no model call");
+    assert!(svc.generate_links(&project.id, None).unwrap().added.is_empty());
+}

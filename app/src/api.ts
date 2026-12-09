@@ -52,6 +52,8 @@ import type {
   SessionPlace,
   Place,
   SessionPullRequests,
+  SessionTicket,
+  WorkRows,
   StartedWork,
   WorkIntent,
   BragAdd,
@@ -269,6 +271,10 @@ export interface Backend {
   sessionPullRequests(sessionId: string): Promise<WorkItem[]>;
   /** `sessionPullRequests` of each session, by id: what lists of sessions mark their rows with. */
   sessionsPullRequests(sessionIds: string[]): Promise<SessionPullRequests[]>;
+  /** The Linear tickets of these chats outside projects (found in the background), by session then identifier. */
+  sessionsTickets(sessionIds: string[]): Promise<SessionTicket[]>;
+  /** Each tracked pull request's and issue's one home row, the other chats that touched it, and the rows' tickets. */
+  workRows(): Promise<WorkRows>;
   /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
   projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
   /** The user looked at the project: what was said so far stops asking for attention. */
@@ -522,6 +528,8 @@ const real: Backend = {
   sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
   sessionPullRequests: (sessionId) => invoke("session_pull_requests", { sessionId }),
   sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
+  sessionsTickets: (sessionIds) => invoke("sessions_tickets", { sessionIds }),
+  workRows: () => invoke("work_rows"),
   projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),

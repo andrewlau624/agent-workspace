@@ -45,14 +45,8 @@ impl<'a> RepoService<'a> {
     pub fn link(&self, folder: &Path) -> Result<LinkOutcome> {
         let folder = expand_tilde(&folder.to_string_lossy());
         ensure!(folder.is_dir(), "{} is not a folder on this Mac", folder.display());
-        let git = |args: &[&str]| exec::run_ok(Command::new("git").arg("-C").arg(&folder).args(args));
-        // The main checkout, also when the folder picked is one of its worktrees.
-        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).with_context(|| format!("{} is not a git repository", folder.display()))?;
-        let root = match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
-            true => PathBuf::from(&common).parent().map(Path::to_path_buf).context("git dir has no parent")?,
-            false => PathBuf::from(git(&["rev-parse", "--show-toplevel"])?),
-        };
-        let Ok(remote) = git(&["remote", "get-url", "origin"]) else { return Ok(LinkOutcome::NoOrigin { root }) };
+        let (root, remote) = checkout(&folder)?;
+        let Some(remote) = remote else { return Ok(LinkOutcome::NoOrigin { root }) };
         let Some(repo) = repo_slug(&remote) else { return Ok(LinkOutcome::NotGithub { root, remote }) };
         let path = root.canonicalize().unwrap_or(root).to_string_lossy().into_owned();
         let now = cockpit_core::now();
@@ -62,6 +56,41 @@ impl<'a> RepoService<'a> {
             params![repo, now, path],
         )?;
         Ok(LinkOutcome::Linked(self.get(&repo)?.with_context(|| format!("repo {repo} disappeared"))?))
+    }
+
+    /// Follows `repo` (`owner/name`) on the user's behalf, because a chat opened or pushed to one of its pull requests: it
+    /// is polled like a linked repo, so its events reach the automations. `clone` is its local folder when one was found;
+    /// a folder the repo already has is kept. A repo the user unlinked is left alone (`false`).
+    pub fn follow(&self, repo: &str, clone: Option<&Path>) -> Result<bool> {
+        if self.was_unlinked(repo)? {
+            return Ok(false);
+        }
+        self.db.conn()?.execute(
+            "INSERT INTO github_repos (repo, first_synced_at, path, added_at, followed_at) VALUES (?1, '', ?2, ?3, ?3)
+             ON CONFLICT(repo) DO UPDATE SET path = COALESCE(github_repos.path, excluded.path) WHERE github_repos.removed_at IS NULL",
+            params![repo, clone.map(|c| c.to_string_lossy().into_owned()), cockpit_core::now()],
+        )?;
+        Ok(true)
+    }
+
+    /// The repos followed for a chat (`follow`) that have no clone yet, with when they were followed, by name.
+    pub fn followed_without_clone(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT repo, followed_at FROM github_repos WHERE followed_at IS NOT NULL AND path IS NULL AND removed_at IS NULL ORDER BY repo")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The clone of `repo` among `folders` (each may be anywhere inside a clone or one of its worktrees): the root of
+    /// the first whose `origin` remote is that GitHub repo. Folders that are gone or not in git are passed over.
+    pub fn find_clone(&self, repo: &str, folders: &[PathBuf]) -> Result<Option<PathBuf>> {
+        for folder in folders.iter().filter(|f| f.is_dir()) {
+            let Ok((root, Some(remote))) = checkout(folder) else { continue };
+            if repo_slug(&remote).is_some_and(|slug| slug.eq_ignore_ascii_case(repo)) {
+                return Ok(Some(root.canonicalize().with_context(|| format!("clone {}", root.display()))?));
+            }
+        }
+        Ok(None)
     }
 
     /// Unlinks the repo: it is no longer polled, and its issues and pull requests stop updating.
@@ -187,6 +216,17 @@ impl<'a> RepoService<'a> {
     }
 }
 
+/// The clone `folder` is in (its main checkout's root, also from one of its worktrees) and its `origin` remote, if any.
+fn checkout(folder: &Path) -> Result<(PathBuf, Option<String>)> {
+    let git = |args: &[&str]| exec::run_ok(Command::new("git").arg("-C").arg(folder).args(args));
+    let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).with_context(|| format!("{} is not a git repository", folder.display()))?;
+    let root = match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
+        true => PathBuf::from(&common).parent().map(Path::to_path_buf).context("git dir has no parent")?,
+        false => PathBuf::from(git(&["rev-parse", "--show-toplevel"])?),
+    };
+    Ok((root, git(&["remote", "get-url", "origin"]).ok()))
+}
+
 /// The active `gh` account's login; `None` when `gh` is missing, signed out or does not answer in time.
 fn gh_login() -> Option<String> {
     let out = exec::run(Command::new("gh").args(["api", "user", "--jq", ".login"]), Some(std::time::Duration::from_secs(10))).ok()?;
@@ -250,5 +290,36 @@ mod tests {
         assert_eq!(svc.list().unwrap().len(), 1);
         svc.remove("acme/web").unwrap();
         assert_eq!(svc.add(&repo).unwrap().repo, "acme/web");
+    }
+
+    #[test]
+    fn following_a_chats_repo_finds_its_clone_and_respects_an_unlink() {
+        let (dir, db) = test_db();
+        let svc = RepoService::new(&db);
+        let repo = temp_repo(dir.path());
+        exec::run_ok(Command::new("git").arg("-C").arg(&repo).args(["remote", "add", "origin", "git@github.com:Acme/Web.git"])).unwrap();
+        let tree = dir.path().join("tree");
+        exec::run_ok(Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "feat/x", tree.to_str().unwrap()])).unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        // Found from a worktree, past folders that are gone or not in git; the clone's root, not the worktree.
+        let folders = [dir.path().join("gone"), scratch.clone(), tree.join(".")];
+        assert_eq!(svc.find_clone("acme/web", &folders).unwrap(), Some(repo.canonicalize().unwrap()));
+        assert_eq!(svc.find_clone("acme/api", &folders).unwrap(), None);
+
+        // Followed with no clone, it is polled; a clone found later is kept, and is not replaced.
+        assert!(svc.follow("acme/api", None).unwrap());
+        assert_eq!(svc.get("acme/api").unwrap().unwrap().path, None);
+        assert_eq!(svc.followed_without_clone().unwrap().iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>(), ["acme/api"]);
+        assert!(svc.follow("acme/api", Some(&repo)).unwrap());
+        assert!(svc.followed_without_clone().unwrap().is_empty());
+        assert!(svc.follow("acme/api", Some(&scratch)).unwrap());
+        assert_eq!(svc.path("acme/api").unwrap(), Some(repo.clone()));
+
+        // Unlinked by the user: following it again does nothing.
+        svc.remove("acme/api").unwrap();
+        assert!(!svc.follow("acme/api", None).unwrap());
+        assert!(svc.get("acme/api").unwrap().is_none());
     }
 }
