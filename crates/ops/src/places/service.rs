@@ -10,7 +10,6 @@ use anyhow::{Context, Result};
 use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +19,53 @@ use std::time::SystemTime;
 /// What git said about a folder's own checkout (`PlaceService::own_feature_branch`), for the life of the process, with the
 /// files whose change would change the answer.
 static OWN_BRANCHES: Mutex<Option<HashMap<PathBuf, OwnBranch>>> = Mutex::new(None);
+
+/// What git said about folders and repos (`PlaceService::resolve`), for the life of the process, each answer with the
+/// files whose change would change it: the app reads the places of every listed chat on each change, and asking git
+/// again each time cost a run per folder and per repo, several times a second while a chat works.
+static GIT: Mutex<Option<GitAnswers>> = Mutex::new(None);
+
+#[derive(Default)]
+struct GitAnswers {
+    /// Folder → its repo's shared git dir (`None`: not in a git checkout).
+    common_dirs: HashMap<PathBuf, Stamped<Option<PathBuf>>>,
+    /// Shared git dir → the repo's worktrees.
+    worktrees: HashMap<PathBuf, Stamped<Vec<Worktree>>>,
+    /// Shared git dir → its default branch (`origin/HEAD`), `None` when the repo has none.
+    default_branches: HashMap<PathBuf, Stamped<Option<String>>>,
+    /// Shared git dir → its `owner/name` (`WorkspaceService::repo_label`).
+    labels: HashMap<PathBuf, Stamped<String>>,
+}
+
+/// One answer of git's and the modification times of the files it holds for (`None`: the file is not there).
+#[derive(Clone)]
+struct Stamped<T> {
+    files: Vec<PathBuf>,
+    stamps: Vec<Option<SystemTime>>,
+    answer: T,
+}
+
+impl<T: Clone> Stamped<T> {
+    fn new(files: Vec<PathBuf>, answer: T) -> Self {
+        Self { stamps: stamps(&files), files, answer }
+    }
+
+    fn fresh(&self) -> bool {
+        stamps(&self.files) == self.stamps
+    }
+}
+
+/// The answer under `key` in one of `GIT`'s maps while its files are unchanged (and `valid` holds), else `read`'s, kept.
+fn remembered<T: Clone>(map: fn(&mut GitAnswers) -> &mut HashMap<PathBuf, Stamped<T>>, key: &Path, valid: impl Fn(&T) -> bool, read: impl FnOnce() -> Result<Stamped<T>>) -> Result<T> {
+    let known = map(GIT.lock().expect("git answers lock").get_or_insert_with(GitAnswers::default)).get(key).cloned();
+    if let Some(known) = known.filter(|k| k.fresh() && valid(&k.answer)) {
+        return Ok(known.answer);
+    }
+    let read = read()?;
+    let answer = read.answer.clone();
+    map(GIT.lock().expect("git answers lock").get_or_insert_with(GitAnswers::default)).insert(key.to_owned(), read);
+    Ok(answer)
+}
 
 /// One folder's answer and what it was read at.
 #[derive(Clone)]
@@ -45,21 +91,6 @@ pub struct PlaceService<'a> {
     db: &'a Db,
     /// Where the app makes a folder for a session started without one (`cockpit_core::paths::scratch()`).
     scratch: PathBuf,
-    /// What git said, for the life of this service (one command), so the places of many sessions of
-    /// the same repos cost one `git` run per folder and per repo.
-    git: RefCell<GitAnswers>,
-}
-
-#[derive(Default)]
-struct GitAnswers {
-    /// Folder → its repo's shared git dir (`None`: not in a git checkout).
-    common_dirs: HashMap<PathBuf, Option<PathBuf>>,
-    /// Shared git dir → the repo's worktrees.
-    worktrees: HashMap<PathBuf, Vec<Worktree>>,
-    /// Shared git dir → its default branch (`origin/HEAD`), `None` when the repo has none.
-    default_branches: HashMap<PathBuf, Option<String>>,
-    /// Shared git dir → its `owner/name` (`WorkspaceService::repo_label`).
-    labels: HashMap<PathBuf, String>,
 }
 
 /// A folder the app knows, with the workspace row it came from.
@@ -84,7 +115,7 @@ struct Repo {
 
 impl<'a> PlaceService<'a> {
     pub fn new(db: &'a Db, scratch: PathBuf) -> Self {
-        Self { db, scratch, git: RefCell::default() }
+        Self { db, scratch }
     }
 
     /// The session's pull requests: every tracked one whose head is the branch checked out in one of
@@ -169,21 +200,16 @@ impl<'a> PlaceService<'a> {
             Some(branch) if self.default_branch(&common)?.is_some_and(|d| d != branch) => {
                 // Labelled from the main worktree, as `resolve` does, so both read the same label for the repo.
                 let main = self.worktree_list(&common, path)?.first().map(|w| w.path.clone()).unwrap_or_else(|| path.to_owned());
-                Some((self.repo_label(&common, &main), branch))
+                Some((self.repo_label(&common, &main)?, branch))
             }
             _ => None,
         };
         Ok(OwnBranch { stamps: stamped, files, answer })
     }
 
-    /// The repo's `owner/name` (its folder's name when it has no GitHub remote), once per repo.
-    fn repo_label(&self, common_dir: &Path, path: &Path) -> String {
-        if let Some(known) = self.git.borrow().labels.get(common_dir) {
-            return known.clone();
-        }
-        let label = WorkspaceService::repo_label(path);
-        self.git.borrow_mut().labels.insert(common_dir.to_owned(), label.clone());
-        label
+    /// The repo's `owner/name` (its folder's name when it has no GitHub remote), asked again when its `config` (the remote) changes.
+    fn repo_label(&self, common_dir: &Path, path: &Path) -> Result<String> {
+        remembered(|g| &mut g.labels, common_dir, |_| true, || Ok(Stamped::new(vec![common_dir.join("config")], WorkspaceService::repo_label(path))))
     }
 
     /// Where the session can open a terminal: its own folder first, then the rest.
@@ -313,7 +339,7 @@ impl<'a> PlaceService<'a> {
                 None => {
                     let worktrees = self.worktree_list(&common_dir, &path)?;
                     let main = worktrees.first().map(|w| w.path.clone()).unwrap_or_else(|| path.clone());
-                    let label = self.repo_label(&common_dir, &main);
+                    let label = self.repo_label(&common_dir, &main)?;
                     repos.push(Repo { common_dir, label, worktrees });
                     let repo = repos.last().expect("just pushed");
                     for worktree in &repo.worktrees {
@@ -329,30 +355,31 @@ impl<'a> PlaceService<'a> {
     }
 
     fn common_dir(&self, path: &Path) -> Result<Option<PathBuf>> {
-        if let Some(known) = self.git.borrow().common_dirs.get(path) {
-            return Ok(known.clone());
-        }
-        let found = common_dir(path)?;
-        self.git.borrow_mut().common_dirs.insert(path.to_owned(), found.clone());
-        Ok(found)
+        remembered(|g| &mut g.common_dirs, path, |_| true, || common_dir(path))
     }
 
+    /// Asked again when `origin/HEAD` is set or moved.
     fn default_branch(&self, common_dir: &Path) -> Result<Option<String>> {
-        if let Some(known) = self.git.borrow().default_branches.get(common_dir) {
-            return Ok(known.clone());
-        }
-        let found = default_branch(common_dir)?;
-        self.git.borrow_mut().default_branches.insert(common_dir.to_owned(), found.clone());
-        Ok(found)
+        remembered(|g| &mut g.default_branches, common_dir, |_| true, || Ok(Stamped::new(vec![common_dir.join("refs/remotes/origin/HEAD")], default_branch(common_dir)?)))
     }
 
+    /// Asked again when a worktree is added or removed (`worktrees/` changes), any checkout's `HEAD` moves (a switch of
+    /// branch), or a listed worktree's folder is gone.
     fn worktree_list(&self, common_dir: &Path, path: &Path) -> Result<Vec<Worktree>> {
-        if let Some(known) = self.git.borrow().worktrees.get(common_dir) {
-            return Ok(known.clone());
-        }
-        let found = worktree_list(path)?;
-        self.git.borrow_mut().worktrees.insert(common_dir.to_owned(), found.clone());
-        Ok(found)
+        remembered(|g| &mut g.worktrees, common_dir, |list: &Vec<Worktree>| list.iter().all(|w| w.path.is_dir()), || {
+            let mut files = vec![common_dir.join("HEAD"), common_dir.join("worktrees")];
+            match std::fs::read_dir(common_dir.join("worktrees")) {
+                Ok(entries) => {
+                    for entry in entries {
+                        files.push(entry?.path().join("HEAD"));
+                    }
+                }
+                // A repo with no linked worktree has no `worktrees/`.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("list the worktrees of {}", common_dir.display())),
+            }
+            Ok(Stamped::new(files, worktree_list(path)?))
+        })
     }
 }
 
@@ -380,13 +407,16 @@ fn short(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
 
-/// The repo's shared git dir, or `None` when the folder is not in a git checkout (git says so by failing).
-fn common_dir(path: &Path) -> Result<Option<PathBuf>> {
-    let out = exec::run(Command::new("git").arg("-C").arg(path).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), None)?;
-    if !out.success() {
-        return Ok(None);
-    }
-    Ok(Some(std::fs::canonicalize(out.stdout.trim()).with_context(|| format!("resolve the git dir of {}", path.display()))?))
+/// The repo's shared git dir, or `None` when the folder is not in a git checkout (git says so by failing). Holds while the
+/// checkout's `HEAD` is unchanged (it is gone with the worktree); outside git, while the folder is (`git init` changes it).
+fn common_dir(path: &Path) -> Result<Stamped<Option<PathBuf>>> {
+    let out = exec::run(Command::new("git").arg("-C").arg(path).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]), None)?;
+    let mut lines = out.stdout.lines();
+    let (true, Some(git_dir), Some(common)) = (out.success(), lines.next(), lines.next()) else {
+        return Ok(Stamped::new(vec![path.to_owned()], None));
+    };
+    let common = std::fs::canonicalize(common.trim()).with_context(|| format!("resolve the git dir of {}", path.display()))?;
+    Ok(Stamped::new(vec![PathBuf::from(git_dir.trim()).join("HEAD")], Some(common)))
 }
 
 /// The repo's worktrees as git lists them, the main one first. Bare entries and ones whose folder is gone are left out.
@@ -634,6 +664,54 @@ mod tests {
         let scratch = dir.path().join("scratch").join("s1");
         std::fs::create_dir_all(&scratch).unwrap();
         assert_eq!(PlaceService::new(&db, dir.path().join("scratch")).own_feature_branch(scratch.to_str().unwrap()).unwrap(), None);
+    }
+
+    #[test]
+    fn reading_sessions_pull_requests_again_runs_no_git_until_a_checkout_changes() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/app.git"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+        // Twelve chats, each in a worktree of its own, plus one in a plain folder.
+        let mut ids = vec![];
+        for n in 0..12 {
+            let tree = dir.path().join(format!("t{n}"));
+            git(&repo, &["worktree", "add", "-q", "-b", &format!("feat/{n}"), tree.to_str().unwrap()]);
+            session(&db, &format!("s{n}"), &tree);
+            ids.push(format!("s{n}"));
+        }
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        session(&db, "plain", &plain);
+        ids.push("plain".into());
+        pr(&db, "pr3", "o/app", "o/app", "feat/3", "2026-01-01T00:00:00Z");
+        // Each read is a new service, as each call from the app is.
+        let read = || {
+            let before = exec::spawned();
+            let lists = PlaceService::new(&db, dir.path().join("scratch")).pull_requests_by_session(&ids).unwrap();
+            (lists, exec::spawned() - before)
+        };
+        let (first, _) = read();
+        assert_eq!(first[3].pull_request_ids, ["pr3"]);
+        assert_eq!(first[3].feature_branch.as_deref(), Some("feat/3"));
+        let (again, runs) = read();
+        assert_eq!(again, first);
+        assert_eq!(runs, 0, "nothing on disk changed: the answers are git's from the last read");
+
+        // A chat switches branch, and a new worktree appears: the next read sees both.
+        git(&dir.path().join("t5"), &["checkout", "-q", "-b", "feat/five"]);
+        pr(&db, "pr7", "o/app", "o/app", "feat/five", "2026-01-02T00:00:00Z");
+        let extra = dir.path().join("extra");
+        git(&repo, &["worktree", "add", "-q", "-b", "feat/extra", extra.to_str().unwrap()]);
+        let (changed, runs) = read();
+        assert!(runs > 0);
+        // Its own folder's first; the sibling worktree's after it.
+        assert_eq!((changed[5].pull_request_ids.clone(), changed[5].feature_branch.as_deref()), (vec!["pr7".to_owned(), "pr3".to_owned()], Some("feat/five")));
+        assert!(PlaceService::new(&db, dir.path().join("scratch")).for_session("s0").unwrap().iter().any(|p| p.path == real(&extra)));
+        // A worktree whose folder is removed is no longer a place.
+        let extra = real(&extra);
+        std::fs::remove_dir_all(&extra).unwrap();
+        assert!(!PlaceService::new(&db, dir.path().join("scratch")).for_session("s0").unwrap().iter().any(|p| p.path == extra));
     }
 
     #[test]

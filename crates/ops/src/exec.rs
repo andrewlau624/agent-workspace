@@ -18,6 +18,18 @@ impl Output {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many processes this thread started: what a test counts to show a read costs no `git` run.
+    static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many processes this thread has started (tests only).
+#[cfg(test)]
+pub(crate) fn spawned() -> usize {
+    SPAWNED.with(|n| n.get())
+}
+
 /// Runs to completion, capturing both streams. Kills the child once `timeout` passes.
 pub fn run(cmd: &mut Command, timeout: Option<Duration>) -> Result<Output> {
     run_with_input(cmd, None, timeout)
@@ -32,6 +44,8 @@ pub fn run_with_input(cmd: &mut Command, input: Option<&str>, timeout: Option<Du
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start `{program}`"))?;
+    #[cfg(test)]
+    SPAWNED.with(|n| n.set(n.get() + 1));
     if let (Some(mut stdin), Some(text)) = (child.stdin.take(), input.map(str::to_owned)) {
         // On its own thread: a child that fills its output pipe before reading stdin must not deadlock us.
         std::thread::spawn(move || {
