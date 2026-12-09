@@ -92,6 +92,39 @@ pub struct Check {
     pub completed_at: Option<String>,
 }
 
+/// How a pull request's CI checks stand for an agent that started waiting on them at a given time
+/// (`WorkItemService::checks_outcome`; the app bridges it to the agents crate's check watches).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChecksOutcome {
+    /// No sync of its repository started since the wait began: the stored checks may be an earlier commit's.
+    NotReadYet,
+    /// Nothing reads its checks: its repository is not linked, or a sync since the wait began did not track it.
+    NotFollowed,
+    /// A check is queued or running, or none has been reported yet.
+    Running,
+    /// Every check completed and none failed.
+    Passed { total: i64 },
+    /// Every check completed; `failed` names the ones that failed.
+    Failed { total: i64, failed: Vec<String> },
+    /// Closed or merged: there is nothing left to wait for.
+    Ended { state: UpstreamState },
+}
+
+impl ChecksOutcome {
+    /// What the waiting agent is told about the pull request at `url`; `None` while it should go on waiting.
+    pub fn news(&self, url: &str) -> Option<String> {
+        match self {
+            ChecksOutcome::NotReadYet | ChecksOutcome::Running => None,
+            ChecksOutcome::NotFollowed => Some(format!(
+                "Agent Cockpit cannot watch the checks of {url}: it does not follow that pull request (its repository is not linked under Settings → Repositories, or the pull request is neither yours, assigned to you, waiting for your review nor attached to a project)."
+            )),
+            ChecksOutcome::Passed { total } => Some(format!("The CI checks of {url} finished and passed ({total} of {total}).")),
+            ChecksOutcome::Failed { total, failed } => Some(format!("The CI checks of {url} finished: {} of {total} failed: {}.", failed.len(), failed.join(", "))),
+            ChecksOutcome::Ended { state } => Some(format!("{url} was {state}; its checks are no longer watched.")),
+        }
+    }
+}
+
 /// The state of a linked issue or pull request, as shown next to its resource row.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LinkedItem {

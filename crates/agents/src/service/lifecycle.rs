@@ -1,7 +1,10 @@
 //! The parts of `AgentService` that act on a session's lifecycle: recording what the harness says
 //! about stops, sending every message with the session's next-turn note, resuming due retries,
-//! sweeping at start what the last run left at work, and telling parents about their children.
+//! sweeping at start what the last run left at work, telling parents about their children, and telling
+//! a session that watched a pull request's checks how they finished.
 use super::AgentService;
+use crate::check_watch::types::CheckWatch;
+use crate::check_watch::CheckWatchService;
 use crate::children::service::ChildService;
 use crate::lifecycle::{close_stop, turn_stop, CloseReason, TurnFailure};
 use crate::live::QueuedMessage;
@@ -17,6 +20,8 @@ use std::collections::VecDeque;
 pub const RESUME_TEXT: &str = "Continue where you left off.";
 /// The text of the turn that brings a parent its children's news (the note carries the news).
 const CHILD_NEWS_TEXT: &str = "News about your child sessions (see the note).";
+/// The text of the turn that brings a session news of checks it watched (the note names the pull request and the outcome).
+const CHECKS_NEWS_TEXT: &str = "News about the CI checks you are watching (see the note).";
 /// How much of a transcript's end is read for the last tool call that did not return.
 const UNFINISHED_TOOL_TAIL: u64 = 256 * 1024;
 /// A child left `Starting` this long was being started by a process that is gone.
@@ -180,7 +185,7 @@ impl AgentService {
         let cutoff = cockpit_core::lifecycle::rfc3339(chrono::Utc::now() - chrono::Duration::minutes(STALE_START_MINUTES));
         for child in ChildService::new(&self.db).reclaim_stale(&cutoff)? {
             let line = format!("Child session for the task \"{}\" could not be started: {}.", first_line(&child.task), child.error.as_deref().unwrap_or("its start was abandoned"));
-            self.tell_parent(&child.parent_session_id, &line).await?;
+            self.tell(&child.parent_session_id, NoteKind::Child, &line, CHILD_NEWS_TEXT).await?;
         }
         Ok(())
     }
@@ -222,20 +227,30 @@ impl AgentService {
         let session_id = event.session_id();
         let Some(child) = ChildService::new(&self.db).of_session(session_id)? else { return Ok(()) };
         let title = child.title.clone().unwrap_or_else(|| first_line(&child.task));
-        self.tell_parent(&child.parent_session_id, &format!("Child session \"{title}\" ({session_id}) {line}")).await
+        self.tell(&child.parent_session_id, NoteKind::Child, &format!("Child session \"{title}\" ({session_id}) {line}"), CHILD_NEWS_TEXT).await
     }
 
-    /// Adds a note for the parent and delivers it now when the parent can take a message: queued
-    /// behind a running turn, or as a turn of its own when it rests. A parent that stopped or ended
-    /// gets it with its next turn.
-    async fn tell_parent(&self, parent: &str, line: &str) -> Result<()> {
-        NextTurnService::new(&self.db).add(parent, NoteKind::Child, line)?;
-        let Some(session) = SessionService::new(&self.db).get(parent)? else { return Ok(()) };
-        let reachable = session.harness == Harness::ClaudeCode && matches!(session.state, SessionState::Working | SessionState::Waiting | SessionState::Background | SessionState::Idle);
-        if !reachable || self.ensure_not_in_terminal(parent).is_err() {
+    /// A pull request's checks finished (`outcome` says how, read by the app from the ops crate): the session that
+    /// watched them (`check_watch`) is told once, the same way a parent hears from its children, and the watch is
+    /// gone. Nothing is told when the watch was re-armed since it was read.
+    pub async fn settle_check_watch(&self, watch: &CheckWatch, outcome: &str) -> Result<()> {
+        if !CheckWatchService::new(&self.db).clear(watch)? {
             return Ok(());
         }
-        self.send_turn(parent, CHILD_NEWS_TEXT, &[], true).await.map(drop)
+        self.tell(&watch.session_id, NoteKind::Notice, outcome, CHECKS_NEWS_TEXT).await
+    }
+
+    /// Adds a note for the session and delivers it now when the session can take a message: queued
+    /// behind a running turn, or as a turn of its own (`turn_text`) when it rests. A session that
+    /// stopped or ended, runs in a terminal or on another harness, gets it with its next turn.
+    async fn tell(&self, session_id: &str, kind: NoteKind, line: &str, turn_text: &str) -> Result<()> {
+        NextTurnService::new(&self.db).add(session_id, kind, line)?;
+        let Some(session) = SessionService::new(&self.db).get(session_id)? else { return Ok(()) };
+        let reachable = session.harness == Harness::ClaudeCode && matches!(session.state, SessionState::Working | SessionState::Waiting | SessionState::Background | SessionState::Idle);
+        if !reachable || self.ensure_not_in_terminal(session_id).is_err() {
+            return Ok(());
+        }
+        self.send_turn(session_id, turn_text, &[], true).await.map(drop)
     }
 }
 
@@ -431,5 +446,32 @@ mod tests {
         put(&db, "child-1", SessionOrigin::App, SessionState::Working);
         assert_eq!(service.interrupt_tree("parent").await.unwrap(), ["parent", "child-1"]);
         assert_eq!((next(&mut peer, "interrupt").await["sessionId"].as_str(), next(&mut peer, "interrupt").await["sessionId"].as_str()), (Some("parent"), Some("child-1")));
+    }
+
+    #[tokio::test]
+    async fn a_session_watching_checks_is_told_once_how_they_finished() {
+        let (service, mut peer, dir, db) = service();
+        transcript(dir.path(), "watcher");
+        put(&db, "watcher", SessionOrigin::App, SessionState::Idle);
+        let watches = CheckWatchService::new(&db);
+        let watch = watches.watch("watcher", "https://github.com/acme/app/pull/7").unwrap();
+        let outcome = "The checks of https://github.com/acme/app/pull/7 finished: 1 of 2 failed (test).";
+        service.settle_check_watch(&watch, outcome).await.unwrap();
+        let told = next(&mut peer, "send").await;
+        assert_eq!((told["sessionId"].as_str(), told["text"].as_str()), (Some("watcher"), Some(CHECKS_NEWS_TEXT)));
+        assert!(told["context"].as_str().unwrap().contains(outcome), "{told}");
+        assert!(watches.list().unwrap().is_empty(), "the watch is gone once told");
+
+        // The same watch read again (a later poll) tells nothing more.
+        service.settle_check_watch(&watch, outcome).await.unwrap();
+        assert!(NextTurnService::new(&db).pending("watcher").unwrap().is_empty());
+        assert!(tokio::time::timeout(Duration::from_millis(200), next(&mut peer, "send")).await.is_err(), "one turn, not two");
+
+        // A session that is not open keeps the news for its next turn.
+        put(&db, "gone", SessionOrigin::App, SessionState::Done);
+        let watch = watches.watch("gone", "https://github.com/acme/app/pull/8").unwrap();
+        service.settle_check_watch(&watch, "The checks of https://github.com/acme/app/pull/8 passed.").await.unwrap();
+        assert_eq!(NextTurnService::new(&db).pending("gone").unwrap().iter().map(|(_, kind, text)| (*kind, text.as_str())).collect::<Vec<_>>(), [(NoteKind::Notice, "The checks of https://github.com/acme/app/pull/8 passed.")]);
+        assert!(watches.list().unwrap().is_empty());
     }
 }

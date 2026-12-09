@@ -1,5 +1,5 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
-use super::types::{ActivityItem, Check, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
+use super::types::{ActivityItem, Check, ChecksOutcome, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repos::RepoService;
 use crate::workspaces::service::{branch_for, slug};
@@ -143,6 +143,29 @@ impl<'a> WorkItemService<'a> {
     /// The current check runs of the project's pull requests, running ones included.
     pub fn checks(&self, id: &str) -> Result<Vec<Check>> {
         self.store.checks(id)
+    }
+
+    /// How the checks of pull request `repo`#`number` stand for an agent waiting on them since `since` (RFC3339).
+    /// Only a sync of the repository that started after `since` counts, so checks of the commit before a push
+    /// are never taken for the new one's.
+    pub fn checks_outcome(&self, repo: &str, number: i64, since: &str) -> Result<ChecksOutcome> {
+        let Some(linked) = RepoService::new(self.db).get(repo)? else { return Ok(ChecksOutcome::NotFollowed) };
+        if !linked.last_ok_at.as_deref().is_some_and(|at| at > since) {
+            return Ok(ChecksOutcome::NotReadYet);
+        }
+        let Some(pr) = self.store.pull_request(repo, number)? else { return Ok(ChecksOutcome::NotFollowed) };
+        match pr.upstream_state.with_context(|| format!("pull request {repo}#{number} has no upstream state"))? {
+            UpstreamState::Open => {}
+            state @ (UpstreamState::Closed | UpstreamState::Merged) => return Ok(ChecksOutcome::Ended { state }),
+        }
+        if pr.checks_total == 0 || pr.checks_running > 0 {
+            return Ok(ChecksOutcome::Running);
+        }
+        if pr.checks_failed == 0 {
+            return Ok(ChecksOutcome::Passed { total: pr.checks_total });
+        }
+        let failed = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id && c.failed).map(|c| c.name).collect();
+        Ok(ChecksOutcome::Failed { total: pr.checks_total, failed })
     }
 
     /// What happened on the project's pull requests and issues, newest first.
@@ -833,6 +856,42 @@ pub(crate) mod tests {
             self.0.borrow_mut().push((session_id.to_owned(), text.to_owned()));
             Ok(())
         }
+    }
+
+    #[test]
+    fn checks_outcome_waits_for_a_sync_after_the_watch_and_for_every_check_to_complete() {
+        let (_dir, db) = test_db();
+        let svc = WorkItemService::new(&db);
+        let url = "https://github.com/acme/web/pull/7";
+        let since = "2026-03-01T04:00:00Z";
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotFollowed, "repository not linked");
+        let repos = RepoService::new(&db);
+        db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at) VALUES ('acme/web', '2026-01-01T00:00:00Z')", []).unwrap();
+        repos.record_sync("acme/web", since, None).unwrap();
+        tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed) VALUES ('pr7', 'test', 'completed', 'failure', 1), ('pr7', 'lint', 'completed', 'success', 0), ('pr7', 'deploy', 'in_progress', '', 0)", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotReadYet, "the last sync started when the wait did: maybe the commit before the push");
+
+        repos.record_sync("acme/web", "2026-03-01T04:01:30Z", None).unwrap();
+        let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
+        assert_eq!((outcome.clone(), outcome.news(url)), (ChecksOutcome::Running, None), "one check still runs");
+        assert_eq!(svc.checks_outcome("acme/web", 8, since).unwrap(), ChecksOutcome::NotFollowed, "synced since, and not tracked");
+
+        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success' WHERE name = 'deploy'", []).unwrap();
+        let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
+        assert_eq!(outcome, ChecksOutcome::Failed { total: 3, failed: vec!["test".into()] });
+        assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 3 failed: test."));
+
+        conn.execute("UPDATE pr_checks SET conclusion = 'success', failed = 0", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap().news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished and passed (3 of 3)."));
+
+        conn.execute("DELETE FROM pr_checks", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "no check reported yet");
+
+        conn.execute("UPDATE work_items SET upstream_state = 'merged' WHERE id = 'pr7'", []).unwrap();
+        let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
+        assert_eq!(outcome.news(url).as_deref(), Some("https://github.com/acme/web/pull/7 was merged; its checks are no longer watched."));
     }
 
     #[test]

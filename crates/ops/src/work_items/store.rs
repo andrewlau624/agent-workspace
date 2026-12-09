@@ -312,6 +312,18 @@ impl WorkItemStore<'_> {
 
     // ───────── resources ─────────
 
+    /// A tracked pull request's state and check counts, by repository and number.
+    pub fn pull_request(&self, repo: &str, number: i64) -> Result<Option<LinkedItem>> {
+        let conn = self.db.conn()?;
+        let id: Option<String> = conn
+            .query_row("SELECT id FROM work_items WHERE source = ?1 AND kind = ?2 AND repo = ?3 AND number = ?4 ORDER BY created_at LIMIT 1", params![WorkItemSource::Github, WorkItemKind::Pr, repo, number], |r| r.get(0))
+            .optional()?;
+        match id {
+            Some(id) => Self::linked_item(&conn, &id),
+            None => Ok(None),
+        }
+    }
+
     fn linked_item(conn: &Connection, id: &str) -> Result<Option<LinkedItem>> {
         Ok(conn
             .query_row(
