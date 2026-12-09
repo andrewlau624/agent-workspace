@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod opencode;
 pub mod routing;
 pub mod service;
+pub mod session_pr;
 pub mod timing;
 pub mod types;
 
@@ -39,6 +40,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 8, sql: include_str!("../migrations/008_routing.sql") },
     Migration { version: 9, sql: include_str!("../migrations/009_timing.sql") },
     Migration { version: 10, sql: include_str!("../migrations/010_check_watches.sql") },
+    Migration { version: 11, sql: include_str!("../migrations/011_session_pr_links.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.

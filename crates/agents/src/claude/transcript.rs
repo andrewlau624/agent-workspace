@@ -323,6 +323,36 @@ fn each_line(path: &Path, mut f: impl FnMut(&[u8])) -> Result<()> {
     }
 }
 
+/// A `pr-link` record: Claude Code writes one when the session opens a pull request or pushes to one
+/// (`{"type":"pr-link","sessionId","prNumber","prUrl","prRepository","timestamp"}`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrLinkRecord {
+    pub pr_url: String,
+    pub timestamp: Option<String>,
+}
+
+/// The `pr-link` records of the transcript's complete lines after byte `offset`, and the offset to read from next time
+/// (a line still being written is left for then). A file shorter than `offset` was rewritten and is read from its start.
+pub fn pr_links_after(path: &Path, offset: u64) -> Result<(Vec<PrLinkRecord>, u64)> {
+    let mut file = std::fs::File::open(path).with_context(|| format!("read transcript {}", path.display()))?;
+    let len = file.metadata().with_context(|| format!("read transcript {}", path.display()))?.len();
+    let start = if len < offset { 0 } else { offset };
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).with_context(|| format!("read transcript {}", path.display()))?;
+    let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else { return Ok((vec![], start)) };
+    let mut links = vec![];
+    for line in bytes[..end].split(|b| *b == b'\n') {
+        // Every record is a JSON object with a `type`; the others are not ours to read here.
+        let Ok(record) = serde_json::from_slice::<Value>(line) else { continue };
+        if record.get("type").and_then(Value::as_str) == Some("pr-link") {
+            links.push(serde_json::from_value(record).with_context(|| format!("a pr-link record of {} has no prUrl", path.display()))?);
+        }
+    }
+    Ok((links, start + end as u64 + 1))
+}
+
 fn read_records(path: &Path) -> Result<Vec<Value>> {
     let bytes = std::fs::read(path).with_context(|| format!("read transcript {}", path.display()))?;
     Ok(String::from_utf8_lossy(&bytes).lines().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect())
