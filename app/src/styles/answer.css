@@ -10,7 +10,7 @@
 .ask-head .menu { margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0; }
 .ask-source { justify-self: start; max-width: 100%; margin-top: calc(-1 * var(--space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); }
 .ask-source:hover { color: var(--ink); text-decoration: underline; text-underline-offset: var(--space-0); }
-.ask-body { color: var(--ink-2); max-height: 9em; overflow: auto; }
+.ask-body { color: var(--ink); max-height: 9em; overflow: auto; }
 .ask-quiet { color: var(--ink-3); font-size: var(--text-sm); margin-right: auto; }
 .ask-evidence { display: grid; gap: var(--space-1); min-width: 0; }
 .ask-evidence-head { padding: 0 var(--space-1); color: var(--ink-3); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -21,7 +21,7 @@
 .ask-more { justify-self: start; color: var(--ink-3); font-size: var(--text-sm); text-decoration: underline; text-underline-offset: var(--space-0); }
 .ask-more:hover { color: var(--ink); }
 .ask-form, .ask-options { display: grid; gap: var(--space-2); }
-.ask-q { color: var(--ink-2); }
+.ask-q { color: var(--ink); }
 .ask-option { min-height: var(--row-h-md); padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); background: var(--fill); overflow-wrap: anywhere; }
 .ask-option:hover:not(:disabled), .ask-option[aria-pressed="true"] { background: var(--fill-2); }
 .ask-option[aria-pressed="true"] { box-shadow: inset 0 0 0 var(--stroke) var(--ink-3); }
