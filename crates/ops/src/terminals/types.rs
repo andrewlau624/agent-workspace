@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumString};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
@@ -39,6 +40,8 @@ pub struct TerminalInfo {
     pub cols: u16,
     pub rows: u16,
     pub running: bool,
+    /// The command "Run…" typed into its shell when it opened (`TerminalService::run`); `None` for a plain shell.
+    pub command: Option<String>,
 }
 
 /// What a (re)attaching view gets: the retained scrollback to replay, then live events.
@@ -47,4 +50,29 @@ pub struct TerminalInfo {
 pub struct Attached {
     pub scrollback: Vec<u8>,
     pub events: Receiver<TerminalEvent>,
+}
+
+cockpit_core::text_enum!(
+    /// Where a suggested command comes from: a `scripts` entry of the folder's `package.json`, or a target of its
+    /// Makefile as `make` lists them.
+    CommandSource { PackageScript, MakeTarget }
+);
+
+/// A command the folder itself declares.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandSuggestion {
+    /// As typed in the shell: `npm run test`, `make test-impacted`.
+    pub command: String,
+    pub source: CommandSource,
+}
+
+/// What "Run…" offers for one place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoCommands {
+    /// The memory key: the place's repo (`owner/name`), or its path outside git.
+    pub repo: String,
+    /// The command last run from "Run…" in this repo.
+    pub remembered: Option<String>,
+    /// `package.json` scripts, then Makefile targets, each by name.
+    pub suggestions: Vec<CommandSuggestion>,
 }

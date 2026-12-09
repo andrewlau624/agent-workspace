@@ -145,6 +145,8 @@ pub fn run() {
             // ops
             ops::terminal_open,
             ops::terminals_list,
+            ops::terminal_run,
+            ops::terminal_commands,
             ops::terminal_write,
             ops::terminal_resize,
             ops::terminal_close,

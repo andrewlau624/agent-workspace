@@ -5,7 +5,7 @@ use crate::types::CmdError;
 use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
-use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
+use cockpit_ops::terminals::{Attached, OpenTerminal, RepoCommands, TerminalCommandService, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::launch::BlockingLauncher;
 use cockpit_core::project::SessionPlace;
 use cockpit_ops::places::{Place, PlaceService, RepoPlaces, SessionPullRequests};
@@ -245,6 +245,25 @@ pub async fn terminal_open(state: State<'_, OpsState>, cwd: Option<String>, cols
         state.terminals.list().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow::anyhow!("terminal {id} closed while opening"))
     };
     shape(open())
+}
+
+/// "Run…": a terminal in `cwd` with `command` typed into its shell; `command` becomes the one offered next time in `repo`.
+#[tauri::command]
+pub async fn terminal_run(state: State<'_, OpsState>, db: State<'_, Db>, cwd: String, repo: String, command: String, cols: u16, rows: u16) -> CmdResult<TerminalInfo> {
+    let run = || -> anyhow::Result<TerminalInfo> {
+        TerminalCommandService::new(db.inner()).remember(&repo, &command)?;
+        let id = state.terminals.run(OpenTerminal { cols, rows, ..OpenTerminal::shell(terminal_cwd(Some(cwd))?) }, &command)?;
+        state.terminals.list().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow::anyhow!("terminal {id} closed while opening"))
+    };
+    shape(run())
+}
+
+/// What "Run…" offers in the folder `path` of `repo`: the command last run in that repo, and the folder's
+/// `package.json` scripts and Makefile targets.
+#[tauri::command]
+pub async fn terminal_commands(db: State<'_, Db>, repo: String, path: String) -> CmdResult<RepoCommands> {
+    let db = db.inner().clone();
+    blocking(move || TerminalCommandService::new(&db).commands(&repo, &expand_tilde(&path))).await
 }
 
 /// The terminals started in `cwd` (home when absent), oldest first.
