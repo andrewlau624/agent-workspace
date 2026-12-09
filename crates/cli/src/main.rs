@@ -111,7 +111,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Learn(cmd) => cockpit_learn::cli::run(&open_db()?, cmd),
+        Command::Learn(cmd) => {
+            let db = open_db()?;
+            // The learn crate reaches automations through core's trait; ops implements it.
+            let automations = cockpit_ops::workflows::WorkflowHost::new(db.clone(), cockpit_core::paths::workflows_dir());
+            cockpit_learn::cli::run(&db, cmd, &automations)
+        }
         Command::Insight(cmd) => cockpit_insight::cli::run(&open_db()?, cmd),
         Command::Agents(cmd) => {
             let db = open_db()?;
