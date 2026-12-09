@@ -5,4 +5,4 @@ pub mod service;
 pub mod types;
 
 pub use service::RepoService;
-pub use types::{GithubStatus, LinkedRepo};
+pub use types::{GithubStatus, LinkOutcome, LinkedRepo};

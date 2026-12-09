@@ -5,6 +5,8 @@
 use super::linear::Linear;
 use super::types::{LinksReport, LinearIssue, ProjectIdentity, SourceCandidate};
 use crate::headless::{self, Ask};
+use crate::places::service::PlaceService;
+use crate::repos::service::RepoService;
 use crate::reviews::{Gh, ReviewService};
 use crate::work_items::store::{github_item, WorkItemStore};
 use crate::work_items::{ProjectResource, ResourceKind, WorkItemKind, WorkItemService};
@@ -16,6 +18,7 @@ use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -202,6 +205,22 @@ impl<'a> ProjectSources<'a> {
 
     // ───────── Generate: links and artifacts ─────────
 
+    /// After a session joins a project: links the GitHub repos of its places that are not linked yet (so GitHub
+    /// sync tracks their pull requests, checks and reviews), then attaches what the project is missing (no summaries).
+    /// A checkout with no GitHub origin is left alone.
+    pub fn session_joined(&self, project_id: &str, session_id: &str) -> Result<LinksReport> {
+        let repos = RepoService::new(self.db);
+        let mut tried: HashSet<String> = HashSet::new();
+        for place in PlaceService::new(self.db, cockpit_core::paths::scratch()).for_session(session_id)? {
+            let Some(repo) = place.repo else { continue };
+            if !tried.insert(repo.clone()) || repos.get(&repo)?.is_some_and(|r| r.path.is_some()) || repos.was_unlinked(&repo)? {
+                continue;
+            }
+            repos.link(Path::new(&place.path))?;
+        }
+        self.generate_links(project_id, None)
+    }
+
     /// Finds what the project is missing and attaches it: the pull requests of its sessions' and
     /// worktrees' branches (and the issues they close), through `gh`; the Linear issues named in
     /// its sessions, branches and notes, read through the Linear connector; and, with `reviews`,
@@ -214,7 +233,12 @@ impl<'a> ProjectSources<'a> {
 
         // GitHub: pull requests of the project's branches, and the issues they close.
         let sessions = SessionService::new(self.db).of_work_item(project_id)?;
-        let mut branches: Vec<(String, String)> = sessions.iter().filter_map(|s| Some((s.repo.clone()?, s.branch.clone()?))).collect();
+        // The branches the sessions' folders are on, and the worktrees git lists beside them (`sessions.repo/branch` is only set for a session started in a worktree).
+        let places = PlaceService::new(self.db, cockpit_core::paths::scratch());
+        let mut branches: Vec<(String, String)> = Vec::new();
+        for s in &sessions {
+            branches.extend(places.for_session(&s.id)?.into_iter().filter_map(|p| Some((p.repo?, p.branch?))));
+        }
         {
             let conn = self.db.conn()?;
             let mut stmt = conn.prepare("SELECT repo, branch FROM workspaces WHERE work_item_id = ?1 AND repo IS NOT NULL AND branch IS NOT NULL")?;

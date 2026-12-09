@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LinkedRepo {
@@ -27,4 +28,14 @@ pub struct GithubStatus {
     /// A failure that stopped the whole sync (`gh` missing or not logged in, a bad config.toml);
     /// per-repo failures are on the repos.
     pub last_error: Option<String>,
+}
+
+/// What linking a git checkout came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkOutcome {
+    Linked(LinkedRepo),
+    /// A git checkout with no `origin` remote.
+    NoOrigin { root: PathBuf },
+    /// A git checkout whose `origin` is not on GitHub.
+    NotGithub { root: PathBuf, remote: String },
 }
