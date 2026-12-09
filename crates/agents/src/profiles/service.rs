@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// The starter roster version this database has (`builtins` entries with a newer `since` are added once).
 const SEEDED: &str = "profiles.seeded";
 /// Bump with every change to `builtins`; each starter's `since` is the version it first appeared in.
-const ROSTER_VERSION: u32 = 3;
+const ROSTER_VERSION: u32 = 4;
 /// The cockpit's own MCP server: never switched off by a profile's server list.
 const COCKPIT_SERVER: &str = "cockpit";
 /// Ends every subagent's prompt: its last message is all the caller gets back.
@@ -219,6 +219,24 @@ pub fn builtins() -> Vec<Builtin> {
                     "orange",
                     "Use for an independent view from a different model family (OpenAI Codex): a review of a risky change, a check of a plan, or a fresh attempt at a hard bug. Runs as a child session. Cannot edit files.",
                     "You are giving a second opinion, independent of the agent that asked. Read the code yourself rather than trusting the summary you were given. Say where you agree, where you disagree and why, with file:line evidence. Do not edit files.",
+                )
+            },
+        ),
+        b(
+            "work_mapper",
+            4,
+            ProfileInput {
+                model: Some("sonnet".into()),
+                effort: Some(Effort::Medium),
+                disallowed_tools: read_only(),
+                read_only: true,
+                ..starter(
+                    "Work Mapper",
+                    "🔗",
+                    "cyan",
+                    "Use to find what belongs together — which chats, pull requests, tickets, branches and projects are one piece of work — starting from any of them, to explain why something is or isn't grouped, or to fix the grouping: reads the work graph and changes links only after you approve.",
+                    // The work graph spec's system prompt, word for word (MCP tools work_graph, work_rows, work_link, work_unlink).
+                    include_str!("work_mapper.md"),
                 )
             },
         ),
@@ -496,13 +514,13 @@ mod tests {
         let svc = ProfileService::new(&db);
         svc.seed().unwrap();
         let names: Vec<String> = svc.list().unwrap().into_iter().map(|e| e.profile.input.name).collect();
-        assert_eq!(names, ["General", "Scout", "Planner", "Builder", "Debugger", "Verifier", "Reviewer", "Explainer", "Writer", "Quick", "Second opinion"]);
+        assert_eq!(names, ["General", "Scout", "Planner", "Builder", "Debugger", "Verifier", "Reviewer", "Explainer", "Writer", "Quick", "Second opinion", "Work Mapper"]);
         let reviewer = svc.find("reviewer").unwrap();
         assert_eq!((reviewer.builtin_key.as_deref(), reviewer.input.disallowed_tools.len()), (Some("reviewer"), 4));
         svc.delete(&reviewer.id).unwrap();
         svc.seed().unwrap();
-        assert_eq!(svc.list().unwrap().len(), 10);
-        assert_eq!(svc.restore_defaults().unwrap().len(), 11);
+        assert_eq!(svc.list().unwrap().len(), 11);
+        assert_eq!(svc.restore_defaults().unwrap().len(), 12);
         assert!(svc.find("nobody").unwrap_err().to_string().contains("General"));
     }
 
@@ -532,7 +550,7 @@ mod tests {
 
         svc.seed().unwrap();
         let names: Vec<String> = svc.list().unwrap().into_iter().map(|e| e.profile.input.name).collect();
-        assert_eq!(names, ["General", "Reviewer", "Explainer", "Scout", "Planner", "Builder", "Debugger", "Verifier", "Writer", "Second opinion"], "new ones appended, Quick stays deleted");
+        assert_eq!(names, ["General", "Reviewer", "Explainer", "Scout", "Planner", "Builder", "Debugger", "Verifier", "Writer", "Second opinion", "Work Mapper"], "new ones appended, Quick stays deleted");
         let reviewer = svc.find("Reviewer").unwrap();
         assert!(reviewer.input.description.starts_with("Use ") && reviewer.input.model.as_deref() == Some("opus"), "unedited: refreshed");
         assert!(store::unedited(&db, &reviewer.id).unwrap(), "and still counts as unedited for the next roster");
@@ -543,6 +561,31 @@ mod tests {
         svc.delete(&svc.find("Scout").unwrap().id).unwrap();
         svc.seed().unwrap();
         assert!(svc.find("Scout").is_err());
+    }
+
+    /// A database seeded at roster 3 (every starter before the Work Mapper) gains it once, as the spec defines it.
+    #[test]
+    fn a_roster_3_database_gains_the_work_mapper() {
+        let (_dir, db) = db();
+        let svc = ProfileService::new(&db);
+        for b in builtins().into_iter().filter(|b| b.since <= 3) {
+            store::insert(&db, &cockpit_core::new_id(), Some(b.key), &b.input, store::next_position(&db).unwrap()).unwrap();
+        }
+        store::set_setting(&db, SEEDED, "3").unwrap();
+        assert!(svc.find("Work Mapper").is_err());
+        svc.seed().unwrap();
+        let mapper = svc.find("Work Mapper").unwrap();
+        assert_eq!(mapper.builtin_key.as_deref(), Some("work_mapper"));
+        let i = &mapper.input;
+        assert_eq!((i.avatar.emoji.as_str(), i.avatar.color.as_str(), i.model.as_deref(), i.effort, i.read_only, i.subagent), ("🔗", "cyan", Some("sonnet"), Some(Effort::Medium), true, true));
+        assert_eq!(i.disallowed_tools, tools::names(&[Capability::Edits]));
+        assert!(i.prompt_append.starts_with("You map how the user's work fits together") && i.prompt_append.ends_with("Do not fill the gap by inference."));
+        assert!(i.prompt_append.contains("work_graph") && i.prompt_append.contains("work_link or work_unlink"));
+        assert_eq!(svc.list().unwrap().last().unwrap().profile.input.name, "Work Mapper", "appended after the user's list");
+        // Deleted, it stays deleted.
+        svc.delete(&mapper.id).unwrap();
+        svc.seed().unwrap();
+        assert!(svc.find("Work Mapper").is_err());
     }
 
     #[test]
@@ -557,7 +600,7 @@ mod tests {
         let agents = svc.subagents(false).unwrap();
         let names: Vec<&str> = agents.keys().map(String::as_str).collect();
         // General (the Agent tool has its own), Second opinion (Codex) and Hidden are not offered.
-        assert_eq!(names, ["builder", "debugger", "explainer", "my-tester", "planner", "quick", "reviewer", "scout", "verifier", "writer"]);
+        assert_eq!(names, ["builder", "debugger", "explainer", "my-tester", "planner", "quick", "reviewer", "scout", "verifier", "work-mapper", "writer"]);
         let scout = &agents["scout"];
         assert_eq!((scout.model.as_deref(), scout.effort, scout.disallowed_tools.as_slice()), (Some("haiku"), None, tools::names(&[Capability::Edits]).as_slice()));
         assert!(scout.description.starts_with("Use to find") && scout.prompt.starts_with("You are searching") && scout.prompt.ends_with(SUBAGENT_REPORT));
@@ -580,7 +623,7 @@ mod tests {
 
         // A read-only session is offered only read-only subagents.
         let read_only: Vec<String> = svc.subagents(true).unwrap().into_keys().collect();
-        assert_eq!(read_only, ["explainer", "planner", "reviewer", "scout"]);
+        assert_eq!(read_only, ["explainer", "planner", "reviewer", "scout", "work-mapper"]);
         assert_eq!(subagent_name("  Second opinion (v2) "), "second-opinion-v2");
     }
 

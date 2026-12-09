@@ -68,6 +68,7 @@ const STARTERS = [
   starter("writer", "Writer", "✍️", "rose", "Use to write or update documentation, READMEs, changelogs, PR descriptions or code comments: short, plain and accurate.", "You are writing for people.", { model: "sonnet" }),
   starter("quick", "Quick", "⚡", "violet", "Use for small, mechanical jobs: a short answer, a lookup, a rename, a simple edit. Cheapest and fastest.", "Keep it short.", { model: "haiku", thinking: "off" }),
   starter("second_opinion", "Second opinion", "🧪", "orange", "Use for an independent view from a different model family (OpenAI Codex): a review, a plan check, a fresh attempt at a hard bug. Cannot edit files.", "You are giving a second opinion.", { harness: "codex", read_only: true }),
+  starter("work_mapper", "Work Mapper", "🔗", "cyan", "Use to find what belongs together — which chats, pull requests, tickets, branches and projects are one piece of work — starting from any of them, to explain why something is or isn't grouped, or to fix the grouping: reads the work graph and changes links only after you approve.", "You map how the user's work fits together.", { model: "sonnet", effort: "medium", ...READ_ONLY }),
 ];
 
 /** One profile the user made, on OpenCode: a spawn card with images offers it disabled. */
