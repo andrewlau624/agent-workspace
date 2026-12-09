@@ -9,6 +9,15 @@ use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::time::Duration;
 
+/// Set on every `claude -p` the app runs for its own model calls. That run fires the user's
+/// Claude Code hooks like any session; the hook sees this and records nothing, so the run is
+/// not listed as the user's chat.
+pub const INTERNAL_ENV: &str = "COCKPIT_INTERNAL";
+
+/// The environment of an internal model call (see `INTERNAL_ENV`).
+pub fn internal_env() -> Vec<(String, String)> {
+    vec![(INTERNAL_ENV.to_owned(), "1".to_owned())]
+}
 
 pub struct Ask<'a> {
     pub prompt: String,
@@ -29,7 +38,7 @@ pub fn request(ask: &Ask) -> AgentRequest {
         mcp_config: None,
         permission_mode: PermissionMode::DontAsk,
         timeout: ask.timeout,
-        env: vec![],
+        env: internal_env(),
         resume: false,
         max_cost: Some(ask.max_cost),
         json_schema: ask.schema.map(str::to_owned),

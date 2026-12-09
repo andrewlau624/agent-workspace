@@ -90,6 +90,7 @@ fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue(
         assert!(r.max_cost.unwrap() <= 0.20 && r.json_schema.is_some());
         assert!(r.allowed_tools.iter().all(|t| t.ends_with("__list_issues") || t.ends_with("__get_issue")) && !r.allowed_tools.is_empty());
         assert!(["mcp__claude_ai_Linear__save_issue", "mcp__claude_ai_Linear__save_comment", "Read", "Bash", "Write"].iter().all(|t| r.disallowed_tools.contains(&t.to_string())));
+        assert!(r.env.contains(&(crate::headless::INTERNAL_ENV.to_owned(), "1".to_owned())), "the hook must not list the lookup as the user's chat");
     }
     // Cached: a second look makes no call; refresh does.
     svc.candidates("linear", false).unwrap();
