@@ -263,12 +263,13 @@ impl<'a> GithubService<'a> {
             }
             let before = items.get(&project)?.map(|p| p.status);
             items.recompute_status(&project)?;
-            // Every pull request and issue of the project just merged or closed: its work is over.
-            // One reopened brings the project back from the archive.
+            // Every pull request and issue of the project just merged or closed: its work is over. Its worktrees go,
+            // but it stays listed, shown merged or closed (archiving is the user's act). One reopened brings the
+            // project back from the archive.
             let after = items.get(&project)?.map(|p| p.status);
             let done = |s: Option<WorkItemStatus>| matches!(s, Some(WorkItemStatus::Merged | WorkItemStatus::Closed));
             if before == Some(WorkItemStatus::Open) && done(after) {
-                WorkItemService::new(self.db).finish(&self.file, &project)?;
+                WorkItemService::new(self.db).complete(&self.file, &project)?;
             } else if done(before) && after == Some(WorkItemStatus::Open) {
                 ArchiveService::new(self.db).unarchive(Archivable::WorkItem, &project)?;
             }
@@ -738,7 +739,7 @@ mod tests {
         assert_eq!((report.work_items, report.new_events), (1, 2));
         assert_eq!((status(5), status(9)), ("merged".to_owned(), "closed".to_owned()));
         assert_eq!(status(3), "open", "the project of issue 3 holds the merged pull request and the issue, which is still open");
-        assert_eq!((archived(3), archived(9)), (false, true), "a project whose work is all merged or closed is finished: archived");
+        assert_eq!((archived(3), archived(9)), (false, false), "a project whose work is all merged or closed is finished, but stays listed: archiving is the user's act");
         let kinds: Vec<GithubEventKind> = svc.events(None, 5).unwrap().into_iter().filter(|e| e.kind != GithubEventKind::ReviewRequested).map(|e| e.kind).collect();
         assert_eq!(kinds.len(), 2);
         assert!(kinds.contains(&GithubEventKind::Merged) && kinds.contains(&GithubEventKind::Closed));
@@ -751,19 +752,50 @@ mod tests {
         api.set("repos/o/n/issues/3", closed);
         svc.sync(at("2026-02-04T00:00:00Z")).unwrap();
         assert_eq!(status(3), "merged");
-        assert!(archived(3));
+        assert!(!archived(3));
         // Closed items are not asked about again, and nothing closed was ever imported from history.
         let before = api.calls.borrow().len();
         svc.sync(at("2026-02-05T00:00:00Z")).unwrap();
         assert!(api.calls.borrow().iter().skip(before).all(|(path, _)| !path.contains("issues/3") && !path.contains("issues/5") && !path.contains("issues/9")));
         assert_eq!(db.conn().unwrap().query_row("SELECT COUNT(*) FROM work_items", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
 
-        // Reopened upstream: the project opens again.
+        // The user archives the closed one; reopened upstream, the project opens again and comes back from the archive.
+        ArchiveService::new(&db).archive(Archivable::WorkItem, &id(9)).unwrap();
+        assert!(archived(9));
         theirs["state"] = json!("open");
         api.set(PULLS, json!([{ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "updated_at": "2026-02-06T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def" }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "me" }] }]));
         svc.sync(at("2026-02-07T00:00:00Z")).unwrap();
         assert_eq!(status(9), "open");
         assert!(!archived(9), "reopened work comes back from the archive");
+    }
+
+    #[test]
+    fn a_standalone_pull_request_that_merges_stays_its_sessions_shown_merged() {
+        use crate::places::PlaceService;
+        use cockpit_core::session_links::{LinkSource, SessionLinkService};
+        use cockpit_core::sessions::{SessionSeen, SessionService};
+        use cockpit_core::types::{Harness, SessionOrigin, SessionState};
+        let (dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        // A chat that acted on #9, a pull request that is a project of its own (no issue holds it).
+        SessionService::new(&db).seen(&SessionSeen { id: "s", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        SessionLinkService::new(&db).record("s", "https://github.com/o/n/pull/9", LinkSource::Transcript, None).unwrap();
+        let places = PlaceService::new(&db, dir.path().join("scratch"));
+        let states = || places.pull_requests("s").unwrap().into_iter().map(|p| (p.number, p.upstream_state.map(|s| s.to_string()))).collect::<Vec<_>>();
+        assert_eq!(states(), [(Some(9), Some("open".to_owned()))]);
+
+        // It merges: the sync stores it, and the chat still has it, merged.
+        api.set(PULLS, json!([api_pulls_with_updated(&api, 5, "2026-01-02T00:00:00Z")[0]]));
+        api.set("repos/o/n/issues/9", json!({ "number": 9, "title": "Theirs", "state": "closed", "html_url": "https://github.com/o/n/pull/9", "user": { "login": "ann" }, "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "closed_at": "2026-02-02T01:00:00Z", "pull_request": { "merged_at": "2026-02-02T01:00:00Z" } }));
+        svc.sync(at("2026-02-03T00:00:00Z")).unwrap();
+        assert_eq!(states(), [(Some(9), Some("merged".to_owned()))], "a merged pull request is shown merged, not dropped");
+        let items = WorkItemService::new(&db);
+        let pr9 = items.list().unwrap().into_iter().find(|i| i.number == Some(9)).expect("still listed: finishing is not archiving");
+        assert_eq!(pr9.status.to_string(), "merged");
+        assert!(items.list_archived().unwrap().is_empty());
     }
 
     #[test]

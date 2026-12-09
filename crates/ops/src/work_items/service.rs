@@ -720,13 +720,23 @@ impl<'a> WorkItemService<'a> {
         Ok(out)
     }
 
-    /// The work on the project is over (archived, or every pull request and issue merged or
-    /// closed): archives it and removes its worktrees. Worktrees that had to stay (uncommitted
-    /// work, a session working in them) are recorded as an inbox notice on the project, so the user
-    /// sees what is still on disk and why.
+    /// The user put the project away: archives it and wraps it up (`wrap_up`).
     pub fn finish(&self, config: &Config, id: &str) -> Result<Cleanup> {
         let project = self.require(&self.store.project_of(id)?)?;
         ArchiveService::new(self.db).archive(Archivable::WorkItem, &project.id)?;
+        self.wrap_up(config, &project)
+    }
+
+    /// Every pull request and issue of the project merged or closed: its worktrees go, but it stays listed (not
+    /// archived), so its sessions, its PR tab and Work still show it merged or closed. Archiving is the user's act.
+    pub fn complete(&self, config: &Config, id: &str) -> Result<Cleanup> {
+        let project = self.require(&self.store.project_of(id)?)?;
+        self.wrap_up(config, &project)
+    }
+
+    /// Removes the project's worktrees. Worktrees that had to stay (uncommitted work, a session working in them) are
+    /// recorded as an inbox notice on the project, so the user sees what is still on disk and why.
+    fn wrap_up(&self, config: &Config, project: &WorkItem) -> Result<Cleanup> {
         let cleanup = self.cleanup(config, &project.id, false)?;
         if !cleanup.kept.is_empty() {
             let n = cleanup.kept.len();

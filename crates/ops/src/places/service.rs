@@ -563,7 +563,8 @@ mod tests {
         session(&db, "s", &a);
         pr(&db, "pr1", "o/app", "o/app", "feat/a", "2026-01-01T00:00:00Z");
         pr(&db, "pr2", "o/app", "O/App", "feat/b", "2026-01-03T00:00:00Z");
-        // Not the session's: a fork's branch of the same name, an archived one, one on a branch nobody checked out.
+        // Not the session's: a fork's branch of the same name, one the user archived (a merged or closed one is not
+        // archived by the sync, so it stays the session's), one on a branch nobody checked out.
         pr(&db, "pr3", "o/app", "ann/app", "feat/b", "2026-01-05T00:00:00Z");
         pr(&db, "pr5", "o/app", "o/app", "feat/b", "2026-01-06T00:00:00Z");
         db.conn().unwrap().execute("UPDATE work_items SET archived_at = '2026-01-07T00:00:00Z' WHERE id = 'pr5'", []).unwrap();
