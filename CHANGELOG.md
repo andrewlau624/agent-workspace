@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.11 (2026-12-09)
+
+### Added
+
+- Sessions the app runs are told to wait in the background: CI watches, long tests and dev servers run in the background, and the agent waits for their completion notification instead of holding its turn in a sleep or poll loop.
+- `watch_checks` (cockpit MCP tool): an agent waiting on a pull request's CI calls it and is woken with the result (passed, failed with the failing checks' names, or the PR closed) when the app's GitHub sync sees the checks finish.
+- Home's Running list and the sidebar show the command a session is waiting on and for how long ("Bash · 12m · gh run watch …"). A command held for more than 5 minutes raises a "Held … on" item in Needs you.
+- Turn timings: every turn of a hosted session records its model time, each tool call's duration and whether it was interrupted. `cockpit sessions timings` shows the split, totals per tool, and the slowest calls and turns.
+- /learn learns from measured behaviour, not only from what you say: a session whose foreground commands held its turn for a minute or more becomes a learning, distilled and routed like a correction.
+
+### Fixed
+
+- When the process list cannot be read, the app no longer treats a session open in a terminal as free and resumes it under that terminal.
+- A sidecar payload that does not decode is logged to errors instead of disappearing, and a failure recording a turn's model usage no longer loses its timing.
+
 ## 0.1.10 (2026-12-08)
 
 ### Added
