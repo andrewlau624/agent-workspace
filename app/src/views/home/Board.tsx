@@ -12,7 +12,7 @@ import { Section as LayoutSection } from "../../components/layout";
 import { Glyph, sessionGlyph, type GlyphKind } from "../../components/glyphs";
 import { SessionMenu } from "../../components/SessionMenu";
 import { prefetchSession } from "../../components/shell/Kept";
-import { InlineEdit } from "../../components/ui";
+import { InlineEdit, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
@@ -53,9 +53,11 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
     );
   return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
-/** An automation run in progress: its title is the automation, it opens the run (its session, else the automation). */
+/** An automation run in progress: its title is the automation, it opens the run (its session, else the automation); its "…" opens the automation. */
 function RunHomeRow({ run, where }: { run: WorkflowRun; where?: string }) {
-  return <Row href={routeHash(runRoute(run))} glyph={<Glyph kind="working" />} title={run.workflow} where={where} end={ago(run.started_at)} />;
+  const app = useApp();
+  const menu = <Menu items={[{ label: "Open automation", onSelect: () => app.go({ view: "automations", name: run.workflow }) }]} />;
+  return <Row href={routeHash(runRoute(run))} glyph={<Glyph kind="working" />} title={run.workflow} where={where} end={ago(run.started_at)} action={menu} />;
 }
 function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
   const [all, setAll] = useState(false);
