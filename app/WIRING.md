@@ -103,7 +103,7 @@ and failures go to the `errors` table.
 |---|---|---|
 | notify | 2 s | `NotifyService::drain` with the ops crate's `OsascriptNotifier`: one macOS banner per attention item worth one, not yet announced; then the Dock badge (count of `needs_you`) when it changed |
 | tick | 30 s | `ops::tick`: scheduler pass; due workflow runs start on their own threads |
-| github | 30 s | `ops::github_poll`: `GithubService::sync` (no repos configured: nothing); then `check_watches::settle` (below) |
+| github | 30 s | first pass only: `work_graph::warm` (reads Home's grouping once so each chat's own branch is cached, below); `chat_links::refresh`; `ops::github_poll`: `GithubService::sync` (no repos configured: nothing); then `check_watches::settle` (below) |
 | drain | 5 min (first after 1 min) | `learn::process`, then `insight::process` (`skills ingest`, `brag process`). These call a model. |
 | collect | 30 min (first after 3 min) | `insight::collect` (`brag collect`, `skills outcomes`; `gh`, read-only) |
 
@@ -819,3 +819,60 @@ modelFacts(): Promise<ModelFacts[]>                                   // model_f
 
 CLI, for checking without the app: `cockpit sessions profiles …`, `cockpit sessions connectors …`,
 `cockpit sessions children spawn|list|links|drain|settings|remove-worktree`, and `cockpit sessions start --profile <id or name>`.
+
+## Work graph (`work_graph.rs`, `cockpit_ops::work_graph`, `cockpit_core::session_links`)
+
+How tickets, pull requests, chats and projects group. Only typed relations count; similar titles, a ticket id in a branch
+name or the same branch name in two repos never do.
+
+- Links: `cockpit_core::session_links::SessionLinkService` owns `session_pr_links` (a chat acted on a PR: the agents
+  crate writes its transcript's `pr-link` records with `LinkSource::Transcript`; a user link is `LinkSource::User`;
+  `detach` takes one off for good, unless the user links it again). Ops reads them through it.
+- Home rows: `WorkGraphService::home(item)` gives every tracked PR and issue exactly one home row (`HomeRule`, first that
+  applies): attached to a project (`Member`); the earliest chat that acted on it, or that chat's project or parent's home
+  (`SessionLink`; a workflow run's session is never a row); its head checked out in a chat's own folder off the default
+  branch (`OwnPlace`); the home of the tracked PR it is stacked on (`Stack`); else itself (`Itself`). Other chats that
+  acted on it are `also_touched`, never merged. Rule 3 reads `PlaceService::own_feature_branch(cwd)`: one `git rev-parse`
+  per folder, cached for the process until the checkout's `HEAD` or its repo's `origin/HEAD` or `config` changes. Measured
+  (ignored test `rows_timing`, 300 chats, 6 repos × 4 worktrees): 17 s per read before, now about 2 s for the first read
+  of a launch (warmed by the background `github` job) and 24 ms release / 46 ms debug after that.
+
+```ts
+workRows(): Promise<WorkRows>   // work_rows: each tracked PR's/issue's home (RowKey, HomeRule, also_touched) and the rows' tickets
+```
+
+- UI: `buildEntries` (`lib/model.ts`) folds each PR and issue into its home row (`parts`, `tickets`). Home's "Pull
+  requests" lists one row per home with its refs and tickets (`groupWhere`) and a quiet chat mark (`TouchedChip`) whose
+  tooltip names the other chats. A chat's crumb gets a 🔗#N chip for each PR it touched whose home is another row,
+  linking there (`touchedElsewhere`). The project overview shows its own row first (`GroupRow` in `Dashboard.tsx`): the
+  PRs homed there, each opening its tab, its tickets, and its chat count.
+- Mock: `sessionLinks` in `mock/data.ts` (ses-release-ci opened #512 and #77; ses-retry opened #415; ses-flaky touched
+  both) and `mockWorkRows` in `mock/index.ts`.
+
+Graph and fixes (CLI and MCP; the app has no screen for them yet):
+
+- `WorkGraphService::graph(anchor, depth)` (`work_graph/graph.rs`): anchor is a session, a project, a URL (GitHub PR or
+  issue, Linear ticket, through `refs::parse`), a (repo, branch) or a folder; depth 1 or 2. Returns `WorkGraph { anchor,
+  home, nodes, edges, ambiguities }`. Node kinds `project, session, pr, issue, linear_issue, branch, worktree, repo, run`;
+  relations `in_project, member_of, acted_on, head_of, stacked_on, closes, attached_to, child_of, fork_of, run_for, ran_in,
+  worktree_of, at`; sources `user, agent, transcript, github, linear, git`. Ambiguities: `several_chats`, `many_repos`,
+  `untracked`, `same_branch_name`, each with the rule applied. Not emitted yet: `fork_of` (the child/fork split is in the
+  agents crate), `closes` and `attached_to` (no stored source).
+- `WorkGraphService::link` / `unlink` (`work_graph/links.rs`) for the three pairs a user may change, each through its
+  owner: chat ↔ project (`WorkItemService::promote` / `SessionService::set_work_item(None)`), PR, issue or Linear ticket ↔
+  project (`add_resource` / `remove_resource`), chat ↔ PR (`SessionLinkService::record` with `User` / `detach`).
+  `row_list(include_done)`: every Home row with its chats, PRs, tickets and whether it is live.
+- CLI: `cockpit item graph (--session|--project|--url|--repo --branch|--path) [--depth 1|2] [--json]`,
+  `cockpit item rows [--include-done] [--json]`, `cockpit item relate|unlink` with exactly two of `--session`,
+  `--project`, `--url` `[--json]`.
+- MCP tools on the cockpit server (`crates/agents/src/mcp/server.rs`), which run the CLI as `link_to_project` does:
+  `work_graph { session_id?, project_id?, url?, repo?, branch?, path?, depth?: "one"|"two" }` (no anchor: the calling
+  chat), `work_rows { include_done? }`, `work_link { a, b, reason }` and `work_unlink { a, b, reason }`, where each end is
+  `{ session_id | project_id | url }`. Link and unlink refuse other pairs before asking, then post a decision card ("Link
+  them" / "Don't link", "Unlink them" / "Keep the link") with the agent's reason, wait, and write only on approval. They
+  return `{ applied, edge, inbox_item, declined }`, and a headless automation run is refused.
+- Agent: the built-in **Work Mapper** (`work_mapper`, 🔗, cyan, sonnet, medium effort, read-only: edit tools disallowed,
+  offered as a subagent). Its system prompt is `crates/agents/src/profiles/work_mapper.md`. It came with roster 4, so
+  `ProfileService::seed` appends it once to a database seeded at roster 3 or earlier; deleting it is final until
+  "Restore defaults".
+
