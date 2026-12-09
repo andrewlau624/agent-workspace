@@ -29,7 +29,10 @@ fn select() -> String {
                                   OR EXISTS (SELECT 1 FROM pr_checks c WHERE c.work_item_id = m.id AND c.failed = 1)))
                    OR EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.kind IN {ATTENTION_KINDS} AND e.occurred_at > COALESCE(w.seen_at, '')))) AS needs_attention,
                 EXISTS (SELECT 1 FROM github_events e WHERE e.work_item_id IN {MEMBERS} AND e.occurred_at > COALESCE(w.seen_at, w.created_at)) AS changed_since_seen,
-                (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.failed = 1) AS checks_failed
+                (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.failed = 1) AS checks_failed,
+                MAX(w.updated_at,
+                    COALESCE((SELECT MAX(COALESCE(c.completed_at, c.started_at, '')) FROM pr_checks c WHERE c.work_item_id IN {MEMBERS}), ''),
+                    COALESCE((SELECT MAX(e.occurred_at) FROM github_events e WHERE e.work_item_id IN {MEMBERS}), '')) AS activity_at
          FROM work_items w"
     )
 }
@@ -39,6 +42,12 @@ fn from_row(r: &Row) -> rusqlite::Result<WorkItem> {
         id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, url: r.get(4)?, repo: r.get(5)?, number: r.get(6)?, status: r.get(7)?, created_at: r.get(8)?, updated_at: r.get(9)?,
         description: r.get(10)?, pinned_at: r.get(11)?, upstream_state: r.get(12)?, role: r.get(13)?, author: r.get(14)?, body: r.get(15)?, head_ref: r.get(16)?, head_sha: r.get(17)?,
         base_ref: r.get(18)?, review_decision: r.get(19)?, unresolved_threads: r.get(20)?, seen_at: r.get(21)?, parent_id: r.get(22)?, needs_attention: r.get(23)?, changed_since_seen: r.get(24)?, checks_failed: r.get(25)?,
+        activity_at: r.get(26)?, stale: false,
+    })
+    .and_then(|mut w| {
+        w.stale = crate::project_sources::service::is_stale(Some(&w.activity_at), None, chrono::Utc::now())
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(26, rusqlite::types::Type::Text, e.into()))?;
+        Ok(w)
     })
 }
 

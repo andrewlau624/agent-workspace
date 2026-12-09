@@ -73,6 +73,13 @@ pub struct WorkItem {
     /// Failed check runs on this pull request's head commit (0 for an issue or a project).
     #[serde(default)]
     pub checks_failed: i64,
+    /// Its last real activity: the latest of its own update (a push, review or comment moves GitHub's
+    /// `updated_at`), its members' check runs and their GitHub events. A CI run on an old pull request moves it.
+    #[serde(default)]
+    pub activity_at: String,
+    /// No activity for `project_sources::service::STALE_AFTER_DAYS`: Home folds it under "Older".
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// One check run on a pull request's head commit, as of the last sync (running ones included).
