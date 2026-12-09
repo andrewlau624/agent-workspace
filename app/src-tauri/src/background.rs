@@ -83,8 +83,12 @@ pub fn spawn(app: AppHandle, db: Db) {
         [
             Job::new("retry", RETRY_EVERY, Duration::ZERO, move || crate::agents::retry_due(&retry_app)),
             Job::new("tick", TICK_EVERY, Duration::ZERO, move || crate::ops::tick(&tick_app, &tick_db)),
-            // Then the sessions waiting on a pull request's checks hear the ones that finished.
+            // First the chats' pull requests and the repos they are in, so the poll covers them; then the sessions
+            // waiting on a pull request's checks hear the ones that finished.
             Job::new("github", TICK_EVERY, Duration::ZERO, move || {
+                if let Err(e) = crate::chat_links::refresh(&github_db) {
+                    github_db.log_error("app.chat_links", &format!("{e:#}"));
+                }
                 crate::ops::github_poll(&github_db)?;
                 crate::check_watches::settle_now(&github_app, &github_db)
             }),

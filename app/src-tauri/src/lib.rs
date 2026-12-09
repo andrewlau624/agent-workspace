@@ -5,6 +5,7 @@ mod agents;
 mod attention;
 mod background;
 mod boot;
+mod chat_links;
 mod check_watches;
 mod cli_sync;
 mod commands;
