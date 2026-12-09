@@ -305,7 +305,7 @@ impl AgentService {
             )? as usize,
             _ => 0,
         };
-        Ok(match owner::terminal_owner(self.processes.as_ref(), id, session.cwd.as_deref(), terminal, newer) {
+        Ok(match owner::terminal_owner(self.processes.as_ref(), id, session.cwd.as_deref(), terminal, newer)? {
             Some(pid) => SessionOwner { owner: OwnerKind::Terminal, pid: Some(pid) },
             None => SessionOwner::of(OwnerKind::None),
         })

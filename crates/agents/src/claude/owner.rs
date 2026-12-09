@@ -5,6 +5,7 @@
 //! interactive `claude` (not the SDK's `--output-format stream-json` child, not a `-p` one-shot)
 //! that names the session (`--resume <id>`, `--session-id <id>`), or, for sessions that started
 //! in a terminal, one whose working directory is the session's.
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,17 +37,20 @@ pub struct Process {
 }
 
 /// The processes of this user, and the working directory of one. A trait so tests need no real `ps`.
+/// `list` fails rather than answer "no processes": an empty answer would let the app resume a session
+/// a terminal still has open.
 pub trait Processes {
-    fn list(&self) -> Vec<Process>;
+    fn list(&self) -> Result<Vec<Process>>;
     fn cwd(&self, pid: u32) -> Option<PathBuf>;
 }
 
 pub struct SystemProcesses;
 
 impl Processes for SystemProcesses {
-    fn list(&self) -> Vec<Process> {
-        let Ok(out) = Command::new("ps").args(["-axo", "pid=,command="]).output() else { return vec![] };
-        String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_ps_line).collect()
+    fn list(&self) -> Result<Vec<Process>> {
+        let out = Command::new("ps").args(["-axo", "pid=,command="]).output().context("run ps to find who has the session open")?;
+        ensure!(out.status.success(), "ps exited {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+        Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_ps_line).collect())
     }
 
     fn cwd(&self, pid: u32) -> Option<PathBuf> {
@@ -80,19 +84,17 @@ fn names_session(command: &str, id: &str) -> bool {
 /// The terminal process that has `id` open, if any. `same_cwd_rank` is how many terminal sessions
 /// that are not over share `cwd` and were active more recently than this one (0 = it is the latest):
 /// with one `claude` in a folder and two unfinished rows for it, only the latest row is the live one.
-pub fn terminal_owner(processes: &dyn Processes, id: &str, cwd: Option<&str>, started_in_terminal: bool, same_cwd_rank: usize) -> Option<u32> {
-    let candidates: Vec<Process> = processes.list().into_iter().filter(|p| is_interactive_claude(&p.command)).collect();
+pub fn terminal_owner(processes: &dyn Processes, id: &str, cwd: Option<&str>, started_in_terminal: bool, same_cwd_rank: usize) -> Result<Option<u32>> {
+    let candidates: Vec<Process> = processes.list()?.into_iter().filter(|p| is_interactive_claude(&p.command)).collect();
     if let Some(named) = candidates.iter().find(|p| names_session(&p.command, id)) {
-        return Some(named.pid);
+        return Ok(Some(named.pid));
     }
-    if !started_in_terminal {
-        return None;
-    }
-    let cwd = PathBuf::from(cwd?);
+    let Some(cwd) = cwd.filter(|_| started_in_terminal) else { return Ok(None) };
+    let cwd = PathBuf::from(cwd);
     let canonical = cwd.canonicalize().unwrap_or(cwd);
     let mut here: Vec<u32> = candidates.iter().filter(|p| processes.cwd(p.pid).is_some_and(|d| d.canonicalize().unwrap_or(d) == canonical)).map(|p| p.pid).collect();
     here.sort_unstable();
-    here.get(same_cwd_rank).copied().filter(|_| same_cwd_rank < here.len())
+    Ok(here.get(same_cwd_rank).copied())
 }
 
 #[cfg(test)]
@@ -103,8 +105,8 @@ pub(crate) mod tests {
     pub(crate) struct FakeProcesses(pub Vec<(u32, &'static str, &'static str)>);
 
     impl Processes for FakeProcesses {
-        fn list(&self) -> Vec<Process> {
-            self.0.iter().map(|(pid, command, _)| Process { pid: *pid, command: (*command).to_owned() }).collect()
+        fn list(&self) -> Result<Vec<Process>> {
+            Ok(self.0.iter().map(|(pid, command, _)| Process { pid: *pid, command: (*command).to_owned() }).collect())
         }
         fn cwd(&self, pid: u32) -> Option<PathBuf> {
             self.0.iter().find(|(p, _, _)| *p == pid).map(|(_, _, cwd)| PathBuf::from(cwd))
@@ -129,6 +131,21 @@ pub(crate) mod tests {
         }
     }
 
+    struct BrokenPs;
+    impl Processes for BrokenPs {
+        fn list(&self) -> Result<Vec<Process>> {
+            anyhow::bail!("ps: not permitted")
+        }
+        fn cwd(&self, _: u32) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_process_list_that_cannot_be_read_is_an_error_not_no_owner() {
+        assert!(terminal_owner(&BrokenPs, "s", Some("/work"), true, 0).unwrap_err().to_string().contains("not permitted"));
+    }
+
     #[test]
     fn finds_the_terminal_that_has_a_session_open() {
         let ps = FakeProcesses(vec![
@@ -138,12 +155,12 @@ pub(crate) mod tests {
             (40, "claude -p hi", "/work/api"),
         ]);
         // By name, whatever its origin; by folder only when it started in a terminal.
-        assert_eq!(terminal_owner(&ps, "app-1", Some("/work/app"), false, 0), Some(30));
-        assert_eq!(terminal_owner(&ps, "term-1", Some("/work/app"), true, 0), Some(20));
-        assert_eq!(terminal_owner(&ps, "app-2", Some("/work/app"), false, 0), None, "an app session is not claimed by an unrelated claude in its folder");
+        assert_eq!(terminal_owner(&ps, "app-1", Some("/work/app"), false, 0).unwrap(), Some(30));
+        assert_eq!(terminal_owner(&ps, "term-1", Some("/work/app"), true, 0).unwrap(), Some(20));
+        assert_eq!(terminal_owner(&ps, "app-2", Some("/work/app"), false, 0).unwrap(), None, "an app session is not claimed by an unrelated claude in its folder");
         // One claude in the folder, two unfinished rows: the older row is not the one it runs.
-        assert_eq!(terminal_owner(&ps, "term-old", Some("/work/app"), true, 1), None);
-        assert_eq!(terminal_owner(&ps, "term-2", Some("/work/api"), true, 0), None, "a one-shot is not a terminal session");
-        assert_eq!(terminal_owner(&ps, "term-3", None, true, 0), None);
+        assert_eq!(terminal_owner(&ps, "term-old", Some("/work/app"), true, 1).unwrap(), None);
+        assert_eq!(terminal_owner(&ps, "term-2", Some("/work/api"), true, 0).unwrap(), None, "a one-shot is not a terminal session");
+        assert_eq!(terminal_owner(&ps, "term-3", None, true, 0).unwrap(), None);
     }
 }
