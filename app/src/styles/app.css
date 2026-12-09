@@ -236,7 +236,8 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .md ul { list-style: disc; }
 .md ol { list-style: decimal; }
 .md a { color: var(--link); text-decoration: underline; text-underline-offset: var(--space-0); }
-.md code { font-family: var(--font-mono); font-size: 0.9em; padding: var(--hair) var(--space-1); border-radius: var(--r-2xs); background: var(--fill); }
+/* Inline code is part of the sentence: the color of the text around it, barely smaller. */
+.md code { font-family: var(--font-mono); font-size: 0.95em; padding: var(--hair) var(--space-1); border-radius: var(--r-2xs); background: var(--fill); }
 .md pre { padding: var(--space-3) var(--space-4); border-radius: var(--r-md); background: var(--fill); font: var(--w-regular) var(--text-sm) / var(--lh-body) var(--font-mono); overflow-x: auto; }
 .md pre code { padding: 0; background: none; font-size: inherit; }
 .md blockquote { padding-left: var(--space-4); box-shadow: inset var(--space-0) 0 0 var(--fill-2); color: var(--ink-2); }
