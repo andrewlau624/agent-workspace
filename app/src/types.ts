@@ -425,6 +425,20 @@ export interface Place {
   label: string; // "name · branch", or the folder's name
   workspace_id: string | null; // the app's worktree row, when it has one
   is_cwd: boolean; // the session's own folder (never for a project's places)
+  kind: PlaceKind;
+  /** The session's pull request checked out here; only `sessionTerminalPlaces` fills it. */
+  pull_request: PlacePullRequest | null;
+}
+/** `folder`: one the app knows for it, not a main checkout; `clone`: a repo's main checkout; `worktree`: another worktree git lists for one of its repos. */
+export type PlaceKind = "folder" | "clone" | "worktree";
+export interface PlacePullRequest {
+  id: string; // the tracked work item
+  number: number;
+}
+/** Every worktree of one linked repo (cockpit_ops::places::RepoPlaces). */
+export interface RepoPlaces {
+  repo: string; // owner/name
+  places: Place[]; // its main checkout first
 }
 
 /** What starting work asks the agent to do. Picks the prompt, built from the item's own data. */
@@ -627,6 +641,19 @@ export interface TerminalInfo {
   cols: number;
   rows: number;
   running: boolean;
+  command: string | null; // what "Run…" typed into it; null for a plain shell
+}
+/** Where a suggested command comes from: a package.json script, or a Makefile target. */
+export type CommandSource = "package_script" | "make_target";
+export interface CommandSuggestion {
+  command: string; // as typed: "npm run test", "make test-impacted"
+  source: CommandSource;
+}
+/** What "Run…" offers for one place (cockpit_ops::terminals::RepoCommands). */
+export interface RepoCommands {
+  repo: string; // the memory key: owner/name, or the path outside git
+  remembered: string | null;
+  suggestions: CommandSuggestion[];
 }
 /** `TerminalEvent`. Output is raw PTY bytes, batched over ~8 ms; the first one after attaching is the scrollback. */
 /** `done` is called once the bytes have been drawn: the backend sends no more than about 1 MB ahead of it (flow control). */

@@ -636,7 +636,7 @@ mod tests {
         // The chat linked the site pull request (its transcript's `pr-link`).
         SessionLinkService::new(&db).record("s", "https://github.com/o/site/pull/2", LinkSource::Transcript, None).unwrap();
         let places = PlaceService::new(&db, dir.path().join("scratch")).for_terminal("s").unwrap();
-        let shown: Vec<(String, &str, String, Option<i64>, bool)> = places.iter().map(|p| (p.path.clone(), p.label.as_str(), p.kind.to_string(), p.pull_request.as_ref().map(|pr| pr.number), p.is_cwd)).collect();
+        let shown: Vec<_> = places.iter().map(|p| (p.path.clone(), p.label.as_str(), p.kind.to_string(), p.pull_request.as_ref().map(|pr| pr.number), p.is_cwd)).collect();
         assert_eq!(shown[..2], [
             // Its own folder first, then the other pull request's worktree the user made by hand.
             (real(&server_tree), "server · fix/api", PlaceKind::Folder.to_string(), Some(1), true),

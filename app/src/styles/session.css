@@ -212,3 +212,8 @@ a.prx-when:hover { color: var(--ink); text-decoration: underline; text-underline
 .agents-output { max-height: none; }
 .agents-summary { margin-bottom: var(--space-2); }
 .agents-subtasks { margin-bottom: var(--space-3); }
+
+/* "Run…" (views/session/RunInPlaces.tsx): a command field with its suggestions beside it. */
+.run-command { display: flex; align-items: center; gap: var(--space-2); }
+.run-command .input { flex: 1; min-width: 0; }
+.run-place { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

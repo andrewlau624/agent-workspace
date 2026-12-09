@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -40,6 +40,7 @@ const state = {
   termSinks: new Map<string, Set<(d: string) => void>>(),
   termLines: new Map<string, string>(),
   termLogs: new Map<string, string>(), // what the backend would keep as scrollback
+  termCommands: new Map<string, string>(), // "Run…": the last command per repo
 };
 
 function transcript(sessionId: string): Message[] {
@@ -73,13 +74,53 @@ function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null)
   const add = (path: string | null, repo: string | null, branch: string | null, workspace_id: string | null) => {
     if (!path || places.some((p) => p.path === path)) return;
     const name = path.split("/").filter(Boolean).pop() ?? path;
-    places.push({ path, repo, branch, label: repo ? `${repo.split("/").pop()} · ${branch ?? name}` : name, workspace_id, is_cwd: path === cwd });
+    const main = repo && mockWorktrees[repo]?.[0]?.path === path;
+    places.push({ path, repo, branch, label: repo ? `${repo.split("/").pop()} · ${branch ?? name}` : name, workspace_id, is_cwd: path === cwd, kind: main ? "clone" : "folder", pull_request: null });
   };
-  add(cwd, null, null, null);
+  const me = sessions.find((x) => x.cwd === cwd);
+  add(cwd, me?.repo ?? null, me?.branch ?? null, me?.workspace_id ?? null);
   for (const w of state.workspaces) if (wid && w.work_item_id === wid) add(w.path, w.repo, w.branch, w.id);
   for (const x of sessions) add(x.cwd, x.repo, x.branch, x.workspace_id);
   return places;
 }
+/** What `git worktree list` says for each linked repo's clone, the main checkout first: the app's worktrees, and ones the user made by hand. */
+const mockWorktrees: Record<string, { path: string; branch: string }[]> = {
+  "acme/ledger-api": [
+    { path: "~/code/ledger-api", branch: "main" },
+    { path: "~/code/ledger-api.wt/412-retry-queue", branch: "fix/412-retry-queue" },
+    { path: "~/code/ledger-api.wt/431-keyset", branch: "feat/keyset-invoices" },
+    { path: "~/code/ledger-api.wt/retry-reconnect", branch: "fix/retry-reconnect" },
+    { path: "~/code/ledger-api.wt/spike-cursor-bench", branch: "spike/cursor-bench" },
+  ],
+  "acme/console": [
+    { path: "~/code/console", branch: "main" },
+    { path: "~/code/console.wt/88-dark-tokens", branch: "feat/dark-tokens" },
+    { path: "~/code/console.wt/invoice-pager", branch: "feat/invoice-pager" },
+    { path: "~/code/console.wt/streaming-csv", branch: "exp/streaming-csv" },
+  ],
+};
+const worktreePlaces = (repo: string): Place[] =>
+  (mockWorktrees[repo] ?? []).map((w, n) => ({ path: w.path, repo, branch: w.branch, label: `${repo.split("/").pop()} · ${w.branch}`, workspace_id: state.workspaces.find((x) => x.path === w.path)?.id ?? null, is_cwd: false, kind: n === 0 ? "clone" : "worktree", pull_request: null }));
+/** The backend's `PlaceService::for_terminal`: the session's places, every worktree of its repos and of its pull requests' repos, each place on one of its pull requests' branches marked; own first, then its pull requests'. */
+function mockTerminalPlaces(sid: string): Place[] {
+  const ses = sessionOf(sid);
+  const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
+  const places = mockPlaces(ses.cwd, related, ses.work_item_id);
+  const prs = mockSessionPrs(sid);
+  const repos = new Set([...places.map((p) => p.repo), ...prs.map((pr) => pr.repo)].filter((r): r is string => !!r));
+  for (const repo of repos) for (const w of worktreePlaces(repo)) if (!places.some((p) => p.path === w.path)) places.push(w);
+  for (const p of places) {
+    const pr = prs.find((x) => x.repo === p.repo && x.head_ref === p.branch);
+    p.pull_request = pr ? { id: pr.id, number: pr.number ?? 0 } : null;
+  }
+  return places.sort((a, b) => Number(b.is_cwd) - Number(a.is_cwd) || Number(!!b.pull_request) - Number(!!a.pull_request));
+}
+/** "Run…" suggestions: what each mock repo's package.json or Makefile declares. */
+const mockCommands: Record<string, RepoCommands["suggestions"]> = {
+  "acme/ledger-api": ["ci-local", "lint", "test", "test-impacted"].map((t) => ({ command: `make ${t}`, source: "make_target" })),
+  "acme/console": ["build", "dev", "lint", "test"].map((t) => ({ command: `bun run ${t}`, source: "package_script" })),
+};
+
 /** Each tracked pull request's and issue's home (the backend's `WorkGraphService::rows`, without places or stacks): its
  * project, else the first chat that acted on it (that chat's project or itself), else its own row. */
 function mockWorkRows(): WorkRows {
@@ -581,12 +622,21 @@ export const mock: Backend = {
 
   terminalsList: (cwd) => delay(state.terminals.filter((t) => t.cwd === (cwd ?? "~"))),
   terminalOpen: async (cwd, cols, rows) => {
-    const term: TerminalInfo = { id: id("term"), cwd: cwd ?? "~", cmd: null, cols, rows, running: true };
+    const term: TerminalInfo = { id: id("term"), cwd: cwd ?? "~", cmd: null, cols, rows, running: true, command: null };
     state.terminals.push(term);
     state.termLines.set(term.id, "");
     state.termLogs.set(term.id, `\x1b[2mmock terminal, no PTY attached\x1b[0m\r\n${PROMPT}`);
     return structuredClone(term);
   },
+  terminalRun: async (cwd, repo, command, cols, rows) => {
+    const term: TerminalInfo = { id: id("term"), cwd, cmd: null, cols, rows, running: true, command: command.trim() };
+    state.termCommands.set(repo, command.trim());
+    state.terminals.push(term);
+    state.termLines.set(term.id, "");
+    state.termLogs.set(term.id, `\x1b[2mmock terminal, no PTY attached\x1b[0m\r\n${PROMPT}${command.trim()}\r\n${termReply(command)}${PROMPT}`);
+    return structuredClone(term);
+  },
+  terminalCommands: (repo) => delay({ repo, remembered: state.termCommands.get(repo) ?? null, suggestions: mockCommands[repo] ?? [] }),
   terminalAttach: (tid, onEvent) => {
     const bytes = new TextEncoder();
     const sink = (d: string) => onEvent({ type: "output", bytes: bytes.encode(d), done: () => {} });
@@ -740,6 +790,8 @@ export const mock: Backend = {
     const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
     return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
   },
+  sessionTerminalPlaces: async (sid) => delay(mockTerminalPlaces(sid)),
+  linkedRepoPlaces: async () => delay(repos.filter((r) => r.path).map((r) => ({ repo: r.repo, places: worktreePlaces(r.repo) }))),
   sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
   sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   sessionsTickets: async (ids) => delay(data.sessionTickets.filter((t) => ids.includes(t.session_id))),

@@ -9,7 +9,8 @@ import { Icon, IconButton, Menu, QueryError, type MenuItem } from "../../compone
 import { useAction, useQuery } from "../../lib/hooks";
 import { baseName } from "../../lib/model";
 import type { Session, TerminalInfo } from "../../types";
-import { terminalFolders } from "../../lib/places";
+import { terminalChoices, type TerminalChoice } from "../../lib/places";
+import { RunInPlaces, type PlannedRun } from "./RunInPlaces";
 import { takeTerminalAsk, useTerminalAsked } from "../../lib/terminalAsk";
 import { usePanelMenu } from "./panel/menu";
 import { cssVar, tokenPx } from "../../lib/tokens";
@@ -29,17 +30,21 @@ const rgb = (name: string) => {
   return `rgb(${r}, ${gr}, ${b})`;
 };
 const theme = () => ({ background: rgb("--term-bg"), foreground: rgb("--term-fg"), cursor: rgb("--term-fg"), selectionBackground: rgb("--term-select") });
-// A terminal keeps the number it was given: closing "Shell 1" does not rename "Shell 2".
+// A terminal keeps the number it was given: closing "api · main 1" does not rename "api · main 2".
 const numbers = new Map<string, number>();
 const counters = new Map<string, number>();
-function label(t: TerminalInfo, name: string | undefined): string {
+/** The place's name ("repo · branch"), numbered when another open terminal is in the same folder. */
+function label(t: TerminalInfo, name: string, all: TerminalInfo[]): string {
   if (!numbers.has(t.id)) {
     const n = (counters.get(t.cwd) ?? 0) + 1;
     counters.set(t.cwd, n);
     numbers.set(t.id, n);
   }
-  return `${name ?? t.cmd?.[0] ?? "Shell"} ${numbers.get(t.id)}`;
+  return all.some((o) => o.id !== t.id && o.cwd === t.cwd) ? `${name} ${numbers.get(t.id)}` : name;
 }
+// Folders opened from "<repo> worktrees" that are not the session's places, per session: their terminals stay in its
+// panel for as long as the terminals themselves live (the app's life).
+const openedElsewhere = new Map<string, Set<string>>();
 
 /**
  * Shows one terminal while it is on screen. The process and its scrollback live in the backend
@@ -100,30 +105,68 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
 }
 
 /**
- * The terminals of every place the session has (its folder, its project's, its child sessions', and every worktree git lists
- * for their repos), one tab each. Opening the panel with none starts one; "Open terminal in…" from a session menu opens that one.
+ * The terminals of every place the session has (its folder, its pull requests' worktrees in any linked repo, its
+ * project's and child sessions' folders, every worktree git lists for their repos, and any worktree of a linked repo it
+ * opened one in), one tab each, two side by side on demand. Opening the panel with none starts one; "Open terminal in…"
+ * from a session menu opens that one; "Run…" opens one per chosen place with a command typed in.
  */
 export function Terminals({ session, onClose }: { session: Session; onClose?: () => void }) {
   const app = useApp();
-  const places = useQuery(() => api.sessionPlaces(session.id), [session.id, session.cwd], `places:${session.id}`);
-  const choices = terminalFolders(session.cwd, places.data ?? []);
-  const folders = choices.map((c) => c.path);
-  const several = folders.length > 1;
-  const named = (cwd: string) => (several ? (choices.find((c) => c.path === cwd)?.label ?? baseName(cwd)) : undefined);
+  const places = useQuery(() => api.sessionTerminalPlaces(session.id), [session.id, session.cwd], `terminal-places:${session.id}`);
+  const linked = useQuery(() => api.linkedRepoPlaces(), [], "linked-repo-places");
+  const choices = terminalChoices(session.cwd, places.data ?? [], linked.data);
+  const elsewhere = openedElsewhere.get(session.id) ?? new Set<string>();
+  const own = (cwd: string | null) => cwd === session.cwd || (places.data ?? []).some((p) => p.path === cwd);
+  const folders = [...new Set([session.cwd, ...(places.data ?? []).map((p) => p.path), ...elsewhere])];
+  const named = (cwd: string) => choices.find((c) => c.path === cwd)?.label ?? (cwd === "~" ? "Home" : baseName(cwd));
   const list = useQuery(async () => (await Promise.all(folders.map((cwd) => api.terminalsList(cwd)))).flat(), [folders.join("\n")]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [run, busy] = useAction(app.fail);
+  // Side by side: the terminal beside the active one, and which of the two the next tab click puts a terminal in.
+  const [split, setSplit] = useState(false);
+  const [besideId, setBesideId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<0 | 1>(0);
+  const [running, setRunning] = useState(false);
+  const [run] = useAction(app.fail);
   const mount = useRef<HTMLDivElement>(null);
+  const mountBeside = useRef<HTMLDivElement>(null);
   const terminals = list.data ?? [];
   const active = terminals.find((t) => t.id === activeId) ?? terminals[0];
+  const beside = split ? (terminals.find((t) => t.id === besideId && t.id !== active?.id) ?? terminals.find((t) => t.id !== active?.id)) : undefined;
   useTerminal(active?.id, mount, app.fail, list.reload);
+  useTerminal(beside?.id, mountBeside, app.fail, list.reload);
 
+  const remember = (cwd: string | null) => {
+    if (cwd && !own(cwd)) openedElsewhere.set(session.id, new Set([...elsewhere, cwd]));
+  };
   const open = (cwd: string | null = session.cwd) =>
     run(async () => {
+      remember(cwd);
       const t = await api.terminalOpen(cwd, COLS, ROWS);
       list.reload();
-      setActiveId(t.id);
+      show(t.id);
     });
+  /** Puts a terminal on screen: in the focused pane when two are shown, else as the one shown. */
+  const show = (id: string) => {
+    if (split && focus === 1) setBesideId(id);
+    else setActiveId(id);
+  };
+  /** "Run…": a terminal per place, in order; the first two side by side. */
+  const runIn = async (runs: PlannedRun[]) => {
+    const opened: TerminalInfo[] = [];
+    try {
+      for (const r of runs) {
+        remember(r.place.path);
+        opened.push(await api.terminalRun(r.place.path, r.repo, r.command, COLS, ROWS));
+      }
+      setRunning(false);
+    } catch (e) {
+      app.fail(e instanceof Error ? e.message : String(e));
+    }
+    list.reload();
+    const [first, second] = opened;
+    if (first) setActiveId(first.id);
+    if (second) (setBesideId(second.id), setSplit(true), setFocus(0));
+  };
   const close = (id: string) =>
     run(async () => {
       await api.terminalClose(id);
@@ -144,30 +187,39 @@ export function Terminals({ session, onClose }: { session: Session; onClose?: ()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.data, asked]);
 
-  // One shell needs no tab row: "New terminal" is then in the panel's "…".
-  const starts: MenuItem[] = several
-    ? choices.map((c, n) => ({ label: c.label, title: c.title, section: n === 0 ? "New terminal" : undefined, onSelect: () => void open(c.path) }))
-    : [{ label: "New terminal", icon: "terminal", disabled: busy, onSelect: () => void open() }];
-  const inPanel = usePanelMenu(terminals.length < 2 ? starts : []);
+  const toItem = (c: TerminalChoice, n: number): MenuItem => ({ label: c.label, title: c.title, hint: c.hint, section: c.section !== choices[n - 1]?.section ? c.section : undefined, onSelect: () => void open(c.path) });
+  const starts: MenuItem[] = [
+    ...choices.map(toItem),
+    ...(linked.data === undefined && !linked.error ? [{ label: "Finding worktrees…", disabled: true, onSelect: () => {} }] : []),
+  ];
+  const runItem: MenuItem = { label: "Run…", icon: "play", title: "Run a command in each chosen place, each in its own terminal", onSelect: () => setRunning(true) };
+  // One shell needs no tab row: "New terminal" and "Run…" are then in the panel's "…".
+  const inPanel = usePanelMenu(terminals.length < 2 ? [runItem, ...starts] : []);
+  const pane = (t: TerminalInfo, ref: React.RefObject<HTMLDivElement | null>, n: 0 | 1) => (
+    <div className="term-mount" key={t.id} onMouseDown={() => setFocus(n)} title={split ? named(t.cwd) : undefined}>
+      <div className="term-host" ref={ref} />
+    </div>
+  );
 
   return (
     <>
       {(terminals.length >= 2 || !inPanel || onClose) && (
       <div className="side-panel-head terminals" role="tablist" aria-label="Terminals">
-        {terminals.map((t) => (
-          <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id} title={t.cwd} onClick={() => setActiveId(t.id)}>
-            <Icon name="terminal" />
-            <span className="tab-title">{label(t, named(t.cwd))}</span>
-            <button type="button" className="tab-close" aria-label={`Close ${label(t, named(t.cwd))}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
-              <Icon name="x" size="sm" />
-            </button>
-          </span>
-        ))}
-        {several ? (
-          <Menu icon="plus" label="New terminal" items={starts} />
-        ) : (
-          <IconButton icon="plus" label="New terminal" disabled={busy} onClick={() => void open()} />
-        )}
+        {terminals.map((t) => {
+          const name = label(t, named(t.cwd), terminals);
+          return (
+            <span key={t.id} className="tab" role="tab" aria-selected={t.id === active?.id || t.id === beside?.id} title={t.command ? `${t.cwd}\n${t.command}` : t.cwd} onClick={() => (t.id === active?.id ? setFocus(0) : t.id === beside?.id ? setFocus(1) : show(t.id))}>
+              <Icon name={t.command ? "play" : "terminal"} />
+              <span className="tab-title">{name}</span>
+              <button type="button" className="tab-close" aria-label={`Close ${name}`} onClick={(e) => (e.stopPropagation(), void close(t.id))}>
+                <Icon name="x" size="sm" />
+              </button>
+            </span>
+          );
+        })}
+        <Menu icon="plus" label="New terminal" items={starts} />
+        <IconButton icon="play" label="Run…" onClick={() => setRunning(true)} />
+        {terminals.length >= 2 && <IconButton icon="panel" label="Side by side" active={split} onClick={() => (setSplit(!split), setFocus(0))} />}
         {onClose && (
           <span className="tabstrip-end">
             <IconButton icon="x" label="Close" onClick={onClose} />
@@ -177,10 +229,13 @@ export function Terminals({ session, onClose }: { session: Session; onClose?: ()
       )}
       <QueryError error={places.error ?? list.error} retry={places.error ? places.reload : list.reload} />
       {active && (
-        <div className="term-mount" key={active.id}>
-          <div className="term-host" ref={mount} />
+        // One element whether one or two are shown, so showing the second does not move the first's xterm.
+        <div className="term-panes">
+          {pane(active, mount, 0)}
+          {beside && pane(beside, mountBeside, 1)}
         </div>
       )}
+      {running && <RunInPlaces cwd={session.cwd} places={places.data ?? []} onClose={() => setRunning(false)} onRun={runIn} />}
     </>
   );
 }

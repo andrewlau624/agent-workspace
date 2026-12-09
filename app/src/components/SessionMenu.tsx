@@ -15,7 +15,7 @@ import { Menu, type MenuItem } from "./ui";
 export function SessionMenu({ session, onRename, before = [] }: { session: Session; /** Absent where it cannot be renamed in place. */ onRename?: () => void; before?: (MenuItem | false | null | undefined)[] }) {
   const app = useApp();
   const [opened, setOpened] = useState(false);
-  const places = useQuery(() => (opened ? api.sessionPlaces(session.id) : Promise.resolve(undefined)), [opened, session.id, session.cwd]);
+  const places = useQuery(() => (opened ? api.sessionTerminalPlaces(session.id) : Promise.resolve(undefined)), [opened, session.id, session.cwd]);
   useEffect(() => {
     if (places.error) app.fail(places.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
