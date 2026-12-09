@@ -11,6 +11,8 @@ use crate::inspect::{store as settings, transcript, InspectService, LiveData};
 use crate::opencode::OpenCodeAdapter;
 use crate::routing::windows::RateLimitReport;
 use crate::routing::{ModelFactsService, UsageWindowService};
+use crate::timing::types::TurnTiming;
+use crate::timing::TurnTimingService;
 use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
@@ -687,7 +689,8 @@ impl AgentService {
             // Each model's share of the turn, for what models cost and how fast they write (`routing::facts`).
             AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => {
                 settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window)?;
-                self.record_model_turns(usage)
+                self.record_model_turns(usage)?;
+                self.record_turn_timing(usage)
             }
             // The plan's usage windows, app-wide (`routing::windows`).
             AgentEvent::Live { event: crate::live::LiveEvent::RateLimit { status, rate_limit_type, resets_at, utilization, is_using_overage, .. }, .. } => {
@@ -719,6 +722,14 @@ impl AgentService {
         let session = SessionService::new(&self.db).get(&usage.session_id)?.with_context(|| format!("a turn of session {} that has no row", usage.session_id))?;
         let facts = ModelFactsService::new(&self.db);
         usage.models.iter().try_for_each(|turn| facts.record(&usage.session_id, session.harness, turn))
+    }
+
+    /// Where the turn's time went (`timing`); a harness that reports no duration has nothing to split.
+    fn record_turn_timing(&self, usage: &crate::types::UsageEvent) -> Result<()> {
+        let Some(duration_ms) = usage.duration_ms else { return Ok(()) };
+        let session = SessionService::new(&self.db).get(&usage.session_id)?.with_context(|| format!("a turn of session {} that has no row", usage.session_id))?;
+        let turn = TurnTiming { duration_ms, api_ms: usage.duration_api_ms, model_calls: usage.num_turns, interrupted: usage.interrupted, tools: usage.tools.clone() };
+        TurnTimingService::new(&self.db).record(&usage.session_id, session.harness, &turn)
     }
 
     fn permission_item(&self, p: &PermissionRequest) -> Result<()> {

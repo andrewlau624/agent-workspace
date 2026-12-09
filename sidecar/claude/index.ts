@@ -35,7 +35,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { StreamState } from "./stream.ts";
-import { type ModelTotals, turnModels } from "./measure.ts";
+import { type ModelTotals, ToolClock, turnModels } from "./measure.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
 import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
@@ -80,6 +80,8 @@ interface Live extends Tracked<Queued> {
   /** The `modelUsage` of the latest result: the next turn's share is the difference (measure.ts). */
   modelUsageSeen?: Record<string, ModelTotals>;
   stream: StreamState;
+  /** Each tool call of the turn, timed (measure.ts), sent with the turn's `usage`. */
+  tools: ToolClock;
   /** Next-turn context not yet sent (`StartParams.context`, `send`'s `context`): it goes with the next message pushed. */
   context?: string;
 }
@@ -434,6 +436,7 @@ function open(sessionId: string, params: StartParams, resume: boolean): Live {
     state: "idle",
     idleSince: Date.now(),
     stream: new StreamState((event) => emitLive(sessionId, event), STREAM_FLUSH_MS),
+    tools: new ToolClock(),
     busy: false,
     queue: [],
     holdQueue: false,
@@ -479,6 +482,7 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
       const raw = message as unknown as Json;
       const uuid = typeof raw.uuid === "string" ? raw.uuid : null;
       const parent = message.parent_tool_use_id ?? null;
+      session.tools.onMessage(message.type, message.message.content, Boolean(parent));
       if (message.type === "assistant") {
         emitUsage(sessionId, message.message as unknown as Json, Boolean(parent));
         if (!parent && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
@@ -551,6 +555,9 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         durationMs: message.duration_ms ?? null,
         durationApiMs: message.duration_api_ms ?? null,
         numTurns: message.num_turns ?? null,
+        // Where the turn's time went besides the model: each tool call, timed (`timing::TurnTimingService`).
+        tools: session.tools.take() as unknown as Json[],
+        interrupted: session.turn.interrupted,
       });
       emit("finished", sessionId, {
         ok,

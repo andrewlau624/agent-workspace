@@ -1,0 +1,126 @@
+//! Records where each finished turn's time went and sums it up for `cockpit sessions timings`.
+use super::store::{self, ToolRow, TurnRow};
+use super::types::{TimingReport, ToolTiming, TurnTiming};
+use crate::claude::transcript::summarize_input;
+use anyhow::{Context, Result};
+use cockpit_core::types::Harness;
+use cockpit_core::Db;
+
+pub struct TurnTimingService<'a> {
+    db: &'a Db,
+}
+
+impl<'a> TurnTimingService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+
+    /// Records one finished turn and each of its tool calls.
+    pub fn record(&self, session_id: &str, harness: Harness, turn: &TurnTiming) -> Result<()> {
+        let ended_at = cockpit_core::now();
+        let tools = turn.tools.iter().map(tool_row).collect::<Result<Vec<_>>>()?;
+        store::insert_turn(
+            self.db,
+            &TurnRow { session_id, harness, ended_at: &ended_at, duration_ms: turn.duration_ms, api_ms: turn.api_ms, model_calls: turn.model_calls, tool_ms: main_thread_tool_ms(&turn.tools), interrupted: turn.interrupted, tools },
+        )
+    }
+
+    /// The turns ended at or after `since` (RFC3339): totals, each tool's share, and the slowest `limit` calls and turns.
+    pub fn report(&self, since: &str, limit: usize) -> Result<TimingReport> {
+        let sums = store::turn_sums(self.db, since)?;
+        Ok(TimingReport {
+            since: since.to_owned(),
+            turns: sums.turns,
+            interrupted_turns: sums.interrupted,
+            duration_ms: sums.duration_ms,
+            api_ms: sums.api_ms,
+            tool_ms: sums.tool_ms,
+            model_calls: sums.model_calls,
+            by_tool: store::by_tool(self.db, since)?,
+            slowest_calls: store::slowest_calls(self.db, since, limit)?,
+            slowest_turns: store::slowest_turns(self.db, since, limit)?,
+        })
+    }
+}
+
+fn tool_row(t: &ToolTiming) -> Result<ToolRow> {
+    let started = chrono::DateTime::from_timestamp_millis(t.started_at_ms).with_context(|| format!("tool call {} started at {} ms, not a time", t.tool_use_id, t.started_at_ms))?;
+    Ok(ToolRow {
+        tool_use_id: t.tool_use_id.clone(),
+        tool: t.tool.clone(),
+        summary: summarize_input(&t.tool, &t.input),
+        started_at: started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ms: t.ms,
+        subagent: t.subagent,
+        background: t.background,
+        is_error: t.is_error,
+        finished: t.finished,
+    })
+}
+
+/// Wall time covered by the main thread's tool calls: calls that ran side by side count once.
+/// Subagents' calls run inside their `Agent` call, which is already covered.
+fn main_thread_tool_ms(tools: &[ToolTiming]) -> u64 {
+    let mut spans: Vec<(i64, i64)> = tools.iter().filter(|t| !t.subagent).map(|t| (t.started_at_ms, t.started_at_ms.saturating_add_unsigned(t.ms))).collect();
+    spans.sort_unstable();
+    let mut covered = 0u64;
+    let mut current: Option<(i64, i64)> = None;
+    for (start, end) in spans {
+        current = match current {
+            Some((s, e)) if start <= e => Some((s, e.max(end))),
+            Some((s, e)) => {
+                covered += (e - s).unsigned_abs();
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    covered + current.map_or(0, |(s, e)| (e - s).unsigned_abs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.migrate(crate::NAMESPACE, crate::MIGRATIONS).unwrap();
+        (dir, db)
+    }
+
+    fn call(id: &str, tool: &str, input: serde_json::Value, start: i64, ms: u64) -> ToolTiming {
+        ToolTiming { tool_use_id: id.into(), tool: tool.into(), input, started_at_ms: start, ms, finished: true, is_error: Some(false), ..Default::default() }
+    }
+
+    #[test]
+    fn a_turn_splits_into_model_and_tool_time_with_its_slowest_calls_named() {
+        let (_dir, db) = db();
+        let svc = TurnTimingService::new(&db);
+        let t0 = 1_800_000_000_000;
+        // Two Bash calls side by side (10s and 4s, overlapping), a subagent's Read inside an Agent call, and a
+        // test run the user interrupted after 30s.
+        let tools = vec![
+            call("a", "Bash", json!({ "command": "gh run watch 123" }), t0, 10_000),
+            call("b", "Bash", json!({ "command": "git status" }), t0 + 2_000, 4_000),
+            call("c", "Agent", json!({ "description": "find the seam" }), t0 + 20_000, 5_000),
+            ToolTiming { subagent: true, ..call("d", "Read", json!({ "file_path": "/x.rs" }), t0 + 21_000, 1_000) },
+            ToolTiming { finished: false, is_error: None, ..call("e", "Bash", json!({ "command": "cargo test" }), t0 + 30_000, 30_000) },
+        ];
+        svc.record("s1", Harness::ClaudeCode, &TurnTiming { duration_ms: 80_000, api_ms: Some(20_000), model_calls: Some(6), interrupted: true, tools }).unwrap();
+        svc.record("s2", Harness::Codex, &TurnTiming { duration_ms: 5_000, ..Default::default() }).unwrap();
+
+        let r = svc.report("2000-01-01T00:00:00Z", 2).unwrap();
+        // Tool time: 10s (a and b overlap) + 5s (c; d is inside it) + 30s (e).
+        assert_eq!((r.turns, r.interrupted_turns, r.duration_ms, r.api_ms, r.tool_ms, r.model_calls), (2, 1, 85_000, 20_000, 45_000, 6));
+        let bash = r.by_tool.iter().find(|t| t.tool == "Bash").unwrap();
+        assert_eq!((bash.calls, bash.total_ms, bash.max_ms, bash.unfinished), (3, 44_000, 30_000, 1));
+        assert_eq!(r.by_tool[0].tool, "Bash");
+        assert_eq!(r.slowest_calls.iter().map(|c| (c.summary.as_str(), c.finished)).collect::<Vec<_>>(), [("cargo test", false), ("gh run watch 123", true)]);
+        assert_eq!(r.slowest_turns.iter().map(|t| (t.session_id.as_str(), t.interrupted)).collect::<Vec<_>>(), [("s1", true), ("s2", false)]);
+        assert_eq!(r.slowest_turns[1].api_ms, None);
+        // Nothing ended after now.
+        assert_eq!(svc.report("2999-01-01T00:00:00Z", 2).unwrap().turns, 0);
+    }
+}

@@ -607,6 +607,8 @@ fn usage_event(thread: &str, usage: &Value) -> UsageEvent {
         subagent: false,
         // Codex's events name no model per turn and report no cost: its models are not measured.
         models: Vec::new(),
+        // Codex reports a turn's duration only: its time is not split into model and tools.
+        ..Default::default()
     }
 }
 

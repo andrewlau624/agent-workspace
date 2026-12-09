@@ -754,6 +754,12 @@ modelFacts(): Promise<ModelFacts[]>                                   // model_f
   tokens (input and cache included) over the turns that reported a cost. A model never used reads its OpenCode list price
   (`model_prices`, from `opencode models --verbose`); otherwise it is "not measured yet". Rows: Settings → Usage's model
   table, the fallback rows, the composer's model menu (`hint`), the spawn card's Model menu, and `list_agents`.
+- Turn timings (`timing::TurnTimingService`, tables `turn_timings` and `tool_timings`): where each hosted turn's time
+  went, from the turn's `UsageEvent` (`duration_ms`, `duration_api_ms`, `num_turns`, `interrupted`, `tools`). Claude
+  Code: the sidecar times each tool call from the assistant message with its `tool_use` to the user message with its
+  `tool_result` (`sidecar/claude/measure.ts`, `ToolClock`); a call still running when the turn ends is kept as
+  unfinished. A turn's `tool_ms` is the wall time the main thread's calls cover (overlaps once). Codex: duration only.
+  Terminal sessions are not timed. Read with `cockpit sessions timings [--hours N] [--json]`; no screen shows it yet.
 - Usage windows (`UsageWindowService`, table `usage_windows`): the latest state of each window (`five_hour`, `seven_day`, …:
   `used_percent` 0…100, `resets_at`, `status`, `is_using_overage`), written by every session's `rate_limit_event`
   (`LiveEvent::RateLimit`, in `AgentService::apply`) and every `sessionPlanUsage` read. A window past its reset time reads

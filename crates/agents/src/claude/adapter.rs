@@ -395,6 +395,20 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 cache_write_tokens: count("cache_creation_input_tokens"),
                 cost_usd: raw.get("costUsd").and_then(Value::as_f64),
                 duration_ms: raw.get("durationMs").and_then(Value::as_u64),
+                duration_api_ms: raw.get("durationApiMs").and_then(Value::as_u64),
+                num_turns: raw.get("numTurns").and_then(Value::as_u64),
+                interrupted: raw.get("interrupted").and_then(Value::as_bool).unwrap_or(false),
+                // The sidecar's timed tool calls (`measure.ts` `ToolClock`), already in `ToolTiming`'s shape.
+                tools: match raw.get("tools").filter(|t| !t.is_null()) {
+                    Some(tools) => match serde_json::from_value(tools.clone()) {
+                        Ok(tools) => tools,
+                        Err(e) => {
+                            eprintln!("cockpit: the sidecar's tool timings have an unexpected shape, not timed: {e}");
+                            Vec::new()
+                        }
+                    },
+                    None => Vec::new(),
+                },
                 context_tokens: raw.get("contextTokens").and_then(Value::as_u64),
                 context_window: raw.get("contextWindow").and_then(Value::as_u64),
                 subagent: raw.get("subagent").and_then(Value::as_bool).unwrap_or(false),
@@ -850,6 +864,12 @@ mod tests {
         let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "models": [share]}), &live);
         let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
         assert_eq!((u.models[0].model.as_str(), u.models[0].cost_usd, u.models[0].generation_ms), ("claude-a", Some(0.01), Some(300)));
+        // Where the turn's time went, as the sidecar sends it (measure.ts `ToolClock`).
+        let call = json!({"tool_use_id": "t1", "tool": "Bash", "input": {"command": "make"}, "started_at_ms": 1_800_000_000_000_i64, "ms": 4000, "subagent": false, "background": false, "is_error": null, "finished": false});
+        let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "durationMs": 9000, "durationApiMs": 3000, "numTurns": 4, "interrupted": true, "tools": [call]}), &live);
+        let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
+        assert_eq!((u.duration_ms, u.duration_api_ms, u.num_turns, u.interrupted), (Some(9000), Some(3000), Some(4), true));
+        assert_eq!((u.tools[0].tool.as_str(), u.tools[0].ms, u.tools[0].is_error, u.tools[0].finished), ("Bash", 4000, None, false));
         assert_eq!(translate(&json!({"type": "compacted", "sessionId": "s1", "trigger": "auto", "preTokens": 150000, "postTokens": null}), &live), [AgentEvent::Compacted { session_id: "s1".into(), trigger: Some("auto".into()), pre_tokens: Some(150000), post_tokens: None }]);
     }
 }

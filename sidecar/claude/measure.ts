@@ -62,3 +62,72 @@ export function turnModels(before: Record<string, ModelTotals>, now: Record<stri
   }
   return [...turns.values()];
 }
+
+/** The Rust side's `timing::types::ToolTiming`: one tool call, from its `tool_use` to its `tool_result`. */
+export interface ToolTiming {
+  tool_use_id: string;
+  tool: string;
+  /** The call's input, for the Rust side's one-line summary of it (`transcript::summarize_input`). */
+  input: unknown;
+  /** When it was asked for (epoch ms): tool calls of one turn can overlap. */
+  started_at_ms: number;
+  ms: number;
+  /** Called inside a subagent (its message carried a `parent_tool_use_id`). */
+  subagent: boolean;
+  /** Its input asked to run in the background (`run_in_background`), so its result came back at once. */
+  background: boolean;
+  /** The result was an error; `null`: the call never finished. */
+  is_error: boolean | null;
+  /** `false`: the turn ended (an interrupt, a failure) with the call still running; `ms` runs to that end. */
+  finished: boolean;
+}
+
+interface Running {
+  tool: string;
+  input: unknown;
+  startedAt: number;
+  subagent: boolean;
+  background: boolean;
+}
+
+type Block = { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; is_error?: unknown };
+
+/** Times each tool call of a turn, from the assistant message that asked for it to the user message with its result. */
+export class ToolClock {
+  private running = new Map<string, Running>();
+  private done: ToolTiming[] = [];
+  private now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  /** One `assistant` or `user` message's content; `subagent`: it carried a `parent_tool_use_id`. */
+  onMessage(role: "assistant" | "user", content: unknown, subagent: boolean): void {
+    if (!Array.isArray(content)) return;
+    for (const block of content as Block[]) {
+      if (role === "assistant" && block.type === "tool_use" && typeof block.id === "string") {
+        const input = (block.input ?? {}) as { run_in_background?: unknown };
+        this.running.set(block.id, { tool: String(block.name ?? ""), input: block.input ?? null, startedAt: this.now(), subagent, background: input.run_in_background === true });
+      } else if (role === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        const call = this.running.get(block.tool_use_id);
+        if (!call) continue;
+        this.running.delete(block.tool_use_id);
+        this.done.push(this.timing(block.tool_use_id, call, block.is_error === true, true));
+      }
+    }
+  }
+
+  /** The turn ended: every call timed since the last `take`, those still running marked unfinished. */
+  take(): ToolTiming[] {
+    const out = this.done;
+    for (const [id, call] of this.running) out.push(this.timing(id, call, null, false));
+    this.running.clear();
+    this.done = [];
+    return out;
+  }
+
+  private timing(id: string, call: Running, isError: boolean | null, finished: boolean): ToolTiming {
+    return { tool_use_id: id, tool: call.tool, input: call.input, started_at_ms: call.startedAt, ms: Math.max(0, this.now() - call.startedAt), subagent: call.subagent, background: call.background, is_error: isError, finished };
+  }
+}

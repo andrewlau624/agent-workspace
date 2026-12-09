@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod opencode;
 pub mod routing;
 pub mod service;
+pub mod timing;
 pub mod types;
 
 pub use adapter::AgentAdapter;
@@ -35,6 +36,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 6, sql: include_str!("../migrations/006_session_launches.sql") },
     Migration { version: 7, sql: include_str!("../migrations/007_profile_subagents.sql") },
     Migration { version: 8, sql: include_str!("../migrations/008_routing.sql") },
+    Migration { version: 9, sql: include_str!("../migrations/009_timing.sql") },
 ];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.

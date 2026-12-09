@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { turnModels, type ModelTotals } from "./measure.ts";
+import { ToolClock, turnModels, type ModelTotals } from "./measure.ts";
 import { StreamState } from "./stream.ts";
 
 const totals = (input: number, output: number, cost: number): ModelTotals => ({ inputTokens: input, outputTokens: output, cacheReadInputTokens: 10 * input, cacheCreationInputTokens: 0, costUSD: cost });
@@ -34,4 +34,24 @@ test("the stream times each response from message_start to message_stop, per mod
   stream.onEvent({ type: "message_stop" }, "toolu_1");
   expect(stream.takeGenerated()).toEqual([{ model: "claude-opus-5", outputTokens: 170, ms: 2000 }]);
   expect(stream.takeGenerated()).toEqual([]);
+});
+
+test("a tool call is timed from its tool_use to its tool_result; one still running at the turn's end is unfinished", () => {
+  let t = 1000;
+  const clock = new ToolClock(() => t);
+  clock.onMessage("assistant", [{ type: "text", text: "x" }, { type: "tool_use", id: "a", name: "Bash", input: { command: "make" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "sleep 9", run_in_background: true } }], false);
+  t = 1200;
+  clock.onMessage("user", [{ type: "tool_result", tool_use_id: "b", content: "started" }], false);
+  clock.onMessage("assistant", [{ type: "tool_use", id: "c", name: "Read", input: {} }], true);
+  t = 4000;
+  clock.onMessage("user", [{ type: "tool_result", tool_use_id: "a", is_error: true, content: "boom" }], false);
+  // A result whose call this clock never saw (the session was reopened mid-turn) is not a timing.
+  clock.onMessage("user", [{ type: "tool_result", tool_use_id: "zz" }], false);
+  t = 5000;
+  expect(clock.take()).toEqual([
+    { tool_use_id: "b", tool: "Bash", input: { command: "sleep 9", run_in_background: true }, started_at_ms: 1000, ms: 200, subagent: false, background: true, is_error: false, finished: true },
+    { tool_use_id: "a", tool: "Bash", input: { command: "make" }, started_at_ms: 1000, ms: 3000, subagent: false, background: false, is_error: true, finished: true },
+    { tool_use_id: "c", tool: "Read", input: {}, started_at_ms: 1200, ms: 3800, subagent: true, background: false, is_error: null, finished: false },
+  ]);
+  expect(clock.take()).toEqual([]);
 });

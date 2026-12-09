@@ -291,6 +291,17 @@ pub enum SessionsCmd {
         dir: Option<PathBuf>,
         query: Option<String>,
     },
+    /// Where hosted sessions' turns spent their time: the model, each tool, the slowest calls and turns.
+    Timings {
+        /// Only turns that ended in the last this many hours.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        /// How many of the slowest calls and turns to list.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// The prompts a session can be rewound to.
     Checkpoints { id: String },
     /// The session's checklist (TodoWrite / task list) as it stands.
@@ -411,6 +422,37 @@ pub fn run(db: &Db, host: &Host, cmd: Cmd) -> Result<()> {
     }
 }
 
+fn print_timings(r: &crate::timing::types::TimingReport, hours: u32) {
+    if r.turns == 0 {
+        println!("no turns timed in the last {hours}h (only sessions the app hosts are timed)");
+        return;
+    }
+    let secs = |ms: u64| ms as f64 / 1000.0;
+    let share = |ms: u64| if r.duration_ms == 0 { 0.0 } else { 100.0 * ms as f64 / r.duration_ms as f64 };
+    let other = r.duration_ms.saturating_sub(r.api_ms + r.tool_ms);
+    println!("{} turns in the last {hours}h ({} interrupted), {:.0}s in all", r.turns, r.interrupted_turns, secs(r.duration_ms));
+    println!("  model  {:>8.0}s {:>4.0}%  ({} responses, {:.1}s each)", secs(r.api_ms), share(r.api_ms), r.model_calls, if r.model_calls == 0 { 0.0 } else { secs(r.api_ms) / r.model_calls as f64 });
+    println!("  tools  {:>8.0}s {:>4.0}%", secs(r.tool_ms), share(r.tool_ms));
+    println!("  other  {:>8.0}s {:>4.0}%  (hooks, startup, between calls)", secs(other), share(other));
+    if r.api_ms > r.duration_ms {
+        println!("  (Claude Code reports more API time than turn time here: read the model share as approximate)");
+    }
+    println!("\nby tool                          calls    total      avg      max  unfinished  errors");
+    for t in &r.by_tool {
+        println!("  {:<30} {:>5} {:>7.0}s {:>7.1}s {:>7.0}s {:>11} {:>7}", t.tool, t.calls, secs(t.total_ms), secs(t.total_ms) / t.calls.max(1) as f64, secs(t.max_ms), t.unfinished, t.errors);
+    }
+    println!("\nslowest calls");
+    for c in &r.slowest_calls {
+        let marks = format!("{}{}", if c.subagent { " [subagent]" } else { "" }, if c.finished { "" } else { " [unfinished]" });
+        println!("  {:>7.0}s  {:<10} {}  {}{marks}  ({})", secs(c.ms), c.tool, c.session_id.get(..8).unwrap_or(&c.session_id), c.summary, c.started_at);
+    }
+    println!("\nslowest turns");
+    for t in &r.slowest_turns {
+        let api = t.api_ms.map_or("-".to_owned(), |ms| format!("{:.0}s", secs(ms)));
+        println!("  {:>7.0}s  model {:>6}  tools {:>6.0}s  {}  {}{}", secs(t.duration_ms), api, secs(t.tool_ms), t.session_id.get(..8).unwrap_or(&t.session_id), t.ended_at, if t.interrupted { "  [interrupted]" } else { "" });
+    }
+}
+
 fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().context("start async runtime")
 }
@@ -471,6 +513,16 @@ async fn sessions(db: &Db, cmd: SessionsCmd, host: &Host) -> Result<()> {
             names.sort();
             for (id, name) in names {
                 println!("{id}\t{name}");
+            }
+            Ok(())
+        }
+        SessionsCmd::Timings { hours, limit, json } => {
+            let since = (chrono::Utc::now() - chrono::Duration::hours(i64::from(hours))).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let report = crate::timing::TurnTimingService::new(db).report(&since, limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_timings(&report, hours);
             }
             Ok(())
         }

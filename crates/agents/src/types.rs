@@ -55,8 +55,20 @@ pub struct UsageEvent {
     pub cache_write_tokens: u64,
     /// `Turn` only: the session's total cost so far, as Claude Code reports it.
     pub cost_usd: Option<f64>,
-    /// `Turn` only.
+    /// `Turn` only: the whole turn.
     pub duration_ms: Option<u64>,
+    /// `Turn` only: waiting on model responses, as Claude Code reports it (`duration_api_ms`).
+    #[serde(default)]
+    pub duration_api_ms: Option<u64>,
+    /// `Turn` only: model responses in the turn.
+    #[serde(default)]
+    pub num_turns: Option<u64>,
+    /// `Turn` only: the user stopped the turn.
+    #[serde(default)]
+    pub interrupted: bool,
+    /// `Turn` only: each tool call, timed, for `timing::TurnTimingService`.
+    #[serde(default)]
+    pub tools: Vec<crate::timing::types::ToolTiming>,
     /// `Turn` only: tokens in the context window now, as Claude Code's `/context` counts them.
     pub context_tokens: Option<u64>,
     /// `Turn` only: the size of the session's context window.
