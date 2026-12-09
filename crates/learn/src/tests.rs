@@ -5,6 +5,7 @@ use crate::evaluate::{Evaluator, Validation};
 use crate::service::{LearnService, NewCandidate};
 use crate::types::*;
 use anyhow::Result;
+use cockpit_core::automation::{AutomationStep, Automations, SessionAutomation};
 use cockpit_core::hook::HookEvent;
 use cockpit_core::inbox::InboxService;
 use cockpit_core::types::Harness;
@@ -746,4 +747,88 @@ fn pull_reviews_queues_each_comment_once() {
     assert_eq!(svc.pull_reviews(&Gh, "o/n", false, None).unwrap(), 0);
     let c = svc.store().candidates(None).unwrap().remove(0);
     assert_eq!((c.source, c.quote.as_str(), c.source_ref.as_deref()), (CandidateSource::PrReview, "Return the error instead of unwrapping", Some("https://github.com/o/n/pull/1#r1")));
+}
+
+/// Automations as ops would hand them over: session `s1` was started by `automation`; `check` records each text
+/// it is shown and refuses one when `refuse` is set.
+struct FakeAutomations {
+    automation: SessionAutomation,
+    refuse: Option<&'static str>,
+    checked: RefCell<Vec<String>>,
+}
+
+impl Automations for FakeAutomations {
+    fn of_session(&self, session_id: &str) -> Result<Option<SessionAutomation>> {
+        Ok((session_id == "s1").then(|| self.automation.clone()))
+    }
+    fn check(&self, file: &Path, text: &str) -> Result<()> {
+        assert_eq!(file, self.automation.file);
+        self.checked.borrow_mut().push(text.to_owned());
+        match self.refuse {
+            Some(why) => anyhow::bail!("{why}"),
+            None => Ok(()),
+        }
+    }
+}
+
+const CI_FIX: &str = "name: ci-fix\ndescription: Fix failing checks\ntrigger:\n  github: ci_failed\n# the user's comment stays\nprompt: |\n  Fix the failing check on {{ pr.url }}.\n\n  Keep the diff small.\n\nmax_cost: 2\n";
+
+fn automation(e: &Env, name: &str, text: &str, step: AutomationStep) -> FakeAutomations {
+    let file = e.root().join("workflows").join(format!("{name}.yaml"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    FakeAutomations { automation: SessionAutomation { name: name.into(), file, step }, refuse: None, checked: RefCell::new(vec![]) }
+}
+
+#[test]
+fn in_an_automations_session_how_it_works_goes_to_its_prompt_and_taste_keeps_its_target() {
+    let e = env();
+    let ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let svc = e.svc().with_automations(&ops);
+    e.skill("deploy", "---\nname: deploy\ndescription: d\n---\n\n# Deploy\n");
+    e.note("rerun only the failing job", None, true);
+    e.note("we use pnpm here", None, true);
+    e.note("never force-push", None, true);
+    e.note("early returns please", None, true);
+    e.note("explain the answer first", None, false);
+    e.note("you forgot the smoke test", Some("deploy"), true);
+    let distiller = fake(vec![
+        accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global),
+        accept("Use pnpm for every package command", RuleKind::ProjectConvention, Scope::Project),
+        accept("Never force-push a branch", RuleKind::NeverDo, Scope::Global),
+        accept("Use early returns instead of nesting", RuleKind::CodeStyle, Scope::Global),
+        accept("Lead with the answer", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Run the smoke test after deploying", RuleKind::Workflow, Scope::Global),
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let made: Vec<(TargetKind, ProposalState)> = ids.iter().map(|id| svc.store().proposal(id).unwrap()).map(|p| (p.target_kind, p.state)).collect();
+    assert_eq!(made, [
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Profile, ProposalState::Approved),
+        (TargetKind::Profile, ProposalState::Approved),
+        (TargetKind::Skill, ProposalState::Approved),
+    ], "the user's taste keeps its own target; an active skill still wins");
+    assert!(e.profile().contains("- Use early returns instead of nesting") && e.profile().contains("- Lead with the answer"));
+}
+
+#[test]
+fn a_run_automation_or_a_session_the_user_started_is_not_targeted() {
+    let e = env();
+    let ops = automation(&e, "nightly", "name: nightly\ntrigger:\n  schedule: daily 09:00\nrun: make nightly\n", AutomationStep::Run);
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, false);
+    let ids = svc.process(&fake(vec![accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::Lessons);
+    assert_eq!(std::fs::read_to_string(&ops.automation.file).unwrap(), "name: nightly\ntrigger:\n  schedule: daily 09:00\nrun: make nightly\n");
+    assert!(ops.checked.borrow().is_empty());
+
+    // A session no automation started (only `s1` has one).
+    let prompt = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let svc = e.svc().with_automations(&prompt);
+    svc.enqueue(NewCandidate { source: CandidateSource::Explicit, quote: "keep diffs small", evidence: "", session_id: Some("typed-by-me"), cwd: None, skill: None, source_ref: None }).unwrap();
+    let ids = svc.process(&fake(vec![accept("Keep each diff under 200 lines", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::Lessons);
+    assert_eq!(std::fs::read_to_string(&prompt.automation.file).unwrap(), CI_FIX);
 }

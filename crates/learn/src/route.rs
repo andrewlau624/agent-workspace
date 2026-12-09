@@ -76,24 +76,22 @@ pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled, aut
         }
         add(TargetKind::Lessons, if global { LESSONS_GLOBAL } else { LESSONS_REPO }, None, vec![text])
     };
-    // A correction in a session an automation started fixes that automation's prompt (a `run:` automation has none).
-    let in_automation = || automation.and_then(prompt_target).map(|file| add(TargetKind::Automation, file, Some(SECTION_AUTOMATION), vec![draft.line()]));
     // A prohibition goes to a hook when one can detect it: prose is not enforced.
-    if draft.kind == RuleKind::NeverDo {
-        return match (&d.hook, &repo) {
-            (Some(hook), Some(root)) => {
-                let name = slug(&draft.rule);
-                add(TargetKind::Hook, root.join(format!(".claude/hookify.{name}.local.md")), None, hook_file(&name, hook, &draft.rule, &draft.why))
-            }
-            _ => in_automation().unwrap_or_else(lessons),
-        };
+    if let (RuleKind::NeverDo, Some(hook), Some(root)) = (draft.kind, &d.hook, &repo) {
+        let name = slug(&draft.rule);
+        return add(TargetKind::Hook, root.join(format!(".claude/hookify.{name}.local.md")), None, hook_file(&name, hook, &draft.rule, &draft.why));
     }
-    // A correction made while a skill was running fixes that skill.
-    if let Some(file) = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd)) {
+    let skill = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd));
+    // A correction made while a skill was running fixes that skill (a prohibition no hook detects goes to lessons).
+    if let (Some(file), false) = (&skill, draft.kind == RuleKind::NeverDo) {
         return add(TargetKind::Skill, file, Some(SECTION_SKILL), vec![draft.line()]);
     }
-    if let Some(routed) = in_automation() {
-        return routed;
+    // How an automation works, the conventions of the code it touches and what it must never do, said in a session
+    // the automation started, fix that automation's prompt (a `run:` automation has none). Code and explanation
+    // style are the user's taste, not the automation's, and keep their own targets.
+    let about_the_run = matches!(draft.kind, RuleKind::Workflow | RuleKind::ProjectConvention | RuleKind::NeverDo);
+    if let (true, None, Some(file)) = (about_the_run, &skill, automation.and_then(prompt_target)) {
+        return add(TargetKind::Automation, file, Some(SECTION_AUTOMATION), vec![draft.line()]);
     }
     match draft.kind {
         RuleKind::CodeStyle => add(TargetKind::Profile, paths.profile_file(), Some(SECTION_CODE), vec![draft.line()]),
