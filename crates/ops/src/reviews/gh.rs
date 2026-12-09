@@ -66,6 +66,19 @@ impl Gh {
         self.write(&args, (!body.trim().is_empty()).then_some(body), repo, number)
     }
 
+    /// The workflow runs on commit `sha` of `repo` that ended failed (GitHub's run conclusions `failure`, `timed_out`,
+    /// `startup_failure`): the ones `gh run rerun --failed` can start again. Read only.
+    pub fn failed_runs(&self, repo: &str, number: i64, sha: &str) -> Result<Vec<i64>> {
+        let raw = self.ok_for(&["run", "list", "--repo", repo, "--commit", sha, "--json", "databaseId,status,conclusion", "--limit", "100"], Some((repo, number)))?;
+        let runs: Vec<Value> = serde_json::from_str(raw.trim()).context("gh run list did not print a JSON list")?;
+        Ok(runs.iter().filter(|r| r["status"] == "completed" && matches!(r["conclusion"].as_str(), Some("failure" | "timed_out" | "startup_failure"))).filter_map(|r| r["databaseId"].as_i64()).collect())
+    }
+
+    /// Starts the failed jobs of run `run` of pull request `repo`#`number` again (`gh run rerun --failed`).
+    pub fn rerun_failed(&self, repo: &str, number: i64, run: i64) -> Result<()> {
+        self.write(&["run", "rerun", &run.to_string(), "--failed", "--repo", repo], None, repo, number)
+    }
+
     /// The failure of a call, classified only from typed answers: gh's exit status, and for a call about one pull
     /// request the HTTP status and rate-limit headers of `GET repos/{repo}/issues/{number}` (an issue and a pull
     /// request share that endpoint; only a pull request has `pull_request`). gh's error text is kept as the detail.

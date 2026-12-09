@@ -43,6 +43,8 @@ export interface RrwBackend {
   prDiff(repo: string, number: number): Promise<FileChange[]>;
   /** Submits the user's review through `gh pr review`. Writes to GitHub: call it only after a confirmation naming the pull request. A comment or request for changes needs a body. */
   prReview(repo: string, number: number, event: ReviewEvent, body: string): Promise<void>;
+  /** Re-runs the failed jobs of the failed GitHub Actions runs on the head commit (`gh run rerun --failed`); resolves with how many runs. Rejects when there is none. Call after a confirmation. */
+  prRerunFailed(repo: string, number: number): Promise<number>;
   /** A review run ended (the same `Review` `reviewRun` resolves with). */
   onReviewFinished(callback: (review: Review) => void): Unsubscribe;
 
@@ -85,6 +87,7 @@ export const rrwReal: RrwBackend = {
   prDetails: (repo, number, analyze) => invoke("pr_details", { repo, number, analyze: analyze ?? null }),
   prDiff: (repo, number) => invoke("pr_diff", { repo, number }),
   prReview: (repo, number, event, body) => invoke("pr_review", { repo, number, event, body }),
+  prRerunFailed: (repo, number) => invoke("pr_rerun_failed", { repo, number }),
   onReviewFinished: (callback) => on(REVIEW_FINISHED, callback),
 
 

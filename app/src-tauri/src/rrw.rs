@@ -116,6 +116,14 @@ pub async fn pr_review(db: State<'_, Db>, repo: String, number: i64, event: Revi
     blocking(move || logged(&db, "rrw.pr_review", with_reviews(&db, |svc| svc.submit_review(&repo, number, event, &body)))).await
 }
 
+/// Re-runs the failed jobs of the failed workflow runs on the pull request's head commit (`gh run rerun --failed`);
+/// returns how many runs. Called only after a confirmation.
+#[tauri::command]
+pub async fn pr_rerun_failed(db: State<'_, Db>, repo: String, number: i64) -> CmdResult<usize> {
+    let db = db.inner().clone();
+    blocking(move || logged(&db, "rrw.pr_rerun_failed", with_reviews(&db, |svc| svc.rerun_failed_checks(&repo, number)))).await
+}
+
 // ───────── wiki ─────────
 
 /// Generates or refreshes the project's wiki and returns the report (minutes on a first run;

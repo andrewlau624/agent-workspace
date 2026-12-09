@@ -103,6 +103,7 @@ export const checks: Record<string, Check[]> = {
   "wi-431": [
     { work_item_id: "wi-431", number: 431, name: "lint", status: "completed", conclusion: "success", failed: false, url: "https://github.com/acme/ledger-api/actions/runs/1", completed_at: ago(40) },
     { work_item_id: "wi-431", number: 431, name: "test", status: "completed", conclusion: "failure", failed: true, url: "https://github.com/acme/ledger-api/actions/runs/2", completed_at: ago(38) },
+    { work_item_id: "wi-431", number: 431, name: "integration (postgres 16)", status: "in_progress", conclusion: "", failed: false, url: "https://github.com/acme/ledger-api/actions/runs/3", completed_at: null },
   ],
   "wi-88": [{ work_item_id: "wi-88", number: 88, name: "build", status: "completed", conclusion: "success", failed: false, url: null, completed_at: ago(3 * H) }],
   "wi-405": [{ work_item_id: "wi-405", number: 405, name: "test", status: "completed", conclusion: "success", failed: false, url: null, completed_at: ago(2 * D) }],

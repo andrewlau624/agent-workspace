@@ -13,7 +13,7 @@ import { conversation } from "./conversation";
 import { PrFiles } from "./PrFiles";
 import { PrReviewBox } from "./PrReviewBox";
 import type { Finding, Severity } from "../../../rrw/types";
-import type { ActivityItem, SessionChanges, WorkItem } from "../../../types";
+import type { ActivityItem, Check, SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
 import { usePanelMenu } from "./menu";
 
@@ -49,6 +49,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const [act, busy] = useAction(app.fail);
   const [tab, setTab] = useState<Tab>("conversation");
   const [posting, setPosting] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [openFindings, setOpenFindings] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -142,6 +143,15 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
     { id: "checks", label: "Checks", count: runs.length || undefined },
   ];
   const openCount = active.filter((f) => f.state === "open").length;
+  const tally = { failed: runs.filter((c) => checkState(c) === "failed").length, running: runs.filter((c) => checkState(c) === "running").length, ok: runs.filter((c) => checkState(c) === "ok").length };
+  const rerun = () =>
+    act(async () => {
+      if (!pr.repo || pr.number === null) return;
+      const n = await api.prRerunFailed(pr.repo, pr.number);
+      setRerunning(false);
+      app.notify(n === 1 ? "Re-running 1 failed run" : `Re-running ${n} failed runs`);
+      afterWrite();
+    });
 
   return (
     <div className="prx" data-pr-tab>
@@ -303,9 +313,23 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
       {tab === "checks" && (
         <>
           {runs.length > 0 && (
+            <header className="prx-section-head">
+              <span className="prx-tally">
+                {tally.failed > 0 && <span data-state="failed">{tally.failed} failed</span>}
+                {tally.running > 0 && <span data-state="running">{tally.running} running</span>}
+                {tally.ok > 0 && <span data-state="ok">{tally.ok} passed</span>}
+              </span>
+              {tally.failed > 0 && state === "open" && pr.repo && pr.number !== null && (
+                <Button variant="ghost" icon="refresh" disabled={busy} onClick={() => setRerunning(true)}>
+                  Re-run failed
+                </Button>
+              )}
+            </header>
+          )}
+          {runs.length > 0 && (
             <ul className="prx-list" aria-label="Checks">
-              {runs.map((c) => (
-                <li key={c.name} className="prx-check" data-state={c.failed ? "failed" : c.status !== "completed" ? "running" : "ok"}>
+              {[...runs].sort((x, y) => CHECK_ORDER[checkState(x)] - CHECK_ORDER[checkState(y)]).map((c) => (
+                <li key={c.name} className="prx-check" data-state={checkState(c)}>
                   <Glyph kind={c.failed ? "step-failed" : c.status !== "completed" ? "step-running" : "step-done"} />
                   {c.url ? (
                     <a className="prx-name" href={c.url} target="_blank" rel="noreferrer">
@@ -321,6 +345,23 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
           )}
           {checks.data && runs.length === 0 && <Empty>No checks on this pull request</Empty>}
         </>
+      )}
+
+      {rerunning && (
+        <Dialog
+          title={`Re-run failed checks on ${pr.repo} #${pr.number}?`}
+          onClose={() => setRerunning(false)}
+          footer={
+            <>
+              <Button onClick={() => setRerunning(false)}>Cancel</Button>
+              <Button variant="primary" icon="refresh" busy={busy} onClick={() => void rerun()}>
+                Re-run failed
+              </Button>
+            </>
+          }
+        >
+          <p>GitHub Actions starts the failed jobs of this commit's failed runs again. Checks from other CI are re-run there.</p>
+        </Dialog>
       )}
 
       {posting && (
@@ -342,6 +383,11 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
     </div>
   );
 }
+
+/** How a check row reads: failed (decided by the backend), still running, or passed. */
+const checkState = (c: Check) => (c.failed ? "failed" : c.status !== "completed" ? "running" : "ok");
+/** Failed first, then running, as GitHub lists them. */
+const CHECK_ORDER: Record<ReturnType<typeof checkState>, number> = { failed: 0, running: 1, ok: 2 };
 
 const SAID_STATE: Record<string, string> = { approved: "approved", changes_requested: "requested changes", commented: "reviewed", dismissed: "review dismissed" };
 

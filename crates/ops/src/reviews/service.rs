@@ -427,6 +427,19 @@ impl<'a> ReviewService<'a> {
         self.gh.pr_review(repo, number, event, body)
     }
 
+    /// Re-runs the failed jobs of every failed workflow run on the pull request's head commit; returns how many runs.
+    /// A failed commit status (an outside CI) has no run to restart, so with nothing to re-run this says so.
+    pub fn rerun_failed_checks(&self, repo: &str, number: i64) -> Result<usize> {
+        self.require_pr(repo, number)?;
+        let head = self.gh.pr_view(repo, number)?.head_sha;
+        let runs = self.gh.failed_runs(repo, number, &head)?;
+        ensure!(!runs.is_empty(), "no failed GitHub Actions run on {repo}#{number}'s head commit to re-run (a failing status from another CI is re-run there)");
+        for run in &runs {
+            self.gh.rerun_failed(repo, number, *run)?;
+        }
+        Ok(runs.len())
+    }
+
     /// The pull request's diff as GitHub has it now, one entry per file with its hunks.
     pub fn pr_diff(&self, repo: &str, number: i64) -> Result<Vec<FileChange>> {
         self.require_pr(repo, number)?;
@@ -669,6 +682,21 @@ mod tests {
         svc.submit_review("acme/api", 7, ReviewEvent::Approve, "").unwrap();
         assert!(svc.submit_review("acme/api", 7, ReviewEvent::Comment, "  ").unwrap_err().to_string().contains("needs a body"));
         assert_eq!(calls(tmp.path()), "pr review 7 --repo acme/api --request-changes --body-file -\nPlease add a test; `$(rm -rf)` stays text\npr review 7 --repo acme/api --approve\n");
+    }
+
+    #[test]
+    fn rerun_failed_restarts_only_the_failed_runs_of_the_head_commit() {
+        let (tmp, db) = crate::test_db();
+        let gh = fake_gh(tmp.path(), "sha1");
+        // The fake answers `run list` and `run rerun` too.
+        let script = std::fs::read_to_string(&gh.program).unwrap().replace("  *) echo \"unexpected", "  'run list') echo '[{\"databaseId\":11,\"status\":\"completed\",\"conclusion\":\"failure\"},{\"databaseId\":12,\"status\":\"completed\",\"conclusion\":\"success\"},{\"databaseId\":13,\"status\":\"in_progress\",\"conclusion\":\"\"},{\"databaseId\":14,\"status\":\"completed\",\"conclusion\":\"timed_out\"}]';;\n  'run rerun') ;;\n  *) echo \"unexpected");
+        std::fs::write(&gh.program, script).unwrap();
+        let runner = FakeAgentRunner::default();
+        let svc = ReviewService::new(&db, &runner, gh, Config::default());
+        assert_eq!(svc.rerun_failed_checks("acme/api", 7).unwrap(), 2);
+        let log = calls(tmp.path());
+        assert!(log.contains("run list --repo acme/api --commit sha1"), "{log}");
+        assert!(log.contains("run rerun 11 --failed --repo acme/api\nrun rerun 14 --failed --repo acme/api\n"), "{log}");
     }
 
     #[test]
