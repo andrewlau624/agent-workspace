@@ -1,8 +1,10 @@
 //! Route: which target a distilled rule belongs in (spec §7 table), as a delta op.
 use crate::apply::git_toplevel;
+use crate::automation::prompt_target;
 use crate::config::Paths;
 use crate::text::slug;
 use crate::types::*;
+use cockpit_core::automation::SessionAutomation;
 use std::path::Path;
 
 pub const LESSONS_GLOBAL: &str = "lessons:global";
@@ -11,6 +13,8 @@ pub const SECTION_CODE: &str = "Code";
 pub const SECTION_EXPLANATIONS: &str = "Explanations";
 pub const SECTION_CONVENTIONS: &str = "Conventions";
 pub const SECTION_SKILL: &str = "Learned corrections";
+/// The heading, inside an automation's prompt, of the section whose lines delta ops own.
+pub const SECTION_AUTOMATION: &str = "Learned corrections";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routed {
@@ -60,8 +64,8 @@ pub fn owned_by_user(root: &Path, owners: &[String]) -> bool {
     })
 }
 
-/// Picks the target for one accepted correction.
-pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> Routed {
+/// Picks the target for one accepted correction. `automation` started the session it came from, if one did.
+pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled, automation: Option<&SessionAutomation>) -> Routed {
     let cwd = c.cwd.as_deref();
     let repo = cwd.and_then(|dir| git_toplevel(Path::new(dir)));
     let lessons = || {
@@ -73,18 +77,21 @@ pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> 
         add(TargetKind::Lessons, if global { LESSONS_GLOBAL } else { LESSONS_REPO }, None, vec![text])
     };
     // A prohibition goes to a hook when one can detect it: prose is not enforced.
-    if draft.kind == RuleKind::NeverDo {
-        return match (&d.hook, &repo) {
-            (Some(hook), Some(root)) => {
-                let name = slug(&draft.rule);
-                add(TargetKind::Hook, root.join(format!(".claude/hookify.{name}.local.md")), None, hook_file(&name, hook, &draft.rule, &draft.why))
-            }
-            _ => lessons(),
-        };
+    if let (RuleKind::NeverDo, Some(hook), Some(root)) = (draft.kind, &d.hook, &repo) {
+        let name = slug(&draft.rule);
+        return add(TargetKind::Hook, root.join(format!(".claude/hookify.{name}.local.md")), None, hook_file(&name, hook, &draft.rule, &draft.why));
     }
-    // A correction made while a skill was running fixes that skill.
-    if let Some(file) = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd)) {
+    let skill = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd));
+    // A correction made while a skill was running fixes that skill (a prohibition no hook detects goes to lessons).
+    if let (Some(file), false) = (&skill, draft.kind == RuleKind::NeverDo) {
         return add(TargetKind::Skill, file, Some(SECTION_SKILL), vec![draft.line()]);
+    }
+    // How an automation works, the conventions of the code it touches and what it must never do, said in a session
+    // the automation started, fix that automation's prompt (a `run:` automation has none). Code and explanation
+    // style are the user's taste, not the automation's, and keep their own targets.
+    let about_the_run = matches!(draft.kind, RuleKind::Workflow | RuleKind::ProjectConvention | RuleKind::NeverDo);
+    if let (true, None, Some(file)) = (about_the_run, &skill, automation.and_then(prompt_target)) {
+        return add(TargetKind::Automation, file, Some(SECTION_AUTOMATION), vec![draft.line()]);
     }
     match draft.kind {
         RuleKind::CodeStyle => add(TargetKind::Profile, paths.profile_file(), Some(SECTION_CODE), vec![draft.line()]),

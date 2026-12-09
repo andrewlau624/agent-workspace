@@ -7,6 +7,7 @@ use crate::service::{LearnService, NewCandidate};
 use crate::types::{CandidateSource, CandidateState, ProposalState, RuleState};
 use anyhow::{ensure, Result};
 use clap::Subcommand;
+use cockpit_core::automation::Automations;
 use cockpit_core::Db;
 
 #[derive(Subcommand, Debug)]
@@ -29,7 +30,9 @@ pub enum LearnCmd {
         /// Skill that was in use when the correction was made.
         #[arg(long)]
         skill: Option<String>,
-        #[arg(long)]
+        /// The session the correction is about; defaults to the Claude Code session running the command
+        /// (`CLAUDE_CODE_SESSION_ID`), so a note from an automation's session can improve that automation.
+        #[arg(long, env = "CLAUDE_CODE_SESSION_ID")]
         session: Option<String>,
     },
     /// Show the correction queue.
@@ -145,12 +148,13 @@ fn install_text(paths: &Paths) -> Result<String> {
     ))
 }
 
-pub fn run(db: &Db, cmd: Cmd) -> Result<()> {
+/// `automations` is ops' `WorkflowHost`: which automation started a session, and the check a changed workflow file must pass.
+pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations) -> Result<()> {
     let Cmd::Learn { cmd } = cmd;
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
     let evaluator = CliEvaluator { claude_bin: paths.claude_bin.clone() };
-    let svc = LearnService::new(db, paths);
+    let svc = LearnService::new(db, paths).with_automations(automations);
     match cmd {
         LearnCmd::Add { note, evidence, skill, session } => {
             let c = svc.enqueue(NewCandidate {

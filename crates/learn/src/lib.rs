@@ -1,5 +1,6 @@
 //! /learn: capture corrections, distill, route, apply (small changes at once, big ones on request), undo, prune.
 pub mod apply;
+pub mod automation;
 pub mod capture;
 pub mod cli;
 pub mod config;

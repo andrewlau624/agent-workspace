@@ -10,7 +10,7 @@ Corrections become rules. A one-rule change (add, edit, merge or delete a rule) 
 skill rewritten, merged, split or retired, a new skill, a new hook) waits until the user applies or
 dismisses it, in the app's Learnings page or with the commands below. Every applied change can be
 undone. Every step is a `cockpit learn` command. Never edit `~/.agent-profile/profile.md`,
-`AGENTS.md`, a `SKILL.md` or the lessons store yourself to record a rule: queue it.
+`AGENTS.md`, a `SKILL.md`, an automation's workflow file or the lessons store yourself to record a rule: queue it.
 
 The policy is one line in `~/.cockpit/config.toml`: `[learn]` `auto_apply = "delta"` (the default),
 `"all"` (nothing waits) or `"none"` (everything waits).
@@ -90,10 +90,17 @@ with that reason until `prune` has made room.
 | code or explanation preference | `~/.agent-profile/profile.md` (one git commit per rule) |
 | project convention | the repo's `AGENTS.md` in a repo you own (no remote, or its owner is in `[learn] owners`); in an org's or someone else's repo, your lessons for that repo |
 | correction made while a skill was running | that skill's `SKILL.md` |
+| how an automation should work, a convention or a "never do X" (no hook), said in a session an automation started | that automation's workflow file: one line in the `## Learned corrections` section at the end of its `prompt: \|` block, checked by the same validation as `cockpit workflow validate` before it is written. A `run:` automation has no prompt and is not a target; code and explanation preferences keep their own target |
 | short behavioural rule | the lessons store (`lessons.py add`) |
 | repeated procedure of 3+ steps | a new skill (waits) |
 | "never do X" that a regex can detect | a hookify rule file in the repo's `.claude/` (waits) |
 
 `cockpit learn rules` lists the rules in force. `cockpit learn undo <id>` takes a change back: a git
 revert of its commit in the profile repo, `rm` in the lessons store, the previous text for any other
-file.
+file (an automation's workflow file included).
+
+A correction reaches an automation only when it carries the session the automation started: the hook
+captures it with the session, and `cockpit learn add --session <id>` does it by hand. A skill linked in
+from another checkout (`~/.claude/skills/learn` links into the app's repo) takes one-rule changes through
+the link, but a skill rewrite of it waits with the reason and cannot be applied (it would branch that
+repo), and it is never retired. Plugin skills are not changed: the plugin cache is replaced on update.

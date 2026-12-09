@@ -1,4 +1,6 @@
 //! Apply and undo: the only code that writes outside the database.
+use crate::automation::{edit_prompt, prompt_lines};
+use cockpit_core::automation::Automations;
 use crate::config::{Paths, PROFILE_BUDGET, PROFILE_TEMPLATE};
 use crate::route::{LESSONS_GLOBAL, LESSONS_REPO};
 use crate::text::{apply_delta, unified_diff};
@@ -66,6 +68,23 @@ fn ensure_profile_repo(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// One delta op on a target's text: inside the prompt block for an automation, on the whole file otherwise.
+fn delta_on(kind: TargetKind, text: &str, op: Op, delta: &Delta) -> Result<String> {
+    if kind == TargetKind::Automation { edit_prompt(text, op, delta) } else { apply_delta(text, op, delta) }
+}
+
+/// The lines delta ops see in a one-file target: an automation's prompt, any other file whole.
+pub fn target_lines(kind: TargetKind, path: &str) -> Result<Vec<String>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+    if kind == TargetKind::Automation { prompt_lines(&text).with_context(|| path.to_owned()) } else { Ok(text.lines().map(str::to_owned).collect()) }
+}
+
+/// A changed workflow file must still load as one before it is written (ops' validation, through the app).
+fn check_automation(automations: Option<&dyn Automations>, p: &Proposal, text: &str) -> Result<()> {
+    let automations = automations.context("changing an automation needs its workflow check; apply it from the app or the `cockpit` CLI")?;
+    automations.check(Path::new(&p.target_path), text).with_context(|| format!("{} would no longer be a valid automation", p.target_path))
+}
+
 fn before_text(p: &Proposal) -> Result<String> {
     let path = Path::new(&p.target_path);
     if path.exists() {
@@ -84,7 +103,7 @@ fn after_text(p: &Proposal, before: &str, enforce_budget: bool) -> Result<String
             if matches!(p.target_kind, TargetKind::NewSkill | TargetKind::Hook) {
                 ensure!(!Path::new(&p.target_path).exists(), "{} already exists", p.target_path);
             }
-            let after = apply_delta(before, p.op, &p.delta)?;
+            let after = delta_on(p.target_kind, before, p.op, &p.delta)?;
             if enforce_budget && p.target_kind == TargetKind::Profile {
                 let lines = after.lines().count();
                 // Only growth is refused: merges and deletes must stay possible on a profile that is already over.
@@ -180,9 +199,29 @@ fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("write {}", path.display()))
 }
 
+/// Where a skill really lives when its directory or its SKILL.md is a symlink (`scripts/install.sh` links
+/// `~/.claude/skills/learn` into the app's own checkout); `None` for a skill that lives where it is found.
+pub fn linked_skill(file: &Path) -> Option<PathBuf> {
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    (is_link(file) || file.parent().is_some_and(is_link)).then(|| file.canonicalize().ok()).flatten()
+}
+
+/// Why a structural change is not made to a linked skill. A one-rule change writes through the link (undo
+/// puts the text back); a structural one would switch the repo behind the link to a branch of its own, and
+/// that repo is another checkout (the app's source, where the user may be working), not a skill folder.
+pub fn linked_skill_reason(file: &Path, real: &Path) -> String {
+    format!(
+        "{} is a link to {}; a structural change would branch the repo behind the link. Change the skill there by hand, or replace the link with a copy to make it yours",
+        file.display(), real.display()
+    )
+}
+
 /// A structural change is committed on a new branch of the repo that holds the target, so the
 /// user can run with it for a few days, then merge it or delete the branch.
 fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
+    if let Some(real) = linked_skill(Path::new(&p.target_path)) {
+        bail!("{}", linked_skill_reason(Path::new(&p.target_path), &real));
+    }
     let target = PathBuf::from(&p.target_path);
     let target = target.canonicalize().unwrap_or(target);
     let repo = git_toplevel(target.parent().context("target has no parent directory")?)
@@ -216,8 +255,8 @@ fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
     Ok(Applied { commit: Some(sha), branch: Some(branch), base: Some(base), ..Default::default() })
 }
 
-/// Writes a proposal to its target.
-pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<Applied> {
+/// Writes a proposal to its target. `automations` checks a changed workflow file before it is written.
+pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>, automations: Option<&dyn Automations>) -> Result<Applied> {
     if is_lessons(p) {
         return lessons(paths, p, lessons_ref);
     }
@@ -232,6 +271,9 @@ pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>) -> Result<A
     let before = before_text(p)?;
     let after = after_text(p, &before, true)?;
     ensure!(after != before, "proposal changes nothing in {}", p.target_path);
+    if p.target_kind == TargetKind::Automation {
+        check_automation(automations, p, &after)?;
+    }
     write(Path::new(&p.target_path), &after)?;
     let mut applied = Applied { before: existed.then_some(before), ..Default::default() };
     if profile {
@@ -267,7 +309,7 @@ fn undo_structural(p: &Proposal, kind: StructuralKind, info: &UndoInfo) -> Resul
 /// Takes a one-file change back. While the file is still what the change wrote, its previous text
 /// is restored exactly (a file the change created is removed). Once the file has moved on, only the
 /// change's own lines are taken out, so later rules stay.
-fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo) -> Result<Applied> {
+fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo, automations: Option<&dyn Automations>) -> Result<Applied> {
     let profile = p.target_kind == TargetKind::Profile;
     if let (true, Some(sha)) = (profile, &p.commit) {
         let dir = &paths.profile_dir;
@@ -279,18 +321,22 @@ fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo) -> Result<Applied> {
     }
     let path = Path::new(&p.target_path);
     let current = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let written = apply_delta(info.before.as_deref().unwrap_or_default(), p.op, &p.delta).ok();
+    let written = delta_on(p.target_kind, info.before.as_deref().unwrap_or_default(), p.op, &p.delta).ok();
     let restored = if written.as_deref() == Some(current.as_str()) {
         info.before.clone()
     } else {
         ensure!(!matches!(p.target_kind, TargetKind::NewSkill | TargetKind::Hook), "{} was edited after it was written; remove it by hand", p.target_path);
-        let inverse = |op, old: &[String], new: &[String]| apply_delta(&current, op, &Delta { section: None, old: old.to_vec(), new: new.to_vec() });
+        let inverse = |op, old: &[String], new: &[String]| delta_on(p.target_kind, &current, op, &Delta { section: None, old: old.to_vec(), new: new.to_vec() });
         Some(match p.op {
             Op::Add => inverse(Op::Delete, &p.delta.new, &[])?,
             Op::Edit | Op::Merge => inverse(Op::Edit, &p.delta.new, &p.delta.old)?,
             Op::Delete => bail!("{} changed after the rule was removed; put the line back by hand: {}", p.target_path, p.delta.old.join(" / ")),
         })
     };
+    // The previous text was a valid automation; taking lines out of one that moved on is checked like any change.
+    if let (TargetKind::Automation, Some(text), false) = (p.target_kind, &restored, restored == info.before) {
+        check_automation(automations, p, text)?;
+    }
     match restored {
         Some(text) => write(path, &text)?,
         None => {
@@ -313,7 +359,7 @@ fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo) -> Result<Applied> {
 /// the lessons store, the previous text for any other file, the branch for a structural change.
 /// `lessons_ref` is the id the lessons store gave the rule this proposal added. Returns the revert
 /// commit, and the new id of a lesson that a delete had removed.
-pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&str>) -> Result<Applied> {
+pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&str>, automations: Option<&dyn Automations>) -> Result<Applied> {
     if is_lessons(p) {
         let target_ref = match p.op {
             Op::Add => {
@@ -328,5 +374,5 @@ pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&s
         undo_structural(p, kind, info)?;
         return Ok(Applied::default());
     }
-    undo_file(paths, p, info)
+    undo_file(paths, p, info, automations)
 }

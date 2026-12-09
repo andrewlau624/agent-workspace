@@ -5,6 +5,7 @@ use crate::evaluate::{Evaluator, Validation};
 use crate::service::{LearnService, NewCandidate};
 use crate::types::*;
 use anyhow::Result;
+use cockpit_core::automation::{AutomationStep, Automations, SessionAutomation};
 use cockpit_core::hook::HookEvent;
 use cockpit_core::inbox::InboxService;
 use cockpit_core::types::Harness;
@@ -746,4 +747,190 @@ fn pull_reviews_queues_each_comment_once() {
     assert_eq!(svc.pull_reviews(&Gh, "o/n", false, None).unwrap(), 0);
     let c = svc.store().candidates(None).unwrap().remove(0);
     assert_eq!((c.source, c.quote.as_str(), c.source_ref.as_deref()), (CandidateSource::PrReview, "Return the error instead of unwrapping", Some("https://github.com/o/n/pull/1#r1")));
+}
+
+/// Automations as ops would hand them over: session `s1` was started by `automation`; `check` records each text
+/// it is shown and refuses one when `refuse` is set.
+struct FakeAutomations {
+    automation: SessionAutomation,
+    refuse: Option<&'static str>,
+    checked: RefCell<Vec<String>>,
+}
+
+impl Automations for FakeAutomations {
+    fn of_session(&self, session_id: &str) -> Result<Option<SessionAutomation>> {
+        Ok((session_id == "s1").then(|| self.automation.clone()))
+    }
+    fn check(&self, file: &Path, text: &str) -> Result<()> {
+        assert_eq!(file, self.automation.file);
+        self.checked.borrow_mut().push(text.to_owned());
+        match self.refuse {
+            Some(why) => anyhow::bail!("{why}"),
+            None => Ok(()),
+        }
+    }
+}
+
+const CI_FIX: &str = "name: ci-fix\ndescription: Fix failing checks\ntrigger:\n  github: ci_failed\n# the user's comment stays\nprompt: |\n  Fix the failing check on {{ pr.url }}.\n\n  Keep the diff small.\n\nmax_cost: 2\n";
+
+fn automation(e: &Env, name: &str, text: &str, step: AutomationStep) -> FakeAutomations {
+    let file = e.root().join("workflows").join(format!("{name}.yaml"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    FakeAutomations { automation: SessionAutomation { name: name.into(), file, step }, refuse: None, checked: RefCell::new(vec![]) }
+}
+
+#[test]
+fn in_an_automations_session_how_it_works_goes_to_its_prompt_and_taste_keeps_its_target() {
+    let e = env();
+    let ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let svc = e.svc().with_automations(&ops);
+    e.skill("deploy", "---\nname: deploy\ndescription: d\n---\n\n# Deploy\n");
+    e.note("rerun only the failing job", None, true);
+    e.note("we use pnpm here", None, true);
+    e.note("never force-push", None, true);
+    e.note("early returns please", None, true);
+    e.note("explain the answer first", None, false);
+    e.note("you forgot the smoke test", Some("deploy"), true);
+    let distiller = fake(vec![
+        accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global),
+        accept("Use pnpm for every package command", RuleKind::ProjectConvention, Scope::Project),
+        accept("Never force-push a branch", RuleKind::NeverDo, Scope::Global),
+        accept("Use early returns instead of nesting", RuleKind::CodeStyle, Scope::Global),
+        accept("Lead with the answer", RuleKind::ExplanationStyle, Scope::Global),
+        accept("Run the smoke test after deploying", RuleKind::Workflow, Scope::Global),
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let made: Vec<(TargetKind, ProposalState)> = ids.iter().map(|id| svc.store().proposal(id).unwrap()).map(|p| (p.target_kind, p.state)).collect();
+    assert_eq!(made, [
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Automation, ProposalState::Approved),
+        (TargetKind::Profile, ProposalState::Approved),
+        (TargetKind::Profile, ProposalState::Approved),
+        (TargetKind::Skill, ProposalState::Approved),
+    ], "the user's taste keeps its own target; an active skill still wins");
+    assert!(e.profile().contains("- Use early returns instead of nesting") && e.profile().contains("- Lead with the answer"));
+}
+
+#[test]
+fn a_run_automation_or_a_session_the_user_started_is_not_targeted() {
+    let e = env();
+    let ops = automation(&e, "nightly", "name: nightly\ntrigger:\n  schedule: daily 09:00\nrun: make nightly\n", AutomationStep::Run);
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, false);
+    let ids = svc.process(&fake(vec![accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::Lessons);
+    assert_eq!(std::fs::read_to_string(&ops.automation.file).unwrap(), "name: nightly\ntrigger:\n  schedule: daily 09:00\nrun: make nightly\n");
+    assert!(ops.checked.borrow().is_empty());
+
+    // A session no automation started (only `s1` has one).
+    let prompt = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let svc = e.svc().with_automations(&prompt);
+    svc.enqueue(NewCandidate { source: CandidateSource::Explicit, quote: "keep diffs small", evidence: "", session_id: Some("typed-by-me"), cwd: None, skill: None, source_ref: None }).unwrap();
+    let ids = svc.process(&fake(vec![accept("Keep each diff under 200 lines", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::Lessons);
+    assert_eq!(std::fs::read_to_string(&prompt.automation.file).unwrap(), CI_FIX);
+}
+
+#[test]
+fn an_automation_rule_is_checked_lands_in_its_section_shows_its_diff_and_undo_restores_the_file() {
+    let e = env();
+    let ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let file = ops.automation.file.clone();
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, true);
+    e.note("also say which job you reran", None, true);
+    let distiller = fake(vec![
+        accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global),
+        accept("Name the job you reran in the summary", RuleKind::Workflow, Scope::Global),
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let first = svc.store().proposal(&ids[0]).unwrap();
+    assert_eq!((first.target_kind, first.tier, first.state, first.target_path.as_str()), (TargetKind::Automation, Tier::Delta, ProposalState::Approved, file.to_str().unwrap()));
+    let after_both = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(after_both, CI_FIX.replace(
+        "  Keep the diff small.\n\n",
+        "  Keep the diff small.\n\n  ## Learned corrections\n\n  - Rerun only the failing job before changing code (why: because; e.g. like so)\n  - Name the job you reran in the summary (why: because; e.g. like so)\n\n",
+    ));
+    // Each write was shown to ops' check first, as the whole file.
+    assert_eq!(ops.checked.borrow().len(), 2);
+    assert_eq!(ops.checked.borrow()[1], after_both);
+
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.applied.iter().map(|c| (c.title.as_str(), c.target.as_str())).collect::<Vec<_>>(), [
+        ("Name the job you reran in the summary", "ci-fix"),
+        ("Rerun only the failing job before changing code", "ci-fix"),
+    ]);
+    assert!(page.applied[1].diff.contains("+  ## Learned corrections") && page.applied[1].diff.contains("+  - Rerun only the failing job"), "{}", page.applied[1].diff);
+
+    // A later correction reversing the first rule edits that line in the prompt.
+    e.note("no, rebuild from scratch when the job is flaky", None, true);
+    let mut reverse = accept("Rebuild from scratch when the failing job is flaky", RuleKind::Workflow, Scope::Global);
+    reverse.contradicts = Some(svc.store().rules(Some(RuleState::Active)).unwrap()[0].id.clone());
+    let edit = svc.store().proposal(&svc.process(&fake(vec![reverse]), 10).unwrap().proposed[0]).unwrap();
+    assert_eq!((edit.op, edit.target_kind), (Op::Edit, TargetKind::Automation));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("  - Rebuild from scratch when the failing job is flaky (why: because; e.g. like so)\n  - Name the job"));
+
+    // Undo, newest first: each restores the file byte for byte.
+    svc.undo(&edit.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), after_both);
+    svc.undo(&ids[1]).unwrap();
+    svc.undo(&ids[0]).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CI_FIX);
+    assert!(svc.store().rules(Some(RuleState::Active)).unwrap().is_empty());
+}
+
+#[test]
+fn an_automation_change_its_check_refuses_waits_with_the_reason_and_writes_nothing() {
+    let e = env();
+    let mut ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    ops.refuse = Some("prompt uses unknown variable {{nope}}");
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, true);
+    let ids = svc.process(&fake(vec![accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    let p = svc.store().proposal(&ids[0]).unwrap();
+    assert_eq!((p.target_kind, p.state), (TargetKind::Automation, ProposalState::Pending));
+    assert!(p.error.as_deref().is_some_and(|e| e.contains("would no longer be a valid automation") && e.contains("unknown variable")), "{:?}", p.error);
+    assert_eq!(std::fs::read_to_string(&ops.automation.file).unwrap(), CI_FIX);
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.waiting.len(), 1);
+    assert!(page.waiting[0].error.is_some() && page.waiting[0].diff.contains("+  - Rerun only the failing job"), "{:?}", page.waiting[0]);
+    // Without ops' check (a service built without automations) it cannot be applied either.
+    assert!(format!("{:#}", e.svc().approve(&p.id, None).unwrap_err()).contains("needs its workflow check"));
+}
+
+#[test]
+fn a_skill_linked_from_another_checkout_takes_one_rule_changes_but_no_branch() {
+    let e = env();
+    let app = e.root().join("app");
+    std::fs::create_dir_all(app.join("skills/learn")).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    let body = "---\nname: learn\ndescription: d\n---\n\n# Learn\n";
+    std::fs::write(app.join("skills/learn/SKILL.md"), body).unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    std::os::unix::fs::symlink(app.join("skills/learn"), e.paths.claude_dir.join("skills/learn")).unwrap();
+    let svc = e.svc();
+
+    // A one-rule change writes through the link, and undo puts the text back.
+    e.note("you forgot to run process", Some("learn"), false);
+    let id = svc.process(&fake(vec![accept("Run process after add", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed.remove(0);
+    assert_eq!(svc.store().proposal(&id).unwrap().target_kind, TargetKind::Skill);
+    assert!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap().ends_with("- Run process after add (why: because; e.g. like so)\n"));
+    svc.undo(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap(), body);
+
+    // A structural change is refused with the reason, and the other checkout stays on its branch.
+    let linked = e.paths.claude_dir.join("skills/learn/SKILL.md");
+    let mut p = crate::service::blank_proposal(Tier::Structural, Op::Edit, TargetKind::Skill, linked.to_str().unwrap());
+    p.structural = Some(StructuralKind::RewriteSkill);
+    p.delta.new = vec!["---".into(), "name: learn".into(), "---".into()];
+    let p = svc.propose(p).unwrap();
+    let err = format!("{:#}", svc.approve(&p.id, None).unwrap_err());
+    assert!(err.contains("is a link to") && err.contains("would branch the repo behind the link"), "{err}");
+    assert_eq!(svc.learnings().unwrap().waiting[0].error.as_deref().map(|e| e.contains("is a link to")), Some(true));
+    assert_eq!(git(&app, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&app, &["branch", "--list"]).lines().count(), 1);
+    assert_eq!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap(), body);
 }

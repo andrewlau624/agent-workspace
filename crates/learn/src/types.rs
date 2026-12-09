@@ -38,7 +38,12 @@ text_enum!(
     /// small add/edit/merge/delete steps, never rewritten whole (that causes "context collapse").
     Op { Add, Edit, Merge, Delete }
 );
-text_enum!(TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook });
+text_enum!(
+    /// `Automation`: the `prompt` of a workflow file (`<cockpit home>/workflows/<name>.yaml`) whose run started the
+    /// session the correction came from; its rules live in the prompt's own `Learned corrections` section.
+    TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook, Automation }
+);
+
 text_enum!(ProposalState { Pending, Approved, Rejected, Failed, Undone });
 text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, NewSkill, RuleToHook });
 text_enum!(RuleState { Active, Deleted });
