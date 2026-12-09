@@ -9,14 +9,16 @@ import { optimistic } from "../../../lib/cache";
 import { useAction, useQuery } from "../../../lib/hooks";
 import { prIntents } from "../../../lib/intent";
 import { ago, baseName, prTone } from "../../../lib/model";
+import { conversation } from "./conversation";
 import type { Finding, Severity } from "../../../rrw/types";
-import type { SessionChanges, WorkItem } from "../../../types";
+import type { ActivityItem, SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
 import { usePanelMenu } from "./menu";
 
 const REVIEW: Record<string, string> = { approved: "Approved", changes_requested: "Changes requested", review_required: "Review required" };
 const TALK = new Set(["review_comment", "review", "bot_review", "comment"]);
-const STATE: Record<string, string> = { open: "PR Open", merged: "PR Merged", closed: "PR Closed" };
+const STATE: Record<string, string> = { open: "Open", merged: "Merged", closed: "Closed" };
+type Tab = "conversation" | "files" | "checks";
 const SEVERITY: Record<Severity, string> = { p0: "P0", p1: "P1", p2: "P2", p3: "P3" };
 const RISK: Record<string, string> = { low: "Low risk", medium: "Medium risk", high: "High risk" };
 /** The "src/invoices/cursor.ts: " a check item may start with: the item says what to check, not where. */
@@ -43,6 +45,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const latest = (reviews.data ?? []).find((r) => r.status === "done") ?? (reviews.data ?? [])[0];
   const findings = useQuery(() => (latest ? api.reviewFindings(latest.id, true) : Promise.resolve([])), [latest?.id], `findings:${latest?.id ?? ""}`);
   const [act, busy] = useAction(app.fail);
+  const [tab, setTab] = useState<Tab>("conversation");
   const [posting, setPosting] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [openFindings, setOpenFindings] = useState<Set<string>>(new Set());
@@ -68,6 +71,10 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const tone = prTone(pr);
   const d = details.data;
   // The Linear tickets of the row this pull request lives in (`work_rows`).
+  const draft = state === "open" && (d?.is_draft ?? false);
+  // What it changes: GitHub's count, else the session's own diff until GitHub answers.
+  const size = d ? { files: d.changed_files, add: d.additions, del: d.deletions } : changes ? { files: changes.files.length, add: changes.insertions, del: changes.deletions } : null;
+  const thread = conversation(said);
   const tickets = app.entries.find((e) => e.parts.some((p) => p.item.id === pr.id))?.tickets ?? [];
 
   const reload = () => (details.reload(), reviews.reload(), findings.reload());
@@ -122,20 +129,21 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
       return next;
     });
 
+  const tabs: { id: Tab; label: string; count?: number }[] = [
+    { id: "conversation", label: "Conversation", count: said.length || undefined },
+    { id: "files", label: "Files", count: size?.files },
+    { id: "checks", label: "Checks", count: runs.length || undefined },
+  ];
+  const openCount = active.filter((f) => f.state === "open").length;
+
   return (
     <div className="prx" data-pr-tab>
-      <p className="prx-line" data-tone={tone}>
+      <p className="prx-line" data-tone={draft ? "draft" : tone}>
         <Glyph kind="pr" tone={tone} />
-        <span className="prx-state">{STATE[state] ?? state}</span>
+        <span className="prx-state">{draft ? "Draft" : (STATE[state] ?? state)}</span>
         {pr.repo && pr.number !== null && (
           <span className="prx-repo">
-            {pr.url ? (
-              <a href={pr.url} target="_blank" rel="noreferrer">
-                {pr.repo} #{pr.number}
-              </a>
-            ) : (
-              `${pr.repo} #${pr.number}`
-            )}
+            {pr.repo} #{pr.number}
           </span>
         )}
         {pr.url && <IconButton icon="external" label="Open on GitHub" onClick={() => window.open(pr.url!, "_blank", "noreferrer")} />}
@@ -144,16 +152,16 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
       <p className="prx-meta">
         {pr.author && <span>{pr.author}</span>}
         {pr.base_ref && pr.head_ref && (
-          <span className="prx-refs">
+          <span className="prx-refs" title={`Merges ${pr.head_ref} into ${pr.base_ref}`}>
             <span className="tag">{pr.base_ref}</span>
             <Icon name="arrow-left" />
             <span className="tag">{pr.head_ref}</span>
           </span>
         )}
-        {changes && (
+        {size && (
           <span className="prx-size">
-            {changes.files.length === 1 ? "1 file changed" : `${changes.files.length} files changed`}
-            <Counts add={changes.insertions} del={changes.deletions} />
+            {size.files === 1 ? "1 file" : `${size.files} files`}
+            <Counts add={size.add} del={size.del} />
           </span>
         )}
         {pr.review_decision && REVIEW[pr.review_decision] && <span>{REVIEW[pr.review_decision]}</span>}
@@ -165,118 +173,163 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
         {state === "open" && reviewOpen && <AddressAction itemId={pr.id} intent="address_review" />}
       </p>
 
-      {pr.repo && pr.number !== null && (
-        <section className="prx-section" aria-label="Analysis">
-          <header className="prx-section-head">
-            <span>Analysis</span>
-            {!d?.analysis && (
-              <Button variant="ghost" icon="gauge" onClick={analyze} busy={analyzing} disabled={analyzing}>
-                Analyze
-              </Button>
-            )}
-          </header>
-          <QueryError error={details.error} retry={details.reload} />
-          {d?.analysis ? (
-            <div className="prx-analysis" data-risk={d.analysis.risk}>
-              <p className="prx-risk">
-                <span className="tag">{RISK[d.analysis.risk]}</span>
-                {d.analysis.risk_reason}
-              </p>
-              <Markdown source={d.analysis.summary} />
-              {d.analysis.what_to_check.length > 0 && (
-                <ul className="prx-check-list">
-                  {d.analysis.what_to_check.map((w) => (
-                    <li key={w}>
-                      <Markdown source={w.replace(CHECK_PATH, "")} />
-                    </li>
+      <QueryError error={details.error} retry={details.reload} />
+      <div className="prx-tabs" role="tablist" aria-label="Pull request">
+        {tabs.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className="panel-tab" data-prx-tab={t.id} onClick={() => setTab(t.id)}>
+            {t.label}
+            {t.count !== undefined && <span className="pane-count"> {t.count}</span>}
+          </button>
+        ))}
+      </div>
+
+      {tab === "conversation" && (
+        <>
+          {pr.body?.trim() ? <Markdown className="prx-body" source={pr.body} /> : <p className="set-note">No description</p>}
+
+          {pr.repo && pr.number !== null && (
+            <details className="prx-assist">
+              <summary>
+                <Icon name="chevron-right" size="sm" />
+                Assistant review
+                {d?.analysis && <span className="tag">{RISK[d.analysis.risk]}</span>}
+                {openCount > 0 && <span className="pane-count">{openCount === 1 ? "1 open finding" : `${openCount} open findings`}</span>}
+                {latest?.status === "running" && <span className="pane-count">reviewing…</span>}
+              </summary>
+              <section className="prx-section" aria-label="Analysis">
+                <header className="prx-section-head">
+                  <span>Analysis</span>
+                  {!d?.analysis && (
+                    <Button variant="ghost" icon="gauge" onClick={analyze} busy={analyzing} disabled={analyzing}>
+                      Analyze
+                    </Button>
+                  )}
+                </header>
+                {d?.analysis ? (
+                  <div className="prx-analysis" data-risk={d.analysis.risk}>
+                    <p className="prx-risk">
+                      <span className="tag">{RISK[d.analysis.risk]}</span>
+                      {d.analysis.risk_reason}
+                    </p>
+                    <Markdown source={d.analysis.summary} />
+                    {d.analysis.what_to_check.length > 0 && (
+                      <ul className="prx-check-list">
+                        {d.analysis.what_to_check.map((w) => (
+                          <li key={w}>
+                            <Markdown source={w.replace(CHECK_PATH, "")} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : (
+                  analyzing && <p className="set-note">Reading the diff…</p>
+                )}
+              </section>
+              <section className="prx-section" aria-label="Review findings">
+                <header className="prx-section-head">
+                  <span>
+                    Findings {active.length > 0 && <span className="pane-count">{active.length}</span>}
+                  </span>
+                  {!inPanel && <Menu label="Findings actions" items={actions} />}
+                </header>
+                <QueryError error={reviews.error ?? findings.error} retry={() => (reviews.reload(), findings.reload())} />
+                {latest?.status === "failed" && <p className="set-note set-bad">{latest.error ?? "The review failed"}</p>}
+                <ul className="prx-findings">
+                  {active.map((f) => (
+                    <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onDismiss={() => void setFindingState([f.id], false)} onSend={() => void send([f.id])} selected={selected.has(f.id)} onSelect={() => select(f.id)} />
                   ))}
                 </ul>
-              )}
-            </div>
-          ) : (
-            analyzing && <p className="set-note">Reading the diff…</p>
-          )}
-        </section>
-      )}
-
-      {runs.length > 0 && (
-        <ul className="prx-list prx-checks" aria-label="Checks">
-          {runs.map((c) => (
-            <li key={c.name} className="prx-check" data-state={c.failed ? "failed" : c.status !== "completed" ? "running" : "ok"}>
-              <Glyph kind={c.failed ? "step-failed" : c.status !== "completed" ? "step-running" : "step-done"} />
-              {c.url ? (
-                <a className="prx-name" href={c.url} target="_blank" rel="noreferrer">
-                  {c.name}
-                </a>
-              ) : (
-                <span className="prx-name">{c.name}</span>
-              )}
-              {c.failed && state === "open" && <AddressAction itemId={pr.id} intent="fix_checks" />}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {pr.repo && pr.number !== null && (
-        <section className="prx-section" aria-label="Review findings">
-          <header className="prx-section-head">
-            <span>
-              Findings {active.length > 0 && <span className="pane-count">{active.length}</span>}
-              {latest?.status === "running" && " · reviewing…"}
-            </span>
-            {!inPanel && <Menu label="Findings actions" items={actions} />}
-          </header>
-          <QueryError error={reviews.error ?? findings.error} retry={() => (reviews.reload(), findings.reload())} />
-          {latest?.status === "failed" && <p className="set-note set-bad">{latest.error ?? "The review failed"}</p>}
-          <ul className="prx-findings">
-            {active.map((f) => (
-              <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onDismiss={() => void setFindingState([f.id], false)} onSend={() => void send([f.id])} selected={selected.has(f.id)} onSelect={() => select(f.id)} />
-            ))}
-          </ul>
-          {findings.data && active.length === 0 && latest?.status !== "running" &&
-            (latest ? (
-              <p className="set-note">No findings open</p>
-            ) : (
-              <span>
-                <Button variant="ghost" icon="search" busy={busy} disabled={busy} onClick={() => void runReview()}>
-                  Run review
-                </Button>
-              </span>
-            ))}
-          {dismissed.length > 0 && (
-            <details className="prx-dismissed">
-              <summary>{dismissed.length} dismissed</summary>
-              <ul className="prx-findings">
-                {dismissed.map((f) => (
-                  <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onReopen={() => void setFindingState([f.id], true)} />
-                ))}
-              </ul>
+                {findings.data && active.length === 0 && latest?.status !== "running" &&
+                  (latest ? (
+                    <p className="set-note">No findings open</p>
+                  ) : (
+                    <span>
+                      <Button variant="ghost" icon="search" busy={busy} disabled={busy} onClick={() => void runReview()}>
+                        Run review
+                      </Button>
+                    </span>
+                  ))}
+                {dismissed.length > 0 && (
+                  <details className="prx-dismissed">
+                    <summary>{dismissed.length} dismissed</summary>
+                    <ul className="prx-findings">
+                      {dismissed.map((f) => (
+                        <FindingItem key={f.id} finding={f} open={openFindings.has(f.id)} onToggle={() => toggle(f.id)} onReopen={() => void setFindingState([f.id], true)} />
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </section>
             </details>
           )}
-        </section>
+
+          <QueryError error={activity.error} retry={activity.reload} />
+          {thread.length > 0 && (
+            <ul className="prx-list" aria-label="Conversation">
+              {thread.map((e) =>
+                e.kind === "said" ? (
+                  <Said key={e.item.id} a={e.item} prId={pr.id} />
+                ) : (
+                  <li key={`${e.path}:${e.line ?? ""}`} className="prx-thread">
+                    <p className="prx-where" title={e.path}>
+                      {e.path}
+                      {e.line ? `:${e.line}` : ""}
+                    </p>
+                    <ul className="prx-list">
+                      {e.items.map((a) => (
+                        <Said key={a.id} a={a} prId={pr.id} />
+                      ))}
+                    </ul>
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          {activity.data && said.length === 0 && <Empty>No reviews or comments yet</Empty>}
+        </>
       )}
 
-      {said.length > 0 && (
-        <ul className="prx-list" aria-label="Review">
-          {said.map((a) => (
-            <li key={a.id} className="prx-say" data-open={!!a.intent || undefined}>
-              <p className="prx-who">
-                <span className="prx-author">{a.author ?? "Reviewer"}</span>
-                {a.path && (
-                  <span className="prx-where" title={a.path}>
-                    {baseName(a.path)}
-                    {a.line ? `:${a.line}` : ""}
+      {tab === "files" && (
+        <>
+          {d && d.files.length === 0 && <Empty>No files changed</Empty>}
+          {d && d.files.length > 0 && (
+            <ul className="prx-list" aria-label="Files">
+              {d.files.map((f) => (
+                <li key={f.path} className="prx-check">
+                  <span className="prx-name" title={f.path}>
+                    {f.path}
                   </span>
-                )}
-                <span className="prx-when">{ago(a.occurred_at)}</span>
-                {a.intent && <AddressAction itemId={pr.id} intent={a.intent} />}
-              </p>
-              <Markdown className="prx-body" source={a.body} />
-            </li>
-          ))}
-        </ul>
+                  <Counts add={f.additions} del={f.deletions} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
-      {checks.data && activity.data && runs.length === 0 && said.length === 0 && <Empty>No checks or reviews yet</Empty>}
+
+      {tab === "checks" && (
+        <>
+          {runs.length > 0 && (
+            <ul className="prx-list" aria-label="Checks">
+              {runs.map((c) => (
+                <li key={c.name} className="prx-check" data-state={c.failed ? "failed" : c.status !== "completed" ? "running" : "ok"}>
+                  <Glyph kind={c.failed ? "step-failed" : c.status !== "completed" ? "step-running" : "step-done"} />
+                  {c.url ? (
+                    <a className="prx-name" href={c.url} target="_blank" rel="noreferrer">
+                      {c.name}
+                    </a>
+                  ) : (
+                    <span className="prx-name">{c.name}</span>
+                  )}
+                  {c.failed && state === "open" && <AddressAction itemId={pr.id} intent="fix_checks" />}
+                </li>
+              ))}
+            </ul>
+          )}
+          {checks.data && runs.length === 0 && <Empty>No checks on this pull request</Empty>}
+        </>
+      )}
 
       {posting && (
         <Dialog
@@ -295,6 +348,29 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
         </Dialog>
       )}
     </div>
+  );
+}
+
+const SAID_STATE: Record<string, string> = { approved: "approved", changes_requested: "requested changes", commented: "reviewed", dismissed: "review dismissed" };
+
+/** One review or comment: who, what kind of review, when (linking to it on GitHub), and the agent action it asks for. */
+function Said({ a, prId }: { a: ActivityItem; prId: string }) {
+  return (
+    <li className="prx-say" data-open={!!a.intent || undefined}>
+      <p className="prx-who">
+        <span className="prx-author">{a.author ?? "Reviewer"}</span>
+        {(a.kind === "review" || a.kind === "bot_review") && a.state && SAID_STATE[a.state] && <span>{SAID_STATE[a.state]}</span>}
+        {a.url ? (
+          <a className="prx-when" href={a.url} target="_blank" rel="noreferrer">
+            {ago(a.occurred_at)}
+          </a>
+        ) : (
+          <span className="prx-when">{ago(a.occurred_at)}</span>
+        )}
+        {a.intent && <AddressAction itemId={prId} intent={a.intent} />}
+      </p>
+      <Markdown className="prx-body" source={a.body} />
+    </li>
   );
 }
 

@@ -165,7 +165,16 @@ function activityOf(wid: string): ActivityItem[] {
   if (item.kind !== "pr") return [];
   const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, event_id: null };
   const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open", intent: c.failed && item.status === "open" ? "fix_checks" : null }));
-  const said: ActivityItem[] = item.needs_attention
+  const talk = { ...base, state: null, name: null, url: item.url, needs_attention: false, intent: null };
+  const said: ActivityItem[] = item.id === "wi-431"
+    ? [
+        { ...talk, id: "event:431-1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", path: "src/invoices/cursor.ts", line: 41, occurred_at: data.ago(300), needs_attention: true, event_id: 31, intent: "address_review" },
+        { ...talk, id: "event:431-2", kind: "review_comment", author: "mona-acme", body: "Good catch: I'll compare on `(created_at, id)`.", path: "src/invoices/cursor.ts", line: 41, occurred_at: data.ago(240), event_id: 32 },
+        { ...talk, id: "event:431-3", kind: "review", author: "ann", body: "Two things before this can go in: the cursor tiebreaker, and a test for the last page.", state: "changes_requested", occurred_at: data.ago(299), event_id: 33 },
+        { ...talk, id: "event:431-4", kind: "review_comment", author: "ann", body: "`limit=0` returns every row here.", path: "src/invoices/routes.ts", line: 88, occurred_at: data.ago(298), needs_attention: true, event_id: 34, intent: "address_review" },
+        { ...talk, id: "event:431-5", kind: "comment", author: "lee", body: "The SDK pins `page` for one more release, so keep the offset path until 3.0.", occurred_at: data.ago(120), event_id: 35 },
+      ]
+    : item.needs_attention
     ? [{ ...base, id: "event:1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", state: null, name: null, path: "src/invoices/cursor.ts", line: 41, url: item.url, occurred_at: data.ago(50), needs_attention: true, event_id: 1, intent: (item.unresolved_threads ?? 0) > 0 ? "address_review" : null }]
     : [];
   return [...said, ...checks].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));

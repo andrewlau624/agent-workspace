@@ -221,6 +221,7 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .prx-line[data-tone="attention"] .prx-state { color: var(--needs-text); }
 .prx-line[data-tone="failed"] .prx-state { color: var(--danger); }
 .prx-line[data-tone="merged"] .prx-state { color: var(--branch); }
+.prx-line[data-tone="draft"] .prx-state { color: var(--ink-3); }
 .prx-repo::before { content: "·"; margin-right: var(--space-2); }
 .prx-repo a:hover { text-decoration: underline; text-underline-offset: var(--space-0); }
 .prx-line > .icon-btn { margin-left: auto; }
