@@ -509,7 +509,7 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
     let project = shape(WorkItemService::new(&db).promote(&request.session_id, &request.title, request.work_item_id.as_deref()))?;
-    generate_links_in_background(&db, project.id.clone());
+    session_joined_in_background(&db, project.id.clone(), request.session_id.clone());
     Ok(project)
 }
 
@@ -602,13 +602,14 @@ fn with_sources<T>(db: &Db, f: impl FnOnce(&ProjectSources) -> anyhow::Result<T>
     f(&ProjectSources::new(db, &runner, Gh::default()))
 }
 
-/// After a session joins a project: attaches the project's missing pull requests and Linear issues (no model-written
-/// summaries, so it stays cheap). Not awaited; the project's resources list picks the rows up from the `changes` table.
-pub(crate) fn generate_links_in_background(db: &Db, project_id: String) {
+/// After a session joins a project: links its GitHub repos and attaches the project's missing pull requests and Linear
+/// issues (`ProjectSources::session_joined`, no model-written summaries, so it stays cheap). Not awaited; the project's
+/// resources list picks the rows up from the `changes` table.
+pub(crate) fn session_joined_in_background(db: &Db, project_id: String, session_id: String) {
     let db = db.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = with_sources(&db, |s| s.generate_links(&project_id, None)) {
-            db.log_error("project_generate_links", &format!("linking project {project_id} after a session joined it: {e:#}"));
+        if let Err(e) = with_sources(&db, |s| s.session_joined(&project_id, &session_id)) {
+            db.log_error("project_generate_links", &format!("linking project {project_id} after session {session_id} joined it: {e:#}"));
         }
     });
 }

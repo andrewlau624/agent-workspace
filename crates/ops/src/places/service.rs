@@ -1,6 +1,7 @@
 use super::store::{PlaceStore, SessionFolder};
 use super::types::{Place, SessionPullRequests};
 use crate::exec;
+use crate::repos::service::RepoService;
 use crate::work_items::store::WorkItemStore;
 use crate::work_items::{ResourceKind, WorkItem, WorkItemKind};
 use crate::workspaces::store::WorkspaceStore;
@@ -168,6 +169,14 @@ impl<'a> PlaceService<'a> {
         for resource in resources {
             if matches!(resource.kind, ResourceKind::Folder | ResourceKind::Repo) {
                 push_seed(seeds, &resource.value, None)?;
+            }
+        }
+        // The clone of each pull request's repo, so the worktree on its head branch is a place even when it is in another repo.
+        let store = WorkItemStore { db: self.db };
+        let repos = RepoService::new(self.db);
+        for pr in store.members(&project)?.into_iter().filter(|m| m.kind == Some(WorkItemKind::Pr)) {
+            if let Some(clone) = pr.repo.as_deref().map(|repo| repos.path(repo)).transpose()?.flatten() {
+                push_seed(seeds, &clone.to_string_lossy(), None)?;
             }
         }
         for session in SessionService::new(self.db).of_work_item(&project)? {
@@ -429,6 +438,30 @@ mod tests {
             "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, head_ref, head_repo) VALUES (?1, 'github', 'pr', ?1, ?2, ?3, ?4, 'open', 'open', ?5, ?5, ?6, ?7)",
             rusqlite::params![id, format!("https://github.com/{repo}/pull/{number}"), repo, number, updated_at, head_ref, head_repo],
         ).unwrap();
+    }
+
+    #[test]
+    fn the_worktree_of_a_pull_request_in_another_linked_repo_is_a_place() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/other.git"]);
+        let pr_tree = dir.path().join("pr-tree");
+        git(&repo, &["worktree", "add", "-q", "-b", "fix/other", pr_tree.to_str().unwrap()]);
+        crate::repos::service::RepoService::new(&db).add(&repo).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        session(&db, "s", &home);
+        let project = WorkItemService::new(&db).create("App").unwrap();
+        SessionService::new(&db).set_work_item("s", Some(&project.id)).unwrap();
+        let svc = PlaceService::new(&db, dir.path().join("scratch"));
+        assert_eq!(svc.for_session("s").unwrap().iter().map(|p| p.path.clone()).collect::<Vec<_>>(), vec![real(&home)], "no pull request yet");
+
+        db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, head_ref, head_repo) VALUES ('pr4', 'github', 'pr', 'Fix', 'https://github.com/o/other/pull/4', 'o/other', 4, 'open', 'open', ?1, ?1, 'fix/other', 'o/other')", [cockpit_core::now()]).unwrap();
+        WorkItemStore { db: &db }.attach(&project.id, "pr4", "https://github.com/o/other/pull/4").unwrap();
+        let places = svc.for_session("s").unwrap();
+        let tree = places.iter().find(|p| p.path == real(&pr_tree)).expect("the pull request's worktree is a place");
+        assert_eq!((tree.repo.as_deref(), tree.branch.as_deref(), tree.is_cwd), (Some("o/other"), Some("fix/other"), false));
+        assert!(places.iter().any(|p| p.path == real(&repo)), "and the clone itself");
     }
 
     #[test]

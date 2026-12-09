@@ -38,6 +38,22 @@ fn session(db: &Db, id: &str, project: &str, branch: &str, title: &str) {
         .unwrap();
 }
 
+/// A session started in `cwd`, a plain folder (not a worktree the app made): `sessions.repo` and `branch` stay empty.
+fn session_in(db: &Db, id: &str, project: &str, cwd: &Path, title: &str) {
+    let now = cockpit_core::now();
+    db.conn().unwrap().execute("INSERT INTO sessions (id, harness, origin, state, work_item_id, cwd, title, started_at, updated_at) VALUES (?1, 'claude_code', 'app', 'idle', ?2, ?3, ?4, ?5, ?5)", params![id, project, cwd.to_string_lossy(), title, now]).unwrap();
+}
+
+/// A git checkout of `acme/web` under `dir` with `branch` checked out.
+fn checkout(dir: &Path, branch: &str) -> PathBuf {
+    let repo = dir.join("checkout");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q", "-b", branch][..], &["remote", "add", "origin", "https://github.com/acme/web.git"], &["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        crate::exec::run_ok(std::process::Command::new("git").arg("-C").arg(&repo).args(args)).unwrap();
+    }
+    repo
+}
+
 #[test]
 fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches() {
     let text = vec!["Fixes ENG-12 and OPS-7; uses UTF-8 and SHA-256, see eng-99 later. ENG-12 again.".to_owned()];
@@ -158,7 +174,8 @@ fn links_and_artifacts_attach_what_the_project_is_missing() {
     let svc = ProjectSources::new(&db, &runner, gh.clone()).with_home(tmp.path().into());
     let reviews = ReviewService::new(&db, &runner, gh, Config::default()).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Login").unwrap();
-    session(&db, "s1", &project.id, "andrew/eng-12-login", "Fix ENG-12, see also UTF-8 handling");
+    // The session's folder is a checkout on the branch; the row itself has no repo or branch.
+    session_in(&db, "s1", &project.id, &checkout(tmp.path(), "andrew/eng-12-login"), "Fix ENG-12, see also UTF-8 handling");
     runner.outcomes.lock().unwrap().extend([
         // Linear: ENG-12 exists.
         structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })),
@@ -196,7 +213,7 @@ fn links_skip_what_linear_cannot_read_and_what_belongs_elsewhere() {
     let other = items.create("Other").unwrap();
     items.add_resource(&other.id, ResourceKind::Github, "https://github.com/acme/web/pull/7", None, false).unwrap();
     let project = items.create("Login").unwrap();
-    session(&db, "s1", &project.id, "andrew/eng-12-login", "Login");
+    session_in(&db, "s1", &project.id, &checkout(tmp.path(), "andrew/eng-12-login"), "Login");
     runner.outcomes.lock().unwrap().push(Err("Linear is not connected".into()));
     let report = svc.generate_links(&project.id, None).unwrap();
     assert_eq!(report.added.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["https://github.com/acme/web/issues/3"], "the pull request stays in the other project");
@@ -227,4 +244,34 @@ fn live_identity() {
     let made = svc.generate_identity(&project.id);
     println!("{made:#?}");
     made.unwrap();
+}
+
+#[test]
+fn a_session_joining_a_project_links_its_github_repo_and_ignores_other_checkouts() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    let repos = crate::repos::service::RepoService::new(&db);
+
+    // Not on GitHub: nothing linked, and no error.
+    let elsewhere = checkout(tmp.path(), "main");
+    crate::exec::run_ok(std::process::Command::new("git").arg("-C").arg(&elsewhere).args(["remote", "set-url", "origin", "https://gitlab.com/acme/web.git"])).unwrap();
+    session_in(&db, "s1", &project.id, &elsewhere, "Login");
+    runner.outcomes.lock().unwrap().push(Err("Linear is not connected".into()));
+    svc.session_joined(&project.id, "s1").unwrap();
+    assert!(repos.list().unwrap().is_empty());
+
+    // On GitHub: linked with its clone.
+    crate::exec::run_ok(std::process::Command::new("git").arg("-C").arg(&elsewhere).args(["remote", "set-url", "origin", "git@github.com:acme/web.git"])).unwrap();
+    runner.outcomes.lock().unwrap().push(Err("Linear is not connected".into()));
+    svc.session_joined(&project.id, "s1").unwrap();
+    let linked = repos.list().unwrap();
+    assert_eq!(linked.iter().map(|r| (r.repo.as_str(), r.path.as_deref())).collect::<Vec<_>>(), [("acme/web", Some(elsewhere.canonicalize().unwrap().to_str().unwrap()))]);
+
+    // Unlinked by the user: left unlinked.
+    repos.remove("acme/web").unwrap();
+    runner.outcomes.lock().unwrap().push(Err("Linear is not connected".into()));
+    svc.session_joined(&project.id, "s1").unwrap();
+    assert!(repos.list().unwrap().is_empty(), "a repository the user unlinked is not linked again");
 }

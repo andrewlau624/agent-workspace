@@ -1,8 +1,8 @@
-use super::types::{GithubStatus, LinkedRepo};
+use super::types::{GithubStatus, LinkOutcome, LinkedRepo};
 use crate::config::{expand_tilde, Config};
 use crate::exec;
 use crate::workspaces::service::repo_slug;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::remedy::{Actionable, Remedy};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
@@ -34,6 +34,15 @@ impl<'a> RepoService<'a> {
     /// the `origin` remote, and the clone's root is where worktrees are cut from. Linking a repo
     /// again updates its folder.
     pub fn add(&self, folder: &Path) -> Result<LinkedRepo> {
+        match self.link(folder)? {
+            LinkOutcome::Linked(repo) => Ok(repo),
+            LinkOutcome::NoOrigin { root } => bail!("{} has no `origin` remote, so it cannot be matched to a GitHub repository", root.display()),
+            LinkOutcome::NotGithub { root, remote } => bail!("the origin remote of {} (`{remote}`) is not a GitHub repository", root.display()),
+        }
+    }
+
+    /// `add`, except that a git checkout with no GitHub origin is an outcome the caller can tell apart, not an error.
+    pub fn link(&self, folder: &Path) -> Result<LinkOutcome> {
         let folder = expand_tilde(&folder.to_string_lossy());
         ensure!(folder.is_dir(), "{} is not a folder on this Mac", folder.display());
         let git = |args: &[&str]| exec::run_ok(Command::new("git").arg("-C").arg(&folder).args(args));
@@ -43,8 +52,8 @@ impl<'a> RepoService<'a> {
             true => PathBuf::from(&common).parent().map(Path::to_path_buf).context("git dir has no parent")?,
             false => PathBuf::from(git(&["rev-parse", "--show-toplevel"])?),
         };
-        let remote = git(&["remote", "get-url", "origin"]).with_context(|| format!("{} has no `origin` remote, so it cannot be matched to a GitHub repository", root.display()))?;
-        let repo = repo_slug(&remote).with_context(|| format!("the origin remote of {} (`{remote}`) is not a GitHub repository", root.display()))?;
+        let Ok(remote) = git(&["remote", "get-url", "origin"]) else { return Ok(LinkOutcome::NoOrigin { root }) };
+        let Some(repo) = repo_slug(&remote) else { return Ok(LinkOutcome::NotGithub { root, remote }) };
         let path = root.canonicalize().unwrap_or(root).to_string_lossy().into_owned();
         let now = cockpit_core::now();
         self.db.conn()?.execute(
@@ -52,7 +61,7 @@ impl<'a> RepoService<'a> {
              ON CONFLICT(repo) DO UPDATE SET path = excluded.path, removed_at = NULL, added_at = COALESCE(added_at, excluded.added_at)",
             params![repo, now, path],
         )?;
-        self.get(&repo)?.with_context(|| format!("repo {repo} disappeared"))
+        Ok(LinkOutcome::Linked(self.get(&repo)?.with_context(|| format!("repo {repo} disappeared"))?))
     }
 
     /// Unlinks the repo: it is no longer polled, and its issues and pull requests stop updating.
@@ -82,6 +91,11 @@ impl<'a> RepoService<'a> {
 
     fn from_row(r: &rusqlite::Row) -> rusqlite::Result<LinkedRepo> {
         Ok(LinkedRepo { repo: r.get(0)?, path: r.get(1)?, added_at: r.get(2)?, last_synced_at: r.get(3)?, last_ok_at: r.get(4)?, last_error: r.get(5)?, open_items: r.get(6)? })
+    }
+
+    /// The user unlinked it: nothing links it again on their behalf (they can still add it themselves).
+    pub fn was_unlinked(&self, repo: &str) -> Result<bool> {
+        Ok(self.db.conn()?.query_row("SELECT 1 FROM github_repos WHERE repo = ?1 AND removed_at IS NOT NULL", [repo], |_| Ok(())).optional()?.is_some())
     }
 
     pub fn get(&self, repo: &str) -> Result<Option<LinkedRepo>> {

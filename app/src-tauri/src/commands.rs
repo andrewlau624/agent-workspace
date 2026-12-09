@@ -77,7 +77,7 @@ pub async fn session_set_project(db: State<'_, Db>, session_id: String, work_ite
     shape(sessions.set_work_item(&session_id, work_item_id.as_deref()))?;
     let session = shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))?;
     if let Some(project) = &session.work_item_id {
-        crate::ops::generate_links_in_background(&db, project.clone());
+        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone());
     }
     Ok(session)
 }

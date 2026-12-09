@@ -167,7 +167,7 @@ pub(crate) use cockpit_agents::launch::session_dir;
 /// Starts a session from the composer (or a project's "new session"). The launcher resolves where
 /// it runs, what it is told about its project, its profile, connectors and defaults.
 #[tauri::command]
-pub async fn session_start(agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
+pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request: StartSessionRequest) -> CmdResult<Session> {
     request.check_folder()?;
     let folder = request.launch_folder();
     let spec = LaunchSpec {
@@ -182,7 +182,11 @@ pub async fn session_start(agents: State<'_, Agents>, request: StartSessionReque
         extra_dirs: request.additional_dirs,
         ..LaunchSpec::new(request.harness, request.prompt)
     };
-    shape(SessionLauncher::new(&agents).launch(spec).await.map(|launched| launched.session))
+    let session = shape(SessionLauncher::new(&agents).launch(spec).await.map(|launched| launched.session))?;
+    if let Some(project) = &session.work_item_id {
+        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone());
+    }
+    Ok(session)
 }
 
 /// Sends a message from the composer, with images or PDFs. While a turn runs it is queued and
