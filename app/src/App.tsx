@@ -265,8 +265,9 @@ export function App() {
   const prompts = useQuery(() => api.sessionPrompts(), [], "prompts", ["sessions"]);
   const attention = useQuery(() => api.attentionList(), [], "attention");
 
-  // Every listed session's pull requests in one call: rows of sessions are marked with them.
-  const sessionIds = (sessions.data ?? EMPTY).map((s: Session) => s.id).join(" ");
+  // Every listed session's pull requests in one call: rows of sessions are marked with them. A ghost (a session still
+  // being started) has no row in the backend yet and would fail the whole call.
+  const sessionIds = (sessions.data ?? EMPTY).filter((s: Session) => !isGhost(s.id)).map((s: Session) => s.id).join(" ");
   const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [sessionIds], "sessions-prs");
   const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
   const featureBranchOf = useMemo(() => new Map((prLists.data ?? EMPTY).map((l) => [l.session_id, l.feature_branch])), [prLists.data]);
