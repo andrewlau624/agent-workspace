@@ -14,6 +14,7 @@ pub mod inbox;
 pub mod lifecycle;
 pub mod nav;
 pub mod next_turn;
+pub mod patch;
 pub mod paths;
 pub mod refs;
 pub mod remedy;

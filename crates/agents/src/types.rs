@@ -1,5 +1,6 @@
 //! Types shared by every adapter and sent to the UI. Harness-specific shapes are normalized into these.
 use anyhow::Context;
+pub use cockpit_core::patch::DiffHunk;
 use cockpit_core::text_enum;
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use serde::{Deserialize, Serialize};
@@ -133,20 +134,6 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ToolDetail>,
     },
-}
-
-/// One hunk of a file change, as `diff -u` counts lines. `lines` start with ` `, `-` or `+`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct DiffHunk {
-    #[serde(alias = "oldStart")]
-    pub old_start: u32,
-    #[serde(alias = "oldLines")]
-    pub old_lines: u32,
-    #[serde(alias = "newStart")]
-    pub new_start: u32,
-    #[serde(alias = "newLines")]
-    pub new_lines: u32,
-    pub lines: Vec<String>,
 }
 
 text_enum!(TodoStatus { Pending, InProgress, Completed });
