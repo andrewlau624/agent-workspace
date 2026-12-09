@@ -93,6 +93,16 @@ is `[learn] auto_apply = "delta" | "all" | "none"` in `<cockpit home>/config.tom
 diff, and "…" → Undo takes an applied change back (`cockpit learn undo <id>`: git revert in the profile repo, `rm` in
 the lessons store, the previous text for other files, the branch for a structural change).
 
+A rule learned in a session an automation started (a workflow, convention or "never do" rule; not code or explanation
+style, and an active skill still wins) goes to that automation: `TargetKind::Automation`, one line in the
+`## Learned corrections` section at the end of the workflow file's `prompt: |` block (`cockpit_learn::automation`).
+Learn cannot read ops' tables, so it asks through core's `cockpit_core::automation::Automations`, implemented by ops'
+`workflows::WorkflowHost` (`sources::session_source` → the workflow file and its step; `Workflow::parse` as the check)
+and handed over by `learn.rs` and the CLI. The lookup runs when the queue is drained, not in the hook. Every write to a
+workflow file passes the check first; a refused change waits on the Learnings page with the reason. A `run:` or
+`review:` automation, or a prompt that is not a `|` block, is not a target. A skill linked from another checkout takes
+one-rule changes through the link; a structural change to it is refused (it would branch the repo behind the link).
+
 ## Background loop (`background.rs`)
 
 The app is the daemon while it is open. One thread wakes every 2 s; deadlines are wall-clock times, so whatever came
