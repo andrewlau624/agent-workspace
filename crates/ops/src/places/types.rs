@@ -1,4 +1,12 @@
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumString};
+
+cockpit_core::text_enum!(
+    /// What a place is to the session or project it was listed for: `folder`, a folder the app knows for it (a
+    /// session's folder, a project's worktree or folder) that is not a main checkout; `clone`, a repo's main checkout
+    /// (the first worktree git lists); `worktree`, another worktree git lists for one of its repos.
+    PlaceKind { Folder, Clone, Worktree }
+);
 
 /// A folder a session can run in, or open a terminal in.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -16,6 +24,26 @@ pub struct Place {
     pub workspace_id: Option<String>,
     /// The session's own folder (always false for a project's places).
     pub is_cwd: bool,
+    pub kind: PlaceKind,
+    /// The session's pull request whose head branch is checked out here. Only `PlaceService::for_terminal` fills it.
+    pub pull_request: Option<PlacePullRequest>,
+}
+
+/// A pull request checked out in a place.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PlacePullRequest {
+    /// The tracked work item.
+    pub id: String,
+    pub number: i64,
+}
+
+/// Every worktree of one linked repo.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RepoPlaces {
+    /// `owner/name`.
+    pub repo: String,
+    /// Its main checkout first, then the other worktrees in the order git lists them.
+    pub places: Vec<Place>,
 }
 
 /// The pull requests of one session, by id, in `PlaceService::pull_requests` order.

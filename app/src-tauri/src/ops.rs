@@ -5,10 +5,10 @@ use crate::types::CmdError;
 use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
-use cockpit_ops::terminals::{Attached, OpenTerminal, TerminalEvent, TerminalInfo, TerminalService};
+use cockpit_ops::terminals::{Attached, OpenTerminal, RepoCommands, TerminalCommandService, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::launch::BlockingLauncher;
 use cockpit_core::project::SessionPlace;
-use cockpit_ops::places::{Place, PlaceService, SessionPullRequests};
+use cockpit_ops::places::{Place, PlaceService, RepoPlaces, SessionPullRequests};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
@@ -245,6 +245,25 @@ pub async fn terminal_open(state: State<'_, OpsState>, cwd: Option<String>, cols
         state.terminals.list().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow::anyhow!("terminal {id} closed while opening"))
     };
     shape(open())
+}
+
+/// "Run…": a terminal in `cwd` with `command` typed into its shell; `command` becomes the one offered next time in `repo`.
+#[tauri::command]
+pub async fn terminal_run(state: State<'_, OpsState>, db: State<'_, Db>, cwd: String, repo: String, command: String, cols: u16, rows: u16) -> CmdResult<TerminalInfo> {
+    let run = || -> anyhow::Result<TerminalInfo> {
+        TerminalCommandService::new(db.inner()).remember(&repo, &command)?;
+        let id = state.terminals.run(OpenTerminal { cols, rows, ..OpenTerminal::shell(terminal_cwd(Some(cwd))?) }, &command)?;
+        state.terminals.list().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow::anyhow!("terminal {id} closed while opening"))
+    };
+    shape(run())
+}
+
+/// What "Run…" offers in the folder `path` of `repo`: the command last run in that repo, and the folder's
+/// `package.json` scripts and Makefile targets.
+#[tauri::command]
+pub async fn terminal_commands(db: State<'_, Db>, repo: String, path: String) -> CmdResult<RepoCommands> {
+    let db = db.inner().clone();
+    blocking(move || TerminalCommandService::new(&db).commands(&repo, &expand_tilde(&path))).await
 }
 
 /// The terminals started in `cwd` (home when absent), oldest first.
@@ -678,6 +697,21 @@ pub async fn project_places(db: State<'_, Db>, work_item_id: String) -> CmdResul
 pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
     let db = db.inner().clone();
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_session(&session_id)).await
+}
+
+/// Where a terminal of the session can open: `session_places` plus every worktree of its pull requests' repos, each
+/// place on one of its pull requests' branches marked with it; its own folder first, then its pull requests' places.
+#[tauri::command]
+pub async fn session_terminal_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_terminal(&session_id)).await
+}
+
+/// Every worktree of each linked repo with a local clone, by repo.
+#[tauri::command]
+pub async fn linked_repo_places(db: State<'_, Db>) -> CmdResult<Vec<RepoPlaces>> {
+    let db = db.inner().clone();
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).linked_repos()).await
 }
 
 /// The session's pull requests: the ones on the branches of its places, and its project's.

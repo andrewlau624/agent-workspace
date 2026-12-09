@@ -145,6 +145,8 @@ pub fn run() {
             // ops
             ops::terminal_open,
             ops::terminals_list,
+            ops::terminal_run,
+            ops::terminal_commands,
             ops::terminal_write,
             ops::terminal_resize,
             ops::terminal_close,
@@ -187,6 +189,8 @@ pub fn run() {
             ops::project_place,
             ops::project_places,
             ops::session_places,
+            ops::session_terminal_places,
+            ops::linked_repo_places,
             ops::session_pull_requests,
             ops::sessions_pull_requests,
             ops::work_item_start,

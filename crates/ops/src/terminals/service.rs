@@ -1,5 +1,12 @@
-use super::types::{Attached, OpenTerminal, TerminalEvent, TerminalInfo};
+use super::store::TerminalCommandStore;
+use super::types::{Attached, CommandSource, CommandSuggestion, OpenTerminal, RepoCommands, TerminalEvent, TerminalInfo};
+use crate::exec;
 use anyhow::{anyhow, Context, Result};
+use cockpit_core::Db;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -180,12 +187,23 @@ impl TerminalService {
         let killer = child.clone_killer();
         let shared = Arc::new(Shared::default());
         let id = cockpit_core::new_id();
-        let info = TerminalInfo { id: id.clone(), cwd: req.cwd.to_string_lossy().into_owned(), cmd: req.cmd.clone(), cols: req.cols, rows: req.rows, running: true };
+        let info = TerminalInfo { id: id.clone(), cwd: req.cwd.to_string_lossy().into_owned(), cmd: req.cmd.clone(), cols: req.cols, rows: req.rows, running: true, command: None };
         let terminal = Arc::new(Terminal { info: Mutex::new(info), master: Mutex::new(pair.master), writer: Mutex::new(writer), killer: Mutex::new(killer), shared: shared.clone() });
         let for_reader = shared.clone();
         std::thread::Builder::new().name(format!("pty-read-{id}")).spawn(move || read_loop(reader, for_reader))?;
         std::thread::Builder::new().name(format!("pty-flush-{id}")).spawn(move || flush_loop(child, shared))?;
         self.terminals.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), terminal);
+        Ok(id)
+    }
+
+    /// Opens a terminal and types `command` into it, as the user would: its output stays in that terminal, and the shell
+    /// stays for the next command (and the up arrow brings this one back).
+    pub fn run(&self, req: OpenTerminal, command: &str) -> Result<String> {
+        let command = command.trim();
+        anyhow::ensure!(!command.is_empty(), "no command to run");
+        let id = self.open(req)?;
+        self.get(&id)?.info.lock().unwrap_or_else(|p| p.into_inner()).command = Some(command.to_owned());
+        self.write(&id, format!("{command}\r").as_bytes())?;
         Ok(id)
     }
 
@@ -249,6 +267,113 @@ impl TerminalService {
         terminal.shared.space.notify_all();
         Ok(())
     }
+}
+
+/// How long `make` may take to list its targets.
+const MAKE_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The commands "Run…" offers in a place: the one last run in its repo, and the ones the folder declares.
+pub struct TerminalCommandService<'a> {
+    db: &'a Db,
+}
+
+/// The part of `package.json` that names commands.
+#[derive(Deserialize)]
+struct PackageJson {
+    #[serde(default)]
+    scripts: BTreeMap<String, String>,
+    /// `bun@1.2.0`: the tool that runs its scripts (npm when absent).
+    #[serde(rename = "packageManager")]
+    package_manager: Option<String>,
+}
+
+impl<'a> TerminalCommandService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+
+    /// What to offer in `folder`, a place of `repo`. A `package.json` that does not parse or a `make` that fails is an
+    /// `errors` row, and the rest is still offered: "Run…" takes any command typed.
+    pub fn commands(&self, repo: &str, folder: &Path) -> Result<RepoCommands> {
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        let mut suggestions = vec![];
+        match package_scripts(folder) {
+            Ok(found) => suggestions.extend(found),
+            Err(e) => self.db.log_error("terminals", &format!("{e:#}")),
+        }
+        match make_targets(folder) {
+            Ok(found) => suggestions.extend(found),
+            Err(e) => self.db.log_error("terminals", &format!("{e:#}")),
+        }
+        Ok(RepoCommands { repo: repo.to_owned(), remembered: TerminalCommandStore { db: self.db }.get(repo)?, suggestions })
+    }
+
+    /// Remembers `command` as the one to offer next time in `repo`.
+    pub fn remember(&self, repo: &str, command: &str) -> Result<()> {
+        let command = command.trim();
+        anyhow::ensure!(!command.is_empty(), "no command to remember");
+        TerminalCommandStore { db: self.db }.set(repo, command)
+    }
+}
+
+/// `<tool> run <name>` for each script of the folder's `package.json`, by name; none when it has no `package.json`.
+fn package_scripts(folder: &Path) -> Result<Vec<CommandSuggestion>> {
+    let file = folder.join("package.json");
+    if !file.is_file() {
+        return Ok(vec![]);
+    }
+    let text = std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+    let package: PackageJson = serde_json::from_str(&text).with_context(|| format!("parse {}", file.display()))?;
+    let tool = package.package_manager.as_deref().map(|pm| pm.split('@').next().unwrap_or(pm).to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| "npm".to_owned());
+    Ok(package.scripts.into_keys().map(|name| CommandSuggestion { command: format!("{tool} run {name}"), source: CommandSource::PackageScript }).collect())
+}
+
+/// `make <target>` for each target of the folder's makefile, as `make -pRrq` prints its database; none when `make`
+/// finds no makefile there. Special (`.PHONY`), pattern and variable-assignment rules, and file names with a path, are
+/// not targets one runs.
+fn make_targets(folder: &Path) -> Result<Vec<CommandSuggestion>> {
+    // The names GNU make looks for, in its order: without one, `make` has no targets here.
+    if !["GNUmakefile", "makefile", "Makefile"].iter().any(|name| folder.join(name).is_file()) {
+        return Ok(vec![]);
+    }
+    let make = cockpit_core::env::find_program(&["make"], &[]).context("`make` was not found on PATH")?;
+    // `-q`: question mode, nothing is built; it exits 1 when the default goal is out of date, so the status says nothing.
+    let out = exec::run(Command::new(make).arg("-C").arg(folder).args(["-pRrq", ":"]), Some(MAKE_LIST_TIMEOUT))?;
+    Ok(parse_make_database(&out.stdout).into_iter().map(|t| CommandSuggestion { command: format!("make {t}"), source: CommandSource::MakeTarget }).collect())
+}
+
+/// The targets in the `# Files` section of `make -p`'s database, by name, once each.
+fn parse_make_database(db: &str) -> Vec<String> {
+    let mut targets = std::collections::BTreeSet::new();
+    let mut in_files = false;
+    let mut not_a_target = false;
+    for line in db.lines() {
+        if line == "# Files" {
+            in_files = true;
+            continue;
+        }
+        if line.starts_with("# files hash-table stats") {
+            in_files = false;
+        }
+        if !in_files {
+            continue;
+        }
+        if line == "# Not a target:" {
+            not_a_target = true;
+            continue;
+        }
+        let skip = std::mem::take(&mut not_a_target);
+        if skip || line.starts_with(['#', '\t', '.', ' ']) || line.is_empty() {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(':') else { continue };
+        // `name := value` is a variable; `a/b:` a file; `%.o:` a pattern.
+        if name.is_empty() || rest.starts_with('=') || name.contains(['/', '%', '$', '=', ' ']) {
+            continue;
+        }
+        targets.insert(name.to_owned());
+    }
+    targets.into_iter().collect()
 }
 
 impl Drop for TerminalService {
@@ -317,6 +442,59 @@ mod tests {
         svc.close(&id).unwrap();
         assert!(collect(attached, None).1.is_some(), "close ends the stream with Exit");
         assert!(svc.write(&id, b"x").is_err() && svc.list().is_empty());
+    }
+
+    #[test]
+    fn run_types_the_command_into_the_shell_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = TerminalService::new();
+        let id = svc.run(OpenTerminal::command(dir.path(), &["sh"]), "  echo ran-$((1+2))  ").unwrap();
+        let (out, _) = collect(svc.attach(&id).unwrap(), Some("ran-3"));
+        assert!(out.contains("ran-3"), "{out:?}");
+        assert_eq!(svc.list()[0].command.as_deref(), Some("echo ran-$((1+2))"));
+        // The shell is still there for the next command.
+        svc.write(&id, b"echo again-$((2+2))\n").unwrap();
+        assert!(collect(svc.attach(&id).unwrap(), Some("again-4")).0.contains("again-4"));
+        assert!(svc.run(OpenTerminal::command(dir.path(), &["sh"]), " ").is_err());
+        assert_eq!(svc.list().len(), 1, "a blank command opens nothing");
+    }
+
+    #[test]
+    fn run_remembers_one_command_per_repo_and_offers_the_folders_own() {
+        let (dir, db) = crate::test_db();
+        let svc = TerminalCommandService::new(&db);
+        let (server, site) = (dir.path().join("server"), dir.path().join("site"));
+        std::fs::create_dir_all(&server).unwrap();
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(server.join("Makefile"), "VAR := 1\n.PHONY: test-impacted lint\ntest-impacted:\n\techo t\nlint: test-impacted\n\techo l\n%.o: %.c\n\tcc $<\nbuild/out:\n\ttouch $@\n").unwrap();
+        std::fs::write(site.join("package.json"), r#"{"name": "site", "packageManager": "bun@1.2.0", "scripts": {"test": "bun test", "dev": "next dev"}}"#).unwrap();
+        let offered = |repo: &str, folder: &Path| svc.commands(repo, folder).unwrap();
+
+        let first = offered("o/server", &server);
+        assert_eq!(first.remembered, None);
+        assert_eq!(first.suggestions.iter().map(|s| (s.command.as_str(), s.source)).collect::<Vec<_>>(), [("make lint", CommandSource::MakeTarget), ("make test-impacted", CommandSource::MakeTarget)]);
+        assert_eq!(offered("o/site", &site).suggestions.iter().map(|s| (s.command.as_str(), s.source)).collect::<Vec<_>>(), [("bun run dev", CommandSource::PackageScript), ("bun run test", CommandSource::PackageScript)]);
+
+        // Each repo keeps its own command; every worktree of the repo is offered it; the last one wins.
+        svc.remember("o/server", " make lint ").unwrap();
+        svc.remember("o/server", "make test-impacted").unwrap();
+        svc.remember("o/site", "bun test").unwrap();
+        let other_worktree = dir.path().join("server-fix");
+        std::fs::create_dir_all(&other_worktree).unwrap();
+        assert_eq!(offered("o/server", &other_worktree).remembered.as_deref(), Some("make test-impacted"));
+        assert_eq!(offered("o/site", &site).remembered.as_deref(), Some("bun test"));
+        assert!(svc.remember("o/site", "  ").is_err());
+        assert_eq!(offered("o/site", &site).remembered.as_deref(), Some("bun test"));
+
+        // A package.json that does not parse is an error row; the Makefile's targets are still offered. No package
+        // manager named: npm runs the scripts.
+        std::fs::write(server.join("package.json"), "{ not json").unwrap();
+        assert_eq!(offered("o/server", &server).suggestions.len(), 2);
+        let logged: i64 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'terminals' AND message LIKE 'parse %package.json%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 1);
+        std::fs::write(server.join("package.json"), r#"{"scripts": {"ci": "x"}}"#).unwrap();
+        assert_eq!(offered("o/server", &server).suggestions[0].command, "npm run ci");
+        assert!(svc.commands("o/server", &dir.path().join("gone")).is_err());
     }
 
     #[test]

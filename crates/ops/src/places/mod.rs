@@ -5,4 +5,4 @@ pub mod store;
 pub mod types;
 
 pub use service::PlaceService;
-pub use types::{Place, SessionPullRequests};
+pub use types::{Place, PlaceKind, PlacePullRequest, RepoPlaces, SessionPullRequests};

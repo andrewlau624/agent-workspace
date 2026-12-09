@@ -51,6 +51,8 @@ import type {
   SessionOwner,
   SessionPlace,
   Place,
+  RepoPlaces,
+  RepoCommands,
   SessionPullRequests,
   SessionTicket,
   WorkRows,
@@ -239,6 +241,10 @@ export interface Backend {
   /** Terminals started in `cwd` (null = the home directory, where a session without a folder gets its terminals). */
   terminalsList(cwd: string | null): Promise<TerminalInfo[]>;
   terminalOpen(cwd: string | null, cols: number, rows: number): Promise<TerminalInfo>;
+  /** "Run…": a terminal in `cwd` with `command` typed into its shell; `command` is remembered as `repo`'s. */
+  terminalRun(cwd: string, repo: string, command: string, cols: number, rows: number): Promise<TerminalInfo>;
+  /** What "Run…" offers in the folder `path` of `repo` (`place.repo ?? place.path`): the last command run there, and the folder's package.json scripts and Makefile targets. */
+  terminalCommands(repo: string, path: string): Promise<RepoCommands>;
   /** Follows a terminal: the scrollback first, then live output, then one exit. Unsubscribing frees the backend subscription. */
   terminalAttach(terminalId: string, onEvent: (event: TerminalEvent) => void): Unsubscribe;
   terminalWrite(terminalId: string, data: string): Promise<void>;
@@ -267,6 +273,10 @@ export interface Backend {
   projectPlaces(workItemId: string): Promise<Place[]>;
   /** Every folder the session can open a terminal in: its own first, then its project's, its child sessions', and every worktree git lists for those repos. */
   sessionPlaces(sessionId: string): Promise<Place[]>;
+  /** Where a terminal of the session can open: `sessionPlaces` plus every worktree of its pull requests' repos, each place on one of its pull requests' branches carrying it; its own first, then its pull requests'. */
+  sessionTerminalPlaces(sessionId: string): Promise<Place[]>;
+  /** Every worktree of each linked repo with a local clone, by repo, its main checkout first. */
+  linkedRepoPlaces(): Promise<RepoPlaces[]>;
   /** The session's pull requests: the tracked ones whose head is the branch of one of its places, and its project's. The one on its own folder first, then the most recently updated. */
   sessionPullRequests(sessionId: string): Promise<WorkItem[]>;
   /** `sessionPullRequests` of each session, by id: what lists of sessions mark their rows with. */
@@ -486,6 +496,8 @@ const real: Backend = {
   sessionPromote: (request) => invoke("session_promote", { request }),
   terminalsList: (cwd) => invoke("terminals_list", { cwd }),
   terminalOpen: (cwd, cols, rows) => invoke("terminal_open", { cwd, cols, rows }),
+  terminalRun: (cwd, repo, command, cols, rows) => invoke("terminal_run", { cwd, repo, command, cols, rows }),
+  terminalCommands: (repo, path) => invoke("terminal_commands", { repo, path }),
   terminalAttach: (id, onEvent) => {
     // Output arrives as raw bytes (ArrayBuffer), the exit as the JSON of TerminalEvent::Exit.
     // Processed bytes are reported back in steps (`terminal_ack`), not once per message.
@@ -526,6 +538,8 @@ const real: Backend = {
   projectPlace: (workItemId) => invoke("project_place", { workItemId }),
   projectPlaces: (workItemId) => invoke("project_places", { workItemId }),
   sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
+  sessionTerminalPlaces: (sessionId) => invoke("session_terminal_places", { sessionId }),
+  linkedRepoPlaces: () => invoke("linked_repo_places"),
   sessionPullRequests: (sessionId) => invoke("session_pull_requests", { sessionId }),
   sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
   sessionsTickets: (sessionIds) => invoke("sessions_tickets", { sessionIds }),

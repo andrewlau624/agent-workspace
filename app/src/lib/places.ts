@@ -1,5 +1,5 @@
 // Where a session runs or opens a terminal, and the actions every list of sessions offers. No React, no backend calls.
-import type { FolderChoice, Place, Session, WorkItem } from "../types";
+import type { FolderChoice, Place, RepoPlaces, Session, WorkItem } from "../types";
 import type { MenuItem } from "../components/ui";
 import { baseName } from "./model";
 
@@ -19,6 +19,52 @@ export function terminalFolders(cwd: string | null, places: Place[]): { label: s
   const first = { label: own?.label ?? (cwd ? baseName(cwd) : "Home"), path: cwd, title: cwd ?? undefined };
   return [first, ...places.filter((p) => p.path !== cwd && !p.is_cwd).map((p) => ({ label: p.label, path: p.path, title: p.path }))];
 }
+
+/** One place a terminal can open in, under the heading of its set. */
+export interface TerminalChoice {
+  /** The set it is in: "This chat", "Pull requests", "Folders", or "<repo> worktrees". */
+  section: string;
+  label: string;
+  /** null: the session's own folder when it has none (home). */
+  path: string | null;
+  title?: string;
+  /** "#431" for a place on one of the session's pull requests. */
+  hint?: string;
+  place?: Place;
+}
+
+/** `owner/name` → `name`. */
+export const shortRepo = (repo: string) => repo.split("/").pop() ?? repo;
+
+/**
+ * Where a new terminal of the session can open, in sets: its own folder; the places of its pull requests (any linked
+ * repo); its other folders and main checkouts; then every other worktree, by repo: the ones git lists beside its
+ * folders and, once `linked` is loaded, every worktree of each linked repo. Each place once, in the first set it is in.
+ */
+export function terminalChoices(cwd: string | null, places: Place[], linked: RepoPlaces[] | undefined): TerminalChoice[] {
+  const [own, ...rest] = terminalFolders(cwd, places);
+  const ownPlace = places.find((p) => p.path === own!.path);
+  const out: TerminalChoice[] = [{ ...own!, section: "This chat", hint: ownPlace?.pull_request ? `#${ownPlace.pull_request.number}` : undefined, place: ownPlace }];
+  const listed = new Set<string | null>([own!.path]);
+  const add = (section: string, p: Place) => {
+    if (listed.has(p.path)) return;
+    listed.add(p.path);
+    out.push({ section, label: p.label, path: p.path, title: p.path, hint: p.pull_request ? `#${p.pull_request.number}` : undefined, place: p });
+  };
+  const others = rest.map((f) => places.find((p) => p.path === f.path)).filter((p): p is Place => !!p);
+  others.filter((p) => p.pull_request).forEach((p) => add("Pull requests", p));
+  others.filter((p) => p.kind !== "worktree").forEach((p) => add("Folders", p));
+  const byRepo = new Map<string, Place[]>();
+  for (const p of [...others.filter((o) => o.kind === "worktree"), ...(linked ?? []).flatMap((r) => r.places)]) {
+    const key = p.repo ?? p.path;
+    byRepo.set(key, [...(byRepo.get(key) ?? []), p]);
+  }
+  for (const [repo, list] of byRepo) list.forEach((p) => add(`${shortRepo(repo)} worktrees`, p));
+  return out;
+}
+
+/** Whose command "Run…" remembers for a place: its repo's, or the folder's own outside git. */
+export const commandKey = (p: Place) => p.repo ?? p.path;
 
 /** What the session menu needs from the app. */
 export interface SessionActionHandlers {

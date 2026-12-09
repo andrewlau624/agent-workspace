@@ -43,6 +43,7 @@ export const workItems: WorkItem[] = [
   wi({ id: "wi-512", source: "github", kind: "pr", title: "Pin the release 2.4 CI images", url: "https://github.com/acme/console/pull/512", repo: "acme/console", number: 512, status: "open", head_ref: "release/2.4-ci", base_ref: "release/2.4", checks_failed: 1, needs_attention: true, created_at: ago(26 * H), updated_at: ago(30) , mergeable: "mergeable", merge_state: "behind" }),
   wi({ id: "wi-infra-77", source: "github", kind: "pr", title: "Bump runner images for 2.4", url: "https://github.com/acme/infra/pull/77", repo: "acme/infra", number: 77, status: "open", head_ref: "release/2.4-runners", base_ref: "main", created_at: ago(25 * H), updated_at: ago(40) , mergeable: "mergeable", merge_state: "blocked" }),
   wi({ id: "wi-415", source: "github", kind: "pr", title: "Re-subscribe the retry consumer after a Redis reconnect", url: "https://github.com/acme/ledger-api/pull/415", repo: "acme/ledger-api", number: 415, status: "open", head_ref: "fix/retry-reconnect", base_ref: "main", created_at: ago(3 * H), updated_at: ago(50) , mergeable: "mergeable", merge_state: "unstable" }),
+  wi({ id: "wi-140", source: "github", kind: "pr", title: "Invoice list: keyset pager", url: "https://github.com/acme/console/pull/140", repo: "acme/console", number: 140, status: "open", head_ref: "feat/invoice-pager", base_ref: "main", created_at: ago(4 * H), updated_at: ago(30), mergeable: "mergeable", merge_state: "clean" }),
   wi({ id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) }),
   // Left open months ago, just in case: folded under "Older" on Home.
   wi({ id: "wi-266", source: "github", kind: "pr", title: "Experiment: streaming CSV writer", url: "https://github.com/acme/console/pull/266", repo: "acme/console", number: 266, status: "open", head_ref: "exp/streaming-csv", base_ref: "main", created_at: ago(140 * D), updated_at: ago(95 * D), stale: true , is_draft: true, mergeable: "mergeable", merge_state: "draft" }),
@@ -83,7 +84,7 @@ export const sessions: Session[] = [
 ];
 
 /** The pull requests each chat acted on (its transcript's pr-links), by pull request, the first to act first. */
-export const sessionLinks: Record<string, string[]> = { "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"], "wi-415": ["ses-retry", "ses-flaky"] };
+export const sessionLinks: Record<string, string[]> = { "wi-140": ["ses-keyset"], "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"], "wi-415": ["ses-retry", "ses-flaky"] };
 
 /** The Linear tickets of chats outside projects (the backend finds them in the background). */
 export const sessionTickets: SessionTicket[] = [
