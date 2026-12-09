@@ -23,7 +23,7 @@ export interface DbChanged {
   topics: string[];
 }
 /** The tables views declare they read (useQuery), so a change to any other table does not reload them. */
-export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources";
+export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources" | "session_pr_links" | "session_tickets" | "github_repos";
 
 // cockpit_core::remedy
 /** What the user can do about a failure (`Remedy`); `lib/remedy.ts` turns it into a button. */

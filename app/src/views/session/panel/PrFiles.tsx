@@ -4,15 +4,17 @@ import { Empty, Icon, QueryError } from "../../../components/ui";
 import { useQuery, useStored } from "../../../lib/hooks";
 import { baseName } from "../../../lib/model";
 import type { PrDetails } from "../../../rrw/types";
-import type { FileChange } from "../../../types";
+import type { FileChange, Topic } from "../../../types";
 import { Counts, Diff } from "../Work";
 
+/** The diff reads GitHub, no table: it is read again when the head or the base moves, not on every write. */
+const NO_TOPICS: readonly Topic[] = [];
 const STATUS: Partial<Record<FileChange["status"], string>> = { added: "new", deleted: "deleted", renamed: "renamed" };
 
 /** A pull request's files as GitHub lists them, each opening to its diff (`gh pr diff`, asked once). "Viewed" is the
  *  app's own mark, kept per head commit: a push shows every file again, as GitHub does. */
 export function PrFiles({ pr }: { pr: PrDetails }) {
-  const diff = useQuery(() => api.prDiff(pr.repo, pr.number), [pr.repo, pr.number, pr.head_sha], `pr-diff:${pr.repo}:${pr.number}:${pr.head_sha}`);
+  const diff = useQuery(() => api.prDiff(pr.repo, pr.number), [pr.repo, pr.number, pr.head_sha, pr.base_ref], `pr-diff:${pr.repo}:${pr.number}:${pr.head_sha}`, NO_TOPICS);
   const [viewed, setViewed] = useStored<string[]>(`cockpit.pr.viewed:${pr.repo}#${pr.number}@${pr.head_sha}`, []);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (path: string) =>

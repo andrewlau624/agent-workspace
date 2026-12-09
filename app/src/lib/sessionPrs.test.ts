@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { WorkItem } from "../types";
-import { prChip, prsBySession, prsTone, shownPr } from "./sessionPrs";
+import type { Session, WorkItem } from "../types";
+import { placesKey, prChip, prsBySession, prsTone, PR_PLACE_TOPICS, shownPr } from "./sessionPrs";
+import { reads } from "./topics";
 
 const pr = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ id, kind: "pr", upstream_state: "open", review_decision: null, needs_attention: false, number: Number(id.slice(2)), title: id, repo: "o/app", ...over }) as WorkItem;
 const open = pr("pr7149");
@@ -43,5 +44,29 @@ describe("shownPr", () => {
     expect(shownPr([open, needsYou], null)).toBe(open);
     expect(shownPr([open, needsYou], "gone")).toBe(open);
     expect(shownPr([], null)).toBeUndefined();
+  });
+});
+
+describe("what sessions' pull requests reload on", () => {
+  const session = (id: string, over: Partial<Session> = {}): Session =>
+    ({ id, harness: "claude_code", origin: "app", state: "idle", cwd: `/r/${id}`, repo: null, branch: "feat/x", title: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null, started_at: "", updated_at: "2026-01-01T00:00:00Z", ended_at: null, changed_since_seen: false, ...over }) as Session;
+  const listed = [session("a"), session("b")];
+
+  test("a working chat's writes to sessions are not a reason to read them again", () => {
+    // A turn moves its state and time, and the list's order with them: the places are the same.
+    const working = [session("b", { state: "working", updated_at: "2026-01-01T00:00:05Z", changed_since_seen: true }), session("a")];
+    expect(placesKey(working)).toBe(placesKey(listed));
+    expect(reads(PR_PLACE_TOPICS, ["sessions"])).toBe(false);
+    expect(reads(PR_PLACE_TOPICS, ["sessions", "session_stats", "tool_timings"])).toBe(false);
+  });
+
+  test("what decides them does", () => {
+    for (const over of [{ cwd: "/r/elsewhere" }, { branch: "feat/y" }, { work_item_id: "p1" }, { workspace_id: "ws" }, { parent_session_id: "a" }]) {
+      expect(placesKey([listed[0]!, session("b", over)])).not.toBe(placesKey(listed));
+    }
+    expect(placesKey([...listed, session("c")])).not.toBe(placesKey(listed));
+    for (const table of ["work_items", "workspaces", "project_resources", "session_pr_links", "session_tickets", "github_repos"]) {
+      expect(reads(PR_PLACE_TOPICS, [table])).toBe(true);
+    }
   });
 });

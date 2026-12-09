@@ -1,6 +1,20 @@
 // A session's pull requests (the backend's `session_pull_requests`) as the screens show them. No React, no backend calls.
-import type { SessionPullRequests, WorkItem } from "../types";
+import type { Session, SessionPullRequests, Topic, WorkItem } from "../types";
 import { prTone, type PrTone } from "./model";
+
+/** The tables besides `sessions` that sessions' pull requests and Home's rows are read from (`PlaceService::pull_requests`,
+ *  `WorkGraphService::rows`): what `sessions_pull_requests` and `work_rows` reload on. */
+export const PR_PLACE_TOPICS: readonly Topic[] = ["work_items", "workspaces", "project_resources", "session_pr_links", "session_tickets", "github_repos"];
+
+/** What of the sessions decides their pull requests and rows: which sessions, their folder, branch, project, worktree and
+ *  parent; by id, so a working chat (its state and time, the list's order) rewriting `sessions` several times a second
+ *  does not read them all again. Its change is what those queries reload on for `sessions`. */
+export function placesKey(sessions: readonly Session[]): string {
+  return sessions
+    .map((s) => [s.id, s.cwd, s.branch, s.work_item_id, s.workspace_id, s.parent_session_id].map((v) => v ?? "").join("\u0001"))
+    .sort()
+    .join("\n");
+}
 
 /** Which tone a session with several pull requests is marked with: the one that wants the user most.
  *  One that needs them, then ones still in flight, then a closed one, then a merged one. */

@@ -18,7 +18,7 @@ const id = (prefix: string) => `${prefix}-${Date.now().toString(36)}${(seq++).to
 
 const listeners = new Set<(change: DbChanged) => void>();
 /** The mock does not track which table a write touched: every change names every topic. */
-const ALL: Topic[] = ["sessions", "work_items", "inbox_items", "github_events", "pr_checks", "workspaces", "project_resources"];
+const ALL: Topic[] = ["sessions", "work_items", "inbox_items", "github_events", "pr_checks", "workspaces", "project_resources", "session_pr_links", "session_tickets", "github_repos"];
 const changed = () => listeners.forEach((l) => l({ topics: ALL }));
 
 const state = {

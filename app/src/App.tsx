@@ -19,7 +19,7 @@ import { shownSubject, subjectKey, unseenAt } from "./lib/remedy";
 import { GHOST, isGhost, seed } from "./lib/starting";
 import { KeptSessions } from "./components/shell/Kept";
 import { tokenPx } from "./lib/tokens";
-import { prsBySession } from "./lib/sessionPrs";
+import { placesKey, prsBySession, PR_PLACE_TOPICS } from "./lib/sessionPrs";
 
 export interface StartOptions {
   prompt: string;
@@ -86,6 +86,8 @@ export interface AppState extends Toaster {
   sessionPrs: (sessionId: string) => readonly WorkItem[];
   /** The session's branch when git says it is not its repo's default branch; null otherwise. */
   sessionFeatureBranch: (sessionId: string) => string | null;
+  /** `placesKey` of the listed sessions: what a read of sessions' pull requests reloads on, besides `PR_PLACE_TOPICS`. */
+  placesKey: string;
   deleteProject: (item: WorkItem) => void;
   /** A loose chat becomes a project of the same name, with the chat in it. */
   promote: (session: Session) => void;
@@ -277,8 +279,11 @@ export function App() {
 
   // Every listed session's pull requests in one call: rows of sessions are marked with them. A ghost (a session still
   // being started) has no row in the backend yet and would fail the whole call.
-  const sessionIds = (sessions.data ?? EMPTY).filter((s: Session) => !isGhost(s.id)).map((s: Session) => s.id).join(" ");
-  const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [sessionIds], "sessions-prs");
+  // Read again when the sessions' places or the tables behind them change, not on every write a working chat makes.
+  const listed = useMemo(() => (sessions.data ?? EMPTY).filter((s: Session) => !isGhost(s.id)), [sessions.data]);
+  const sessionIds = listed.map((s: Session) => s.id).join(" ");
+  const places = useMemo(() => placesKey(listed), [listed]);
+  const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [places], "sessions-prs", PR_PLACE_TOPICS);
   const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
   const featureBranchOf = useMemo(() => new Map((prLists.data ?? EMPTY).map((l) => [l.session_id, l.feature_branch])), [prLists.data]);
   useEffect(() => void (prLists.error && fail(`Could not find the sessions' pull requests: ${prLists.error}`)), [prLists.error, fail]);
@@ -289,7 +294,7 @@ export function App() {
   const waiting = useMemo(() => (inbox.data ?? EMPTY).filter((i) => blocksSession(i) && !held.has(i.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)), [inbox.data, held]);
   const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
   // Each pull request's and issue's one home row: a chat's PRs and tickets fold into the chat's row, a project's into the project's.
-  const workRows = useQuery(() => api.workRows(), [], "work-rows");
+  const workRows = useQuery(() => api.workRows(), [places], "work-rows", PR_PLACE_TOPICS);
   useEffect(() => void (workRows.error && fail(`Could not group the pull requests: ${workRows.error}`)), [workRows.error, fail]);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS, workRows.data), [sessions.data, items.data, waiting, prompts.data, workRows.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
@@ -469,6 +474,7 @@ export function App() {
     renameSession,
     sessionPrs: (id) => prsOf.get(id) ?? EMPTY,
     sessionFeatureBranch: (id) => featureBranchOf.get(id) ?? null,
+    placesKey: places,
     updateProject,
     deleteProject,
     promote,

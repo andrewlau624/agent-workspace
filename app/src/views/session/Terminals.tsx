@@ -105,7 +105,8 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
  */
 export function Terminals({ session, onClose }: { session: Session; onClose?: () => void }) {
   const app = useApp();
-  const places = useQuery(() => api.sessionPlaces(session.id), [session.id, session.cwd], `places:${session.id}`);
+  // Read again when the sessions' places or the tables they come from change, not on every write a working chat makes.
+  const places = useQuery(() => api.sessionPlaces(session.id), [session.id, app.placesKey], `places:${session.id}`, ["workspaces", "work_items", "project_resources", "github_repos"]);
   const choices = terminalFolders(session.cwd, places.data ?? []);
   const folders = choices.map((c) => c.path);
   const several = folders.length > 1;

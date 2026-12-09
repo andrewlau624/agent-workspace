@@ -6,11 +6,11 @@ import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { backgroundLine, prTone, routeHash, sessionTitle, touchedElsewhere } from "../lib/model";
-import { prChip } from "../lib/sessionPrs";
+import { prChip, PR_PLACE_TOPICS } from "../lib/sessionPrs";
 import { remedyAction } from "../lib/remedy";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
-import type { Session, SessionInspection, SessionTicket, WorkItem } from "../types";
+import type { Session, SessionInspection, SessionTicket, Topic, WorkItem } from "../types";
 import { BrandMark } from "../components/BrandMark";
 import { SessionMenu } from "../components/SessionMenu";
 import { useTerminalAsked } from "../lib/terminalAsk";
@@ -24,6 +24,8 @@ import { Counts } from "./session/Work";
 import { MIN_COLUMN, useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
 
 const NO_PRS: WorkItem[] = [];
+const NO_TOPICS: readonly Topic[] = [];
+const SESSION_PR_TOPICS: readonly Topic[] = [...PR_PLACE_TOPICS, "pr_checks", "github_events"];
 const NO_TICKETS: SessionTicket[] = [];
 
 export const SESSION_SHORTCUTS = [
@@ -68,7 +70,8 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   // The mode the session itself reports, whoever changed it (you, a plan approval, the agent).
   const inspection = base && live.mode ? { ...base, live: true, permission_mode: live.mode } : base;
   // A terminal that still has the session open keeps it: it continues there, and here once that ends.
-  const owner = useQuery(() => api.sessionOwner(sessionId), [sessionId, session?.state]);
+  // It reads processes, not tables: read again when the session's state moves, not on every write.
+  const owner = useQuery(() => api.sessionOwner(sessionId), [sessionId, session?.state], undefined, NO_TOPICS);
   const keep = (text: string) =>
     void api
       .noteCreate({ title: (text.replace(/[#*`>]/g, "").trim().split("\n", 1)[0] ?? "Note").slice(0, 80) || "Note", markdown: text, work_item_id: session?.work_item_id ?? null, session_id: sessionId })
@@ -103,7 +106,8 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const openAgent = (key: string | null) => (setAgentFocus(key), show("agents"));
   const hasAgents = (kids.data?.length ?? 0) > 0 || Object.keys(live.tasks).length > 0 || live.messages.some((m) => m.blocks.some((b) => b.type === "tool_call" && b.name === "Agent"));
   // Its pull requests (the ones on its places' branches, and its project's), and the one the PR tab shows.
-  const prsQuery = useQuery(() => api.sessionPullRequests(session.id), [session.id], `session-prs:${session.id}`);
+  // Full rows: their checks and activity too. Read again when the sessions' places change, not on every write of a working chat.
+  const prsQuery = useQuery(() => api.sessionPullRequests(session.id), [session.id, app.placesKey], `session-prs:${session.id}`, SESSION_PR_TOPICS);
   const prs = prsQuery.data ?? NO_PRS;
   const chip = prChip(prs);
   // A chat outside projects: the Linear tickets it or its pull requests name (a project's are its sources).

@@ -39,6 +39,8 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
     () => (pr.repo && pr.number !== null ? api.prDetails(pr.repo, pr.number) : Promise.resolve(null)),
     [pr.repo, pr.number, pr.updated_at],
     `pr-details:${pr.repo ?? ""}:${pr.number ?? ""}`,
+    // GitHub's answer (`gh pr view`): asked again when the sync records news of it, not on every write a working chat makes.
+    ["work_items", "pr_checks", "github_events"],
   );
   const reviews = useQuery(
     () => (pr.repo && pr.number !== null ? api.reviewsList({ repo: pr.repo, pr_number: pr.number, limit: 10 }) : Promise.resolve([])),
