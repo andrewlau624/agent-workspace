@@ -87,6 +87,7 @@ export const sessionLinks: Record<string, string[]> = { "wi-512": ["ses-release-
 
 /** The Linear tickets of chats outside projects (the backend finds them in the background). */
 export const sessionTickets: SessionTicket[] = [
+  { session_id: "ses-keyset", identifier: "LED-118", url: "https://linear.app/acme/issue/LED-118", title: "Invoices API: keyset pagination", state: "In Progress" },
   { session_id: "ses-release-ci", identifier: "REL-24", url: "https://linear.app/acme/issue/REL-24", title: "Ship console 2.4", state: "In Progress" },
 ];
 
