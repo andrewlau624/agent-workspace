@@ -5,7 +5,7 @@ use crate::commands::{shape, CmdResult};
 use cockpit_core::patch::FileChange;
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
-use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, PostOutcome, PrDetails, Review, ReviewFilter, ReviewRequest, ReviewService};
+use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, PostOutcome, PrDetails, Review, ReviewEvent, ReviewFilter, ReviewRequest, ReviewService};
 use cockpit_ops::wiki::{WikiAnswer, WikiHit, WikiNode, WikiPage, WikiProgress, WikiReport, WikiRequest, WikiService, WikiState};
 use cockpit_ops::workflows::CliAgentRunner;
 use tauri::{AppHandle, Emitter, State};
@@ -106,6 +106,14 @@ pub async fn pr_details(db: State<'_, Db>, repo: String, number: i64, analyze: O
 pub async fn pr_diff(db: State<'_, Db>, repo: String, number: i64) -> CmdResult<Vec<FileChange>> {
     let db = db.inner().clone();
     blocking(move || logged(&db, "rrw.pr_diff", with_reviews(&db, |svc| svc.pr_diff(&repo, number)))).await
+}
+
+/// Submits the user's review (comment, approve, request changes) through `gh pr review`. Writes to GitHub: the UI
+/// calls it only after a confirmation naming the pull request.
+#[tauri::command]
+pub async fn pr_review(db: State<'_, Db>, repo: String, number: i64, event: ReviewEvent, body: String) -> CmdResult<()> {
+    let db = db.inner().clone();
+    blocking(move || logged(&db, "rrw.pr_review", with_reviews(&db, |svc| svc.submit_review(&repo, number, event, &body)))).await
 }
 
 // ───────── wiki ─────────

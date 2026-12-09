@@ -7,6 +7,7 @@ import type {
   PostOutcome,
   PrDetails,
   Review,
+  ReviewEvent,
   ReviewFilter,
   ReviewRequest,
   WikiAnswer,
@@ -40,6 +41,8 @@ export interface RrwBackend {
   prDetails(repo: string, number: number, analyze?: boolean): Promise<PrDetails>;
   /** The pull request's diff (`gh pr diff`), one entry per file with its hunks. */
   prDiff(repo: string, number: number): Promise<FileChange[]>;
+  /** Submits the user's review through `gh pr review`. Writes to GitHub: call it only after a confirmation naming the pull request. A comment or request for changes needs a body. */
+  prReview(repo: string, number: number, event: ReviewEvent, body: string): Promise<void>;
   /** A review run ended (the same `Review` `reviewRun` resolves with). */
   onReviewFinished(callback: (review: Review) => void): Unsubscribe;
 
@@ -81,6 +84,7 @@ export const rrwReal: RrwBackend = {
   reviewPost: (findingIds) => invoke("review_post", { findingIds }),
   prDetails: (repo, number, analyze) => invoke("pr_details", { repo, number, analyze: analyze ?? null }),
   prDiff: (repo, number) => invoke("pr_diff", { repo, number }),
+  prReview: (repo, number, event, body) => invoke("pr_review", { repo, number, event, body }),
   onReviewFinished: (callback) => on(REVIEW_FINISHED, callback),
 
 

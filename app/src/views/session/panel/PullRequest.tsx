@@ -11,6 +11,7 @@ import { prIntents } from "../../../lib/intent";
 import { ago, baseName, prTone } from "../../../lib/model";
 import { conversation } from "./conversation";
 import { PrFiles } from "./PrFiles";
+import { PrReviewBox } from "./PrReviewBox";
 import type { Finding, Severity } from "../../../rrw/types";
 import type { ActivityItem, SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
@@ -79,6 +80,11 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const tickets = app.entries.find((e) => e.parts.some((p) => p.item.id === pr.id))?.tickets ?? [];
 
   const reload = () => (details.reload(), reviews.reload(), findings.reload());
+  // After a write to GitHub: read the pull request again now, and sync so its row, checks and conversation follow.
+  const afterWrite = () => {
+    details.reload();
+    void api.githubSync().then(() => (checks.reload(), activity.reload()), app.fail);
+  };
   const analyze = () => {
     if (!pr.repo || pr.number === null) return;
     setAnalyzing(true);
@@ -288,6 +294,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
             </ul>
           )}
           {activity.data && said.length === 0 && <Empty>No reviews or comments yet</Empty>}
+          {state === "open" && pr.repo && pr.number !== null && <PrReviewBox repo={pr.repo} number={pr.number} url={pr.url} onDone={afterWrite} />}
         </>
       )}
 

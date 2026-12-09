@@ -222,6 +222,7 @@ pub fn run() {
             rrw::review_post,
             rrw::pr_details,
             rrw::pr_diff,
+            rrw::pr_review,
             rrw::wiki_generate,
             rrw::wiki_status,
             rrw::wiki_list,

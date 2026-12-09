@@ -12,6 +12,10 @@ cockpit_core::text_enum!(
 );
 cockpit_core::text_enum!(Risk { Low, Medium, High });
 cockpit_core::text_enum!(
+    /// What a review submitted from the app says (`gh pr review --comment | --approve | --request-changes`).
+    ReviewEvent { Comment, Approve, RequestChanges }
+);
+cockpit_core::text_enum!(
     /// Why a `gh` call failed, as far as gh or GitHub say it in a typed way (see `reviews::gh::GhError`).
     GhFailure { NotAuthenticated, NotFound, NotAPullRequest, RateLimited, Failed });
 

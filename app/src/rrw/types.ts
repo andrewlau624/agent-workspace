@@ -85,6 +85,9 @@ export interface ReviewFilter {
   limit?: number | null;
 }
 
+/** cockpit_ops::reviews::ReviewEvent: what a review submitted from the app says. */
+export type ReviewEvent = "comment" | "approve" | "request_changes";
+
 export interface PrFile {
   path: string;
   additions: number;

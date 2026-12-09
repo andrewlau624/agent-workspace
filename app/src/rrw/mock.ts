@@ -204,6 +204,10 @@ export const rrwMock: RrwBackend = {
     return delay(pr);
   },
   prDiff: (repo, number) => delay(prDiffSample(repo, number)),
+  prReview: async (_repo, _number, event, body) => {
+    if (event !== "approve" && !body.trim()) throw new Error(`say something: a ${event === "comment" ? "comment" : "request-changes"} review needs a body`);
+    return delay(undefined, 500);
+  },
   onReviewFinished: reviewFinished.on,
 
 

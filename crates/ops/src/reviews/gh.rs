@@ -1,6 +1,6 @@
 //! The `gh` calls reviews need: read a pull request, its diff, and (only from `ReviewService::post`)
 //! create one review with line comments. `program` is replaceable so tests run a fake `gh`.
-use super::types::{GhFailure, PrCheck, PrDetails, PrFile};
+use super::types::{GhFailure, PrCheck, PrDetails, PrFile, ReviewEvent};
 use crate::exec;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -40,6 +40,30 @@ impl Gh {
             return Err(self.failure(args, &out, target).into());
         }
         Ok(out.stdout)
+    }
+
+    /// A call that changes pull request `repo`#`number` on GitHub; `input` goes to gh's standard input.
+    fn write(&self, args: &[&str], input: Option<&str>, repo: &str, number: i64) -> Result<()> {
+        let out = self.run(args, input)?;
+        if !out.success() {
+            return Err(self.failure(args, &out, Some((repo, number))).into());
+        }
+        Ok(())
+    }
+
+    /// Submits a review (`gh pr review`); `body` is read from standard input, never from an argument.
+    pub fn pr_review(&self, repo: &str, number: i64, event: ReviewEvent, body: &str) -> Result<()> {
+        let n = number.to_string();
+        let flag = match event {
+            ReviewEvent::Comment => "--comment",
+            ReviewEvent::Approve => "--approve",
+            ReviewEvent::RequestChanges => "--request-changes",
+        };
+        let mut args = vec!["pr", "review", n.as_str(), "--repo", repo, flag];
+        if !body.trim().is_empty() {
+            args.extend(["--body-file", "-"]);
+        }
+        self.write(&args, (!body.trim().is_empty()).then_some(body), repo, number)
     }
 
     /// The failure of a call, classified only from typed answers: gh's exit status, and for a call about one pull

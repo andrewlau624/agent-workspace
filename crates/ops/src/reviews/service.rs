@@ -419,6 +419,14 @@ impl<'a> ReviewService<'a> {
         Ok(())
     }
 
+    /// Submits the user's review of a pull request. A comment or a request for changes needs a body (GitHub refuses
+    /// one without); an approval may have none. Only an explicit user action calls this.
+    pub fn submit_review(&self, repo: &str, number: i64, event: ReviewEvent, body: &str) -> Result<()> {
+        self.require_pr(repo, number)?;
+        ensure!(event == ReviewEvent::Approve || !body.trim().is_empty(), "say something: a {} review needs a body", if event == ReviewEvent::Comment { "comment" } else { "request-changes" });
+        self.gh.pr_review(repo, number, event, body)
+    }
+
     /// The pull request's diff as GitHub has it now, one entry per file with its hunks.
     pub fn pr_diff(&self, repo: &str, number: i64) -> Result<Vec<FileChange>> {
         self.require_pr(repo, number)?;
@@ -641,6 +649,26 @@ mod tests {
         assert_eq!(calls(tmp.path()), "");
         // A pull request is still read.
         assert_eq!(svc.pr_details("acme/api", 7, false).unwrap().number, 7);
+    }
+
+    /// A `gh` that records each call with its standard input and succeeds.
+    fn recording_gh(dir: &Path) -> Gh {
+        let program = dir.join("gh");
+        let script = format!("#!/bin/sh\nD='{}'\necho \"$*\" >> \"$D/calls.log\"\ncase \"$*\" in *--body-file*) cat >> \"$D/calls.log\"; echo >> \"$D/calls.log\";; esac\n", dir.display());
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Gh { program }
+    }
+
+    #[test]
+    fn a_review_goes_to_gh_with_its_event_and_the_body_on_stdin() {
+        let (tmp, db) = crate::test_db();
+        let runner = FakeAgentRunner::default();
+        let svc = ReviewService::new(&db, &runner, recording_gh(tmp.path()), Config::default());
+        svc.submit_review("acme/api", 7, ReviewEvent::RequestChanges, "Please add a test; `$(rm -rf)` stays text").unwrap();
+        svc.submit_review("acme/api", 7, ReviewEvent::Approve, "").unwrap();
+        assert!(svc.submit_review("acme/api", 7, ReviewEvent::Comment, "  ").unwrap_err().to_string().contains("needs a body"));
+        assert_eq!(calls(tmp.path()), "pr review 7 --repo acme/api --request-changes --body-file -\nPlease add a test; `$(rm -rf)` stays text\npr review 7 --repo acme/api --approve\n");
     }
 
     #[test]
