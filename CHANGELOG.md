@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+### Added
+
+- A GitHub-style pull request page, in the app's style: state (Draft, Open, Merged, Closed), base ← head, files and +/-, review decision and Linear tickets in the header, with "Open on GitHub". Tabs:
+  - Conversation: the description, reviews and comments, line comments grouped by file and line, each linking to GitHub; the assistant's review folded away.
+  - Files: each changed file's diff, with a "Viewed" checkbox per head commit.
+  - Checks: failed, running and passed, each with its run, "Re-run failed" and "Fix checks".
+- Review a pull request from the app: comment, approve or request changes.
+- Merge box: whether it can merge (draft, conflicts, behind its base, blocked, failing checks), merge with squash, merge or rebase (only the head you were looking at), auto-merge, update branch, ready for review, close and reopen; "Resolve with agent" for conflicts. Every action that writes to GitHub asks first, naming the pull request.
+- "Open on GitHub" on Home's pull request rows and in the Work table; issues open in their own view.
+
+### Fixed
+
+- "Fix checks", "Address review" and "Start" failed with a git error when the pull request's branch was already checked out in one of your worktrees. They now work in that worktree, and cleanup and archive never remove it.
+- Opening an issue no longer asks GitHub for a pull request.
+- A failed gh call says why and what to do next (sign in with `gh auth login`, not found or no access, rate limited) and is written to the errors log.
+
 ## 0.2.0 (2026-12-09)
 
 ### Added
