@@ -16,7 +16,7 @@ import { InlineEdit, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, homeSplit, openStop, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
+import { ago, homeSplit, openStop, prGroups, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine, type Entry, type RowPart } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
 import { useNow } from "../session/Work";
 import type { SourceCandidate } from "../../sourcesApi";
@@ -98,6 +98,14 @@ function LinearStart({ issue }: { issue: SourceCandidate }) {
   );
 }
 
+/** A row's pull requests ("server #7164, site #1091"), its tickets, and the other chats that touched them. */
+function groupWhere(entry: Entry, parts: RowPart[]): string {
+  const refs = parts.map(({ item }) => (item.repo && item.number ? `${item.repo.split("/").pop()} #${item.number}` : item.title)).join(", ");
+  const tickets = entry.tickets.map((t) => t.identifier ?? t.title);
+  const touched = new Set(parts.flatMap((p) => p.alsoTouched)).size;
+  return [refs, ...tickets, touched > 0 && `also touched by ${touched === 1 ? "another chat" : `${touched} other chats`}`].filter(Boolean).join(" · ");
+}
+
 const SEVERITY_GLYPH: Record<Severity, GlyphKind> = { blocking: "needs", error: "failed", warning: "unread", info: "unread" };
 
 /** One item of the feed that is not answered here: where it happened, why, and its remedy when it has one. */
@@ -168,7 +176,8 @@ export function HomeBoard() {
   const waitingIds = new Set(pickup.map((i) => i.id));
   const linear = useQuery(() => api.sourceCandidates("linear"), [], "linear-candidates");
   const toPickUp: Pickup[] = [...pickup.map((item) => ({ kind: "item" as const, item })), ...(linear.data ?? []).map((issue) => ({ kind: "linear" as const, issue }))];
-  const prs = app.items.filter((i) => i.kind === "pr" && i.status === "open" && !waitingIds.has(i.id)).sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at));
+  // One row per home (a chat, a project, a pull request of its own): its open pull requests and tickets together.
+  const prs = prGroups(app.entries).filter((g) => !g.prs.every((p) => waitingIds.has(p.item.id)));
   const projects = app.items.filter((i) => i.source === "manual" && i.status === "open" && !i.parent_id);
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
   const prHref = (pr: WorkItem) => {
@@ -219,17 +228,22 @@ export function HomeBoard() {
       <Section
         label="Pull requests"
         rows={prs}
-        render={(pr) => (
-          <Row
-            key={pr.id}
-            href={prHref(pr)}
-            glyph={<Glyph kind="pr" tone={prTone(pr)} />}
-            title={pr.title}
-            where={pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : undefined}
-            end={prPhrase(pr)}
-            action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
-          />
-        )}
+        render={({ entry, prs: parts }) => {
+          const pr = parts[0]!.item;
+          // A pull request that is its own row reads as before; a chat's or project's row names them all.
+          const alone = parts.length === 1 && entry.item?.id === pr.id;
+          return (
+            <Row
+              key={entry.key}
+              href={alone ? prHref(pr) : routeHash(entry.route)}
+              glyph={<Glyph kind="pr" tone={prTone(pr)} />}
+              title={alone ? pr.title : entry.title}
+              where={groupWhere(entry, parts)}
+              end={prPhrase(pr)}
+              action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
+            />
+          );
+        }}
       />
       <Section
         label="To pick up"

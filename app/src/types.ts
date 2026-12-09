@@ -423,6 +423,38 @@ export interface SessionPullRequests {
   /** The branch of the session's own folder when git says it is not the repo's default branch (`origin/HEAD`). */
   feature_branch: string | null;
 }
+// cockpit_ops::work_graph
+/** What a row of Home is: a project (manual, or an issue or pull request that is its own) or a chat with no project. */
+export type RowKind = "item" | "session";
+/** Which rule gave a pull request or issue its home, first that applies (`HomeRule`). */
+export type HomeRule = "member" | "session_link" | "own_place" | "stack" | "itself";
+/** A row of Home, keyed as `buildEntries` keys it: `${kind}:${id}`. */
+export interface RowKey {
+  kind: RowKind;
+  id: string;
+}
+/** Where a tracked pull request or issue shows: its one home row, and the other chats that acted on it. */
+export interface ItemHome {
+  work_item_id: string;
+  home: RowKey;
+  rule: HomeRule;
+  /** Chats with another home that acted on it, first to act first: shown on its row as "also touched", never merged. */
+  also_touched: string[];
+}
+/** A Linear ticket shown on a row: a project's source, or one found for a chat outside projects. */
+export interface RowTicket {
+  row: RowKey;
+  identifier: string | null;
+  url: string;
+  title: string;
+  state: string | null;
+}
+/** Everything Home groups by (`work_rows`). */
+export interface WorkRows {
+  homes: ItemHome[];
+  tickets: RowTicket[];
+}
+
 /** A Linear ticket of a chat outside projects, named by it or by the branches of its pull requests (cockpit_ops::project_sources::SessionTicket). */
 export interface SessionTicket {
   session_id: string;

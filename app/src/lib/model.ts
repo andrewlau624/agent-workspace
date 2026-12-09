@@ -1,7 +1,7 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
 import { toolLabel } from "./tools";
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, SessionStop, StopCause, WorkItem, WorkflowRun, WorkflowTrigger } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, StopCause, WorkItem, WorkflowRun, WorkflowTrigger, WorkRows } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
 export type RailItem = "home" | "work" | "automations" | "more";
@@ -164,7 +164,20 @@ export interface Entry {
   sessions: Session[];
   /** Open inbox items of the entry, oldest first. */
   waiting: InboxItem[];
+  /** The pull requests and issues whose home is this row (`work_rows`), its own item first; each with the other chats that touched it. */
+  parts: RowPart[];
+  /** The Linear tickets the row's project or chat holds. */
+  tickets: RowTicket[];
 }
+
+/** A pull request or issue shown in its home row, and the chats with another home that also acted on it. */
+export interface RowPart {
+  item: WorkItem;
+  alsoTouched: string[];
+}
+
+/** How `buildEntries` keys a row. */
+export const rowKey = (k: RowKey) => `${k.kind}:${k.id}`;
 
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 /** First prompts of sessions that have no title, by session id (`api.sessionPrompts`). */
@@ -196,7 +209,7 @@ const groupOfMark = (m: Mark): Group => (m === "needs" || m === "failed" ? "need
 export const WEEK = 7 * 86_400_000;
 
 /** Sessions and work items together, session-first: a work item is optional context. */
-export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts): Entry[] {
+export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts, rows?: WorkRows): Entry[] {
   const bySession = new Map<string, InboxItem[]>();
   const byItem = new Map<string, InboxItem[]>();
   for (const i of openInbox) {
@@ -206,8 +219,9 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
   const known = new Set(items.map((i) => i.id));
   const entries: Entry[] = [];
   for (const item of items) {
-    // An issue or pull request attached to a project shows inside that project, not as a card of its own.
-    if (item.parent_id) continue;
+    // An issue or pull request attached to a project shows inside that project, not as a card of its own (with `rows`,
+    // folded into it below like every item whose home is another row).
+    if (item.parent_id && !rows) continue;
     const own = sessions.filter((s) => s.work_item_id === item.id);
     const waiting = [...(byItem.get(item.id) ?? []), ...own.flatMap((s) => bySession.get(s.id) ?? [])];
     const marks = own.map((s) => sessionMark(s, bySession.has(s.id)));
@@ -230,6 +244,8 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
       item,
       sessions: own,
       waiting,
+      parts: item.source === "github" ? [{ item, alsoTouched: [] }] : [],
+      tickets: [],
     });
   }
   for (const s of sessions) {
@@ -238,9 +254,46 @@ export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: 
     if (s.state === "done" && !s.title && !prompts[s.id]) continue;
     const waiting = bySession.get(s.id) ?? [];
     const mark = sessionMark(s, waiting.length > 0);
-    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: isScratch(s.cwd) ? "" : (s.cwd ?? s.repo ?? ""), mark, group: groupOfMark(mark), done: false, updated_at: s.updated_at, item: null, sessions: [s], waiting });
+    entries.push({ key: `session:${s.id}`, route: { view: "session", id: s.id }, title: sessionTitle(s, prompts), place: sessionPlace(s), placeFull: isScratch(s.cwd) ? "" : (s.cwd ?? s.repo ?? ""), mark, group: groupOfMark(mark), done: false, updated_at: s.updated_at, item: null, sessions: [s], waiting, parts: [], tickets: [] });
   }
-  return entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  return (rows ? foldRows(entries, rows) : entries).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+}
+
+/** One row per home: every pull request or issue whose home (`work_rows`) is another row that is listed moves into that
+ * row's parts (its own entry goes); one whose home is not listed keeps its own. Each row gets its tickets. */
+function foldRows(entries: Entry[], rows: WorkRows): Entry[] {
+  const byKey = new Map(entries.map((e) => [e.key, e]));
+  const homeOf = new Map(rows.homes.map((h) => [h.work_item_id, h]));
+  const gone = new Set<string>();
+  for (const e of entries) {
+    const home = e.item ? homeOf.get(e.item.id) : undefined;
+    if (!e.item || !home) continue;
+    e.parts = e.parts.map((p) => ({ ...p, alsoTouched: home.also_touched }));
+    const to = byKey.get(rowKey(home.home));
+    if (!to || to === e) {
+      // Attached to a project that is not listed (archived): still not a card of its own.
+      if (e.item.parent_id && !to) gone.add(e.key);
+      continue;
+    }
+    to.parts.push(...e.parts);
+    to.waiting = [...to.waiting, ...e.waiting];
+    if (e.mark === "needs" && to.mark !== "needs") (to.mark = "needs"), (to.group = "needs");
+    if (e.updated_at > to.updated_at) to.updated_at = e.updated_at;
+    gone.add(e.key);
+  }
+  for (const t of rows.tickets) byKey.get(rowKey(t.row))?.tickets.push(t);
+  return entries.filter((e) => !gone.has(e.key));
+}
+
+/** Home's "Pull requests": one row per home row that holds open pull requests (not the cards waiting to be picked up),
+ * each with its open ones, the one that wants the user most first; the rows that want the user first. */
+export function prGroups(entries: Entry[]): { entry: Entry; prs: RowPart[] }[] {
+  const urgent = (a: WorkItem, b: WorkItem) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at);
+  return entries
+    .filter((e) => !e.done && e.group !== "pickup")
+    .map((entry) => ({ entry, prs: entry.parts.filter((p) => p.item.kind === "pr" && p.item.status === "open").sort((a, b) => urgent(a.item, b.item)) }))
+    .filter((g) => g.prs.length > 0)
+    .sort((a, b) => urgent(a.prs[0]!.item, b.prs[0]!.item));
 }
 
 /** The entry a route shows, if any: a project page, or a session on its own. */

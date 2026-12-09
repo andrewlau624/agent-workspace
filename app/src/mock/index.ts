@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -80,6 +80,26 @@ function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null)
   for (const x of sessions) add(x.cwd, x.repo, x.branch, x.workspace_id);
   return places;
 }
+/** Each tracked pull request's and issue's home (the backend's `WorkGraphService::rows`, without places or stacks): its
+ * project, else the first chat that acted on it (that chat's project or itself), else its own row. */
+function mockWorkRows(): WorkRows {
+  const sessionHome = (sid: string): RowKey => {
+    const s = sessionOf(sid);
+    return s.work_item_id ? { kind: "item", id: data.prOf[s.work_item_id] ?? s.work_item_id } : { kind: "session", id: sid };
+  };
+  const same = (a: RowKey, b: RowKey) => a.kind === b.kind && a.id === b.id;
+  const homes: ItemHome[] = state.workItems
+    .filter((w) => w.source === "github")
+    .map((w) => {
+      const links = data.sessionLinks[w.id] ?? [];
+      const project = data.prOf[w.id];
+      const [home, rule]: [RowKey, ItemHome["rule"]] = project ? [{ kind: "item", id: project }, "member"] : links[0] ? [sessionHome(links[0]), "session_link"] : [{ kind: "item", id: w.id }, "itself"];
+      return { work_item_id: w.id, home, rule, also_touched: links.filter((sid) => !same(sessionHome(sid), home)) };
+    });
+  const tickets = data.sessionTickets.map((t) => ({ row: sessionHome(t.session_id), identifier: t.identifier, url: t.url, title: t.title, state: t.state }));
+  return { homes, tickets };
+}
+
 /** No git here: a session's pull requests are the ones on the branch of it, its children, its project's sessions and worktrees, and its project's own. */
 function mockSessionPrs(sid: string): WorkItem[] {
   const ses = sessionOf(sid);
@@ -88,7 +108,8 @@ function mockSessionPrs(sid: string): WorkItem[] {
   const own = (pr: WorkItem) => heads.some((h) => h.own && h.repo === pr.repo && h.branch === pr.head_ref);
   const on = (pr: WorkItem) => heads.some((h) => h.repo && h.branch && h.repo === pr.repo && h.branch === pr.head_ref);
   const member = (pr: WorkItem) => !!ses.work_item_id && (pr.id === ses.work_item_id || data.prOf[pr.id] === ses.work_item_id);
-  return state.workItems.filter((w) => w.kind === "pr" && (on(w) || member(w))).sort((a, b) => Number(own(b)) - Number(own(a)) || b.updated_at.localeCompare(a.updated_at));
+  const linked = (pr: WorkItem) => (data.sessionLinks[pr.id] ?? []).includes(sid);
+  return state.workItems.filter((w) => w.kind === "pr" && (on(w) || member(w) || linked(w))).sort((a, b) => Number(own(b)) - Number(own(a)) || b.updated_at.localeCompare(a.updated_at));
 }
 const itemOf = (wid: string): WorkItem => need(state.workItems.find((w) => w.id === wid), `work item ${wid}`);
 const sessionOf = (sid: string): Session => need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
@@ -702,6 +723,7 @@ export const mock: Backend = {
   sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
   sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   sessionsTickets: async (ids) => delay(data.sessionTickets.filter((t) => ids.includes(t.session_id))),
+  workRows: async () => delay(mockWorkRows()),
   projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {
     Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });

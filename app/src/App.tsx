@@ -288,7 +288,10 @@ export function App() {
   const held = useHeld();
   const waiting = useMemo(() => (inbox.data ?? EMPTY).filter((i) => blocksSession(i) && !held.has(i.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)), [inbox.data, held]);
   const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
-  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS), [sessions.data, items.data, waiting, prompts.data]);
+  // Each pull request's and issue's one home row: a chat's PRs and tickets fold into the chat's row, a project's into the project's.
+  const workRows = useQuery(() => api.workRows(), [], "work-rows");
+  useEffect(() => void (workRows.error && fail(`Could not group the pull requests: ${workRows.error}`)), [workRows.error, fail]);
+  const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS, workRows.data), [sessions.data, items.data, waiting, prompts.data, workRows.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
   promptsRef.current = prompts.data ?? NO_PROMPTS;
   const rail: RailItem | "settings" = railOf(route);
