@@ -2,7 +2,7 @@
 //! shows it, e.g. "claude.ai Linear"). The app holds no Linear token: each read is one cheap,
 //! budgeted `claude -p` run on the small model that may call only the connector's read tools
 //! (`list_issues`, `get_issue`) and answers in a JSON schema. Answers are cached in `kv`.
-use super::types::LinearIssue;
+use super::types::{CyclePhase, LinearCycle, LinearIssue};
 use crate::headless::{self, Ask};
 use crate::workflows::AgentRunner;
 use anyhow::{Context, Result};
@@ -37,7 +37,9 @@ pub const READ: &[&str] = &[
 /// Refused by name as well (every tool not in `READ` is refused anyway: the run does not ask).
 const WRITE: &[&str] = &["save_issue", "save_comment", "delete_comment", "create_attachment", "delete_attachment", "save_document", "save_project", "save_milestone", "save_status_update", "create_issue_label", "mark_notification"];
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"issues":{"type":"array","items":{"type":"object","properties":{"identifier":{"type":"string"},"title":{"type":"string"},"url":{"type":"string"},"state":{"type":"string"}},"required":["identifier","title","url"]}}},"required":["issues"]}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"issues":{"type":"array","items":{"type":"object","properties":{"identifier":{"type":"string"},"title":{"type":"string"},"url":{"type":"string"},"state":{"type":"string"},"updated_at":{"type":"string"},"cycle":{"type":["object","null"],"properties":{"number":{"type":"integer"},"name":{"type":["string","null"]},"starts_at":{"type":"string"},"ends_at":{"type":"string"}},"required":["number","starts_at","ends_at"]}},"required":["identifier","title","url"]}}},"required":["issues"]}"#;
+/// What every answer says of an issue: the fields of `SCHEMA`, in words for the model.
+const FIELDS: &str = "its identifier (like ENG-123), title, url, state name, when it was last updated, and the cycle it is in as the issue gives it (number, name, start and end time), or null when it is in none";
 
 #[derive(Deserialize)]
 struct Answer {
@@ -64,10 +66,10 @@ impl Linear<'_> {
                 return Ok(cached);
             }
         }
-        let prompt = "List my open Linear issues: call list_issues once with assignee \"me\", leaving out issues whose state is completed or canceled, at most 25, most recently updated first. Call no other tool and change nothing.\n\
-                      Answer with each issue's identifier (like ENG-123), title, url and state name. If Linear is not available, answer with an empty list.";
+        let prompt = format!("List my open Linear issues: call list_issues once with assignee \"me\", leaving out issues whose state is completed or canceled, at most 25, most recently updated first. Call no other tool and change nothing.\n\
+                      Answer with each issue's fields: {FIELDS}. If Linear is not available, answer with an empty list.");
         // The model does not always leave out finished ones (seen live: "Duplicate"); dropped here by state name.
-        let issues: Vec<LinearIssue> = self.ask(prompt, cwd)?.into_iter().filter(|i| !i.state.as_deref().is_some_and(|s| ["done", "completed", "canceled", "cancelled", "duplicate"].contains(&s.to_ascii_lowercase().as_str()))).collect();
+        let issues: Vec<LinearIssue> = self.ask(&prompt, cwd)?.into_iter().filter(|i| !i.state.as_deref().is_some_and(|s| ["done", "completed", "canceled", "cancelled", "duplicate"].contains(&s.to_ascii_lowercase().as_str()))).collect();
         let entry = Cached { at: cockpit_core::now(), issues: issues.clone() };
         self.put(LIST_KEY, &serde_json::to_string(&entry)?)?;
         for issue in &issues {
@@ -92,7 +94,7 @@ impl Linear<'_> {
         if !missing.is_empty() {
             let prompt = format!(
                 "Read these Linear issues, calling get_issue once for each: {}. Call no other tool and change nothing.\n\
-                 Answer with each issue that exists: its identifier, title, url and state name. Leave out the ones that are not found. If Linear is not available, answer with an empty list.",
+                 Answer with each issue that exists: {FIELDS}. Leave out the ones that are not found. If Linear is not available, answer with an empty list.",
                 missing.join(", ")
             );
             let answered = self.ask(&prompt, cwd)?;
@@ -156,7 +158,44 @@ fn clean(issue: LinearIssue) -> Option<LinearIssue> {
     (is_linear_identifier(&identifier) && from_url == identifier).then(|| LinearIssue {
         title: if issue.title.trim().is_empty() { identifier.clone() } else { issue.title.trim().to_owned() },
         state: issue.state.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        updated_at: issue.updated_at.as_deref().and_then(utc),
+        cycle: issue.cycle.and_then(|c| {
+            let (starts_at, ends_at) = (utc(&c.starts_at)?, utc(&c.ends_at)?);
+            (starts_at < ends_at).then(|| LinearCycle { number: c.number, name: c.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()), starts_at, ends_at })
+        }),
         identifier,
         url,
     })
+}
+
+/// An RFC 3339 time as `cockpit_core::now` writes them (UTC, whole seconds, `Z`), so they compare as text; `None` when it is not one.
+fn utc(at: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(at.trim()).ok()?;
+    Some(at.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+impl LinearCycle {
+    /// Where the cycle stands at `now`.
+    pub fn phase(&self, now: chrono::DateTime<chrono::Utc>) -> Result<CyclePhase> {
+        let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).with_context(|| format!("cycle {} holds no time `{t}`", self.number));
+        Ok(if now < at(&self.starts_at)? {
+            CyclePhase::Upcoming
+        } else if now < at(&self.ends_at)? {
+            CyclePhase::Current
+        } else {
+            CyclePhase::Past
+        })
+    }
+}
+
+impl CyclePhase {
+    /// The order Home lists tickets in: the current cycle, then the next ones, then tickets in no cycle, then past cycles.
+    pub fn rank(phase: Option<CyclePhase>) -> u8 {
+        match phase {
+            Some(CyclePhase::Current) => 0,
+            Some(CyclePhase::Upcoming) => 1,
+            None => 2,
+            Some(CyclePhase::Past) => 3,
+        }
+    }
 }

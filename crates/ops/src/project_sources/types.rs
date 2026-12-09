@@ -1,6 +1,7 @@
 use crate::work_items::ProjectResource;
 use cockpit_core::artifacts::Artifact;
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumString};
 
 /// An open item of the user's accounts that a project could link: a GitHub pull request or issue
 /// they are involved in, or a Linear issue assigned to them.
@@ -20,6 +21,17 @@ pub struct SourceCandidate {
     pub state: Option<String>,
     #[serde(default)]
     pub is_draft: bool,
+    /// When it last changed on the service (RFC 3339), if the service said.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// Linear: the cycle it is planned in, and where that cycle stands now.
+    #[serde(default)]
+    pub cycle: Option<LinearCycle>,
+    #[serde(default)]
+    pub cycle_phase: Option<CyclePhase>,
+    /// Nothing changed on it for `STALE_AFTER_DAYS`, and it is not in the current cycle: Home folds it under "Older".
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// A name and a description for a project, written from what it holds. Nothing is applied.
@@ -49,4 +61,24 @@ pub struct LinearIssue {
     pub url: String,
     #[serde(default)]
     pub state: Option<String>,
+    /// RFC 3339, normalized by `clean`.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub cycle: Option<LinearCycle>,
 }
+
+/// The Linear cycle an issue is planned in. Times are RFC 3339 in UTC (normalized by `clean`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LinearCycle {
+    pub number: i64,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub starts_at: String,
+    pub ends_at: String,
+}
+
+cockpit_core::text_enum!(
+    /// Where a cycle stands at a moment: `Current` while `starts_at <= now < ends_at`.
+    CyclePhase { Current, Upcoming, Past }
+);
