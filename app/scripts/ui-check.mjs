@@ -60,6 +60,18 @@ function inspect(phase) {
     const cs = getComputedStyle(el);
     return cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) > 0.05 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   };
+  // Wholly on screen: inside the window and every scrolling or clipping box around it. A row cut by a scroll edge
+  // is measured as what shows of it, which is not its layout.
+  const whole = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return false;
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      if (getComputedStyle(a).overflow === "visible") continue;
+      const b = a.getBoundingClientRect();
+      if (r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5) return false;
+    }
+    return true;
+  };
   function describe(el) {
     const cls = typeof el.className === "string" ? el.className.split(" ").filter(Boolean).slice(0, 2).join(".") : el.tagName.toLowerCase();
     const text = (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 28);
@@ -169,7 +181,7 @@ function inspect(phase) {
   }
   // 4. Marks and labels in a row share a centre line; a trailing badge sits on it too.
   for (const row of document.querySelectorAll(".rail .rail-btn, .side-lists .pane-row, .pane-row, .tab, .menu-item, .row")) {
-    if (!visible(row)) continue;
+    if (!visible(row) || !whole(row)) continue;
     const label = row.querySelector(".side-label, .tab-title, .row-title, .pane-row-title, .menu-label") ?? row;
     // A two-line row centres its mark on both lines, not on the title.
     const block = [...row.querySelectorAll(".row-meta, .pane-row-phrase")].some(visible) ? row.querySelector(".row-main, .pane-row-main") : null;
