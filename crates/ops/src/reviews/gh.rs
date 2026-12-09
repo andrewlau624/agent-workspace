@@ -1,6 +1,6 @@
 //! The `gh` calls reviews need: read a pull request, its diff, and (only from `ReviewService::post`)
 //! create one review with line comments. `program` is replaceable so tests run a fake `gh`.
-use super::types::{GhFailure, PrCheck, PrDetails, PrFile, ReviewEvent};
+use super::types::{GhFailure, MergeMethod, PrChange, PrCheck, PrDetails, PrFile, ReviewEvent};
 use crate::exec;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -64,6 +64,33 @@ impl Gh {
             args.extend(["--body-file", "-"]);
         }
         self.write(&args, (!body.trim().is_empty()).then_some(body), repo, number)
+    }
+
+    /// Merges the pull request now, or with `auto` once its requirements are met (`gh pr merge`). `head_sha` is the head
+    /// the user saw: GitHub refuses the merge if a push moved it since.
+    pub fn pr_merge(&self, repo: &str, number: i64, method: MergeMethod, auto: bool, head_sha: &str) -> Result<()> {
+        let n = number.to_string();
+        let flag = match method {
+            MergeMethod::Squash => "--squash",
+            MergeMethod::Merge => "--merge",
+            MergeMethod::Rebase => "--rebase",
+        };
+        let mut args = vec!["pr", "merge", n.as_str(), "--repo", repo, flag, "--match-head-commit", head_sha];
+        if auto {
+            args.push("--auto");
+        }
+        self.write(&args, None, repo, number)
+    }
+
+    /// `gh pr update-branch`, `gh pr ready`, `gh pr close` or `gh pr reopen`.
+    pub fn pr_change(&self, repo: &str, number: i64, change: PrChange) -> Result<()> {
+        let verb = match change {
+            PrChange::UpdateBranch => "update-branch",
+            PrChange::ReadyForReview => "ready",
+            PrChange::Close => "close",
+            PrChange::Reopen => "reopen",
+        };
+        self.write(&["pr", verb, &number.to_string(), "--repo", repo], None, repo, number)
     }
 
     /// The workflow runs on commit `sha` of `repo` that ended failed (GitHub's run conclusions `failure`, `timed_out`,

@@ -126,6 +126,9 @@
 .prx-tally [data-state="failed"] { color: var(--danger-text); }
 .prx-tally [data-state="running"] { color: var(--run); }
 .prx-tally [data-state="ok"] { color: var(--ok-text); }
+.prx-merge-line { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
+.prx-merge[data-standing="ready"] .prx-merge-line .icon { color: var(--ok-text); }
+.prx-merge[data-standing="conflicts"] .prx-merge-line { color: var(--danger-text); }
 .prx-file-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .prx-file-head > .change-head { flex: 1; }
 .prx-viewed { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--ink-3); font-size: var(--text-xs); cursor: pointer; }

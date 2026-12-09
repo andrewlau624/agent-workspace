@@ -428,7 +428,7 @@ export interface Place {
 }
 
 /** What starting work asks the agent to do. Picks the prompt, built from the item's own data. */
-export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review";
+export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review" | "resolve_conflicts";
 
 /** The pull requests of one session, by id, own folder's first (cockpit_ops::places::SessionPullRequests). */
 export interface SessionPullRequests {

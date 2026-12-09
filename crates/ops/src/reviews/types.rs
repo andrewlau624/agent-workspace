@@ -12,6 +12,15 @@ cockpit_core::text_enum!(
 );
 cockpit_core::text_enum!(Risk { Low, Medium, High });
 cockpit_core::text_enum!(
+    /// How a pull request merges (`gh pr merge --squash | --merge | --rebase`).
+    MergeMethod { Squash, Merge, Rebase }
+);
+cockpit_core::text_enum!(
+    /// A change to a pull request's state the user makes from the merge box: merge its base in (`gh pr update-branch`),
+    /// mark a draft ready (`gh pr ready`), close or reopen it.
+    PrChange { UpdateBranch, ReadyForReview, Close, Reopen }
+);
+cockpit_core::text_enum!(
     /// What a review submitted from the app says (`gh pr review --comment | --approve | --request-changes`).
     ReviewEvent { Comment, Approve, RequestChanges }
 );

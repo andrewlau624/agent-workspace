@@ -5,7 +5,7 @@ use crate::commands::{shape, CmdResult};
 use cockpit_core::patch::FileChange;
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
-use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, PostOutcome, PrDetails, Review, ReviewEvent, ReviewFilter, ReviewRequest, ReviewService};
+use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, MergeMethod, PostOutcome, PrChange, PrDetails, Review, ReviewEvent, ReviewFilter, ReviewRequest, ReviewService};
 use cockpit_ops::wiki::{WikiAnswer, WikiHit, WikiNode, WikiPage, WikiProgress, WikiReport, WikiRequest, WikiService, WikiState};
 use cockpit_ops::workflows::CliAgentRunner;
 use tauri::{AppHandle, Emitter, State};
@@ -122,6 +122,21 @@ pub async fn pr_review(db: State<'_, Db>, repo: String, number: i64, event: Revi
 pub async fn pr_rerun_failed(db: State<'_, Db>, repo: String, number: i64) -> CmdResult<usize> {
     let db = db.inner().clone();
     blocking(move || logged(&db, "rrw.pr_rerun_failed", with_reviews(&db, |svc| svc.rerun_failed_checks(&repo, number)))).await
+}
+
+/// Merges the pull request (or turns on auto-merge with `auto`) as of the head the user saw. Writes to GitHub: called
+/// only after a confirmation naming the pull request.
+#[tauri::command]
+pub async fn pr_merge(db: State<'_, Db>, repo: String, number: i64, method: MergeMethod, auto: bool, head_sha: String) -> CmdResult<()> {
+    let db = db.inner().clone();
+    blocking(move || logged(&db, "rrw.pr_merge", with_reviews(&db, |svc| svc.merge(&repo, number, method, auto, &head_sha)))).await
+}
+
+/// Updates the pull request's branch, marks it ready for review, closes or reopens it. Writes to GitHub: called only after a confirmation.
+#[tauri::command]
+pub async fn pr_change(db: State<'_, Db>, repo: String, number: i64, change: PrChange) -> CmdResult<()> {
+    let db = db.inner().clone();
+    blocking(move || logged(&db, "rrw.pr_change", with_reviews(&db, |svc| svc.change(&repo, number, change)))).await
 }
 
 // ───────── wiki ─────────

@@ -440,6 +440,19 @@ impl<'a> ReviewService<'a> {
         Ok(runs.len())
     }
 
+    /// Merges the pull request (or turns on auto-merge) as of head `head_sha`. Only an explicit, confirmed user action calls this.
+    pub fn merge(&self, repo: &str, number: i64, method: MergeMethod, auto: bool, head_sha: &str) -> Result<()> {
+        self.require_pr(repo, number)?;
+        ensure!(!head_sha.trim().is_empty(), "the head commit the merge is for is missing");
+        self.gh.pr_merge(repo, number, method, auto, head_sha)
+    }
+
+    /// Updates its branch, marks it ready for review, closes or reopens it. Only an explicit, confirmed user action calls this.
+    pub fn change(&self, repo: &str, number: i64, change: PrChange) -> Result<()> {
+        self.require_pr(repo, number)?;
+        self.gh.pr_change(repo, number, change)
+    }
+
     /// The pull request's diff as GitHub has it now, one entry per file with its hunks.
     pub fn pr_diff(&self, repo: &str, number: i64) -> Result<Vec<FileChange>> {
         self.require_pr(repo, number)?;
@@ -697,6 +710,23 @@ mod tests {
         let log = calls(tmp.path());
         assert!(log.contains("run list --repo acme/api --commit sha1"), "{log}");
         assert!(log.contains("run rerun 11 --failed --repo acme/api\nrun rerun 14 --failed --repo acme/api\n"), "{log}");
+    }
+
+    #[test]
+    fn merge_box_actions_go_to_gh_as_the_user_chose_them() {
+        let (tmp, db) = crate::test_db();
+        let runner = FakeAgentRunner::default();
+        let svc = ReviewService::new(&db, &runner, recording_gh(tmp.path()), Config::default());
+        svc.merge("acme/api", 7, MergeMethod::Squash, false, "abc").unwrap();
+        svc.merge("acme/api", 7, MergeMethod::Rebase, true, "abc").unwrap();
+        assert!(svc.merge("acme/api", 7, MergeMethod::Merge, false, " ").is_err());
+        for change in [PrChange::UpdateBranch, PrChange::ReadyForReview, PrChange::Close, PrChange::Reopen] {
+            svc.change("acme/api", 7, change).unwrap();
+        }
+        assert_eq!(
+            calls(tmp.path()),
+            "pr merge 7 --repo acme/api --squash --match-head-commit abc\npr merge 7 --repo acme/api --rebase --match-head-commit abc --auto\npr update-branch 7 --repo acme/api\npr ready 7 --repo acme/api\npr close 7 --repo acme/api\npr reopen 7 --repo acme/api\n"
+        );
     }
 
     #[test]

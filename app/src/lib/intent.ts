@@ -26,4 +26,5 @@ export const INTENT_LABEL: Record<WorkIntent, string> = {
   review: "Review",
   fix_checks: "Fix checks",
   address_review: "Address review",
+  resolve_conflicts: "Resolve with agent",
 };

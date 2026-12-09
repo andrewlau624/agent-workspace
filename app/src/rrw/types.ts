@@ -87,6 +87,10 @@ export interface ReviewFilter {
 
 /** cockpit_ops::reviews::ReviewEvent: what a review submitted from the app says. */
 export type ReviewEvent = "comment" | "approve" | "request_changes";
+/** cockpit_ops::reviews::MergeMethod */
+export type MergeMethod = "squash" | "merge" | "rebase";
+/** cockpit_ops::reviews::PrChange: a state change from the merge box. */
+export type PrChange = "update_branch" | "ready_for_review" | "close" | "reopen";
 
 export interface PrFile {
   path: string;

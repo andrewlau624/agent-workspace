@@ -7,6 +7,8 @@ import type {
   PostOutcome,
   PrDetails,
   Review,
+  MergeMethod,
+  PrChange,
   ReviewEvent,
   ReviewFilter,
   ReviewRequest,
@@ -45,6 +47,10 @@ export interface RrwBackend {
   prReview(repo: string, number: number, event: ReviewEvent, body: string): Promise<void>;
   /** Re-runs the failed jobs of the failed GitHub Actions runs on the head commit (`gh run rerun --failed`); resolves with how many runs. Rejects when there is none. Call after a confirmation. */
   prRerunFailed(repo: string, number: number): Promise<number>;
+  /** Merges (`gh pr merge --squash|--merge|--rebase`, `auto`: once requirements are met) as of `headSha`, which GitHub checks. Call after a confirmation. */
+  prMerge(repo: string, number: number, method: MergeMethod, auto: boolean, headSha: string): Promise<void>;
+  /** `gh pr update-branch | ready | close | reopen`. Call after a confirmation. */
+  prChange(repo: string, number: number, change: PrChange): Promise<void>;
   /** A review run ended (the same `Review` `reviewRun` resolves with). */
   onReviewFinished(callback: (review: Review) => void): Unsubscribe;
 
@@ -88,6 +94,8 @@ export const rrwReal: RrwBackend = {
   prDiff: (repo, number) => invoke("pr_diff", { repo, number }),
   prReview: (repo, number, event, body) => invoke("pr_review", { repo, number, event, body }),
   prRerunFailed: (repo, number) => invoke("pr_rerun_failed", { repo, number }),
+  prMerge: (repo, number, method, auto, headSha) => invoke("pr_merge", { repo, number, method, auto, headSha }),
+  prChange: (repo, number, change) => invoke("pr_change", { repo, number, change }),
   onReviewFinished: (callback) => on(REVIEW_FINISHED, callback),
 
 

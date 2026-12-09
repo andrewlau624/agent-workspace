@@ -1,5 +1,5 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
-use super::types::{ActivityItem, Check, ChecksOutcome, LinkedItem, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
+use super::types::{ActivityItem, Check, ChecksOutcome, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repos::RepoService;
 use crate::workspaces::service::{branch_for, slug};
@@ -535,6 +535,14 @@ impl<'a> WorkItemService<'a> {
                     closing: "Read every unresolved review thread (`gh pr view <number> --comments`, or the review threads through `gh api graphql`). Fix what each one asks, or tell me why it should not change, and commit the fixes on the pull request's branch. Ask me before pushing or replying on GitHub.".to_owned(),
                 }
             }
+            WorkIntent::ResolveConflicts => {
+                let opening: Vec<String> = prs.iter().filter(|pr| pr.mergeable == Some(Mergeable::Conflicting)).map(|pr| format!("{}{} conflicts with its base branch{}.", item_name(pr), on_branch(pr), pr.base_ref.as_deref().map(|b| format!(" {b}")).unwrap_or_default())).collect();
+                ensure!(!opening.is_empty(), "GitHub reports no conflict on {}", prs_named(project, prs));
+                IntentAsk {
+                    opening,
+                    closing: "Fetch the base branch, merge it into the pull request's branch and resolve every conflict, keeping both sides' intent; run the tests. If a conflict needs a decision about behaviour, stop and ask me. Tell me what you resolved and ask me before pushing.".to_owned(),
+                }
+            }
         };
         Ok(ask)
     }
@@ -954,6 +962,13 @@ pub(crate) mod tests {
         let prs = svc.focus(&pr, "pr7").unwrap();
         assert!(format!("{:#}", svc.intent_message(&pr, &prs, WorkIntent::FixChecks).unwrap_err()).contains("no check is failing on pull request acme/web#7"));
         assert!(format!("{:#}", svc.intent_message(&pr, &prs, WorkIntent::AddressReview).unwrap_err()).contains("nothing in the review"));
+        // Conflicts are asked about only while GitHub reports them.
+        assert!(format!("{:#}", svc.intent_message(&pr, &prs, WorkIntent::ResolveConflicts).unwrap_err()).contains("no conflict"));
+        conn.execute("UPDATE work_items SET mergeable = 'conflicting', base_ref = 'main' WHERE id = 'pr7'", []).unwrap();
+        let pr = svc.get("pr7").unwrap().unwrap();
+        let prs = svc.focus(&pr, "pr7").unwrap();
+        let resolve = svc.intent_message(&pr, &prs, WorkIntent::ResolveConflicts).unwrap();
+        assert!(resolve.starts_with("pull request acme/web#7 \"Keyset pagination\" (branch `feat/keyset`) conflicts with its base branch main."), "{resolve}");
         assert!(svc.activity("pr7", 50).unwrap().iter().all(|a| a.intent.is_none()));
 
         // A pull request the user only reviews has nothing for them to fix.

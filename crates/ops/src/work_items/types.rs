@@ -25,7 +25,8 @@ cockpit_core::text_enum!(
     /// What the agent is asked to do when work on an item starts or is handed to its session.
     /// `Explain`: the ticket, then wait. `Review`: someone else's pull request the user reviews.
     /// `FixChecks`: the failing checks. `AddressReview`: open threads and requested changes.
-    WorkIntent { Explain, Review, FixChecks, AddressReview }
+    /// `ResolveConflicts`: a pull request GitHub cannot merge because it conflicts with its base.
+    WorkIntent { Explain, Review, FixChecks, AddressReview, ResolveConflicts }
 );
 cockpit_core::text_enum!(
     /// Why an issue or pull request is tracked. `Review`: someone asked for the user's review.

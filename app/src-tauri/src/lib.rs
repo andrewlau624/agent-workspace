@@ -224,6 +224,8 @@ pub fn run() {
             rrw::pr_diff,
             rrw::pr_review,
             rrw::pr_rerun_failed,
+            rrw::pr_merge,
+            rrw::pr_change,
             rrw::wiki_generate,
             rrw::wiki_status,
             rrw::wiki_list,

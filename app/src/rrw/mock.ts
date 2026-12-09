@@ -205,6 +205,8 @@ export const rrwMock: RrwBackend = {
   },
   prDiff: (repo, number) => delay(prDiffSample(repo, number)),
   prRerunFailed: (_repo, number) => (number === 431 || number === 512 ? delay(1, 500) : Promise.reject(new Error(`no failed GitHub Actions run on #${number}'s head commit to re-run`))),
+  prMerge: () => delay(undefined, 600),
+  prChange: () => delay(undefined, 500),
   prReview: async (_repo, _number, event, body) => {
     if (event !== "approve" && !body.trim()) throw new Error(`say something: a ${event === "comment" ? "comment" : "request-changes"} review needs a body`);
     return delay(undefined, 500);

@@ -11,6 +11,7 @@ import { prIntents } from "../../../lib/intent";
 import { ago, baseName, prTone } from "../../../lib/model";
 import { conversation } from "./conversation";
 import { PrFiles } from "./PrFiles";
+import { PrMergeBox } from "./PrMergeBox";
 import { PrReviewBox } from "./PrReviewBox";
 import type { Finding, Severity } from "../../../rrw/types";
 import type { ActivityItem, Check, SessionChanges, WorkItem } from "../../../types";
@@ -74,7 +75,8 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
   const tone = prTone(pr);
   const d = details.data;
   // The Linear tickets of the row this pull request lives in (`work_rows`).
-  const draft = state === "open" && (d?.is_draft ?? false);
+  // GitHub's answer when it has come, else what the last sync stored.
+  const draft = state === "open" && (d ? d.is_draft : pr.is_draft);
   // What it changes: GitHub's count, else the session's own diff until GitHub answers.
   const size = d ? { files: d.changed_files, add: d.additions, del: d.deletions } : changes ? { files: changes.files.length, add: changes.insertions, del: changes.deletions } : null;
   const thread = conversation(said);
@@ -304,6 +306,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
             </ul>
           )}
           {activity.data && said.length === 0 && <Empty>No reviews or comments yet</Empty>}
+          {pr.repo && pr.number !== null && <PrMergeBox pr={pr} repo={pr.repo} number={pr.number} headSha={d?.head_sha ?? pr.head_sha} draft={draft} onDone={afterWrite} />}
           {state === "open" && pr.repo && pr.number !== null && <PrReviewBox repo={pr.repo} number={pr.number} url={pr.url} onDone={afterWrite} />}
         </>
       )}
