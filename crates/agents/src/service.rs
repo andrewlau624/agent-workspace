@@ -430,6 +430,17 @@ impl AgentService {
         self.claude.as_ref()?.live_count().await
     }
 
+    /// How many sessions this app's processes host are at work (working, or running background tasks): what
+    /// quitting the app now would cut short. Hosted are the Claude sidecar's live sessions and the threads the
+    /// Codex app-server has loaded; OpenCode sessions run in the OpenCode server, which outlives the app. A session
+    /// waiting on the user is not counted: closing it releases its question without withdrawing it (sidecar
+    /// `closeSession`), and the answer resumes it later (`answer_inbox_with_note`, late answer).
+    pub fn busy_hosted_count(&self) -> Result<u32> {
+        let mut hosted = self.claude.as_ref().map(|c| c.live_sessions()).unwrap_or_default();
+        hosted.extend(self.codex.as_ref().map(|c| c.loaded_threads()).unwrap_or_default());
+        busy_among(&self.db, &hosted)
+    }
+
     /// of a turn), and in any case stored on its row, which is what a reopen starts it with.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<SettingChange> {
         let model = model.trim();
@@ -845,6 +856,20 @@ impl AgentService {
     }
 }
 
+/// How many of the `hosted` sessions are at work. One with no row yet was just started, and is starting its turn.
+fn busy_among(db: &Db, hosted: &[String]) -> Result<u32> {
+    let sessions = SessionService::new(db);
+    let mut busy = 0;
+    for id in hosted {
+        let at_work = match sessions.get(id)? {
+            Some(row) => matches!(row.state, SessionState::Working | SessionState::Background),
+            None => true,
+        };
+        busy += u32::from(at_work);
+    }
+    Ok(busy)
+}
+
 /// What a late answer tells the agent: its question and what the user answered once it was gone.
 fn late_answer(title: &str, answer: &Value, note: Option<&str>) -> String {
     let said = match Reply::from_answer(answer) {
@@ -964,6 +989,37 @@ mod tests {
         assert_eq!(service.task_output("s1", "b1").await.unwrap(), crate::live::TaskOutput { text: "building\ndone\n".into(), truncated: false, done: true });
         // The same task id under another session does not reach that file.
         assert_eq!(service.task_output("s2", "b1").await.unwrap().text, "");
+    }
+
+    /// What an update's restart waits for: hosted sessions working or running background tasks. Idle ones and
+    /// ones waiting on the user are not, nor are sessions at work that this app does not host.
+    #[tokio::test]
+    async fn busy_hosted_count_counts_hosted_sessions_at_work() {
+        let started = std::sync::atomic::AtomicU32::new(0);
+        let (sidecar, _peer) = fake_sidecar(move |method, _| match method {
+            "start" => Ok(json!({ "sessionId": format!("live-{}", started.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) })),
+            _ => Ok(json!({ "ok": true })),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let claude = Arc::new(ClaudeAdapter::new(dir.path().join("projects"), sidecar));
+        let service = AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(claude), vec![]);
+        let set = |id: &str, state: SessionState| SessionService::new(&db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state, cwd: None, transcript_path: None }).unwrap();
+
+        assert_eq!(service.busy_hosted_count().unwrap(), 0, "nothing hosted");
+        let mut live = Vec::new();
+        for _ in 0..5 {
+            live.push(service.start(Harness::ClaudeCode, dir.path(), "hi", StartOpts::default()).await.unwrap());
+        }
+        for (id, state) in live.iter().zip([SessionState::Working, SessionState::Background, SessionState::Idle, SessionState::Waiting]) {
+            set(id, state);
+        }
+        set("elsewhere", SessionState::Working);
+        assert_eq!(service.busy_hosted_count().unwrap(), 3, "working, background, and live-4 that has no row yet");
+        set(&live[4], SessionState::Idle);
+        assert_eq!(service.busy_hosted_count().unwrap(), 2);
+        assert_eq!(busy_among(&db, &["elsewhere".into(), live[2].clone()]).unwrap(), 1, "the same rule for any hosted list (Codex threads)");
     }
 
     /// A service whose process table is `processes`, with one Claude transcript `term-1` recorded in `/work/app`.

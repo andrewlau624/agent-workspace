@@ -48,6 +48,8 @@ const STATES = [
   ["panel-agents", "#/session/ses-retry", "[data-top=panel]:not([inert] *) >> [data-panel-tab=agents]:not([inert] *)"],
   ["menu-spawn-model", "#/session/ses-dark", ".ask [aria-label='Model']"],
   ["menu-composer-models", "#/session/ses-keyset", "[aria-label='Session settings']"],
+  // Last: the mock's update stays installed, waiting for two sessions, for the rest of the page.
+  ["update-waiting", "#/settings/about", "text:Install and restart"],
 ];
 
 // Run inside the page: every check over what is on screen now. `phase` names the state in each message.

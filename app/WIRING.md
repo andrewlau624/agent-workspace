@@ -140,7 +140,9 @@ terminal or on another harness.
   `~/.local/bin/cockpit` (copy beside it, rename over) when that is older or does not answer `--version`, or is missing
   while the Claude Code hooks name it. Failures go to the errors table (origin `cli-sync`).
 - Updates (`updates.rs`): checked on launch and every six hours in a release build; state in Settings › About
-  (`update_state`, `update_check`, `update_install`, event `cockpit://update`).
+  (`update_state`, `update_check`, `update_install`, `update_restart_now`, event `cockpit://update`). An installed update
+  restarts the app once no hosted session is working or running background tasks (`AgentService::busy_hosted_count`,
+  looked at every 5 s); phase `installed` carries `busy_sessions` until then, and "Restart now" skips the wait.
 - The sidecar is stopped on app exit; its sessions stay resumable.
 
 ## New in audit round

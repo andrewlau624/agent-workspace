@@ -9,7 +9,7 @@ import { useAction, useQuery } from "../lib/hooks";
 import { ago, HARNESS_NAME, modelName } from "../lib/model";
 import { MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
-import { checkNow, install, putOff, useUpdate } from "../lib/update";
+import { checkNow, install, putOff, restartNow, useUpdate } from "../lib/update";
 import type { LinkedRepo, MemoryUsage, PermissionMode } from "../types";
 import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
@@ -154,7 +154,19 @@ function AboutSection() {
         <span>Version</span>
         <span className="set-value">{state?.current ?? "…"}</span>
       </div>
-      {state && (offered || busy) ? (
+      {state?.phase === "installed" ? (
+        <div className="set-row" data-testid="update-row">
+          {state.error ? <span className="set-bad">{state.error}</span> : <span>Version {state.available} is installed</span>}
+          <span className="set-actions">
+            <span className="set-value">
+              {state.busy_sessions > 0 ? `Restarts when ${state.busy_sessions} ${state.busy_sessions === 1 ? "session finishes" : "sessions finish"}` : "Restarting"}
+            </span>
+            <Button variant="primary" onClick={restartNow}>
+              Restart now
+            </Button>
+          </span>
+        </div>
+      ) : state && (offered || busy) ? (
         <div className="set-row" data-testid="update-row">
           {busy ? (
             <span>{state.phase === "installing" ? `Installing ${state.available}` : `Downloading ${state.available}`}</span>

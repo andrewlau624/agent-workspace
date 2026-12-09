@@ -641,6 +641,11 @@ impl CodexAdapter {
         self.inner.client.installed()
     }
 
+    /// The threads the app-server this app runs has loaded now; they end with it.
+    pub fn loaded_threads(&self) -> Vec<String> {
+        self.inner.tracker.lock().unwrap().loaded.iter().cloned().collect()
+    }
+
     /// The models Codex offers this account (`model/list`), in the shape of Claude Code's list.
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
         let answer = self.inner.client.request("model/list", json!({})).await?;

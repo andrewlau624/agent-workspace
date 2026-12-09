@@ -61,6 +61,7 @@ pub fn run() {
             updates::update_state,
             updates::update_check,
             updates::update_install,
+            updates::update_restart_now,
             commands::sessions_list,
             commands::sessions_get,
             commands::archive_set,

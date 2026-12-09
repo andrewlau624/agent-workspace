@@ -22,13 +22,13 @@ function start() {
 
 export interface UpdateView {
   state: UpdateState | null;
-  /** A newer version is waiting and was not put off with "Later". */
+  /** A newer version is waiting to be installed and was not put off with "Later" (an installed one is not offered). */
   offered: boolean;
 }
 
 let view: UpdateView = { state: null, offered: false };
 const snapshot = (): UpdateView => {
-  const offered = !!current?.available && current.available !== later;
+  const offered = !!current?.available && current.available !== later && current.phase !== "installed";
   if (view.state !== current || view.offered !== offered) view = { state: current, offered };
   return view;
 };
@@ -51,6 +51,11 @@ export function install() {
   if (current) publish({ ...current, phase: "downloading", downloaded: 0, total: null, error: null });
   // A refusal's reason arrives in the state too; read it again in case no event came.
   api.updateInstall().catch(() => api.updateState().then(publish, () => {}));
+}
+
+/** Restarts into the installed update without waiting for sessions at work; a refusal's reason arrives in the state. */
+export function restartNow() {
+  api.updateRestartNow().catch(() => api.updateState().then(publish, () => {}));
 }
 
 export function checkNow() {
