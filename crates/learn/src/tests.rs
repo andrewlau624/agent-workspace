@@ -832,3 +832,70 @@ fn a_run_automation_or_a_session_the_user_started_is_not_targeted() {
     assert_eq!(svc.store().proposal(&ids[0]).unwrap().target_kind, TargetKind::Lessons);
     assert_eq!(std::fs::read_to_string(&prompt.automation.file).unwrap(), CI_FIX);
 }
+
+#[test]
+fn an_automation_rule_is_checked_lands_in_its_section_shows_its_diff_and_undo_restores_the_file() {
+    let e = env();
+    let ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    let file = ops.automation.file.clone();
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, true);
+    e.note("also say which job you reran", None, true);
+    let distiller = fake(vec![
+        accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global),
+        accept("Name the job you reran in the summary", RuleKind::Workflow, Scope::Global),
+    ]);
+    let ids = svc.process(&distiller, 10).unwrap().proposed;
+    let first = svc.store().proposal(&ids[0]).unwrap();
+    assert_eq!((first.target_kind, first.tier, first.state, first.target_path.as_str()), (TargetKind::Automation, Tier::Delta, ProposalState::Approved, file.to_str().unwrap()));
+    let after_both = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(after_both, CI_FIX.replace(
+        "  Keep the diff small.\n\n",
+        "  Keep the diff small.\n\n  ## Learned corrections\n\n  - Rerun only the failing job before changing code (why: because; e.g. like so)\n  - Name the job you reran in the summary (why: because; e.g. like so)\n\n",
+    ));
+    // Each write was shown to ops' check first, as the whole file.
+    assert_eq!(ops.checked.borrow().len(), 2);
+    assert_eq!(ops.checked.borrow()[1], after_both);
+
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.applied.iter().map(|c| (c.title.as_str(), c.target.as_str())).collect::<Vec<_>>(), [
+        ("Name the job you reran in the summary", "ci-fix"),
+        ("Rerun only the failing job before changing code", "ci-fix"),
+    ]);
+    assert!(page.applied[1].diff.contains("+  ## Learned corrections") && page.applied[1].diff.contains("+  - Rerun only the failing job"), "{}", page.applied[1].diff);
+
+    // A later correction reversing the first rule edits that line in the prompt.
+    e.note("no, rebuild from scratch when the job is flaky", None, true);
+    let mut reverse = accept("Rebuild from scratch when the failing job is flaky", RuleKind::Workflow, Scope::Global);
+    reverse.contradicts = Some(svc.store().rules(Some(RuleState::Active)).unwrap()[0].id.clone());
+    let edit = svc.store().proposal(&svc.process(&fake(vec![reverse]), 10).unwrap().proposed[0]).unwrap();
+    assert_eq!((edit.op, edit.target_kind), (Op::Edit, TargetKind::Automation));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("  - Rebuild from scratch when the failing job is flaky (why: because; e.g. like so)\n  - Name the job"));
+
+    // Undo, newest first: each restores the file byte for byte.
+    svc.undo(&edit.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), after_both);
+    svc.undo(&ids[1]).unwrap();
+    svc.undo(&ids[0]).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CI_FIX);
+    assert!(svc.store().rules(Some(RuleState::Active)).unwrap().is_empty());
+}
+
+#[test]
+fn an_automation_change_its_check_refuses_waits_with_the_reason_and_writes_nothing() {
+    let e = env();
+    let mut ops = automation(&e, "ci-fix", CI_FIX, AutomationStep::Prompt);
+    ops.refuse = Some("prompt uses unknown variable {{nope}}");
+    let svc = e.svc().with_automations(&ops);
+    e.note("rerun only the failing job", None, true);
+    let ids = svc.process(&fake(vec![accept("Rerun only the failing job before changing code", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed;
+    let p = svc.store().proposal(&ids[0]).unwrap();
+    assert_eq!((p.target_kind, p.state), (TargetKind::Automation, ProposalState::Pending));
+    assert!(p.error.as_deref().is_some_and(|e| e.contains("would no longer be a valid automation") && e.contains("unknown variable")), "{:?}", p.error);
+    assert_eq!(std::fs::read_to_string(&ops.automation.file).unwrap(), CI_FIX);
+    let page = svc.learnings().unwrap();
+    assert_eq!(page.waiting.len(), 1);
+    assert!(page.waiting[0].error.is_some() && page.waiting[0].diff.contains("+  - Rerun only the failing job"), "{:?}", page.waiting[0]);
+    // Without ops' check (a service built without automations) it cannot be applied either.
+    assert!(format!("{:#}", e.svc().approve(&p.id, None).unwrap_err()).contains("needs its workflow check"));
+}

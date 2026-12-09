@@ -109,4 +109,43 @@ mod tests {
         assert_eq!((queued[0].source, queued[0].session_id.as_deref()), (CandidateSource::Measured, Some("s1")));
         assert!(queued[0].evidence.contains("sleep 300; gh run view 7"), "{}", queued[0].evidence);
     }
+
+    struct OneRule;
+    impl cockpit_learn::distill::Distiller for OneRule {
+        fn distill(&self, _: &cockpit_learn::types::Candidate, _: &[cockpit_learn::types::Rule]) -> anyhow::Result<cockpit_learn::types::Distilled> {
+            Ok(serde_json::from_value(serde_json::json!({ "verdict": "accept", "rule": "Rerun only the failing job first", "kind": "workflow", "scope": "global", "confidence": 0.6 }))?)
+        }
+        fn rewrite_skill(&self, _: &str, _: &[String]) -> anyhow::Result<String> {
+            unreachable!("no structural review here")
+        }
+        fn draft_hook(&self, _: &str, _: &[String]) -> anyhow::Result<cockpit_learn::types::HookSpec> {
+            unreachable!("no structural review here")
+        }
+    }
+
+    #[test]
+    fn a_correction_in_an_automations_session_improves_its_workflow_file_through_ops() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("cockpit.db")).unwrap();
+        cockpit_ops::init(&db).unwrap();
+        cockpit_learn::init(&db).unwrap();
+        let workflows = dir.path().join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let file = workflows.join("ci-fix.yaml");
+        let text = "name: ci-fix\ntrigger: { github: [ci_failed] }\nprompt: |\n  Fix {{ check.name }}.\n";
+        std::fs::write(&file, text).unwrap();
+        db.conn().unwrap().execute("INSERT INTO workflow_runs (id, workflow, reason, status, session_id, started_at) VALUES ('r1', 'ci-fix', '{\"type\":\"manual\"}', 'succeeded', 's1', '2026-01-01T00:00:00Z')", []).unwrap();
+        let claude = dir.path().join("claude");
+        let paths = Paths { profile_dir: dir.path().join("profile"), lessons_py: dir.path().join("lessons.py"), claude_dir: claude, claude_bin: "false".into(), model: "none".into(), auto_apply: cockpit_learn::config::AutoApply::Delta, owners: vec![] };
+        let host = WorkflowHost::new(db.clone(), workflows);
+        let learn = LearnService::new(&db, paths).with_automations(&host);
+        learn.enqueue(cockpit_learn::service::NewCandidate { source: CandidateSource::Explicit, quote: "only rerun the failing job", evidence: "", session_id: Some("s1"), cwd: None, skill: None, source_ref: None }).unwrap();
+
+        let id = learn.process(&OneRule, 10).unwrap().proposed.remove(0);
+        let changed = std::fs::read_to_string(&file).unwrap();
+        assert!(changed.ends_with("  Fix {{ check.name }}.\n\n  ## Learned corrections\n\n  - Rerun only the failing job first\n"), "{changed}");
+        cockpit_ops::workflows::Workflow::load(&file).expect("still a valid automation");
+        learn.undo(&id).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
 }
