@@ -32,7 +32,7 @@ const D = 1440;
 /** The audit round's fields, at what an untouched item has. */
 const wi = (p: Pick<WorkItem, "id" | "source" | "kind" | "title" | "url" | "repo" | "number" | "status" | "created_at" | "updated_at"> & Partial<WorkItem>): WorkItem => ({
   description: "", pinned_at: null, upstream_state: p.source === "github" ? (p.status === "done" ? "open" : p.status) : null, role: p.source === "github" ? "author" : null, author: null, body: null,
-  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: p.updated_at, stale: false, ...p,
+  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, is_draft: false, mergeable: null, merge_state: null, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: p.updated_at, stale: false, ...p,
 });
 
 export const workItems: WorkItem[] = [

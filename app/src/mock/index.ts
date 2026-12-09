@@ -66,7 +66,7 @@ function need<T>(v: T | undefined, what: string): T {
 /** A project as the backend would create it. */
 const newItem = (title: string): WorkItem => ({
   id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
-  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: nowIso(), stale: false,
+  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, is_draft: false, mergeable: null, merge_state: null, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: nowIso(), stale: false,
 });
 function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null): Place[] {
   const places: Place[] = [];

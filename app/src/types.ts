@@ -278,6 +278,10 @@ export type InboxAnswer = Reply | DecisionAnswer;
 
 // cockpit_ops::work_items::WorkItem, cockpit_ops::workspaces::Workspace (serde shapes, do not drift)
 export type WorkItemKind = "issue" | "pr";
+/** cockpit_ops::work_items::Mergeable */
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
+/** cockpit_ops::work_items::MergeState (GitHub's mergeStateStatus) */
+export type MergeState = "behind" | "blocked" | "clean" | "dirty" | "draft" | "has_hooks" | "unknown" | "unstable";
 /** The project's own state: open, or done (`done`: the user said so; `merged` / `closed`: every pull request and issue in it is). */
 export type WorkItemStatus = "open" | "closed" | "merged" | "done";
 /** What GitHub says about one issue or pull request. */
@@ -311,6 +315,12 @@ export interface WorkItem {
   unresolved_threads: number | null; // null = not known
   /** Failed check runs on its own head commit (a pull request; 0 otherwise). */
   checks_failed: number;
+  /** A pull request opened as a draft (synced from GitHub's `isDraft`). */
+  is_draft: boolean;
+  /** GitHub's `mergeable`; null when not known. */
+  mergeable: Mergeable | null;
+  /** GitHub's `mergeStateStatus`: `behind` needs its base merged in, `dirty` has conflicts, `blocked` waits on required reviews or checks; null when not known. */
+  merge_state: MergeState | null;
   /** Its last real activity: its own update, its members' check runs and GitHub events (cockpit_ops WorkItem::activity_at). */
   activity_at: string;
   /** No activity for 30 days: Home folds it under "Older". */

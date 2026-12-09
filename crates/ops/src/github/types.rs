@@ -83,3 +83,11 @@ pub struct SyncReport {
     #[serde(default)]
     pub errors: Vec<String>,
 }
+
+/// A pull request's draft flag and mergeability, as stored on its work item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrMerge {
+    pub is_draft: bool,
+    pub mergeable: Option<crate::work_items::types::Mergeable>,
+    pub merge_state: Option<crate::work_items::types::MergeState>,
+}

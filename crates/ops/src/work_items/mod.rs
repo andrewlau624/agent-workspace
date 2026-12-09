@@ -8,4 +8,4 @@ pub mod types;
 pub use host::ProjectHost;
 pub use notes::ProjectNotes;
 pub use service::{Cleanup, KeptWorktree, SessionMessenger, WorkItemService};
-pub use types::{ActivityItem, Check, ChecksOutcome, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, WorkIntent, WorkItem, WorkItemKind, WorkItemStatus};
+pub use types::{ActivityItem, Check, ChecksOutcome, MergeState, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, WorkIntent, WorkItem, WorkItemKind, WorkItemStatus};

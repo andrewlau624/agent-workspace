@@ -4,6 +4,15 @@ use strum::{Display, EnumString};
 
 cockpit_core::text_enum!(WorkItemKind { Issue, Pr });
 cockpit_core::text_enum!(
+    /// GitHub's `mergeable` for a pull request.
+    Mergeable { Mergeable, Conflicting, Unknown }
+);
+cockpit_core::text_enum!(
+    /// GitHub's `mergeStateStatus`: `Behind` needs its base merged in, `Dirty` has conflicts, `Blocked` waits on
+    /// required reviews or checks, `Unstable` has failing non-required checks, `Clean` can merge.
+    MergeState { Behind, Blocked, Clean, Dirty, Draft, HasHooks, Unknown, Unstable }
+);
+cockpit_core::text_enum!(
     /// The project's own state. `Open`, or done in one of three ways: `Done` (the user said so),
     /// `Merged` / `Closed` (every issue and pull request it holds is merged or closed).
     WorkItemStatus { Open, Closed, Merged, Done }
@@ -73,6 +82,15 @@ pub struct WorkItem {
     /// Failed check runs on this pull request's head commit (0 for an issue or a project).
     #[serde(default)]
     pub checks_failed: i64,
+    /// A pull request opened as a draft (GitHub's `isDraft`, synced with its review state).
+    #[serde(default)]
+    pub is_draft: bool,
+    /// Whether GitHub can merge it as it stands; `None` when not known.
+    #[serde(default)]
+    pub mergeable: Option<Mergeable>,
+    /// GitHub's `mergeStateStatus`: behind its base, blocked by rules, conflicting, ...; `None` when not known.
+    #[serde(default)]
+    pub merge_state: Option<MergeState>,
     /// Its last real activity: the latest of its own update (a push, review or comment moves GitHub's
     /// `updated_at`), its members' check runs and their GitHub events. A CI run on an old pull request moves it.
     #[serde(default)]

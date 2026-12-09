@@ -172,6 +172,14 @@ impl GithubStore<'_> {
         Ok(())
     }
 
+    pub(crate) fn set_merge(&self, id: &str, merge: &super::types::PrMerge) -> Result<()> {
+        self.db.conn()?.prepare_cached(
+            "UPDATE work_items SET is_draft = ?2, mergeable = ?3, merge_state = ?4 WHERE id = ?1 AND (is_draft IS NOT ?2 OR mergeable IS NOT ?3 OR merge_state IS NOT ?4)",
+        )?
+        .execute(params![id, merge.is_draft, merge.mergeable, merge.merge_state])?;
+        Ok(())
+    }
+
     /// The pull request's stored check runs, by name.
     pub fn checks(&self, id: &str) -> Result<Vec<CheckRow>> {
         let conn = self.db.conn()?;

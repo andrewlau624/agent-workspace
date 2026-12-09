@@ -1,9 +1,9 @@
 use super::store::{CacheRow, CheckRow, GithubStore, ItemUpsert};
-use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, SyncReport, AGENT_MARKER};
+use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, PrMerge, SyncReport, AGENT_MARKER};
 use crate::config::{Config, GithubConfig};
 use crate::repos::RepoService;
 use crate::work_items::store::WorkItemStore;
-use crate::work_items::types::{UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
+use crate::work_items::types::{MergeState, Mergeable, UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
 use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -23,7 +23,16 @@ const PER_PAGE: usize = 100;
 /// How far before the last successful sync comment pages are still followed, for clock skew between this
 /// machine and GitHub (the comments themselves are deduplicated by key).
 const COMMENT_OVERLAP_SECS: i64 = 600;
-const REVIEW_STATE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision reviewThreads(first:100){nodes{isResolved}}}}}";
+const REVIEW_STATE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision isDraft mergeable mergeStateStatus reviewThreads(first:100){nodes{isResolved}}}}}";
+
+/// What GraphQL says about a pull request beyond REST: its review state and whether it can merge.
+struct ReviewState {
+    decision: Option<String>,
+    unresolved: i64,
+    /// `None` from a cached answer older than the mergeability fields: left as stored.
+    merge: Option<PrMerge>,
+}
+
 
 pub struct GithubService<'a> {
     db: &'a Db,
@@ -488,21 +497,30 @@ impl<'a> GithubService<'a> {
         // Review state last, so a comment that just arrived refreshes the thread count in the same pass.
         for (number, fallback) in item_review {
             let item = &items[&number];
-            let (decision, unresolved) = match self.review_state(repo, number, now) {
-                Some((decision, unresolved)) => (decision.or(fallback), Some(unresolved)),
-                None => (fallback, None),
+            let (decision, unresolved, merge) = match self.review_state(repo, number, now) {
+                Some(state) => (state.decision.or(fallback), Some(state.unresolved), state.merge),
+                None => (fallback, None, None),
             };
             self.store.set_review(&item.work_item_id, decision.as_deref(), unresolved)?;
+            if let Some(merge) = merge {
+                self.store.set_merge(&item.work_item_id, &merge)?;
+            }
         }
         self.link_pull_requests(repo, &items, &pulls)
     }
 
-    /// `(review decision, unresolved review threads)` of a pull request, from GraphQL: the REST API
-    /// does not say whether a thread is resolved. `None` when it cannot be asked (and never was).
-    fn review_state(&self, repo: &str, number: i64, now: DateTime<Utc>) -> Option<(Option<String>, i64)> {
+    /// The review decision, unresolved review threads and mergeability of a pull request, from GraphQL: the REST API
+    /// does not say whether a thread is resolved or whether it can merge. `None` when it cannot be asked (and never was).
+    fn review_state(&self, repo: &str, number: i64, now: DateTime<Utc>) -> Option<ReviewState> {
         let key = format!("graphql:review:{repo}#{number}");
         let cached = self.store.cache_get(&key).ok().flatten();
-        let parse = |body: &str| serde_json::from_str::<Value>(body).ok().map(|v| (v["decision"].as_str().map(str::to_owned), v["unresolved"].as_i64().unwrap_or(0)));
+        let parse = |body: &str| {
+            serde_json::from_str::<Value>(body).ok().map(|v| ReviewState {
+                decision: v["decision"].as_str().map(str::to_owned),
+                unresolved: v["unresolved"].as_i64().unwrap_or(0),
+                merge: v.get("draft").map(|draft| PrMerge { is_draft: draft.as_bool().unwrap_or(false), mergeable: v["mergeable"].as_str().and_then(|m| m.parse().ok()), merge_state: v["merge_state"].as_str().and_then(|m| m.parse().ok()) }),
+            })
+        };
         if let Some(row) = &cached {
             let fresh = row.fetched_at.parse::<DateTime<Utc>>().is_ok_and(|at| now < at + Duration::seconds(REVIEW_STATE_TTL_SECS));
             if fresh && !self.touched.borrow().contains(&number) {
@@ -516,10 +534,15 @@ impl<'a> GithubService<'a> {
                 let pr = &data["repository"]["pullRequest"];
                 let unresolved = pr["reviewThreads"]["nodes"].as_array().map_or(0, |nodes| nodes.iter().filter(|n| n["isResolved"] == false).count() as i64);
                 let decision = pr["reviewDecision"].as_str().map(str::to_lowercase);
-                let body = json!({ "decision": decision, "unresolved": unresolved }).to_string();
+                // GitHub documents both as closed enums; a value the app does not know is reported, and stored as not known.
+                let known = |field: &str| pr[field].as_str().map(str::to_lowercase);
+                let mergeable = known("mergeable").and_then(|m| m.parse::<Mergeable>().inspect_err(|_| self.report.borrow_mut().errors.push(format!("{repo}#{number}: unknown mergeable {m}"))).ok());
+                let merge_state = known("mergeStateStatus").and_then(|m| m.parse::<MergeState>().inspect_err(|_| self.report.borrow_mut().errors.push(format!("{repo}#{number}: unknown mergeStateStatus {m}"))).ok());
+                let is_draft = pr["isDraft"].as_bool().unwrap_or(false);
+                let body = json!({ "decision": decision, "unresolved": unresolved, "draft": is_draft, "mergeable": mergeable, "merge_state": merge_state }).to_string();
                 // The poll interval marks `fetched_at` as the freshness this row is trusted by, so it is kept current.
                 let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) });
-                Some((decision, unresolved))
+                Some(ReviewState { decision, unresolved, merge: Some(PrMerge { is_draft, mergeable, merge_state }) })
             }
             Err(_) => cached.and_then(|row| parse(&row.body)),
         }
@@ -836,12 +859,20 @@ mod tests {
         assert_eq!(svc.sync(at("2026-03-01T05:01:00Z")).unwrap().new_events, 0);
         assert_eq!(items.get(&pr.id).unwrap().unwrap().unresolved_threads, Some(2));
         // Resolved upstream: trusted for two minutes, then asked again.
-        api.set_pull_request_graph("o/n", 5, json!({ "reviewDecision": "APPROVED", "reviewThreads": { "nodes": [{ "isResolved": true }] } }));
+        api.set_pull_request_graph("o/n", 5, json!({ "reviewDecision": "APPROVED", "isDraft": true, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "reviewThreads": { "nodes": [{ "isResolved": true }] } }));
         svc.sync(at("2026-03-01T05:02:00Z")).unwrap();
         assert_eq!(items.get(&pr.id).unwrap().unwrap().unresolved_threads, Some(2));
         svc.sync(at("2026-03-01T05:04:00Z")).unwrap();
         let now = items.get(&pr.id).unwrap().unwrap();
         assert_eq!((now.unresolved_threads, now.review_decision.as_deref()), (Some(0), Some("approved")));
+        // Its mergeability comes with it: a draft with conflicts.
+        assert_eq!((now.is_draft, now.mergeable, now.merge_state), (true, Some(Mergeable::Conflicting), Some(MergeState::Dirty)));
+        // A state GitHub adds later is reported, not guessed at.
+        api.set_pull_request_graph("o/n", 5, json!({ "reviewDecision": "APPROVED", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "QUEUED_SOMEHOW", "reviewThreads": { "nodes": [] } }));
+        let report = svc.sync(at("2026-03-01T05:07:00Z")).unwrap();
+        assert!(report.errors.iter().any(|e| e.contains("unknown mergeStateStatus queued_somehow")), "{:?}", report.errors);
+        let now = items.get(&pr.id).unwrap().unwrap();
+        assert_eq!((now.is_draft, now.mergeable, now.merge_state), (false, Some(Mergeable::Mergeable), None));
     }
 
     #[test]

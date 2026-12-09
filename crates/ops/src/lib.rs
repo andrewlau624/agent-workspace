@@ -26,7 +26,7 @@ use cockpit_core::hook::HookEvent;
 use cockpit_core::Db;
 
 /// This crate's own tables. Add `migrations/NNN_name.sql` files and list them here.
-pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_ops.sql") }, Migration { version: 2, sql: include_str!("../migrations/002_github_flow.sql") }, Migration { version: 3, sql: include_str!("../migrations/003_automations.sql") }, Migration { version: 4, sql: include_str!("../migrations/004_connector_triggers.sql") }, Migration { version: 5, sql: include_str!("../migrations/005_followed_repos.sql") }, Migration { version: 6, sql: include_str!("../migrations/006_session_tickets.sql") }];
+pub const MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/001_ops.sql") }, Migration { version: 2, sql: include_str!("../migrations/002_github_flow.sql") }, Migration { version: 3, sql: include_str!("../migrations/003_automations.sql") }, Migration { version: 4, sql: include_str!("../migrations/004_connector_triggers.sql") }, Migration { version: 5, sql: include_str!("../migrations/005_followed_repos.sql") }, Migration { version: 6, sql: include_str!("../migrations/006_session_tickets.sql") }, Migration { version: 7, sql: include_str!("../migrations/007_pr_mergeability.sql") }];
 
 /// Applies this crate's migrations. Called once per process by every entrypoint.
 pub fn init(db: &Db) -> Result<()> {
