@@ -75,7 +75,11 @@ pub async fn session_mark_seen(db: State<'_, Db>, session_id: String) -> CmdResu
 pub async fn session_set_project(db: State<'_, Db>, session_id: String, work_item_id: Option<String>) -> CmdResult<Session> {
     let sessions = SessionService::new(&db);
     shape(sessions.set_work_item(&session_id, work_item_id.as_deref()))?;
-    shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))
+    let session = shape(sessions.get(&session_id))?.ok_or_else(|| format!("no session {session_id}"))?;
+    if let Some(project) = &session.work_item_id {
+        crate::ops::generate_links_in_background(&db, project.clone());
+    }
+    Ok(session)
 }
 
 /// Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links, archived ones included.

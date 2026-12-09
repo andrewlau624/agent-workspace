@@ -508,7 +508,9 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
-    shape(WorkItemService::new(&db).promote(&request.session_id, &request.title, request.work_item_id.as_deref()))
+    let project = shape(WorkItemService::new(&db).promote(&request.session_id, &request.title, request.work_item_id.as_deref()))?;
+    generate_links_in_background(&db, project.id.clone());
+    Ok(project)
 }
 
 #[tauri::command]
@@ -598,6 +600,17 @@ pub async fn project_add_repo(db: State<'_, Db>, work_item_id: String, folder: S
 fn with_sources<T>(db: &Db, f: impl FnOnce(&ProjectSources) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
     f(&ProjectSources::new(db, &runner, Gh::default()))
+}
+
+/// After a session joins a project: attaches the project's missing pull requests and Linear issues (no model-written
+/// summaries, so it stays cheap). Not awaited; the project's resources list picks the rows up from the `changes` table.
+pub(crate) fn generate_links_in_background(db: &Db, project_id: String) {
+    let db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = with_sources(&db, |s| s.generate_links(&project_id, None)) {
+            db.log_error("project_generate_links", &format!("linking project {project_id} after a session joined it: {e:#}"));
+        }
+    });
 }
 
 /// The user's open items to link: `github` (pull requests and issues they are involved in, via

@@ -16,12 +16,14 @@ import { InlineEdit } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, homeSplit, openStop, prTone, routeHash, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
+import { ago, homeSplit, openStop, prTone, routeHash, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
 import type { SourceCandidate } from "../../sourcesApi";
-import type { AttentionItem, Severity, Session, WorkItem } from "../../types";
+import type { AttentionItem, Severity, Session, WorkItem, WorkflowRun } from "../../types";
 
 const SHOWN = 5;
+/** How many recent runs Home reads to find the ones in progress. */
+const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
   pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
@@ -50,6 +52,10 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
       </div>
     );
   return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
+}
+/** An automation run in progress: its title is the automation, it opens the run (its session, else the automation). */
+function RunHomeRow({ run, where }: { run: WorkflowRun; where?: string }) {
+  return <Row href={routeHash(runRoute(run))} glyph={<Glyph kind="working" />} title={run.workflow} where={where} end={ago(run.started_at)} />;
 }
 function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
   const [all, setAll] = useState(false);
@@ -139,6 +145,7 @@ async function loadTodos(projects: WorkItem[]): Promise<Todo[]> {
 export function HomeBoard() {
   const app = useApp();
   const project = (id: string | null) => (id ? app.items.find((i) => i.id === id)?.title : undefined);
+  const runs = useQuery(() => api.runsRecent(RUNS), []);
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const sessionRow = (s: Session, end?: string) => <SessionHomeRow key={s.id} session={s} blocked={blocked.has(s.id)} where={project(s.work_item_id)} end={end} />;
 
@@ -199,7 +206,11 @@ export function HomeBoard() {
           </button>
         }
       />
-      <Section label="Running" rows={running} render={(s) => sessionRow(s, s.state === "background" ? "In the background" : ago(s.started_at))} />
+      <Section
+        label="Running"
+        rows={[...running.map((session) => ({ session })), ...runningRuns(runs.data ?? [], running).map((run) => ({ run }))]}
+        render={(row) => ("session" in row ? sessionRow(row.session, row.session.state === "background" ? "In the background" : ago(row.session.started_at)) : <RunHomeRow key={row.run.id} run={row.run} where={project(row.run.work_item_id)} />)}
+      />
       <Section
         label="Pull requests"
         rows={prs}
