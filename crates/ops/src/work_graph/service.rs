@@ -116,13 +116,8 @@ impl<'a> WorkGraphService<'a> {
         sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
         let store = self.store();
         let mut map = HashMap::new();
-        // A scratch folder has no branch: no git run for it.
-        for session in sessions.iter().filter(|s| s.cwd.as_deref().is_some_and(|c| !self.places.is_scratch(c))) {
-            if self.places.feature_branch(&session.id)?.is_none() {
-                continue;
-            }
-            let Some(own) = self.places.for_session(&session.id)?.into_iter().find(|p| p.is_cwd) else { continue };
-            let (Some(repo), Some(branch)) = (own.repo, own.branch) else { continue };
+        for session in &sessions {
+            let Some((repo, branch)) = session.cwd.as_deref().map(|cwd| self.places.own_feature_branch(cwd)).transpose()?.flatten() else { continue };
             for pr in store.pull_requests_from(&repo, &branch)? {
                 map.entry(pr.id).or_insert_with(|| session.id.clone());
             }
@@ -273,6 +268,41 @@ mod tests {
         assert_eq!(rows.tickets.iter().map(|t| (&t.row, t.identifier.as_deref())).collect::<Vec<_>>(), [(&RowKey::session("chat"), Some("ENG-12"))]);
         let members = graph().members(&RowKey::session("chat")).unwrap().into_iter().map(|w| w.id).collect::<Vec<_>>();
         assert_eq!(members, ["kid1", "site1091"]);
+    }
+
+    /// How long `rows` takes with ~300 recent chats in real git checkouts (6 repos, 4 worktrees each). Prints the numbers:
+    /// `cargo test -p cockpit-ops --release rows_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn rows_timing() {
+        let (dir, db) = test_db();
+        let mut folders = vec![];
+        for r in 0..6 {
+            let root = dir.path().join(format!("r{r}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let repo = temp_repo(&root);
+            git(&repo, &["remote", "add", "origin", &format!("https://github.com/o/app{r}.git")]);
+            git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+            folders.push(repo.clone());
+            for w in 0..4 {
+                let path = root.join(format!("w{w}"));
+                git(&repo, &["worktree", "add", "-q", "-b", &format!("feat/{w}"), path.to_str().unwrap()]);
+                std::fs::create_dir_all(path.join("src")).unwrap();
+                folders.push(path.join("src"));
+                folders.push(path);
+                pr(&db, &format!("pr{r}-{w}"), &format!("o/app{r}"), (w + 1) as i64, &format!("feat/{w}"), "trunk");
+            }
+        }
+        for n in 0..300 {
+            let cwd = if n % 15 == 0 { dir.path().join("scratch").join(format!("s{n}")) } else { folders[n % folders.len()].clone() };
+            session(&db, &format!("s{n:03}"), &cwd, SessionOrigin::Terminal);
+        }
+        let scratch = dir.path().join("scratch");
+        for round in 0..4 {
+            let started = std::time::Instant::now();
+            let rows = WorkGraphService::new(&db, scratch.clone()).rows().unwrap();
+            println!("rows round {round}: {:?} ({} homes, {} own-place)", started.elapsed(), rows.homes.len(), rows.homes.iter().filter(|h| h.rule == HomeRule::OwnPlace).count());
+        }
     }
 
     #[test]
