@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.10 (2026-12-08)
+
+### Added
+
+- Home's Running list shows automations at work, not only sessions.
+- Adding a chat to a project (or starting one in it) links its GitHub repository, unless you unlinked it, and fills in the project's pull requests and Linear issues.
+- A terminal can open the worktrees of a project's pull requests in other linked repositories.
+- New chat offers OpenCode models; the harness is listed above the agents. `list_agents` lists Claude models and says when to delegate to a cheaper one. The Debugger agent runs on Sonnet.
+
+### Fixed
+
+- The app's own model calls (Linear lookups, reviews, wiki pages) no longer appear on Home as empty "New chat" sessions.
+- OpenCode models are listed again, so OpenCode fallbacks and model menus work; a listing error is shown instead of dropped.
+- A GitHub automation that is on while no repository is linked now says so, instead of never running.
+- Pull request links show on sessions again: one chat being started no longer broke the lookup for all of them ("No session new:…").
+- A paused connector no longer raises "needs sign-in" news.
+- A long "Running in background" note no longer covers a session's title.
+
 ## 0.1.9 (2026-12-08)
 
 0.1.8 was never published (its UI check found a cut-off menu label), so this release is the first to carry everything listed under 0.1.8, plus:
