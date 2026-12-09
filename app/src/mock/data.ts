@@ -53,7 +53,7 @@ export const workspaces: Workspace[] = [
 const s = (p: Partial<Session> & Pick<Session, "id" | "state">): Session => ({
   title: null,
   harness: "claude_code", origin: "app", cwd: null, repo: null, branch: null, model: "claude-sonnet-4-5", transcript_path: null,
-  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], ...p,
+  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, ...p,
 });
 
 export const sessions: Session[] = [
@@ -62,6 +62,8 @@ export const sessions: Session[] = [
   s({ id: "ses-keyset-fork", parent_session_id: "ses-keyset", state: "background", title: "Try offset fallback for old clients", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(3 * H), updated_at: ago(12), background_tasks: [{ task_id: "bg-ci", description: "make ci-local", task_type: "local_bash", parent_task_id: null, started_at: ago(12) }] }),
   s({ id: "ses-keyset-tests", parent_session_id: "ses-keyset", state: "done", work_item_id: "wi-431", workspace_id: "ws-431", cwd: "~/code/ledger-api.wt/431-keyset", repo: "acme/ledger-api", branch: "feat/keyset-invoices", started_at: ago(4 * H), updated_at: ago(2 * H), ended_at: ago(2 * H) }),
   s({ id: "ses-dark", state: "working", title: "Dark mode tokens", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(42), updated_at: ago(0) }),
+  // Its turn has waited 12 minutes on one foreground command: Home and the sidebar say which, and the feed lists it.
+  s({ id: "ses-release-ci", state: "working", title: "Wait for CI on the release branch", workspace_id: "ws-scratch", cwd: "~/code/console", repo: "acme/console", branch: "release/2.4", started_at: ago(25), updated_at: ago(12), running_call: { tool_use_id: "toolu-watch", tool: "Bash", summary: "gh run watch 9142 --exit-status", started_at: ago(12) } }),
   s({ id: "ses-bench", state: "working", title: "Benchmark JSON parsers", harness: "opencode", model: "opencode-go/qwen3-coder", workspace_id: "ws-scratch", cwd: "~/code/scratch/bench", started_at: ago(18), updated_at: ago(1) }),
   s({ id: "ses-feedback", parent_session_id: "ses-dark", state: "working", title: "PR feedback on #88", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
   s({ id: "ses-term", state: "idle", title: "Rebase onto main", origin: "terminal", cwd: "~/code/ledger-api", repo: "acme/ledger-api", branch: "main", started_at: ago(7 * H), updated_at: ago(52) }),

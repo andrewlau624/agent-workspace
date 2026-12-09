@@ -1,5 +1,6 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
+import { toolLabel } from "./tools";
 import type { GithubEventKind, Harness, InboxItem, InboxKind, RunStatus, Session, SessionState, SessionStop, StopCause, WorkItem, WorkflowRun, WorkflowTrigger } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
@@ -120,10 +121,20 @@ export function backgroundLine(s: Session, now = Date.now()): string | null {
   const since = ago(first.started_at, now);
   return `Running in background: ${first.description || first.task_type || "a task"}${since === "now" ? "" : ` (${since})`}${rest.length ? ` and ${rest.length} more` : ""}`;
 }
-/** The one quiet line a session's row says about it when nothing live does: what still runs in the background, or how it stopped. */
+/** "Bash · 12m · gh run watch 123": the call the session's turn waits on and for how long (before the command, so a narrow row keeps it); null when none does. */
+export function runningCallLine(s: Session, now = Date.now()): string | null {
+  const call = s.running_call;
+  if (!call) return null;
+  const secs = Math.max(0, Math.round((now - Date.parse(call.started_at)) / 1000));
+  const summary = call.summary.length > CALL_SUMMARY_CHARS ? `${call.summary.slice(0, CALL_SUMMARY_CHARS - 1)}…` : call.summary;
+  return [toolLabel(call.tool), secs < 60 ? `${secs}s` : ago(call.started_at, now), summary].filter(Boolean).join(" · ");
+}
+/** A running call's summary is cut to this: Home's row end does not shrink. */
+const CALL_SUMMARY_CHARS = 32;
+/** The one quiet line a session's row says about it when nothing live does: the call its turn waits on, what still runs in the background, or how it stopped. */
 export const sessionNote = (s: Session, now = Date.now()): string | null => {
   const stop = openStop(s);
-  return backgroundLine(s, now) ?? (stop ? stopLine(stop) : null);
+  return runningCallLine(s, now) ?? backgroundLine(s, now) ?? (stop ? stopLine(stop) : null);
 };
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
 

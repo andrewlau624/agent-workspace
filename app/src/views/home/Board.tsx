@@ -16,8 +16,9 @@ import { InlineEdit, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, homeSplit, openStop, prTone, routeHash, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
+import { ago, homeSplit, openStop, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
+import { useNow } from "../session/Work";
 import type { SourceCandidate } from "../../sourcesApi";
 import type { AttentionItem, Severity, Session, WorkItem, WorkflowRun } from "../../types";
 
@@ -45,13 +46,15 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
   const app = useApp();
   const [renaming, setRenaming] = useState(false);
   const title = sessionTitle(session, app.prompts);
+  // A running session says the call its turn waits on, and for how long, in place of its age.
+  const now = useNow(Boolean(session.running_call));
   if (renaming)
     return (
       <div className="home-row">
         <InlineEdit value={title} label="Name" editing onSave={(next) => (setRenaming(false), app.renameSession(session, next))} onCancel={() => setRenaming(false)} />
       </div>
     );
-  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
+  return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={runningCallLine(session, now) ?? end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
 /** An automation run in progress: its title is the automation, it opens the run (its session, else the automation); its "…" opens the automation. */
 function RunHomeRow({ run, where }: { run: WorkflowRun; where?: string }) {

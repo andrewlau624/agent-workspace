@@ -82,6 +82,15 @@ export interface ToolTiming {
   finished: boolean;
 }
 
+/** The main thread's oldest foreground call still running (the Rust side's `timing::types::ForegroundCall`). */
+export interface ForegroundCall {
+  tool_use_id: string;
+  tool: string;
+  /** For the Rust side's one-line summary (`transcript::summarize_input`). */
+  input: unknown;
+  started_at_ms: number;
+}
+
 interface Running {
   tool: string;
   input: unknown;
@@ -96,6 +105,8 @@ type Block = { type?: unknown; id?: unknown; name?: unknown; input?: unknown; to
 export class ToolClock {
   private running = new Map<string, Running>();
   private done: ToolTiming[] = [];
+  /** The foreground call the app was last told about (`foregroundChange`). */
+  private shown: ForegroundCall | null = null;
   private now: () => number;
 
   constructor(now: () => number = Date.now) {
@@ -125,6 +136,40 @@ export class ToolClock {
     this.running.clear();
     this.done = [];
     return out;
+  }
+
+  /** The main thread's oldest call still running that holds the turn: not a subagent's, not sent to the background. */
+  foreground(): ForegroundCall | null {
+    let oldest: ForegroundCall | null = null;
+    for (const [id, call] of this.running) {
+      if (call.subagent || call.background || (oldest && oldest.started_at_ms <= call.startedAt)) continue;
+      oldest = { tool_use_id: id, tool: call.tool, input: call.input, started_at_ms: call.startedAt };
+    }
+    return oldest;
+  }
+
+  /**
+   * What to tell the app about the foreground call: the call once it has run `after` ms, `null` once the one it was
+   * told about returned (or the turn ended), `undefined` when nothing changed. Calls shorter than `after` are never told.
+   */
+  foregroundChange(after: number): ForegroundCall | null | undefined {
+    const call = this.foreground();
+    const show = call && this.now() - call.started_at_ms >= after ? call : null;
+    if ((show?.tool_use_id ?? null) === (this.shown?.tool_use_id ?? null)) return undefined;
+    this.shown = show;
+    return show;
+  }
+
+  /** The foreground call the app was told about and that still runs. */
+  shownCall(): ForegroundCall | null {
+    return this.shown;
+  }
+
+  /** How long until the foreground call not yet told about has run `after` ms; `null`: there is none. */
+  untilShown(after: number): number | null {
+    const call = this.foreground();
+    if (!call || call.tool_use_id === this.shown?.tool_use_id) return null;
+    return Math.max(0, call.started_at_ms + after - this.now());
   }
 
   private timing(id: string, call: Running, isError: boolean | null, finished: boolean): ToolTiming {

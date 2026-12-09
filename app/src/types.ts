@@ -35,7 +35,7 @@ export interface Problem {
 }
 
 // cockpit_core::attention
-export type AttentionKind = "question" | "permission" | "decision" | "waiting" | "agent_notice" | "session_stopped" | "checks_failed" | "changes_requested" | "open_threads" | "new_activity" | "automation_failed" | "sync_failed" | "connector_unhealthy" | "problem";
+export type AttentionKind = "question" | "permission" | "decision" | "waiting" | "agent_notice" | "session_stopped" | "checks_failed" | "changes_requested" | "open_threads" | "new_activity" | "automation_failed" | "sync_failed" | "connector_unhealthy" | "problem" | "command_held";
 /** `blocking`: an agent waits for the user, and keeps needing them until answered. Only `info` gets no banner. */
 export type Severity = "info" | "warning" | "error" | "blocking";
 export type SettingsSection = "repositories" | "connectors";
@@ -69,6 +69,16 @@ export interface SessionStop {
   retry_at: string | null;
   /** When the agent was told about the stop (its next turn carried the note). */
   acknowledged_at: string | null;
+}
+
+// cockpit_core::lifecycle::RunningCall
+/** The tool call a session's turn waits on: the main thread's oldest foreground call still running. */
+export interface RunningCall {
+  tool_use_id: string;
+  tool: string;
+  /** The call's input in one line (the command, the file, the query). */
+  summary: string;
+  started_at: string;
 }
 
 // cockpit_core::lifecycle::RunningTask
@@ -105,6 +115,8 @@ export interface Session {
   stop: SessionStop | null;
   /** The subagents and background tasks it started that still run; non-empty while `state` is `background`. */
   background_tasks: RunningTask[];
+  /** The tool call its turn waits on, once it has run a few seconds; null when none does. */
+  running_call: RunningCall | null;
   /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
   parent_session_id?: string | null;
 }

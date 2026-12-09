@@ -2,7 +2,6 @@
 //! seconds, the workflow scheduler and the GitHub poll about every 30 s, the model-backed
 //! learn/brag drains every few minutes, due session retries every 15 s, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
 //! everything that came due during sleep runs on the next pass.
-use cockpit_core::attention::AttentionSource;
 use cockpit_core::Db;
 use cockpit_ops::attention::FeedService;
 use cockpit_ops::notify::{NotifyService, OsascriptNotifier};
@@ -99,19 +98,19 @@ pub fn spawn(app: AppHandle, db: Db) {
         .name("background".into())
         .spawn(move || loop {
             // One banner per item of the attention feed worth one that has not been announced; then the dock's count.
-            let connectors = crate::attention::connector_health();
-            let extra: [&dyn AttentionSource; 1] = [&connectors];
-            if let Err(e) = NotifyService::new(&db, &OsascriptNotifier, &extra).drain() {
-                db.log_error("app.background.notify", &format!("{e:#}"));
-            }
-            match FeedService::new(&db, &extra).list() {
-                Ok(items) => {
-                    if let Err(e) = badge.show(&app, items.iter().filter(|i| i.needs_you).count()) {
-                        db.log_error("app.background.badge", &format!("{e:#}"));
-                    }
+            crate::attention::with_app_sources(|extra| {
+                if let Err(e) = NotifyService::new(&db, &OsascriptNotifier, extra).drain() {
+                    db.log_error("app.background.notify", &format!("{e:#}"));
                 }
-                Err(e) => db.log_error("app.background.badge", &format!("{e:#}")),
-            }
+                match FeedService::new(&db, extra).list() {
+                    Ok(items) => {
+                        if let Err(e) = badge.show(&app, items.iter().filter(|i| i.needs_you).count()) {
+                            db.log_error("app.background.badge", &format!("{e:#}"));
+                        }
+                    }
+                    Err(e) => db.log_error("app.background.badge", &format!("{e:#}")),
+                }
+            });
             for job in &mut jobs {
                 job.poll(&db);
             }

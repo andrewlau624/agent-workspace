@@ -55,3 +55,37 @@ test("a tool call is timed from its tool_use to its tool_result; one still runni
   ]);
   expect(clock.take()).toEqual([]);
 });
+
+test("the main thread's oldest foreground call is reported once it has run long enough, and cleared when it returns or the turn ends", () => {
+  let t = 1000;
+  const clock = new ToolClock(() => t);
+  expect(clock.foregroundChange(5000)).toBeUndefined();
+  // A background command, a subagent's call and a foreground test run, started together.
+  clock.onMessage("assistant", [{ type: "tool_use", id: "bg", name: "Bash", input: { command: "npm run dev", run_in_background: true } }, { type: "tool_use", id: "run", name: "Bash", input: { command: "cargo test" } }], false);
+  clock.onMessage("assistant", [{ type: "tool_use", id: "sub", name: "Bash", input: { command: "ls" } }], true);
+  const run = { tool_use_id: "run", tool: "Bash", input: { command: "cargo test" }, started_at_ms: 1000 };
+  expect(clock.foreground()).toEqual(run);
+  // Too young to report: the sidecar wakes when it is due.
+  t = 3000;
+  expect(clock.foregroundChange(5000)).toBeUndefined();
+  expect(clock.untilShown(5000)).toBe(3000);
+  t = 6000;
+  expect(clock.foregroundChange(5000)).toEqual(run);
+  expect(clock.foregroundChange(5000)).toBeUndefined();
+  expect(clock.shownCall()).toEqual(run);
+  expect(clock.untilShown(5000)).toBeNull();
+  // A second foreground call started later; the first returns, so the second (old enough by now) is the one.
+  clock.onMessage("assistant", [{ type: "tool_use", id: "watch", name: "Bash", input: { command: "gh run watch" } }], false);
+  t = 12_000;
+  clock.onMessage("user", [{ type: "tool_result", tool_use_id: "run", content: "ok" }], false);
+  expect(clock.foregroundChange(5000)).toEqual({ tool_use_id: "watch", tool: "Bash", input: { command: "gh run watch" }, started_at_ms: 6000 });
+  // The turn ends (an interrupt) with it still running: cleared.
+  clock.take();
+  expect(clock.foregroundChange(5000)).toBeNull();
+  expect(clock.shownCall()).toBeNull();
+  // A call that returned before it was reported is never told.
+  clock.onMessage("assistant", [{ type: "tool_use", id: "quick", name: "Bash", input: { command: "git status" } }], false);
+  t = 13_000;
+  clock.onMessage("user", [{ type: "tool_result", tool_use_id: "quick", content: "" }], false);
+  expect(clock.foregroundChange(5000)).toBeUndefined();
+});

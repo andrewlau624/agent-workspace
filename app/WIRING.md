@@ -70,7 +70,11 @@ It stores no news: each item is read from the table that holds the fact (`Attent
 and digests excepted), session stop records whose cause is not `user_interrupt` and that are not acknowledged (not while
 `background`), a project's failed checks / requested changes / open review threads / comments since last looked, the latest
 failed run of an automation per issue or folder, GitHub sync failures, connectors that need sign-in or fail (the cached
-`connectors_list`), and the `errors` rows of the last 7 days as `problem`s (one per origin and place, with a `remedy`).
+`connectors_list`), sessions whose turn has waited 5 minutes or more on one foreground command (`command_held`, `info`:
+`cockpit_agents::timing::HeldCallSource` over `Session.running_call`; gone when the call returns), and the `errors` rows of
+the last 7 days as `problem`s (one per origin and place, with a `remedy`). The app adds connector health and held
+commands (`attention::with_app_sources`); `App.tsx` reads the feed again every 30 s while any session has a `running_call`,
+since a held command becomes news with time, not with a write.
 
 - `attentionList(): Promise<AttentionItem[]>` → `attention_list`: `{ key, kind, subject, title, reason, severity, created_at, seen_at, needs_you, inbox_item_id, remedy }`, what needs the user first, then by severity, newest first. `needs_you`: unseen, or `blocking` until answered.
 - `attentionMarkSeen(subject: Subject): Promise<void>` → `attention_mark_seen`: the user has that place open; for a session or project it also clears the row's own unseen dot. `App.tsx` calls it only for the place actually on screen (`shownSubject` in `lib/remedy.ts`): a session (also as a project's tab), a project's overview or pull request tab, an automation, Settings → Repositories / Connectors, Home (app-wide news). A session tab never marks its project seen.
@@ -364,6 +368,7 @@ TodoWrite / TaskCreate / TaskUpdate call or result arrives.
 { kind: "task_updated", task_id, patch: { status, error, is_backgrounded, ... } }
 { kind: "task_notification", task_id, tool_use_id, status: "completed" | "failed" | "stopped", summary, output_file, usage }
 { kind: "background_tasks_changed", tasks: BackgroundTask[] }
+{ kind: "tool_running", call: { tool_use_id, tool, input, started_at_ms } | null }   // the main thread's oldest foreground call, once it has run 5 s
 { kind: "subagent_message", parent_tool_use_id, agent_id, subagent_type, message: Message }
 api.sessionStopTask(sessionId: string, taskId: string): Promise<boolean>
 api.sessionBackgroundTask(sessionId: string, toolUseId?: string): Promise<boolean>
@@ -373,6 +378,10 @@ Use: join on `tool_use_id` to the Agent / Bash tool row: "description · 7 tools
 `subagent_message`s nest under the Agent row with the same `parent_tool_use_id`. A "Running" list is every
 `task_started` without a `task_notification` (or `sessionLiveState().tasks` on open), each with Stop.
 An interrupt no longer kills background tasks; they are stopped one by one.
+`tool_running` comes from the sidecar's `ToolClock` (`measure.ts`; not a subagent's call, not one sent to the background)
+and is kept on the session row as `Session.running_call` (`{ tool_use_id, tool, summary, started_at }`, cleared when the call
+returns, the turn ends or the session stops): Home's Running row and the sidebar line say "Bash · 12m · gh run watch…"
+(`runningCallLine`, ticking).
 
 ### 7. Composer
 

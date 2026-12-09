@@ -41,6 +41,27 @@ pub struct RunningTask {
     pub started_at: String,
 }
 
+/// The tool call the session's turn is waiting on: the main thread's oldest foreground call still running, as its
+/// harness reports it (not a subagent's, not one sent to the background).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunningCall {
+    pub tool_use_id: String,
+    /// The tool's name as the harness calls it.
+    pub tool: String,
+    /// The call's input in one line (the command, the file, the query).
+    pub summary: String,
+    pub started_at: String,
+}
+
+/// A session waiting on a tool call (`SessionLifecycle::running_calls`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCall {
+    pub session_id: String,
+    /// Its title, else the harness's, else its first prompt.
+    pub name: Option<String>,
+    pub call: RunningCall,
+}
+
 /// What a stop cut short, kept with the record for the resume note.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StopContext {
@@ -145,12 +166,12 @@ impl<'a> SessionLifecycle<'a> {
         let stopped_at = rfc3339(now);
         let context = serde_json::to_string(&StopContext { state: Some(state), tasks: tasks.clone() })?;
         let new_state = stop.cause.state_after().unwrap_or(state);
-        // The tasks died with the process; otherwise they run on and stay listed.
+        // The tasks died with the process; otherwise they run on and stay listed. The turn is over: no call holds it.
         let left_tasks = if stop.cause.process_gone() { None } else { Some(serde_json::to_string(&tasks)?) };
         let ended = (new_state == SessionState::Failed).then(|| stopped_at.clone());
         tx.execute(
             "UPDATE sessions SET state = ?2, updated_at = ?3, ended_at = COALESCE(?4, ended_at), stop_cause = ?5, stop_detail = ?6, stopped_at = ?3,
-               retry_at = ?7, stop_acknowledged_at = NULL, stop_attempts = ?8, stop_context = ?9, background_tasks = ?10 WHERE id = ?1",
+               retry_at = ?7, stop_acknowledged_at = NULL, stop_attempts = ?8, stop_context = ?9, background_tasks = ?10, running_call = NULL WHERE id = ?1",
             params![id, new_state, stopped_at, ended, stop.cause, stop.detail, retry_at, attempts, context, left_tasks],
         )?;
         tx.commit()?;
@@ -195,6 +216,29 @@ impl<'a> SessionLifecycle<'a> {
         let n = self.db.conn()?.execute("UPDATE sessions SET background_tasks = ?2 WHERE id = ?1", params![id, serde_json::to_string(tasks)?])?;
         anyhow::ensure!(n == 1, "no session {id}");
         Ok(())
+    }
+
+    /// The tool call the session's turn waits on now; `None`: none (it returned, or the turn ended).
+    pub fn set_running_call(&self, id: &str, call: Option<&RunningCall>) -> Result<()> {
+        let json = call.map(serde_json::to_string).transpose()?;
+        let n = self.db.conn()?.execute("UPDATE sessions SET running_call = ?2 WHERE id = ?1", params![id, json])?;
+        anyhow::ensure!(n == 1, "no session {id}");
+        Ok(())
+    }
+
+    /// The sessions not archived whose turn waits on a tool call, the longest waiting first.
+    pub fn running_calls(&self) -> Result<Vec<SessionCall>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT id, COALESCE(title, harness_title, first_prompt), running_call FROM sessions WHERE running_call IS NOT NULL AND archived_at IS NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?)))?;
+        let mut out = vec![];
+        for row in rows {
+            let (session_id, name, call) = row?;
+            let call: RunningCall = serde_json::from_str(&call).with_context(|| format!("sessions.running_call of {session_id}"))?;
+            out.push(SessionCall { session_id, name, call });
+        }
+        out.sort_by(|a, b| a.call.started_at.cmp(&b.call.started_at));
+        Ok(out)
     }
 
     /// What was in flight when the session last stopped.
@@ -284,6 +328,26 @@ mod tests {
         assert!(life.due(at("2026-12-09T00:00:00Z")).unwrap().iter().all(|id| id != "failed"));
         life.acknowledge("limited").unwrap();
         assert!(sessions.get("limited").unwrap().unwrap().stop.unwrap().acknowledged_at.is_some());
+    }
+
+    #[test]
+    fn the_call_a_turn_waits_on_is_on_the_row_until_it_returns_or_the_session_stops() {
+        let (_dir, db) = db();
+        let (life, sessions) = (SessionLifecycle::new(&db), SessionService::new(&db));
+        put(&db, "s1", SessionState::Working);
+        put(&db, "s2", SessionState::Working);
+        let call = |id: &str, started_at: &str| RunningCall { tool_use_id: id.into(), tool: "Bash".into(), summary: "gh run watch 123".into(), started_at: started_at.into() };
+        life.set_running_call("s1", Some(&call("t1", "2026-12-08T10:05:00Z"))).unwrap();
+        life.set_running_call("s2", Some(&call("t2", "2026-12-08T10:00:00Z"))).unwrap();
+        assert_eq!(sessions.get("s1").unwrap().unwrap().running_call, Some(call("t1", "2026-12-08T10:05:00Z")));
+        assert_eq!(life.running_calls().unwrap().iter().map(|c| c.session_id.as_str()).collect::<Vec<_>>(), ["s2", "s1"], "longest waiting first");
+        // It returned.
+        life.set_running_call("s1", None).unwrap();
+        assert_eq!(sessions.get("s1").unwrap().unwrap().running_call, None);
+        // The process died under it: the stop ends the turn, and the call with it.
+        life.stop("s2", &Stop { cause: StopCause::ProcessLost, detail: None, retry: Retry::Never }).unwrap();
+        assert!(life.running_calls().unwrap().is_empty());
+        assert!(life.set_running_call("ghost", None).is_err());
     }
 
     #[test]

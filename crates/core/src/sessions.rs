@@ -1,4 +1,4 @@
-use crate::lifecycle::{RunningTask, StopRecord};
+use crate::lifecycle::{RunningCall, RunningTask, StopRecord};
 use crate::types::{Harness, SessionOrigin, SessionState};
 use crate::Db;
 use anyhow::Result;
@@ -32,6 +32,9 @@ pub struct Session {
     /// The subagents and background tasks it started that still run (it is `background` while any do).
     #[serde(default)]
     pub background_tasks: Vec<RunningTask>,
+    /// The tool call its turn waits on now (`lifecycle::SessionLifecycle::set_running_call`).
+    #[serde(default)]
+    pub running_call: Option<RunningCall>,
 }
 
 /// Fields known when a session is first seen. Later sightings only fill gaps.
@@ -64,7 +67,7 @@ pub struct LaunchedRow<'a> {
 }
 
 pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
-    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks";
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
@@ -73,11 +76,13 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     };
     let tasks: Option<String> = r.get(22)?;
     let background_tasks = tasks.as_deref().map(serde_json::from_str).transpose().map_err(|e| rusqlite::Error::FromSqlConversionFailure(22, rusqlite::types::Type::Text, Box::new(e)))?.unwrap_or_default();
+    let call: Option<String> = r.get(23)?;
+    let running_call = call.as_deref().map(serde_json::from_str).transpose().map_err(|e| rusqlite::Error::FromSqlConversionFailure(23, rusqlite::types::Type::Text, Box::new(e)))?;
     Ok(Session {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?, stop, background_tasks,
+        changed_since_seen: r.get(16)?, stop, background_tasks, running_call,
     })
 }
 

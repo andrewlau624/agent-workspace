@@ -313,6 +313,13 @@ mod tests {
         wait_for(|| (cause(&db) == Some(StopCause::UserInterrupt)).then_some(())).await;
         assert_eq!(row(&db, &id).stop.unwrap().retry_at, None);
 
+        // A foreground command the turn waits on is on the row, summarized, until it returns.
+        peer.emit(json!({"type": "live", "sessionId": id, "event": {"kind": "tool_running", "call": {"tool_use_id": "t9", "tool": "Bash", "input": {"command": "gh run watch 123"}, "started_at_ms": 1_796_742_000_000_i64}}}));
+        let held = wait_for(|| row(&db, &id).running_call).await;
+        assert_eq!((held.summary.as_str(), held.started_at.as_str()), ("gh run watch 123", "2026-12-08T15:00:00.000Z"));
+        peer.emit(json!({"type": "live", "sessionId": id, "event": {"kind": "tool_running", "call": null}}));
+        wait_for(|| row(&db, &id).running_call.is_none().then_some(())).await;
+
         // The turn ends with a shell a subagent started still running: background, with the task kept, and no news yet.
         working(&peer);
         wait_for(|| (row(&db, &id).state == SessionState::Working).then_some(())).await;
