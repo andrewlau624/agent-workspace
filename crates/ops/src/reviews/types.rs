@@ -11,6 +11,9 @@ cockpit_core::text_enum!(
     FindingState { Open, Dismissed, SentToAgent, Posted }
 );
 cockpit_core::text_enum!(Risk { Low, Medium, High });
+cockpit_core::text_enum!(
+    /// Why a `gh` call failed, as far as gh or GitHub say it in a typed way (see `reviews::gh::GhError`).
+    GhFailure { NotAuthenticated, NotFound, NotAPullRequest, RateLimited, Failed });
 
 /// One review run of a pull request or of a local branch's diff.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

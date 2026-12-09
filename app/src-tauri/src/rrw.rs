@@ -4,7 +4,7 @@ use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
-use cockpit_ops::reviews::{AddressRequest, Finding, Gh, PostOutcome, PrDetails, Review, ReviewFilter, ReviewRequest, ReviewService};
+use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, PostOutcome, PrDetails, Review, ReviewFilter, ReviewRequest, ReviewService};
 use cockpit_ops::wiki::{WikiAnswer, WikiHit, WikiNode, WikiPage, WikiProgress, WikiReport, WikiRequest, WikiService, WikiState};
 use cockpit_ops::workflows::CliAgentRunner;
 use tauri::{AppHandle, Emitter, State};
@@ -24,6 +24,14 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 fn with_reviews<T>(db: &Db, f: impl FnOnce(&ReviewService) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
     f(&ReviewService::new(db, &runner, Gh::default(), Config::load()?))
+}
+
+/// A GitHub call's failure also goes to the `errors` log (gh's own words included), so it can be found after the UI showed it.
+fn logged<T>(db: &Db, origin: &str, r: anyhow::Result<T>) -> anyhow::Result<T> {
+    if let Err(e) = &r {
+        db.log_error(origin, &e.downcast_ref::<GhError>().map_or_else(|| format!("{e:#}"), GhError::log_line));
+    }
+    r
 }
 
 fn with_wiki<T>(db: &Db, f: impl FnOnce(&WikiService) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -81,7 +89,7 @@ pub async fn review_send_to_agent(db: State<'_, Db>, agents: State<'_, Agents>, 
 #[tauri::command]
 pub async fn review_post(db: State<'_, Db>, finding_ids: Vec<String>) -> CmdResult<PostOutcome> {
     let db = db.inner().clone();
-    blocking(move || with_reviews(&db, |svc| svc.post(&finding_ids))).await
+    blocking(move || logged(&db, "rrw.review_post", with_reviews(&db, |svc| svc.post(&finding_ids)))).await
 }
 
 /// Pull request details through `gh`, with the analysis cached for its head commit;
@@ -89,7 +97,7 @@ pub async fn review_post(db: State<'_, Db>, finding_ids: Vec<String>) -> CmdResu
 #[tauri::command]
 pub async fn pr_details(db: State<'_, Db>, repo: String, number: i64, analyze: Option<bool>) -> CmdResult<PrDetails> {
     let db = db.inner().clone();
-    blocking(move || with_reviews(&db, |svc| svc.pr_details(&repo, number, analyze.unwrap_or(false)))).await
+    blocking(move || logged(&db, "rrw.pr_details", with_reviews(&db, |svc| svc.pr_details(&repo, number, analyze.unwrap_or(false))))).await
 }
 
 // ───────── wiki ─────────

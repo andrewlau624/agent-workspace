@@ -4,6 +4,6 @@ pub mod service;
 pub mod store;
 pub mod types;
 
-pub use gh::Gh;
+pub use gh::{Gh, GhError};
 pub use service::ReviewService;
 pub use types::*;
