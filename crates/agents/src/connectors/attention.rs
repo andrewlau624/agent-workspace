@@ -1,6 +1,7 @@
 //! Connector health in the attention feed: the user's own servers as the last `connectors_list` found
 //! them (the cache file, no CLI call: the feed is read every couple of seconds).
 use super::service::load_cache;
+use super::policy::paused;
 use super::types::ConnectorHealth;
 use anyhow::Result;
 use cockpit_core::attention::{AttentionItem, AttentionKind, AttentionSource, SettingsSection, Severity, Subject};
@@ -14,11 +15,13 @@ pub struct ConnectorHealthSource {
 }
 
 impl AttentionSource for ConnectorHealthSource {
-    fn items(&self, _db: &Db) -> Result<Vec<AttentionItem>> {
+    fn items(&self, db: &Db) -> Result<Vec<AttentionItem>> {
         // Before the first list there is nothing known to be wrong.
         let Some(list) = load_cache(&self.cache) else { return Ok(vec![]) };
+        // A connector the user paused is not their concern until they resume it (paused names are the listed names).
+        let paused = paused(db)?;
         let mut out = vec![];
-        for c in list.connectors {
+        for c in list.connectors.into_iter().filter(|c| !paused.contains(&c.name)) {
             let (severity, what) = match c.health {
                 ConnectorHealth::NeedsAuth => (Severity::Warning, "needs you to sign in"),
                 ConnectorHealth::Failed => (Severity::Error, "cannot connect"),
@@ -40,6 +43,7 @@ mod tests {
     fn unhealthy_connectors_are_news_and_healthy_ones_are_not() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
         let source = ConnectorHealthSource { cache: dir.path().join("connectors.json") };
         assert!(source.items(&db).unwrap().is_empty(), "nothing listed yet");
         let connector = |name: &str, health, status: &str| Connector { name: name.into(), target: String::new(), transport: ConnectorTransport::Http, health, status_text: status.into(), scope: None, scope_text: None, catalog_id: None };
@@ -55,5 +59,9 @@ mod tests {
         let got: Vec<(&str, Severity, &str, &str)> = items.iter().map(|i| (i.key.as_str(), i.severity, i.title.as_str(), i.reason.as_str())).collect();
         assert_eq!(got, vec![("connector:Ramp", Severity::Warning, "Ramp needs you to sign in", "Needs authentication"), ("connector:Asana", Severity::Error, "Asana cannot connect", "HTTP 410")]);
         assert_eq!((&items[0].subject, items[0].created_at.as_str()), (&Subject::Settings { section: SettingsSection::Connectors }, "2026-12-01T00:00:00Z"));
+
+        crate::connectors::policy::set_paused(&db, "Ramp", true).unwrap();
+        let keys: Vec<String> = source.items(&db).unwrap().into_iter().map(|i| i.key).collect();
+        assert_eq!(keys, vec!["connector:Asana"], "a paused connector raises nothing");
     }
 }
