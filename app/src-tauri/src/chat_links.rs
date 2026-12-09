@@ -9,13 +9,20 @@ use cockpit_core::refs::Ref;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use cockpit_ops::places::{PlaceService, SessionPullRequests};
+use cockpit_ops::project_sources::{ProjectSources, SessionTicket};
 use cockpit_ops::repos::RepoService;
+use cockpit_ops::reviews::Gh;
 use cockpit_ops::work_items::WorkItem;
+use cockpit_ops::workflows::CliAgentRunner;
+use crate::types::CmdError;
+use tauri::State;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// How many of the most recently updated sessions lend their folders to the search for a clone.
 const CLONE_SEARCH_SESSIONS: u32 = 300;
+/// How many of the most recently updated chats outside projects a ticket pass looks at.
+const TICKET_SESSIONS: u32 = 50;
 
 /// One pass on the background thread, before the GitHub poll (`background.rs`): reads new `pr-link` records, then
 /// follows their repos.
@@ -37,6 +44,28 @@ pub fn sessions_pull_requests(db: &Db, session_ids: &[String]) -> anyhow::Result
         linked.entry(link.session_id).or_default().push(Ref::GithubPr { repo: link.repo, number: link.number });
     }
     PlaceService::new(db, cockpit_core::paths::scratch()).pull_requests_by_session(session_ids, &linked)
+}
+
+/// The Linear tickets of the recent chats outside projects (`ProjectSources::chat_tickets`), on the background thread
+/// every few minutes (`background.rs`): each new identifier costs one connector read. A chat that fails is logged.
+pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
+    let runner = CliAgentRunner;
+    let sources = ProjectSources::new(db, &runner, Gh::default());
+    let prs = SessionPrService::new(db);
+    for session in SessionService::new(db).list(None, TICKET_SESSIONS)?.into_iter().filter(|s| s.work_item_id.is_none()) {
+        let linked = prs.of_session(&session.id)?.into_iter().map(|l| Ref::GithubPr { repo: l.repo, number: l.number }).collect::<Vec<_>>();
+        if let Err(e) = sources.chat_tickets(&session.id, &linked) {
+            db.log_error("app.chat_links.tickets", &format!("{}: {e:#}", session.id));
+        }
+    }
+    Ok(())
+}
+
+/// The Linear tickets found for these chats outside projects (`find_tickets`).
+#[tauri::command]
+pub async fn sessions_tickets(db: State<'_, Db>, session_ids: Vec<String>) -> Result<Vec<SessionTicket>, CmdError> {
+    let db = db.inner().clone();
+    crate::ops::blocking(move || ProjectSources::new(&db, &CliAgentRunner, Gh::default()).tickets_of(&session_ids)).await
 }
 
 /// Follows the repo of every linked pull request (`RepoService::follow`: one the user unlinked stays unlinked). A repo

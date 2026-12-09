@@ -180,6 +180,7 @@ pub fn run() {
             ops::project_source_resolve,
             ops::project_generate_identity,
             ops::project_generate_links,
+            chat_links::sessions_tickets,
             ops::project_place,
             ops::project_places,
             ops::session_places,

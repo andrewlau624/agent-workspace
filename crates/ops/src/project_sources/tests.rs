@@ -275,3 +275,35 @@ fn a_session_joining_a_project_links_its_github_repo_and_ignores_other_checkouts
     svc.session_joined(&project.id, "s1").unwrap();
     assert!(repos.list().unwrap().is_empty(), "a repository the user unlinked is not linked again");
 }
+
+#[test]
+fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let now = cockpit_core::now();
+    // A chat in a scratch folder (no project) that opened acme/web#7 from the branch naming ENG-12; its title names OPS-7.
+    let scratch = tmp.path().join("scratch-chat");
+    std::fs::create_dir_all(&scratch).unwrap();
+    db.conn().unwrap().execute("INSERT INTO sessions (id, harness, origin, state, cwd, title, started_at, updated_at) VALUES ('chat', 'claude_code', 'app', 'idle', ?1, 'Also OPS-7', ?2, ?2)", params![scratch.to_string_lossy(), now]).unwrap();
+    db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, head_ref, created_at, updated_at) VALUES ('pr7', 'github', 'pr', 'Add login', 'https://github.com/acme/web/pull/7', 'acme/web', 7, 'open', 'open', 'andrew/eng-12-login', ?1, ?1)", [&now]).unwrap();
+    let linked = [Ref::GithubPr { repo: "acme/web".into(), number: 7 }];
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })));
+
+    let tickets = svc.chat_tickets("chat", &linked).unwrap();
+    assert_eq!(tickets, [SessionTicket { session_id: "chat".into(), identifier: "ENG-12".into(), url: "https://linear.app/acme/issue/ENG-12".into(), title: "Fix login".into(), state: Some("In Progress".into()) }]);
+    let prompt = runner.requests.lock().unwrap()[0].prompt.clone();
+    assert!(prompt.contains("OPS-7") && prompt.contains("ENG-12"), "{prompt}");
+
+    // Each identifier is asked about once per chat: OPS-7, which Linear did not know, too.
+    assert_eq!(svc.chat_tickets("chat", &linked).unwrap().len(), 1);
+    assert_eq!(runner.requests.lock().unwrap().len(), 1);
+    assert_eq!(store::found(&db, None).unwrap().len(), 1);
+
+    // A chat in a project leaves its tickets to the project's links.
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    session(&db, "in-project", &project.id, "andrew/eng-40-x", "ENG-40");
+    assert!(svc.chat_tickets("in-project", &[]).unwrap().is_empty());
+    assert_eq!(runner.requests.lock().unwrap().len(), 1);
+    assert!(svc.chat_tickets("chat", &[Ref::GithubIssue { repo: "acme/web".into(), number: 3 }]).is_err());
+}

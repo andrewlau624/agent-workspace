@@ -95,7 +95,8 @@ pub fn spawn(app: AppHandle, db: Db) {
             Job::new("drain", DRAIN_EVERY, FIRST_DRAIN_AFTER, move || {
                 let learn = crate::learn::process(&drain_db);
                 let insight = crate::insight::process(&drain_db);
-                learn.and(insight)
+                let tickets = crate::chat_links::find_tickets(&drain_db);
+                learn.and(insight).and(tickets)
             }),
             Job::new("collect", COLLECT_EVERY, FIRST_COLLECT_AFTER, move || crate::insight::collect(&collect_db)),
             Job::new("prune", PRUNE_EVERY, FIRST_PRUNE_AFTER, move || crate::maintenance::prune(&prune_db).map(|_| ())),

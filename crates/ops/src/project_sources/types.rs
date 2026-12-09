@@ -50,3 +50,14 @@ pub struct LinearIssue {
     #[serde(default)]
     pub state: Option<String>,
 }
+
+/// A Linear ticket of a chat outside projects (`ProjectSources::chat_tickets`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionTicket {
+    pub session_id: String,
+    /// `ENG-123`.
+    pub identifier: String,
+    pub url: String,
+    pub title: String,
+    pub state: Option<String>,
+}
