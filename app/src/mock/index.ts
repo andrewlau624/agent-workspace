@@ -66,7 +66,7 @@ function need<T>(v: T | undefined, what: string): T {
 /** A project as the backend would create it. */
 const newItem = (title: string): WorkItem => ({
   id: id("wi"), source: "manual", kind: null, title, url: null, repo: null, number: null, status: "open", created_at: nowIso(), updated_at: nowIso(),
-  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false,
+  description: "", pinned_at: null, upstream_state: null, role: null, author: null, body: null, head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: nowIso(), stale: false,
 });
 function mockPlaces(cwd: string | null, sessions: Session[], wid: string | null): Place[] {
   const places: Place[] = [];
@@ -101,15 +101,19 @@ const resources: ProjectResource[] = [
   { id: "res-4", work_item_id: "wi-431", kind: "url", value: "https://docs.example.com/api/pagination", label: "Pagination design note", is_primary: false, created_at: data.ago(2 * 1440), item: null },
 ];
 /** What the account has open, for the Add source picker. */
+const fresh = { cycle: null, cycle_phase: null, stale: false } as const;
 const GITHUB_OPEN: SourceCandidate[] = [
-  { service: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", identifier: "#88", repo: "acme/console", state: "open", is_draft: false },
-  { service: "github", kind: "issue", title: "Retry queue drops jobs when Redis reconnects", url: "https://github.com/acme/ledger-api/issues/412", identifier: "#412", repo: "acme/ledger-api", state: "open", is_draft: false },
-  { service: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", identifier: "#97", repo: "acme/console", state: "open", is_draft: false },
+  { service: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", identifier: "#88", repo: "acme/console", state: "open", is_draft: false, ...fresh, updated_at: data.ago(3 * 60) },
+  { service: "github", kind: "issue", title: "Retry queue drops jobs when Redis reconnects", url: "https://github.com/acme/ledger-api/issues/412", identifier: "#412", repo: "acme/ledger-api", state: "open", is_draft: false, ...fresh, updated_at: data.ago(2 * 1440) },
+  { service: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", identifier: "#97", repo: "acme/console", state: "open", is_draft: false, ...fresh, updated_at: data.ago(5 * 1440) },
 ];
+const cycle = (number: number, fromDays: number, toDays: number) => ({ number, name: null, starts_at: data.ago(-fromDays * 1440), ends_at: data.ago(-toDays * 1440) });
 const LINEAR_OPEN: SourceCandidate[] = [
-  { service: "linear", kind: "issue", title: "Invoices API: keyset pagination", url: "https://linear.app/acme/issue/LED-118", identifier: "LED-118", repo: null, state: "In Progress", is_draft: false },
-  { service: "linear", kind: "issue", title: "Old clients still page with offsets", url: "https://linear.app/acme/issue/LED-121", identifier: "LED-121", repo: null, state: "Todo", is_draft: false },
-  { service: "linear", kind: "issue", title: "On-call rotation for Q1", url: "https://linear.app/acme/issue/OPS-7", identifier: "OPS-7", repo: null, state: "Backlog", is_draft: false },
+  { service: "linear", kind: "issue", title: "Invoices API: keyset pagination", url: "https://linear.app/acme/issue/LED-118", identifier: "LED-118", repo: null, state: "In Progress", is_draft: false, updated_at: data.ago(5 * 60), cycle: cycle(42, -6, 8), cycle_phase: "current", stale: false },
+  { service: "linear", kind: "issue", title: "Old clients still page with offsets", url: "https://linear.app/acme/issue/LED-121", identifier: "LED-121", repo: null, state: "Todo", is_draft: false, updated_at: data.ago(40 * 1440), cycle: cycle(42, -6, 8), cycle_phase: "current", stale: false },
+  { service: "linear", kind: "issue", title: "On-call rotation for Q1", url: "https://linear.app/acme/issue/OPS-7", identifier: "OPS-7", repo: null, state: "Backlog", is_draft: false, updated_at: data.ago(9 * 1440), cycle: null, cycle_phase: null, stale: false },
+  { service: "linear", kind: "issue", title: "Audit log export to S3", url: "https://linear.app/acme/issue/LED-87", identifier: "LED-87", repo: null, state: "Todo", is_draft: false, updated_at: data.ago(120 * 1440), cycle: cycle(37, -76, -62), cycle_phase: "past", stale: true },
+  { service: "linear", kind: "issue", title: "Spike: per-tenant rate limits", url: "https://linear.app/acme/issue/LED-64", identifier: "LED-64", repo: null, state: "Backlog", is_draft: false, updated_at: data.ago(200 * 1440), cycle: null, cycle_phase: null, stale: true },
 ];
 /** `https://linear.app/<ws>/issue/ENG-12/slug` → its identifier and canonical URL. */
 function linearOf(url: string): { identifier: string; url: string } | null {

@@ -308,6 +308,9 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .home-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .home-end { flex: none; margin-left: auto; color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.home-age { flex: none; min-width: 3ch; text-align: right; color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.home-end + .home-age { margin-left: var(--space-2); }
+.home-where + .home-age, .home-title + .home-age { margin-left: auto; }
 /* A session row's "…" shows on hover or focus, like the sidebar's. */
 .home-row > .menu { flex: none; opacity: 0; }
 .home-row:hover > .menu, .home-row:focus-within > .menu, .home-row > .menu[data-open] { opacity: 1; }

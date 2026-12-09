@@ -16,6 +16,22 @@ export interface SourceCandidate {
   /** As the service says it: `open`, `In Progress`, ... */
   state: string | null;
   is_draft: boolean;
+  /** When it last changed on the service, if it said. */
+  updated_at: string | null;
+  /** Linear: the cycle it is planned in, and where that cycle stands now. */
+  cycle: LinearCycle | null;
+  cycle_phase: CyclePhase | null;
+  /** Quiet for 30 days and not in the current cycle: Home folds it under "Older". */
+  stale: boolean;
+}
+
+export type CyclePhase = "current" | "upcoming" | "past";
+
+export interface LinearCycle {
+  number: number;
+  name: string | null;
+  starts_at: string;
+  ends_at: string;
 }
 
 /** Generate › Name and description: a proposal. Nothing is applied by the backend. */

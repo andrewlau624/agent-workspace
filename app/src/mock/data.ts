@@ -31,7 +31,7 @@ const D = 1440;
 /** The audit round's fields, at what an untouched item has. */
 const wi = (p: Pick<WorkItem, "id" | "source" | "kind" | "title" | "url" | "repo" | "number" | "status" | "created_at" | "updated_at"> & Partial<WorkItem>): WorkItem => ({
   description: "", pinned_at: null, upstream_state: p.source === "github" ? (p.status === "done" ? "open" : p.status) : null, role: p.source === "github" ? "author" : null, author: null, body: null,
-  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, ...p,
+  head_ref: null, head_sha: null, base_ref: null, review_decision: null, unresolved_threads: null, checks_failed: 0, seen_at: null, parent_id: null, needs_attention: false, changed_since_seen: false, activity_at: p.updated_at, stale: false, ...p,
 });
 
 export const workItems: WorkItem[] = [
@@ -39,6 +39,8 @@ export const workItems: WorkItem[] = [
   wi({ id: "wi-431", source: "github", kind: "pr", title: "Paginate /v2/invoices with keyset cursors", url: "https://github.com/acme/ledger-api/pull/431", repo: "acme/ledger-api", number: 431, status: "open", head_ref: "feat/keyset-invoices", base_ref: "main", needs_attention: true, review_decision: "changes_requested", unresolved_threads: 2, checks_failed: 1, body: "Offset pagination scans the whole table past page 200. Switch `/v2/invoices` to keyset cursors.", created_at: ago(2 * D), updated_at: ago(11) }),
   wi({ id: "wi-88", source: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", repo: "acme/console", number: 88, status: "open", created_at: ago(5 * D), updated_at: ago(2 * H) }),
   wi({ id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) }),
+  // Left open months ago, just in case: folded under "Older" on Home.
+  wi({ id: "wi-266", source: "github", kind: "pr", title: "Experiment: streaming CSV writer", url: "https://github.com/acme/console/pull/266", repo: "acme/console", number: 266, status: "open", head_ref: "exp/streaming-csv", base_ref: "main", created_at: ago(140 * D), updated_at: ago(95 * D), stale: true }),
   wi({ id: "wi-m1", source: "manual", kind: null, title: "Draft the Q1 on-call handbook", url: null, repo: null, number: null, status: "open", created_at: ago(4 * D), updated_at: ago(26 * H) }),
   wi({ id: "wi-405", source: "github", changed_since_seen: true, kind: "pr", title: "Drop the legacy webhooks table", url: "https://github.com/acme/ledger-api/pull/405", repo: "acme/ledger-api", number: 405, status: "merged", created_at: ago(9 * D), updated_at: ago(2 * D) }),
 ];

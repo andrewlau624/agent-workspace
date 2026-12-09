@@ -14,6 +14,7 @@ import { SessionMenu } from "../../components/SessionMenu";
 import { prefetchSession } from "../../components/shell/Kept";
 import { InlineEdit, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
+import { byFreshness, cycleLabel, type Freshness } from "../../lib/freshness";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
 import { ago, homeSplit, openStop, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine } from "../../lib/model";
@@ -28,7 +29,7 @@ const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
   pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
-function Row({ href, glyph, title, where, end, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; end?: string; warm?: string; action?: ReactNode }) {
+function Row({ href, glyph, title, where, end, age, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; end?: string; age?: string; warm?: string; action?: ReactNode }) {
   return (
     <div className="home-row">
       <a className="home-link" href={href} {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})} onPointerEnter={warm ? () => prefetchSession(warm) : undefined} onFocus={warm ? () => prefetchSession(warm) : undefined}>
@@ -36,6 +37,11 @@ function Row({ href, glyph, title, where, end, warm, action }: { href: string; g
         <span className="home-title">{title}</span>
         {where && <span className="home-where">{where}</span>}
         {end && <span className="home-end">{end}</span>}
+        {age && (
+          <span className="home-age" title="Since its last activity">
+            {age}
+          </span>
+        )}
       </a>
       {action}
     </div>
@@ -62,9 +68,11 @@ function RunHomeRow({ run, where }: { run: WorkflowRun; where?: string }) {
   const menu = <Menu items={[{ label: "Open automation", onSelect: () => app.go({ view: "automations", name: run.workflow }) }]} />;
   return <Row href={routeHash(runRoute(run))} glyph={<Glyph kind="working" />} title={run.workflow} where={where} end={ago(run.started_at)} action={menu} />;
 }
-function Section<T>({ label, rows, render, action }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode }) {
+/** `older`: rows that went quiet, folded at the end behind "Older (N)"; counted, never dropped. */
+function Section<T>({ label, rows, render, action, older = [] }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode; older?: T[] }) {
   const [all, setAll] = useState(false);
-  if (rows.length === 0) return null;
+  const [showOlder, setShowOlder] = useState(false);
+  if (rows.length === 0 && older.length === 0) return null;
   return (
     <LayoutSection className="home-section" data-home={label} title={label} count={rows.length} actions={action}>
       {(all ? rows : rows.slice(0, SHOWN)).map(render)}
@@ -73,12 +81,23 @@ function Section<T>({ label, rows, render, action }: { label: string; rows: T[];
           Show all {rows.length}
         </button>
       )}
+      {older.length > 0 && (
+        <button type="button" className="home-more" aria-expanded={showOlder} onClick={() => setShowOlder(!showOlder)}>
+          {showOlder ? "Hide older" : `Older (${older.length})`}
+        </button>
+      )}
+      {showOlder && older.map(render)}
     </LayoutSection>
   );
 }
 
 /** One row of "To pick up": an issue or pull request of yours nobody works on, or one of your Linear issues. */
 type Pickup = { kind: "item"; item: WorkItem } | { kind: "linear"; issue: SourceCandidate };
+
+/** What "To pick up" orders by: a Linear ticket's cycle and last change, an item's last activity. */
+function pickupFreshness(p: Pickup): Freshness {
+  return p.kind === "item" ? { phase: null, at: p.item.activity_at, stale: p.item.stale } : { phase: p.issue.cycle_phase, at: p.issue.updated_at, stale: p.issue.stale };
+}
 
 /** Start on a Linear issue: a project named after it, the issue as its source, then a session that explains it. */
 function LinearStart({ issue }: { issue: SourceCandidate }) {
@@ -167,8 +186,11 @@ export function HomeBoard() {
   const pickup = app.entries.filter((e) => e.group === "pickup" && e.item).map((e) => e.item!);
   const waitingIds = new Set(pickup.map((i) => i.id));
   const linear = useQuery(() => api.sourceCandidates("linear"), [], "linear-candidates");
-  const toPickUp: Pickup[] = [...pickup.map((item) => ({ kind: "item" as const, item })), ...(linear.data ?? []).map((issue) => ({ kind: "linear" as const, issue }))];
-  const prs = app.items.filter((i) => i.kind === "pr" && i.status === "open" && !waitingIds.has(i.id)).sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.updated_at.localeCompare(a.updated_at));
+  const toPickUp = byFreshness<Pickup>([...pickup.map((item) => ({ kind: "item" as const, item })), ...(linear.data ?? []).map((issue) => ({ kind: "linear" as const, issue }))], pickupFreshness);
+  const openPrs = app.items.filter((i) => i.kind === "pr" && i.status === "open" && !waitingIds.has(i.id)).sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.activity_at.localeCompare(a.activity_at));
+  // A quiet pull request that needs the user (a failed check, a review) stays listed.
+  const prs = openPrs.filter((i) => !i.stale || i.needs_attention);
+  const olderPrs = openPrs.filter((i) => i.stale && !i.needs_attention);
   const projects = app.items.filter((i) => i.source === "manual" && i.status === "open" && !i.parent_id);
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
   const prHref = (pr: WorkItem) => {
@@ -219,6 +241,7 @@ export function HomeBoard() {
       <Section
         label="Pull requests"
         rows={prs}
+        older={olderPrs}
         render={(pr) => (
           <Row
             key={pr.id}
@@ -227,13 +250,15 @@ export function HomeBoard() {
             title={pr.title}
             where={pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : undefined}
             end={prPhrase(pr)}
+            age={ago(pr.activity_at)}
             action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
           />
         )}
       />
       <Section
         label="To pick up"
-        rows={toPickUp}
+        rows={toPickUp.fresh}
+        older={toPickUp.older}
         render={(p) =>
           p.kind === "item" ? (
             <Row
@@ -243,10 +268,20 @@ export function HomeBoard() {
               title={p.item.title}
               where={p.item.repo && p.item.number ? `${p.item.repo.split("/").pop()} #${p.item.number}` : undefined}
               end={p.item.role === "review" ? "Review requested" : undefined}
+              age={ago(p.item.activity_at)}
               action={<AddressAction itemId={p.item.id} intent={startIntent(p.item.role)} label={p.item.role === "review" ? INTENT_LABEL.review : "Start"} className="btn home-start" />}
             />
           ) : (
-            <Row key={p.issue.url} href={p.issue.url} glyph={<Glyph kind="idle" />} title={p.issue.title} where={p.issue.identifier} end={p.issue.state ?? undefined} action={<LinearStart issue={p.issue} />} />
+            <Row
+              key={p.issue.url}
+              href={p.issue.url}
+              glyph={<Glyph kind="idle" />}
+              title={p.issue.title}
+              where={[p.issue.identifier, cycleLabel(p.issue.cycle, p.issue.cycle_phase)].filter(Boolean).join(" · ")}
+              end={p.issue.state ?? undefined}
+              age={p.issue.updated_at ? ago(p.issue.updated_at) : undefined}
+              action={<LinearStart issue={p.issue} />}
+            />
           )
         }
       />
