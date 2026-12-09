@@ -168,7 +168,7 @@ On item start (and on demand), run an `explain` skill. It reads the ticket and t
 Precedent: **claude-reflect** (queue-then-review) [V] + **ACE** paper (incremental delta edits; full rewrites cause "context collapse") [V]. Why claude-mem disappointed: it captures what the agent *did*, not what you *corrected*; similarity retrieval injects irrelevant history (~5.2k tokens/request in one test); nothing promotes observations into rules; nobody reviews.
 
 **Pipeline**
-1. **Capture (cheap, non-blocking):** Claude `UserPromptSubmit` hook / OpenCode plugin `session.hook("prompt")` [V] → Haiku classifier on short prompts after an agent turn → queue. Also: explicit `/learn <note>`, the `learn` MCP tool, and a batch pull of PR review threads you resolved or agreed with (highest signal).
+1. **Capture (cheap, non-blocking):** Claude `UserPromptSubmit` hook / OpenCode plugin `session.hook("prompt")` [V] → Haiku classifier on short prompts after an agent turn → queue. Also: explicit `/learn <note>`, the `learn` MCP tool, and a batch pull of PR review threads you resolved or agreed with (highest signal). Also measured behaviour no one corrected: a hosted session's foreground commands that held its turn for a minute or more (`measured` candidates, from the agents crate's turn timings).
 2. **Distill:** generalize to an imperative rule + one-line *why* + one example. Classify: `code_style | explanation_style | project_convention | workflow | never_do`. Reject one-offs and anything already covered.
 3. **Route:**
    | Type | Target |

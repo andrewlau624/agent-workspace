@@ -116,7 +116,7 @@ impl<'a> InspectService<'a> {
     }
 
     fn loaded(&self, session_id: &str, facts: &TranscriptFacts, init: Option<&InitInfo>, mcp: Option<std::result::Result<&Value, String>>, is_live: bool) -> Result<LoadedSection> {
-        let mut unavailable = vec![Unavailable::new("system_prompt_append", "the transcript does not record a system-prompt append as its own field (sessions started by Agent Cockpit set none)")];
+        let mut unavailable = vec![Unavailable::new("system_prompt_append", "the transcript does not record a system-prompt append as its own field (sessions started by Agent Cockpit carry `launch::WAITING_GUIDANCE` and their profile's text)")];
         let not_live = "needs the running Claude Code process; the session is not open in Agent Cockpit";
         let mcp_servers = match mcp {
             Some(Ok(servers)) => servers

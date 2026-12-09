@@ -14,12 +14,15 @@ const ERROR_ROWS: i64 = 5_000;
 /// A cached GitHub answer nobody asked for again in this long belongs to a closed PR or an old commit
 /// (`commits/<sha>/check-runs` adds one row per pushed commit).
 const GITHUB_CACHE_DAYS: i64 = 30;
+/// Turn and tool-call timings (`cockpit_agents::timing`), the same span as the raw events.
+const TIMING_DAYS: i64 = 90;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Pruned {
     pub events: usize,
     pub errors: usize,
     pub github_cache: usize,
+    pub turn_timings: usize,
 }
 
 /// Timestamps are `cockpit_core::now()`: RFC3339 UTC text, which sorts as text.
@@ -34,7 +37,8 @@ pub fn prune(db: &Db) -> anyhow::Result<Pruned> {
     // The ops crate creates this table when it first runs.
     let has_cache: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'github_cache')", [], |r| r.get(0))?;
     let github_cache = if has_cache { conn.execute("DELETE FROM github_cache WHERE fetched_at < ?1", [days_ago(GITHUB_CACHE_DAYS)])? } else { 0 };
-    Ok(Pruned { events, errors, github_cache })
+    let turn_timings = cockpit_agents::timing::TurnTimingService::new(db).prune(&days_ago(TIMING_DAYS))?;
+    Ok(Pruned { events, errors, github_cache, turn_timings })
 }
 
 #[cfg(test)]
@@ -46,6 +50,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cockpit-prune-{}", cockpit_core::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("cockpit.db")).unwrap();
+        cockpit_agents::init(&db).unwrap();
         let conn = db.conn().unwrap();
         conn.execute_batch("CREATE TABLE github_cache (url TEXT PRIMARY KEY, etag TEXT, body TEXT NOT NULL, poll_interval INTEGER, fetched_at TEXT NOT NULL)").unwrap();
         for (ts, name) in [(days_ago(EVENT_DAYS + 1), "old"), (days_ago(EVENT_DAYS - 1), "recent"), (cockpit_core::now(), "now")] {
@@ -53,11 +58,14 @@ mod tests {
             conn.execute("INSERT INTO github_cache (url, body, fetched_at) VALUES (?1, '{}', ?2)", [name, &ts]).unwrap();
         }
         conn.execute("INSERT INTO errors (ts, origin, message) VALUES (?1, 'old', 'x')", [days_ago(ERROR_DAYS + 1)]).unwrap();
+        for ts in [days_ago(TIMING_DAYS + 1), days_ago(TIMING_DAYS - 1)] {
+            conn.execute("INSERT INTO turn_timings (session_id, harness, ended_at, duration_ms, tool_ms, interrupted) VALUES ('s', 'claude_code', ?1, 1, 0, 0)", [&ts]).unwrap();
+        }
         for _ in 0..ERROR_ROWS + 10 {
             conn.execute("INSERT INTO errors (ts, origin, message) VALUES (?1, 'now', 'x')", [cockpit_core::now()]).unwrap();
         }
 
-        assert_eq!(prune(&db).unwrap(), Pruned { events: 1, errors: 11, github_cache: 2 });
+        assert_eq!(prune(&db).unwrap(), Pruned { events: 1, errors: 11, github_cache: 2, turn_timings: 1 });
         let names = |sql: &str| -> Vec<String> { conn.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(names("SELECT name FROM events ORDER BY id"), ["recent", "now"]);
         assert_eq!(names("SELECT url FROM github_cache"), ["now"]);

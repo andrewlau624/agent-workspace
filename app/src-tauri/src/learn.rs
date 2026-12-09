@@ -3,13 +3,17 @@ use cockpit_core::Db;
 use cockpit_learn::config::Paths;
 use cockpit_learn::distill::ClaudeDistiller;
 use cockpit_learn::service::LearnService;
-use cockpit_learn::types::Learnings;
+use cockpit_agents::timing::TurnTimingService;
+use cockpit_learn::types::{HeldCall, Learnings};
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
 
 /// `cockpit learn process --limit` default.
 const PROCESS_LIMIT: usize = 20;
+/// How far back each drain looks for turns held by foreground commands (a session is queued once, so a
+/// look-back longer than the drain's period costs nothing but a query).
+const HELD_LOOKBACK_HOURS: i64 = 24;
 
 /// Runs this crate's migrations and registers its managed state. Called once from `lib.rs` setup.
 pub fn init(_app: &mut tauri::App, db: &Db) -> anyhow::Result<()> {
@@ -25,9 +29,22 @@ fn service(db: &Db) -> anyhow::Result<LearnService<'_>> {
 /// written as they are made, bigger ones wait on the Learnings page. The background loop runs it on a
 /// blocking thread, one drain at a time.
 pub fn process(db: &Db) -> anyhow::Result<()> {
+    queue_held_turns(db)?;
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
     LearnService::new(db, paths).process(&distiller, PROCESS_LIMIT).map(|_| ())
+}
+
+/// Hands /learn what the agents crate measured: per session, the foreground commands that held its turn.
+/// The two crates share no types, so the calls are copied across here; the wording and the dedup are learn's.
+fn queue_held_turns(db: &Db) -> anyhow::Result<()> {
+    let since = (chrono::Utc::now() - chrono::Duration::hours(HELD_LOOKBACK_HOURS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let learn = service(db)?;
+    for held in TurnTimingService::new(db).held_calls(&since)? {
+        let calls: Vec<HeldCall> = held.calls.into_iter().map(|c| HeldCall { tool: c.tool, summary: c.summary, ms: c.ms, finished: c.finished }).collect();
+        learn.capture_held_turns(&held.session_id, held.cwd.as_deref(), &calls)?;
+    }
+    Ok(())
 }
 
 /// Applying and undoing write files and run git, so every command runs off the UI thread.
@@ -60,4 +77,29 @@ pub async fn learn_dismiss(db: State<'_, Db>, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn learn_undo(db: State<'_, Db>, id: String) -> CmdResult<()> {
     blocking(db, move |db| service(db)?.undo(&id).map(|_| ())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cockpit_agents::timing::types::{ToolTiming, TurnTiming};
+    use cockpit_core::types::Harness;
+    use cockpit_learn::types::CandidateSource;
+
+    #[test]
+    fn a_turn_held_by_a_foreground_command_reaches_learn_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("cockpit.db")).unwrap();
+        cockpit_agents::init(&db).unwrap();
+        cockpit_learn::init(&db).unwrap();
+        let poll = ToolTiming { tool_use_id: "t1".into(), tool: "Bash".into(), input: serde_json::json!({ "command": "sleep 300; gh run view 7" }), started_at_ms: 1_800_000_000_000, ms: 300_000, finished: true, ..Default::default() };
+        TurnTimingService::new(&db).record("s1", Harness::ClaudeCode, &TurnTiming { duration_ms: 320_000, tools: vec![poll], ..Default::default() }).unwrap();
+
+        queue_held_turns(&db).unwrap();
+        queue_held_turns(&db).unwrap();
+        let queued = service(&db).unwrap().store().candidates(None).unwrap();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert_eq!((queued[0].source, queued[0].session_id.as_deref()), (CandidateSource::Measured, Some("s1")));
+        assert!(queued[0].evidence.contains("sleep 300; gh run view 7"), "{}", queued[0].evidence);
+    }
 }

@@ -57,10 +57,13 @@ pub struct Capabilities {
     /// `agents`: the agent profiles as subagents its own Agent tool can pick. Without it the
     /// launcher gives none (profiles are still reached through `spawn_session`).
     pub subagents: bool,
+    /// Commands can run in the background and wake the session when they exit: the launcher tells the
+    /// session to wait that way instead of holding its turn (`launch::WAITING_GUIDANCE`).
+    pub background_tasks: bool,
 }
 
 impl Capabilities {
-    pub const ALL: Capabilities = Capabilities { read_only: true, permission_mode: true, tool_lists: true, additional_dirs: true, env: true, effort: true, thinking: true, attachments: true, append_system_prompt: true, subagents: true };
+    pub const ALL: Capabilities = Capabilities { read_only: true, permission_mode: true, tool_lists: true, additional_dirs: true, env: true, effort: true, thinking: true, attachments: true, append_system_prompt: true, subagents: true, background_tasks: true };
 
     /// Fails naming every set field of `opts` this harness would not honour.
     pub fn refuse(&self, harness: Harness, opts: &StartOpts) -> Result<()> {

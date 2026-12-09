@@ -172,6 +172,29 @@ fn hook_queues_a_correction_with_quote_evidence_and_active_skill() {
 }
 
 #[test]
+fn foreground_commands_that_held_a_turn_become_one_measured_candidate_per_session_and_a_rule() {
+    let e = env();
+    let svc = e.svc();
+    let calls = [
+        HeldCall { tool: "Bash".into(), summary: "for i in $(seq 1 18); do gh run view 1; sleep 30; done".into(), ms: 540_000, finished: true },
+        HeldCall { tool: "Bash".into(), summary: "bun run ui-check".into(), ms: 90_000, finished: false },
+    ];
+    assert_eq!(svc.capture_held_turns("s1", None, &[]).unwrap(), None, "nothing held, nothing to learn");
+    let c = svc.capture_held_turns("s1", Some(&e.repo()), &calls).unwrap().unwrap();
+    assert_eq!((c.source, c.session_id.as_deref(), c.source_ref.as_deref()), (CandidateSource::Measured, Some("s1"), Some("held-turn:s1")));
+    assert!(c.quote.starts_with("Measured, not said by the user") && c.quote.contains("2 long command(s), 10.5 min in all"), "{}", c.quote);
+    assert_eq!(c.evidence, "- Bash (9.0 min): for i in $(seq 1 18); do gh run view 1; sleep 30; done\n- Bash (1.5 min), still running when the turn ended: bun run ui-check");
+    assert_eq!(svc.capture_held_turns("s1", None, &calls).unwrap(), None, "a session is queued once");
+
+    // It goes through the same distill and route as a correction.
+    let distiller = fake(vec![accept("Run CI watches and long tests in the background and wait for their notification", RuleKind::Workflow, Scope::Global)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!(report.proposed.len(), 1);
+    let p = svc.store().proposal(&report.proposed[0]).unwrap();
+    assert!(p.quote.starts_with("Measured"), "{}", p.quote);
+}
+
+#[test]
 fn a_correction_is_written_and_committed_without_approval_one_commit_per_rule() {
     let e = env();
     let svc = e.svc();

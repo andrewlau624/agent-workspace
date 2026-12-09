@@ -760,6 +760,12 @@ modelFacts(): Promise<ModelFacts[]>                                   // model_f
   `tool_result` (`sidecar/claude/measure.ts`, `ToolClock`); a call still running when the turn ends is kept as
   unfinished. A turn's `tool_ms` is the wall time the main thread's calls cover (overlaps once). Codex: duration only.
   Terminal sessions are not timed. Read with `cockpit sessions timings [--hours N] [--json]`; no screen shows it yet.
+  Held turns: every hosted Claude Code session is told to run waits in the background (`launch::WAITING_GUIDANCE`,
+  ahead of its profile's appended text; harnesses without background tasks are not told). Before each learn drain
+  (`background.rs` "drain", `learn::process`) the app copies each session's foreground commands of a minute or more
+  (`TurnTimingService::held_calls`: `Capability::Runs`, main thread, not backgrounded) into /learn as one `measured`
+  candidate per session (`LearnService::capture_held_turns`, `held-turn:<session>`), which is distilled and routed like
+  a correction. Retention: 90 days (`maintenance.rs`).
 - Usage windows (`UsageWindowService`, table `usage_windows`): the latest state of each window (`five_hour`, `seven_day`, …:
   `used_percent` 0…100, `resets_at`, `status`, `is_using_overage`), written by every session's `rate_limit_event`
   (`LiveEvent::RateLimit`, in `AgentService::apply`) and every `sessionPlanUsage` read. A window past its reset time reads

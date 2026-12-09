@@ -145,6 +145,29 @@ impl<'a> LearnService<'a> {
         Ok(Some(c))
     }
 
+    /// Measured capture: a session held its turn on foreground commands that could have run in the background.
+    /// One candidate per session (`held-turn:<session>`), however many calls: the distiller sees all of them at
+    /// once, and a session already queued is not queued again. No model, no network.
+    pub fn capture_held_turns(&self, session_id: &str, cwd: Option<&str>, calls: &[HeldCall]) -> Result<Option<Candidate>> {
+        let source_ref = format!("held-turn:{session_id}");
+        if calls.is_empty() || self.store.has_source_ref(&source_ref)? {
+            return Ok(None);
+        }
+        let minutes = |ms: u64| format!("{:.1} min", ms as f64 / 60_000.0);
+        let quote = format!(
+            "Measured, not said by the user: the agent held its turn in the foreground on {} long command(s), {} in all, \
+             instead of running them in the background and waiting for their completion notification. The user waited on each.",
+            calls.len(),
+            minutes(calls.iter().map(|c| c.ms).sum())
+        );
+        let evidence: String = calls
+            .iter()
+            .map(|c| format!("- {} ({}){}: {}\n", c.tool, minutes(c.ms), if c.finished { "" } else { ", still running when the turn ended" }, c.summary))
+            .collect();
+        let c = self.enqueue(NewCandidate { source: CandidateSource::Measured, quote: &quote, evidence: &evidence, session_id: Some(session_id), cwd, skill: None, source_ref: Some(&source_ref) })?;
+        Ok(Some(c))
+    }
+
     /// Queues reviewer comments on the user's PRs. Returns how many were new.
     pub fn pull_reviews(&self, gh: &dyn Gh, repo: &str, include_unresolved: bool, cwd: Option<&str>) -> Result<usize> {
         let mut added = 0;

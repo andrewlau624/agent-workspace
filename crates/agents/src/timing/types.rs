@@ -71,6 +71,14 @@ pub struct SlowCall {
     pub finished: bool,
 }
 
+/// One session's foreground commands that held its turn (`TurnTimingService::held_calls`), longest first.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HeldCalls {
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub calls: Vec<SlowCall>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SlowTurn {
     pub session_id: String,

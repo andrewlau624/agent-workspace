@@ -106,6 +106,28 @@ pub fn slowest_calls(db: &Db, since: &str, limit: usize) -> Result<Vec<SlowCall>
     Ok(rows)
 }
 
+/// The main thread's foreground calls of at least `min_ms` in the turns ended at or after `since`, by session then longest first.
+pub fn foreground_calls(db: &Db, since: &str, min_ms: u64) -> Result<Vec<SlowCall>> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT c.session_id, c.tool, c.summary, c.started_at, c.ms, c.subagent, c.finished
+         FROM tool_timings c JOIN turn_timings t ON t.id = c.turn_id
+         WHERE t.ended_at >= ?1 AND c.ms >= ?2 AND c.background = 0 AND c.subagent = 0
+         ORDER BY c.session_id, c.ms DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![since, int(min_ms)?], |r| {
+            Ok(SlowCall { session_id: r.get(0)?, tool: r.get(1)?, summary: r.get(2)?, started_at: r.get(3)?, ms: uint(r.get(4)?), subagent: r.get(5)?, finished: r.get(6)? })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Deletes the turns ended before `before`, and their calls with them. Returns how many turns went.
+pub fn prune(db: &Db, before: &str) -> Result<usize> {
+    Ok(db.conn()?.execute("DELETE FROM turn_timings WHERE ended_at < ?1", [before])?)
+}
+
 pub fn slowest_turns(db: &Db, since: &str, limit: usize) -> Result<Vec<SlowTurn>> {
     let conn = db.conn()?;
     let mut stmt = conn.prepare(

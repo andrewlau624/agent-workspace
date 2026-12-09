@@ -752,7 +752,7 @@ impl AgentAdapter for CodexAdapter {
     /// attachments images only (`user_input` refuses the rest). No tool lists, extra folders,
     /// per-session environment, thinking switch or subagents.
     fn capabilities(&self) -> Capabilities {
-        Capabilities { read_only: true, permission_mode: true, tool_lists: false, additional_dirs: false, env: false, effort: true, thinking: false, attachments: true, append_system_prompt: true, subagents: false }
+        Capabilities { read_only: true, permission_mode: true, tool_lists: false, additional_dirs: false, env: false, effort: true, thinking: false, attachments: true, append_system_prompt: true, subagents: false, background_tasks: false }
     }
 
     async fn list_sessions(&self, dir: Option<&Path>) -> Result<Vec<SessionSummary>> {

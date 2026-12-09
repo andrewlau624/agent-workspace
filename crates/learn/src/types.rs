@@ -3,7 +3,23 @@ use cockpit_core::text_enum;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
-text_enum!(CandidateSource { Hook, Explicit, PrReview });
+text_enum!(
+    /// Where a candidate came from: the user's words (a prompt the hook caught, `/learn <note>`, a PR review
+    /// comment) or `Measured`: behaviour the app measured that no one corrected (`capture_held_turns`).
+    CandidateSource { Hook, Explicit, PrReview, Measured }
+);
+
+/// A foreground command that held a hosted session's turn (the agents crate's `timing::HeldCalls`, as the
+/// app hands it over: crates share no types).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldCall {
+    pub tool: String,
+    /// One line of its input: the command.
+    pub summary: String,
+    pub ms: u64,
+    /// `false`: still running when the turn ended.
+    pub finished: bool,
+}
 text_enum!(CandidateState { Queued, Proposed, Rejected, Duplicate });
 text_enum!(RuleKind { CodeStyle, ExplanationStyle, ProjectConvention, Workflow, NeverDo });
 text_enum!(

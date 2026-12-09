@@ -187,7 +187,7 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
     // Connectors switched off for this session, its profile, its project or everywhere are not started.
     let chosen = crate::connectors::policy::selection(db, spec.project_id.as_deref(), profile.as_ref(), &spec.connectors_off)?;
     let mut prompt = spec.prompt.clone();
-    let mut append_system_prompt = applied.as_ref().and_then(|a| a.append_system_prompt.clone());
+    let mut append_system_prompt = with_waiting_guidance(caps, applied.as_ref().and_then(|a| a.append_system_prompt.clone()));
     // A harness without a system-prompt option gets the instructions ahead of the first prompt.
     if let (Some(append), false) = (&append_system_prompt, caps.append_system_prompt) {
         if !prompt.trim().is_empty() {
@@ -224,6 +224,24 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
         context: brief.map(|b| b.text),
     };
     Ok(Resolved { record, prompt, warnings })
+}
+
+/// What every hosted session that can run commands in the background is told about waiting. A turn
+/// held by a foreground poll loop or a long test run blocks the user and everything queued behind it
+/// (measured: most of a slow turn's time went to a few such calls); `timing` records the ones that still happen
+/// and /learn turns them into rules.
+pub const WAITING_GUIDANCE: &str = "This session is supervised by Agent Workspace, which times every tool call. \
+Anything that waits or runs for more than a minute (watching CI or a deploy, a long test suite or build, a dev server) \
+runs in the background, and you wait for its completion notification: continue with work that does not depend on it, \
+or end your turn and say what you are waiting on. Never hold a turn in a foreground sleep or poll loop.";
+
+/// The session's appended instructions: the waiting guidance where the harness can act on it, then the profile's.
+fn with_waiting_guidance(caps: Capabilities, profile: Option<String>) -> Option<String> {
+    let guidance = caps.background_tasks.then(|| WAITING_GUIDANCE.to_owned());
+    match (guidance, profile) {
+        (Some(g), Some(p)) => Some(format!("{g}\n\n{p}")),
+        (g, p) => g.or(p),
+    }
 }
 
 /// Writes the session's row, its launch record and what the rest of the app reads of it (the
@@ -573,10 +591,27 @@ mod tests {
         assert!(caps.refuse(Harness::Codex, &StartOpts { agents: Some(agents), ..Default::default() }).unwrap_err().to_string().contains("subagents"));
     }
 
+    #[tokio::test]
+    async fn a_session_that_can_wait_in_the_background_is_told_to_ahead_of_its_profile() {
+        let rig = rig();
+        let profiles = ProfileService::new(&rig.db);
+        let reviewer = profiles.find("Reviewer").unwrap();
+        let own = profiles.apply(&reviewer, &mut StartOpts::default()).unwrap().append_system_prompt.unwrap_or_default();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, "review") };
+        let append = resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &spec).unwrap().record.append_system_prompt.unwrap();
+        assert!(append.starts_with(WAITING_GUIDANCE) && append.ends_with(own.as_str()), "{append}");
+        // No profile: the guidance alone. A harness without background tasks is not told about them.
+        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::ClaudeCode, "go") };
+        assert_eq!(resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &plain).unwrap().record.append_system_prompt.as_deref(), Some(WAITING_GUIDANCE));
+        let codex = crate::codex::CodexAdapter::new(None).capabilities();
+        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::Codex, "go") };
+        assert_eq!(resolve(&rig.db, rig.service.project_handle().as_ref(), codex, &plain).unwrap().record.append_system_prompt, None);
+    }
+
     #[test]
     fn a_harness_that_cannot_honour_an_option_refuses_the_start() {
         let opts = StartOpts { read_only: true, env: [("A".to_owned(), "1".to_owned())].into(), ..Default::default() };
-        let caps = Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false, subagents: false };
+        let caps = Capabilities { read_only: false, permission_mode: false, tool_lists: false, additional_dirs: false, env: false, effort: false, thinking: false, attachments: false, append_system_prompt: false, subagents: false, background_tasks: false };
         let refused = caps.refuse(Harness::Opencode, &opts).unwrap_err().to_string();
         assert!(refused.contains("read-only") && !refused.contains("environment"), "{refused}");
         assert!(caps.refuse(Harness::Opencode, &StartOpts { env: opts.env.clone(), ..Default::default() }).is_ok(), "the project's ids in the environment are not needed by a harness without one");

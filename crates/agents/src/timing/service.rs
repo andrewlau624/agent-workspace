@@ -1,10 +1,15 @@
 //! Records where each finished turn's time went and sums it up for `cockpit sessions timings`.
 use super::store::{self, ToolRow, TurnRow};
-use super::types::{TimingReport, ToolTiming, TurnTiming};
+use super::types::{HeldCalls, TimingReport, ToolTiming, TurnTiming};
 use crate::claude::transcript::summarize_input;
 use anyhow::{Context, Result};
+use cockpit_core::sessions::SessionService;
+use cockpit_core::tools::{Capability, Tool};
 use cockpit_core::types::Harness;
 use cockpit_core::Db;
+
+/// A foreground command this long held its turn: it could have run in the background (`launch::WAITING_GUIDANCE`).
+pub const HELD_CALL_MS: u64 = 60_000;
 
 pub struct TurnTimingService<'a> {
     db: &'a Db,
@@ -40,6 +45,33 @@ impl<'a> TurnTimingService<'a> {
             slowest_calls: store::slowest_calls(self.db, since, limit)?,
             slowest_turns: store::slowest_turns(self.db, since, limit)?,
         })
+    }
+}
+
+impl TurnTimingService<'_> {
+    /// Per session, the foreground commands of at least `HELD_CALL_MS` in the turns ended at or after `since`:
+    /// calls of a tool that runs commands (`Capability::Runs`), on the main thread, not sent to the background.
+    /// A subagent's or a skill's long call is work, not waiting, and is left out.
+    pub fn held_calls(&self, since: &str) -> Result<Vec<HeldCalls>> {
+        let mut held: Vec<HeldCalls> = Vec::new();
+        for call in store::foreground_calls(self.db, since, HELD_CALL_MS)? {
+            if Tool::parse(&call.tool).capability() != Some(Capability::Runs) {
+                continue;
+            }
+            match held.last_mut() {
+                Some(h) if h.session_id == call.session_id => h.calls.push(call),
+                _ => {
+                    let cwd = SessionService::new(self.db).get(&call.session_id)?.and_then(|s| s.cwd);
+                    held.push(HeldCalls { session_id: call.session_id.clone(), cwd, calls: vec![call] });
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// Retention: drops the turns (and their calls) ended before `before` (RFC3339). Returns how many turns went.
+    pub fn prune(&self, before: &str) -> Result<usize> {
+        store::prune(self.db, before)
     }
 }
 
@@ -122,5 +154,23 @@ mod tests {
         assert_eq!(r.slowest_turns[1].api_ms, None);
         // Nothing ended after now.
         assert_eq!(svc.report("2999-01-01T00:00:00Z", 2).unwrap().turns, 0);
+
+        // Held: s1's foreground commands of a minute or more. Not the Agent call, a subagent's call, a
+        // background command or a short one.
+        svc.record("s1", Harness::ClaudeCode, &TurnTiming { duration_ms: 200_000, tools: vec![
+            call("f", "Bash", json!({ "command": "sleep 600; gh run view" }), t0, 120_000),
+            ToolTiming { background: true, ..call("g", "Bash", json!({ "command": "npm run dev" }), t0, 90_000) },
+            ToolTiming { subagent: true, ..call("h", "Bash", json!({ "command": "cargo build" }), t0, 90_000) },
+            call("i", "Agent", json!({ "description": "audit" }), t0, 300_000),
+        ], ..Default::default() }).unwrap();
+        let held = svc.held_calls("2000-01-01T00:00:00Z").unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].session_id.as_str(), held[0].cwd.as_deref()), ("s1", None));
+        assert_eq!(held[0].calls.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["sleep 600; gh run view"]);
+        // e (30s, unfinished) is under a minute.
+
+        // Retention drops whole turns with their calls.
+        assert_eq!(svc.prune("2999-01-01T00:00:00Z").unwrap(), 3);
+        assert_eq!(svc.report("2000-01-01T00:00:00Z", 2).unwrap().by_tool, []);
     }
 }

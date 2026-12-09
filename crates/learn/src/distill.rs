@@ -41,6 +41,10 @@ When you accept:
 - hook: only for never_do, and only when a regex over a Bash command line (event "bash") or over edited file text (event "file") reliably detects the violation; otherwise null. action is "warn" or "block".
 - contradicts: the id of an existing rule that this correction reverses, else null.
 When you reject, give reason in a few words and leave the other fields null.
+
+A correction with source="measured" is not the user's words: it is behaviour the app measured in the session
+(the agent output shows the measured calls). Judge the pattern, not the wording: accept it when the measured
+behaviour cost the user time in a way a rule would prevent next time, as a workflow rule.
 "#;
 
 fn distill_schema() -> Value {
