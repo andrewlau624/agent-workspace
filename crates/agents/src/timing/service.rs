@@ -79,7 +79,8 @@ fn tool_row(t: &ToolTiming) -> Result<ToolRow> {
     let started = chrono::DateTime::from_timestamp_millis(t.started_at_ms).with_context(|| format!("tool call {} started at {} ms, not a time", t.tool_use_id, t.started_at_ms))?;
     Ok(ToolRow {
         tool_use_id: t.tool_use_id.clone(),
-        tool: t.tool.clone(),
+        // Under its current name (`Task` is `Agent`), so one tool is counted once.
+        tool: Tool::parse(&t.tool).to_string(),
         summary: summarize_input(&t.tool, &t.input),
         started_at: started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         ms: t.ms,
@@ -161,13 +162,16 @@ mod tests {
             call("f", "Bash", json!({ "command": "sleep 600; gh run view" }), t0, 120_000),
             ToolTiming { background: true, ..call("g", "Bash", json!({ "command": "npm run dev" }), t0, 90_000) },
             ToolTiming { subagent: true, ..call("h", "Bash", json!({ "command": "cargo build" }), t0, 90_000) },
-            call("i", "Agent", json!({ "description": "audit" }), t0, 300_000),
+            call("i", "Task", json!({ "description": "audit" }), t0, 300_000),
         ], ..Default::default() }).unwrap();
         let held = svc.held_calls("2000-01-01T00:00:00Z").unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!((held[0].session_id.as_str(), held[0].cwd.as_deref()), ("s1", None));
         assert_eq!(held[0].calls.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["sleep 600; gh run view"]);
         // e (30s, unfinished) is under a minute.
+
+        // An older name is counted under the current one.
+        assert_eq!(svc.report("2000-01-01T00:00:00Z", 2).unwrap().by_tool.iter().filter(|t| t.tool == "Agent").map(|t| t.calls).sum::<u64>(), 2);
 
         // Retention drops whole turns with their calls.
         assert_eq!(svc.prune("2999-01-01T00:00:00Z").unwrap(), 3);

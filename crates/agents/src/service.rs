@@ -689,8 +689,14 @@ impl AgentService {
             // Each model's share of the turn, for what models cost and how fast they write (`routing::facts`).
             AgentEvent::Usage(usage) if usage.kind == Some(UsageKind::Turn) => {
                 settings::set_reported(&self.db, &usage.session_id, usage.cost_usd, usage.context_window)?;
-                self.record_model_turns(usage)?;
-                self.record_turn_timing(usage)
+                // A payload the adapter could not decode is logged, not dropped (`UsageEvent::decode_errors`).
+                for e in &usage.decode_errors {
+                    self.db.log_error("agents.usage.decode", &format!("session {}: {e}", usage.session_id));
+                }
+                // Both are recorded even if one fails: a failure in one does not lose the other.
+                let models = self.record_model_turns(usage);
+                let timing = self.record_turn_timing(usage);
+                models.and(timing)
             }
             // The plan's usage windows, app-wide (`routing::windows`).
             AgentEvent::Live { event: crate::live::LiveEvent::RateLimit { status, rate_limit_type, resets_at, utilization, is_using_overage, .. }, .. } => {

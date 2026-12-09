@@ -384,6 +384,9 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             let usage = raw.get("usage").unwrap_or(&Value::Null);
             let count = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
             let kind = text("kind").and_then(|k| k.parse::<UsageKind>().ok());
+            let mut decode_errors = Vec::new();
+            let models = decode_list(raw, "models", "the per-model turn usage", &mut decode_errors);
+            let tools = decode_list(raw, "tools", "the tool timings", &mut decode_errors);
 
             vec![AgentEvent::Usage(UsageEvent {
                 session_id,
@@ -399,30 +402,13 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
                 num_turns: raw.get("numTurns").and_then(Value::as_u64),
                 interrupted: raw.get("interrupted").and_then(Value::as_bool).unwrap_or(false),
                 // The sidecar's timed tool calls (`measure.ts` `ToolClock`), already in `ToolTiming`'s shape.
-                tools: match raw.get("tools").filter(|t| !t.is_null()) {
-                    Some(tools) => match serde_json::from_value(tools.clone()) {
-                        Ok(tools) => tools,
-                        Err(e) => {
-                            eprintln!("cockpit: the sidecar's tool timings have an unexpected shape, not timed: {e}");
-                            Vec::new()
-                        }
-                    },
-                    None => Vec::new(),
-                },
+                tools,
                 context_tokens: raw.get("contextTokens").and_then(Value::as_u64),
                 context_window: raw.get("contextWindow").and_then(Value::as_u64),
                 subagent: raw.get("subagent").and_then(Value::as_bool).unwrap_or(false),
                 // The sidecar's per-model share of the turn (`measure.ts`), already in `ModelTurn`'s shape.
-                models: match raw.get("models").filter(|m| !m.is_null()) {
-                    Some(models) => match serde_json::from_value(models.clone()) {
-                        Ok(models) => models,
-                        Err(e) => {
-                            eprintln!("cockpit: the sidecar's per-model turn usage has an unexpected shape, not measured: {e}");
-                            Vec::new()
-                        }
-                    },
-                    None => Vec::new(),
-                },
+                models,
+                decode_errors,
             })]
         }
         "init" => vec![AgentEvent::Init(init_info(raw, session_id))],
@@ -538,6 +524,17 @@ fn attachments_json(attachments: &[Attachment]) -> Value {
 }
 
 /// The sidecar's `init` payload (also the `init` part of its `inspect` answer) → `InitInfo`.
+
+/// A list the sidecar sends in a typed shape (`key` of `raw`): empty when absent; when it does not decode,
+/// empty with the reason added to `errors` (the service logs them), never dropped silently.
+fn decode_list<T: serde::de::DeserializeOwned>(raw: &Value, key: &str, what: &str, errors: &mut Vec<String>) -> Vec<T> {
+    let Some(value) = raw.get(key).filter(|v| !v.is_null()) else { return Vec::new() };
+    serde_json::from_value(value.clone()).unwrap_or_else(|e| {
+        errors.push(format!("the sidecar's {what} have an unexpected shape, not recorded: {e}"));
+        Vec::new()
+    })
+}
+
 pub(crate) fn init_info(raw: &Value, session_id: SessionId) -> InitInfo {
     let text = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
     let names = |k: &str| raw.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -870,6 +867,9 @@ mod tests {
         let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
         assert_eq!((u.duration_ms, u.duration_api_ms, u.num_turns, u.interrupted), (Some(9000), Some(3000), Some(4), true));
         assert_eq!((u.tools[0].tool.as_str(), u.tools[0].ms, u.tools[0].is_error, u.tools[0].finished), ("Bash", 4000, None, false));
+        let usage = translate(&json!({"type": "usage", "sessionId": "s1", "kind": "turn", "tools": [{"tool": 3}]}), &live);
+        let [AgentEvent::Usage(u)] = usage.as_slice() else { panic!("{usage:?}") };
+        assert!(u.tools.is_empty() && u.decode_errors.len() == 1 && u.decode_errors[0].contains("tool timings"), "{:?}", u.decode_errors);
         assert_eq!(translate(&json!({"type": "compacted", "sessionId": "s1", "trigger": "auto", "preTokens": 150000, "postTokens": null}), &live), [AgentEvent::Compacted { session_id: "s1".into(), trigger: Some("auto".into()), pre_tokens: Some(150000), post_tokens: None }]);
     }
 }

@@ -69,6 +69,9 @@ pub struct UsageEvent {
     /// `Turn` only: each tool call, timed, for `timing::TurnTimingService`.
     #[serde(default)]
     pub tools: Vec<crate::timing::types::ToolTiming>,
+    /// Parts of the harness's payload the adapter could not decode (`models`, `tools`): logged to `errors` when applied.
+    #[serde(default)]
+    pub decode_errors: Vec<String>,
     /// `Turn` only: tokens in the context window now, as Claude Code's `/context` counts them.
     pub context_tokens: Option<u64>,
     /// `Turn` only: the size of the session's context window.
