@@ -15,6 +15,7 @@ import { HomeStart } from "../home/Start";
 import { Wiki } from "./Wiki";
 import { Generate } from "./Generate";
 import { PullRequest } from "../session/panel/PullRequest";
+import { Issue } from "./Issue";
 import { isGhost } from "../../lib/starting";
 
 export const PROJECT_SHORTCUTS = [
@@ -83,7 +84,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }, [tab, closable, setOpen]);
 
   // A stored tab whose session or note is gone (archived, moved, deleted) is forgotten; if it was on screen, the dashboard is.
-  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`), ...app.items.filter((x) => x.kind === "pr").map((x) => `p:${x.id}`)]) : null;
+  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`), ...app.items.filter((x) => x.kind === "pr" || x.kind === "issue").map((x) => `p:${x.id}`)]) : null;
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     // A session started a moment ago is not listed until the next reload: give the current tab that long.
@@ -107,9 +108,9 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
       return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.sessionPrs(s.id), app.sessionFeatureBranch(s.id)), session: s } : key === tab ? { title: "New chat", icon: "chat" } : null;
     }
     if (key.startsWith("p:")) {
-      // A pull request no session owns (a ticket's, or someone else's to review) opens as a tab of its own.
+      // A pull request no session owns (a ticket's, or someone else's to review), or an issue, opens as a tab of its own.
       const pr = app.items.find((x) => x.id === id);
-      return pr ? { title: pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : pr.title, icon: "pr" } : null;
+      return pr ? { title: pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : pr.title, icon: pr.kind === "issue" ? "issue" : "pr" } : null;
     }
     const a = artifacts.data?.find((x) => x.id === id);
     return a ? { title: a.title, icon: "file" } : !artifacts.data || key === tab ? { title: "", icon: "file" } : null;
@@ -230,7 +231,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
           </div>
         ) : tab.startsWith("p:") ? (
           <div className="page">
-            <div className="page-inner">{prItem && <PullRequest pr={prItem} projectId={item.id} sessionId={null} changes={null} />}</div>
+            <div className="page-inner">{prItem && (prItem.kind === "issue" ? <Issue issue={prItem} /> : <PullRequest pr={prItem} projectId={item.id} sessionId={null} changes={null} />)}</div>
           </div>
         ) : tab.startsWith("a:") ? (
           <div className="page">

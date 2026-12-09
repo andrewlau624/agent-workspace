@@ -136,6 +136,11 @@ impl<'a> WorkItemService<'a> {
         self.store.get(id)
     }
 
+    /// What GitHub item `number` of `repo` is tracked as, if it is tracked.
+    pub fn github_kind(&self, repo: &str, number: i64) -> Result<Option<WorkItemKind>> {
+        self.store.github_kind(repo, number)
+    }
+
     fn require(&self, id: &str) -> Result<WorkItem> {
         self.store.get(id)?.with_context(|| format!("no work item {id}"))
     }

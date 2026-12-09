@@ -411,6 +411,9 @@ impl<'a> ReviewService<'a> {
     /// The pull request as GitHub has it now, with its analysis when one exists for the head
     /// commit. `analyze` generates a missing one (one cheap model call over the diff).
     pub fn pr_details(&self, repo: &str, number: i64, analyze: bool) -> Result<PrDetails> {
+        if WorkItemService::new(self.db).github_kind(repo, number)? == Some(WorkItemKind::Issue) {
+            bail!("{repo}#{number} is an issue, not a pull request: it has no diff, checks or reviews to show");
+        }
         let mut pr = self.gh.pr_view(repo, number)?;
         pr.analysis = self.store().analysis(repo, number, &pr.head_sha)?;
         if pr.analysis.is_some() || !analyze {
@@ -612,5 +615,18 @@ mod tests {
         // A new head commit has no analysis yet.
         fake_gh(tmp.path(), "sha2");
         assert_eq!(svc.pr_details("acme/api", 7, false).unwrap().analysis, None);
+    }
+
+    #[test]
+    fn pr_details_refuse_a_tracked_issue_without_asking_github() {
+        let (tmp, db) = crate::test_db();
+        db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at) VALUES ('i8', 'github', 'issue', 'Slow list', 'https://github.com/acme/api/issues/8', 'acme/api', 8, 'open', 'open', ?1, ?1)", [cockpit_core::now()]).unwrap();
+        let runner = FakeAgentRunner::default();
+        let svc = ReviewService::new(&db, &runner, fake_gh(tmp.path(), "sha1"), Config::default());
+        let err = svc.pr_details("ACME/api", 8, false).unwrap_err().to_string();
+        assert!(err.contains("ACME/api#8 is an issue, not a pull request"), "{err}");
+        assert_eq!(calls(tmp.path()), "");
+        // A pull request is still read.
+        assert_eq!(svc.pr_details("acme/api", 7, false).unwrap().number, 7);
     }
 }

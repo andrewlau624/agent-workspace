@@ -181,6 +181,12 @@ impl WorkItemStore<'_> {
         Ok(self.db.conn()?.query_row(&sql, params![repo, number], from_row).optional()?)
     }
 
+    /// What GitHub item `number` of `repo` is tracked as (a pull request or an issue share one numbering), if it is tracked.
+    pub fn github_kind(&self, repo: &str, number: i64) -> Result<Option<WorkItemKind>> {
+        let kind: Option<Option<WorkItemKind>> = self.db.conn()?.query_row("SELECT kind FROM work_items WHERE source = 'github' AND repo = ?1 COLLATE NOCASE AND number = ?2 AND kind IS NOT NULL ORDER BY created_at LIMIT 1", params![repo, number], |r| r.get(0)).optional()?;
+        Ok(kind.flatten())
+    }
+
     pub fn update(&self, id: &str, patch: &ProjectPatch) -> Result<()> {
         let now = cockpit_core::now();
         let mut conn = self.db.conn()?;

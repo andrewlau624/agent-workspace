@@ -155,6 +155,13 @@ function resourcesOf(wid: string): ProjectResource[] {
 }
 function activityOf(wid: string): ActivityItem[] {
   const item = itemOf(wid);
+  if (item.kind === "issue") {
+    const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, state: null, name: null, url: item.url, needs_attention: false, intent: null } as const;
+    return [
+      { ...base, id: "event:i1", kind: "comment", author: "lee", body: "Seen this twice in production this week, both during the Redis failover window.", occurred_at: data.ago(2 * 1440), event_id: 11 },
+      { ...base, id: "event:i2", kind: "comment", author: "dana-ops", body: "The worker drops `inFlight` in `onReconnect`; we could re-queue it instead.", occurred_at: data.ago(1440), event_id: 12 },
+    ];
+  }
   if (item.kind !== "pr") return [];
   const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, event_id: null };
   const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open", intent: c.failed && item.status === "open" ? "fix_checks" : null }));
