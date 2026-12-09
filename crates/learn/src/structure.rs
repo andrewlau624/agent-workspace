@@ -169,6 +169,8 @@ impl LearnService<'_> {
             p.quote = quotes.last().cloned().unwrap_or_default();
             p.evidence = evidence(&corrections);
             p.eval = Some(self.eval_info(evaluator, Some(&file), validation.output));
+            // Shown, with why it cannot be applied here: the rewrite is still worth reading.
+            p.error = crate::apply::linked_skill(&file).map(|real| crate::apply::linked_skill_reason(&file, &real));
             report.proposed.push(self.propose(p)?.id);
         }
 
@@ -223,6 +225,10 @@ impl LearnService<'_> {
         let total = unused.len();
         let mut retired = 0;
         for (name, file) in unused {
+            if let Some(real) = crate::apply::linked_skill(&file) {
+                report.notes.push(format!("{name}: unused, but not retired: {}", crate::apply::linked_skill_reason(&file, &real)));
+                continue;
+            }
             let target = file.canonicalize()?.display().to_string();
             if self.recently_proposed(StructuralKind::RetireSkill, &target, &cutoff)? {
                 continue;

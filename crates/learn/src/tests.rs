@@ -899,3 +899,38 @@ fn an_automation_change_its_check_refuses_waits_with_the_reason_and_writes_nothi
     // Without ops' check (a service built without automations) it cannot be applied either.
     assert!(format!("{:#}", e.svc().approve(&p.id, None).unwrap_err()).contains("needs its workflow check"));
 }
+
+#[test]
+fn a_skill_linked_from_another_checkout_takes_one_rule_changes_but_no_branch() {
+    let e = env();
+    let app = e.root().join("app");
+    std::fs::create_dir_all(app.join("skills/learn")).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    let body = "---\nname: learn\ndescription: d\n---\n\n# Learn\n";
+    std::fs::write(app.join("skills/learn/SKILL.md"), body).unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    std::os::unix::fs::symlink(app.join("skills/learn"), e.paths.claude_dir.join("skills/learn")).unwrap();
+    let svc = e.svc();
+
+    // A one-rule change writes through the link, and undo puts the text back.
+    e.note("you forgot to run process", Some("learn"), false);
+    let id = svc.process(&fake(vec![accept("Run process after add", RuleKind::Workflow, Scope::Global)]), 10).unwrap().proposed.remove(0);
+    assert_eq!(svc.store().proposal(&id).unwrap().target_kind, TargetKind::Skill);
+    assert!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap().ends_with("- Run process after add (why: because; e.g. like so)\n"));
+    svc.undo(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap(), body);
+
+    // A structural change is refused with the reason, and the other checkout stays on its branch.
+    let linked = e.paths.claude_dir.join("skills/learn/SKILL.md");
+    let mut p = crate::service::blank_proposal(Tier::Structural, Op::Edit, TargetKind::Skill, linked.to_str().unwrap());
+    p.structural = Some(StructuralKind::RewriteSkill);
+    p.delta.new = vec!["---".into(), "name: learn".into(), "---".into()];
+    let p = svc.propose(p).unwrap();
+    let err = format!("{:#}", svc.approve(&p.id, None).unwrap_err());
+    assert!(err.contains("is a link to") && err.contains("would branch the repo behind the link"), "{err}");
+    assert_eq!(svc.learnings().unwrap().waiting[0].error.as_deref().map(|e| e.contains("is a link to")), Some(true));
+    assert_eq!(git(&app, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&app, &["branch", "--list"]).lines().count(), 1);
+    assert_eq!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap(), body);
+}

@@ -199,9 +199,29 @@ fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("write {}", path.display()))
 }
 
+/// Where a skill really lives when its directory or its SKILL.md is a symlink (`scripts/install.sh` links
+/// `~/.claude/skills/learn` into the app's own checkout); `None` for a skill that lives where it is found.
+pub fn linked_skill(file: &Path) -> Option<PathBuf> {
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    (is_link(file) || file.parent().is_some_and(is_link)).then(|| file.canonicalize().ok()).flatten()
+}
+
+/// Why a structural change is not made to a linked skill. A one-rule change writes through the link (undo
+/// puts the text back); a structural one would switch the repo behind the link to a branch of its own, and
+/// that repo is another checkout (the app's source, where the user may be working), not a skill folder.
+pub fn linked_skill_reason(file: &Path, real: &Path) -> String {
+    format!(
+        "{} is a link to {}; a structural change would branch the repo behind the link. Change the skill there by hand, or replace the link with a copy to make it yours",
+        file.display(), real.display()
+    )
+}
+
 /// A structural change is committed on a new branch of the repo that holds the target, so the
 /// user can run with it for a few days, then merge it or delete the branch.
 fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
+    if let Some(real) = linked_skill(Path::new(&p.target_path)) {
+        bail!("{}", linked_skill_reason(Path::new(&p.target_path), &real));
+    }
     let target = PathBuf::from(&p.target_path);
     let target = target.canonicalize().unwrap_or(target);
     let repo = git_toplevel(target.parent().context("target has no parent directory")?)
