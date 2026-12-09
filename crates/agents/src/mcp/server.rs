@@ -220,6 +220,69 @@ impl Tools {
         anyhow::ensure!(output.status.success(), "cockpit wiki failed: {}", String::from_utf8_lossy(&output.stderr).trim());
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
+
+    /// Runs `cockpit item ...` (the ops crate owns projects and the work graph) and returns what it printed.
+    async fn cockpit_item(&self, args: &[String]) -> Result<String> {
+        let output = tokio::process::Command::new(&self.cockpit_exe).arg("item").args(args).current_dir(&self.cwd).output().await.with_context(|| format!("run {} item {}", self.cockpit_exe.display(), args.first().map(String::as_str).unwrap_or_default()))?;
+        anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// The work graph around one anchor (none: the calling session), through `cockpit item graph --json`.
+    pub async fn work_graph(&self, p: &WorkGraphParams) -> Result<String> {
+        let mut args: Vec<String> = vec!["graph".into(), "--json".into(), "--depth".into(), p.depth.unwrap_or(WorkGraphDepth::Two).as_number().to_string()];
+        let mut anchors = 0;
+        for (flag, value) in [("--session", &p.session_id), ("--project", &p.project_id), ("--url", &p.url), ("--path", &p.path)] {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                anchors += 1;
+                args.extend([flag.to_owned(), value.to_owned()]);
+            }
+        }
+        match (p.repo.as_deref().map(str::trim).filter(|v| !v.is_empty()), p.branch.as_deref().map(str::trim).filter(|v| !v.is_empty())) {
+            (Some(repo), Some(branch)) => {
+                anchors += 1;
+                args.extend(["--repo".to_owned(), repo.to_owned(), "--branch".to_owned(), branch.to_owned()]);
+            }
+            (None, None) => {}
+            _ => anyhow::bail!("a branch anchor needs both repo and branch"),
+        }
+        anyhow::ensure!(anchors <= 1, "give one anchor (session_id, project_id, url, repo with branch, or path), or none for this chat");
+        if anchors == 0 {
+            let session = self.session_id().context("no anchor and no current session: name a session_id, project_id, url, repo with branch, or path")?;
+            args.extend(["--session".to_owned(), session]);
+        }
+        self.cockpit_item(&args).await
+    }
+
+    /// Every row of Home with its chats, pull requests and tickets, through `cockpit item rows --json`.
+    pub async fn work_rows(&self, include_done: bool) -> Result<String> {
+        let mut args: Vec<String> = vec!["rows".into(), "--json".into()];
+        if include_done {
+            args.push("--include-done".into());
+        }
+        self.cockpit_item(&args).await
+    }
+
+    /// Links (`relate`) or unlinks two things, only after the user approves it on a decision card. Nothing is written
+    /// when they decline or dismiss it.
+    pub async fn work_change(&self, change: WorkChange, p: &WorkLinkParams) -> Result<WorkChangeResult> {
+        anyhow::ensure!(!p.reason.trim().is_empty(), "say why: the reason is what the user decides on");
+        anyhow::ensure!(self.parks().is_none(), "links are not changed from a headless automation run: nobody is there to approve it");
+        let pair = WorkPair::of(&p.a, &p.b)?;
+        let question = format!("{} {}?", change.verb(), pair.describe());
+        let options = change.options().map(str::to_owned);
+        let item = self.request_decision(&question, &options, Some(p.reason.trim()))?;
+        let answer = self.wait_for_decision(&item).await?;
+        let approved = answer.as_ref().and_then(|a| a.get("choice")).and_then(Value::as_str) == Some(options[0].as_str());
+        if !approved {
+            return Ok(WorkChangeResult { applied: false, edge: None, inbox_item: item, declined: Some(if answer.is_some() { "the user chose not to" } else { "the user dismissed the request" }.to_owned()) });
+        }
+        let mut args: Vec<String> = vec![change.command().to_owned(), "--json".into()];
+        args.extend(pair.flags());
+        let out = self.cockpit_item(&args).await?;
+        let edge: Value = serde_json::from_str(&out).with_context(|| format!("cockpit item {} printed no JSON: {out}", change.command()))?;
+        Ok(WorkChangeResult { applied: true, edge: Some(edge), inbox_item: item, declined: None })
+    }
 }
 
 pub use cockpit_core::artifacts::slugify;
@@ -293,6 +356,152 @@ pub struct LearnParams {
 pub struct AutomationProposeParams {
     /// What the automation should do and when, in a sentence: "every weekday at 8 summarize my open pull requests".
     pub description: String,
+}
+
+/// How far `work_graph` reads: one relation out from the anchor, or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkGraphDepth {
+    One,
+    Two,
+}
+
+impl WorkGraphDepth {
+    fn as_number(self) -> u8 {
+        match self {
+            WorkGraphDepth::One => 1,
+            WorkGraphDepth::Two => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct WorkGraphParams {
+    /// Start from this chat (session id).
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Start from this project (or pull request or issue that is one), by work item id.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// Start from a GitHub pull request or issue link, or a Linear ticket link.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// With branch: start from this branch of this repo (`owner/name`).
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Start from a folder: a worktree, a clone, a chat's folder (absolute path).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// one or two relations out; two by default.
+    #[serde(default)]
+    pub depth: Option<WorkGraphDepth>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct WorkRowsParams {
+    /// Also list rows whose projects, pull requests and chats have all ended.
+    #[serde(default)]
+    pub include_done: bool,
+}
+
+/// One end of a link: exactly one of a chat, a project, or a link (pull request, issue, Linear ticket).
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct NodeRef {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// A GitHub pull request or issue link, or a Linear ticket link, as a tool returned it.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct WorkLinkParams {
+    pub a: NodeRef,
+    pub b: NodeRef,
+    /// Why, citing the relation that is wrong or missing: the user decides on this.
+    pub reason: String,
+}
+
+/// Linking or unlinking: the CLI command, the card's wording and its choices (the first approves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkChange {
+    Link,
+    Unlink,
+}
+
+pub const WORK_LINK_OPTIONS: [&str; 2] = ["Link them", "Don't link"];
+pub const WORK_UNLINK_OPTIONS: [&str; 2] = ["Unlink them", "Keep the link"];
+
+impl WorkChange {
+    fn command(self) -> &'static str {
+        match self {
+            WorkChange::Link => "relate",
+            WorkChange::Unlink => "unlink",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            WorkChange::Link => "Link",
+            WorkChange::Unlink => "Unlink",
+        }
+    }
+
+    fn options(self) -> [&'static str; 2] {
+        match self {
+            WorkChange::Link => WORK_LINK_OPTIONS,
+            WorkChange::Unlink => WORK_UNLINK_OPTIONS,
+        }
+    }
+}
+
+/// The two ends of a link as one of the allowed pairs: exactly two of a chat, a project and a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkPair {
+    session: Option<String>,
+    project: Option<String>,
+    url: Option<String>,
+}
+
+impl WorkPair {
+    fn of(a: &NodeRef, b: &NodeRef) -> Result<Self> {
+        let mut pair = WorkPair { session: None, project: None, url: None };
+        for end in [a, b] {
+            let given: Vec<(&str, String)> = [("session", &end.session_id), ("project", &end.project_id), ("url", &end.url)].into_iter().filter_map(|(k, v)| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(|v| (k, v.to_owned()))).collect();
+            let [(kind, value)] = given.as_slice() else { anyhow::bail!("each end names exactly one of session_id, project_id or url") };
+            let slot = match *kind {
+                "session" => &mut pair.session,
+                "project" => &mut pair.project,
+                _ => &mut pair.url,
+            };
+            anyhow::ensure!(slot.is_none(), "the allowed pairs are a chat and a project, a pull request, issue or Linear ticket and a project, and a chat and a pull request");
+            *slot = Some(value.clone());
+        }
+        Ok(pair)
+    }
+
+    fn describe(&self) -> String {
+        let ends: Vec<String> = [self.session.as_ref().map(|s| format!("chat {s}")), self.url.clone(), self.project.as_ref().map(|p| format!("project {p}"))].into_iter().flatten().collect();
+        ends.join(" and ")
+    }
+
+    fn flags(&self) -> Vec<String> {
+        [("--session", &self.session), ("--project", &self.project), ("--url", &self.url)].into_iter().filter_map(|(f, v)| v.clone().map(|v| [f.to_owned(), v])).flatten().collect()
+    }
+}
+
+/// What `work_link` / `work_unlink` answer: whether it was written, the relation (`cockpit item relate|unlink --json`),
+/// the decision card, and why not when it was not.
+#[derive(Debug, Serialize)]
+pub struct WorkChangeResult {
+    pub applied: bool,
+    pub edge: Option<Value>,
+    pub inbox_item: String,
+    pub declined: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -374,6 +583,38 @@ impl CockpitMcp {
     async fn link_to_project(&self, Parameters(p): Parameters<LinkToProjectParams>) -> Result<CallToolResult, McpError> {
         match self.tools.link_to_project(&p.kind, &p.value, p.label.as_deref()).await {
             Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "Read the work graph: what belongs together with one chat, project, pull request, issue, Linear ticket, branch or folder. Give exactly one anchor (session_id, project_id, url, repo with branch, or path); none means this chat. Returns JSON: the anchor, its home row on Home, the nodes (projects, chats, pull requests, issues, Linear tickets, branches, worktrees, runs) one or two typed relations out, every edge with its relation and source (user, agent, transcript, github, linear, git) and when it was first seen, and the ambiguities with the rule that decided each. Read-only.")]
+    async fn work_graph(&self, Parameters(p): Parameters<WorkGraphParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.work_graph(&p).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "List every row of Home (a project, or a chat with no project) with its chats, the pull requests and issues whose home it is, its Linear tickets, and whether anything in it is still live. Only live rows unless include_done. Read-only.")]
+    async fn work_rows(&self, Parameters(p): Parameters<WorkRowsParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.work_rows(p.include_done).await {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "Fix the grouping by linking two things: a chat into a project, a pull request, issue or Linear ticket onto a project, or a pull request onto a chat (as if it acted on it). Each end names exactly one of session_id, project_id or url. The user gets a decision card with your reason and nothing is written unless they approve; it blocks until they answer. Returns JSON {applied, edge, inbox_item, declined}. Use it only for a fix the user asked for or approves, never to tidy up.")]
+    async fn work_link(&self, Parameters(p): Parameters<WorkLinkParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.work_change(WorkChange::Link, &p).await {
+            Ok(result) => ok(serde_json::to_string(&result).unwrap_or_default()),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "Fix the grouping by taking a link off: a chat out of its project, a pull request, issue or Linear ticket off a project, or a pull request off a chat (detaching its pr-link). Same pairs as work_link. The user gets a decision card with your reason and nothing is written unless they approve; it blocks until they answer. Returns JSON {applied, edge, inbox_item, declined}.")]
+    async fn work_unlink(&self, Parameters(p): Parameters<WorkLinkParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.work_change(WorkChange::Unlink, &p).await {
+            Ok(result) => ok(serde_json::to_string(&result).unwrap_or_default()),
             Err(e) => failed(e),
         }
     }
@@ -721,7 +962,7 @@ fn facts_json(f: &ModelFacts) -> Value {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing; watch_checks tells you when a pull request's CI checks finish, so you never poll CI. The user's agent profiles are also your Agent tool's subagents: delegate a self-contained subtask to the one whose description fits, the cheapest that does it well (a cheap one for searching or mechanical work, a strong one for planning, review and hard debugging), and keep the conversation's own model for the work only it can do; wiki_search looks things up in the project's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing; watch_checks tells you when a pull request's CI checks finish, so you never poll CI. The user's agent profiles are also your Agent tool's subagents: delegate a self-contained subtask to the one whose description fits, the cheapest that does it well (a cheap one for searching or mechanical work, a strong one for planning, review and hard debugging), and keep the conversation's own model for the work only it can do; wiki_search looks things up in the project's generated wiki; work_graph and work_rows read how chats, pull requests, tickets and projects group, and work_link / work_unlink change it after the user approves."
 )]
 impl ServerHandler for CockpitMcp {}
 
@@ -872,6 +1113,84 @@ mod tests {
         assert_eq!(linked.link_to_project("github", "https://github.com/acme/web/pull/7", Some("The fix")).await.unwrap(), "item|link|--session|s1|github|https://github.com/acme/web/pull/7|--label|The fix|");
         let (_other, _db, outside) = tools(None);
         assert!(outside.link_to_project("url", "https://x.dev", None).await.unwrap_err().to_string().contains("no session"));
+    }
+
+    /// A `cockpit` that records its arguments in `calls` and prints an edge.
+    fn fake_cockpit(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (exe, calls) = (dir.join("cockpit"), dir.join("calls"));
+        std::fs::write(&exe, format!("#!/bin/sh\necho \"$*\" >> {}\necho '{{\"relation\":\"acted_on\",\"source\":\"user\"}}'\n", calls.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (exe, calls)
+    }
+
+    #[tokio::test]
+    async fn work_link_writes_only_after_the_user_approves() {
+        let (dir, db, base) = tools(Some("s1"));
+        let (exe, calls) = fake_cockpit(dir.path());
+        let tools = Tools { cockpit_exe: exe, ..base };
+        let params = WorkLinkParams { a: NodeRef { session_id: Some("s1".into()), ..Default::default() }, b: NodeRef { url: Some("https://github.com/acme/server/pull/7169".into()), ..Default::default() }, reason: "this chat pushed the fix".into() };
+        let answer = |choice: Option<&'static str>| {
+            let db = db.clone();
+            tokio::spawn(async move {
+                loop {
+                    let open = InboxService::new(&db).list(Some(InboxState::Open), None).unwrap();
+                    if let Some(item) = open.into_iter().find(|i| i.kind == InboxKind::Decision) {
+                        match choice {
+                            Some(c) => InboxService::new(&db).answer(&item.id, &json!({ "choice": c })).unwrap(),
+                            None => InboxService::new(&db).dismiss(&item.id).unwrap(),
+                        }
+                        return item;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+        };
+
+        // Declined, then dismissed: nothing written.
+        let card = answer(Some(WORK_LINK_OPTIONS[1]));
+        let declined = tools.work_change(WorkChange::Link, &params).await.unwrap();
+        let card = card.await.unwrap();
+        assert_eq!((declined.applied, declined.declined.as_deref()), (false, Some("the user chose not to")));
+        assert_eq!((card.title.as_str(), card.body.as_str()), ("Link chat s1 and https://github.com/acme/server/pull/7169?", "this chat pushed the fix"));
+        assert_eq!(card.payload["options"], json!(WORK_LINK_OPTIONS));
+        let dismissed = answer(None);
+        assert!(!tools.work_change(WorkChange::Unlink, &params).await.unwrap().applied);
+        dismissed.await.unwrap();
+        assert!(!calls.exists(), "no cockpit call without approval");
+
+        // Approved: the CLI writes it, and its edge comes back.
+        let approve = answer(Some(WORK_LINK_OPTIONS[0]));
+        let applied = tools.work_change(WorkChange::Link, &params).await.unwrap();
+        approve.await.unwrap();
+        assert!(applied.applied);
+        assert_eq!(applied.edge.unwrap()["relation"], "acted_on");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "item relate --json --session s1 --url https://github.com/acme/server/pull/7169\n");
+        let approve = answer(Some(WORK_UNLINK_OPTIONS[0]));
+        assert!(tools.work_change(WorkChange::Unlink, &params).await.unwrap().applied);
+        approve.await.unwrap();
+        assert!(std::fs::read_to_string(&calls).unwrap().ends_with("item unlink --json --session s1 --url https://github.com/acme/server/pull/7169\n"));
+
+        // Refused before asking: no reason, a pair outside the allowed ones, an end naming two things, a headless run.
+        let session = |id: &str| NodeRef { session_id: Some(id.into()), ..Default::default() };
+        assert!(tools.work_change(WorkChange::Link, &WorkLinkParams { reason: " ".into(), ..params.clone() }).await.is_err());
+        assert!(tools.work_change(WorkChange::Link, &WorkLinkParams { a: session("s1"), b: session("s2"), reason: "x".into() }).await.is_err());
+        assert!(tools.work_change(WorkChange::Link, &WorkLinkParams { a: NodeRef { session_id: Some("s1".into()), project_id: Some("p".into()), url: None }, b: session("s2"), reason: "x".into() }).await.is_err());
+        assert!(tools.clone().for_run(Some("run1".into())).work_change(WorkChange::Link, &params).await.is_err());
+        assert_eq!(InboxService::new(&db).list(Some(InboxState::Open), None).unwrap().len(), 0, "no card for a refused call");
+    }
+
+    #[tokio::test]
+    async fn work_graph_takes_one_anchor_and_defaults_to_this_chat() {
+        let (dir, _db, base) = tools(Some("s1"));
+        let (exe, calls) = fake_cockpit(dir.path());
+        let tools = Tools { cockpit_exe: exe, ..base };
+        tools.work_graph(&WorkGraphParams::default()).await.unwrap();
+        tools.work_graph(&WorkGraphParams { repo: Some("acme/server".into()), branch: Some("andrew/speed".into()), depth: Some(WorkGraphDepth::One), ..Default::default() }).await.unwrap();
+        tools.work_rows(true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "item graph --json --depth 2 --session s1\nitem graph --json --depth 1 --repo acme/server --branch andrew/speed\nitem rows --json --include-done\n");
+        assert!(tools.work_graph(&WorkGraphParams { url: Some("https://github.com/a/b/pull/1".into()), session_id: Some("s1".into()), ..Default::default() }).await.is_err());
+        assert!(tools.work_graph(&WorkGraphParams { repo: Some("a/b".into()), ..Default::default() }).await.is_err());
     }
 
     #[tokio::test]
