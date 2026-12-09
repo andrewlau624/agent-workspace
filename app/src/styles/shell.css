@@ -143,6 +143,8 @@ a.crumb-project:hover { text-decoration: underline; text-underline-offset: var(-
 .crumb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .crumb-tags { display: flex; align-items: center; flex: none; }
+/* The background-work line gives way first (ellipsis; the full list is its tooltip), so the path and title keep their place. */
+.crumb-tag.crumb-note { display: block; flex: 0 1000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: var(--ctl-sm); }
 .crumb-tag { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--ctl-sm); padding: 0 var(--space-2); border-radius: var(--r-xs); color: var(--ink-3); font-size: var(--text-sm); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .menu-trigger:hover .crumb-tag, .menu-trigger[aria-expanded="true"] .crumb-tag { background: var(--fill); color: var(--ink); }
 .tag-menu, .meter-menu { display: inline-flex; }
@@ -163,7 +165,7 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 
 .tabstrip-session:not(:empty) + .tabstrip-end { display: none; }
 @container (max-width: 40em) { .crumb-project { max-width: var(--measure-xs); } }
-@container (max-width: 31.25em) { .crumb-tags { display: none; } }
+@container (max-width: 31.25em) { .crumb-tags, .crumb-tag.crumb-note { display: none; } }
 @container (max-width: 25em) { .crumb-chips { display: none; } }
 
 /* ───────── the folded work of a turn, a pull request card ───────── */

@@ -17,6 +17,7 @@ const SCREENS = [
   ["canvas", "#/item/wi-431/canvas"],
   ["wiki", "#/item/wi-431/wiki"],
   ["session", "#/session/ses-retry"],
+  ["session-background-chat", "#/session/ses-chat-bg"],
   ["automations", "#/automations"],
   ["settings", "#/settings"],
   ["settings-appearance", "#/settings/appearance"],
@@ -133,6 +134,18 @@ function inspect(phase) {
         const lines = [...range.getClientRects()].filter((r) => r.width >= 1);
         const width = lines.reduce((w, r) => w + r.width, 0);
         if (lines.length > 1 && width <= room + 1) bad("split", cell, `"${m[0]}" breaks across lines in a ${cell.clientWidth}px column`);
+      }
+    }
+  }
+  // 2c. Overlap: the parts of a bar (the session breadcrumb: its groups and what each holds) sit side by side; none draws over another.
+  for (const bar of document.querySelectorAll(".crumb")) {
+    const parts = [...bar.querySelectorAll(":scope, .crumb-path, .crumb-tags, .crumb-chips, .crumb-end")].flatMap((g) => (g === bar ? [] : [g, ...g.children])).filter(visible);
+    parts.push(...[...bar.children].filter(visible));
+    const boxes = [...new Set(parts)].map((el) => [el, el.getBoundingClientRect()]);
+    for (const [i, [a, ar]] of boxes.entries()) {
+      for (const [b, br] of boxes.slice(i + 1)) {
+        if (a.contains(b) || b.contains(a)) continue;
+        if (Math.min(ar.right, br.right) - Math.max(ar.left, br.left) > 1 && Math.min(ar.bottom, br.bottom) - Math.max(ar.top, br.top) > 1) bad("overlap", a, `overlaps ${describe(b)}`);
       }
     }
   }
