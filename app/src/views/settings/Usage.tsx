@@ -27,6 +27,7 @@ export function UsageSection({ popup, fail }: { popup: (value: ReactNode) => Rea
   const opencode = useQuery(() => api.opencodeModels(), [], "opencode-models");
   const codex = useQuery(() => api.codexModels(), [], "codex-models");
   if (state.error) return <QueryError error={state.error} retry={state.reload} />;
+  const listError = opencode.error ? `Could not list OpenCode models: ${opencode.error}` : codex.error ? `Could not list Codex models: ${codex.error}` : null;
   const now = state.data;
   const threshold = now?.prefer_fallback_at ?? 80;
   const chosen: ModelRef[] = (now?.fallbacks ?? []).map(({ harness, model }) => ({ harness, model }));
@@ -80,6 +81,7 @@ export function UsageSection({ popup, fail }: { popup: (value: ReactNode) => Rea
             items={offers.map((m, n) => ({ label: modelLabel(m), hint: factsHint(m.facts), title: `${HARNESS_NAME[m.harness]} · ${m.model}`, section: n === 0 || offers[n - 1]!.harness !== m.harness ? HARNESS_NAME[m.harness] : undefined, onSelect: () => put({ fallback_models: [...chosen, { harness: m.harness, model: m.model }] }) }))}
           />
         </div>
+        <QueryError error={listError} />
         {now && chosen.length === 0 && offers.length > 0 && (
           <div className="set-row fallback-suggest">
             <span className="set-note">Off until you pick one. Cheapest installed:</span>

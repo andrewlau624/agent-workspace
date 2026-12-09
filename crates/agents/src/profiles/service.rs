@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// The starter roster version this database has (`builtins` entries with a newer `since` are added once).
 const SEEDED: &str = "profiles.seeded";
 /// Bump with every change to `builtins`; each starter's `since` is the version it first appeared in.
-const ROSTER_VERSION: u32 = 2;
+const ROSTER_VERSION: u32 = 3;
 /// The cockpit's own MCP server: never switched off by a profile's server list.
 const COCKPIT_SERVER: &str = "cockpit";
 /// Ends every subagent's prompt: its last message is all the caller gets back.
@@ -116,7 +116,9 @@ pub fn builtins() -> Vec<Builtin> {
             "debugger",
             2,
             ProfileInput {
-                model: Some("opus".into()),
+                // A bug comes with its context (an error, a failing test, a repro): sonnet finds and fixes most at a
+                // fraction of the cost; open-ended diagnosis is the Planner's and Reviewer's opus.
+                model: Some("sonnet".into()),
                 effort: Some(Effort::High),
                 ..starter(
                     "Debugger",

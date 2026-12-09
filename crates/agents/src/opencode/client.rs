@@ -52,16 +52,14 @@ pub fn find_binary() -> Option<PathBuf> {
     cockpit_core::env::find_program(&["opencode", "opencode2"], &installer)
 }
 
-/// The `provider/model` ids OpenCode can run (`opencode models`, which needs its background server up).
+/// The `provider/model` ids OpenCode can run (`GET /api/model` on its background server, started if needed).
 pub async fn list_models() -> Result<Vec<OpenCodeModel>> {
-    let bin = find_binary().context("OpenCode is not installed")?;
-    let _ = tokio::process::Command::new(&bin).args(["service", "start"]).output().await;
-    let out = tokio::process::Command::new(&bin).args(["models", "--verbose"]).output().await.context("run opencode models --verbose")?;
-    anyhow::ensure!(out.status.success(), "opencode models failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-    parse_verbose_models(&String::from_utf8_lossy(&out.stdout))
+    let client = OpenCodeClient::new(OpenCodeConfig::discover())?;
+    client.ensure_server().await?;
+    client.models().await
 }
 
-/// A model `opencode models --verbose` lists, with the price its metadata publishes.
+/// A model the server lists, with the price its metadata publishes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenCodeModel {
     /// `providerID/modelID`.
@@ -69,47 +67,47 @@ pub struct OpenCodeModel {
     pub price: Option<crate::routing::types::ListPrice>,
 }
 
-/// The JSON `--verbose` prints after each model's `providerID/modelID` line (the fields used here).
+/// `GET /api/model`: `{"location": ..., "data": [Model.Info]}`.
 #[derive(Debug, serde::Deserialize)]
-struct VerboseModel {
+struct ModelList {
+    data: Vec<ModelInfo>,
+}
+
+/// The fields used from a `Model.Info`.
+#[derive(Debug, serde::Deserialize)]
+struct ModelInfo {
     id: String,
     #[serde(rename = "providerID")]
     provider_id: String,
-    cost: Option<VerboseCost>,
+    enabled: bool,
+    /// Price tiers; the entry without a `tier` is the list price.
+    #[serde(default)]
+    cost: Vec<ModelCost>,
 }
 
 /// US$ per million tokens.
 #[derive(Debug, serde::Deserialize)]
-struct VerboseCost {
+struct ModelCost {
     input: f64,
     output: f64,
+    tier: Option<Value>,
 }
 
-/// `opencode models --verbose`: each model is a `providerID/modelID` line followed by its metadata as
-/// pretty-printed JSON, which opens with a `{` line and closes with a `}` line.
-fn parse_verbose_models(out: &str) -> Result<Vec<OpenCodeModel>> {
-    let mut models = Vec::new();
-    let mut object: Option<String> = None;
-    for line in out.lines() {
-        match (&mut object, line) {
-            (None, "{") => object = Some("{".to_owned()),
-            (Some(text), "}") => {
-                text.push('}');
-                let model: VerboseModel = serde_json::from_str(text).context("opencode models --verbose printed a model this app cannot read")?;
-                models.push(OpenCodeModel {
-                    reference: format!("{}/{}", model.provider_id, model.id),
-                    price: model.cost.map(|c| crate::routing::types::ListPrice { input_per_m: c.input, output_per_m: c.output }),
-                });
-                object = None;
-            }
-            (Some(text), line) => {
-                text.push_str(line);
-                text.push('\n');
-            }
-            (None, _) => {}
-        }
+impl ModelList {
+    /// The enabled models. An empty list is an error: the server answers `[]` until its providers have loaded.
+    fn into_models(self) -> Result<Vec<OpenCodeModel>> {
+        let models: Vec<OpenCodeModel> = self
+            .data
+            .into_iter()
+            .filter(|m| m.enabled)
+            .map(|m| OpenCodeModel {
+                reference: format!("{}/{}", m.provider_id, m.id),
+                price: m.cost.iter().find(|c| c.tier.is_none()).map(|c| crate::routing::types::ListPrice { input_per_m: c.input, output_per_m: c.output }),
+            })
+            .collect();
+        anyhow::ensure!(!models.is_empty(), "OpenCode listed no enabled models");
+        Ok(models)
     }
-    Ok(models)
 }
 
 /// One decoded SSE event: `{id, type, data, location?}`.
@@ -179,6 +177,20 @@ impl OpenCodeClient {
         }
         items.truncate(max_items);
         Ok(items)
+    }
+
+    /// The enabled models. The first call after the server starts can come back empty, so one empty answer is retried.
+    pub async fn models(&self) -> Result<Vec<OpenCodeModel>> {
+        let mut list = self.get_model_list().await?;
+        if list.data.is_empty() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            list = self.get_model_list().await?;
+        }
+        list.into_models()
+    }
+
+    async fn get_model_list(&self) -> Result<ModelList> {
+        serde_json::from_value(self.get("/api/model", &[]).await?).context("opencode GET /api/model: unexpected response shape")
     }
 
     pub async fn health(&self) -> Result<Value> {
@@ -371,14 +383,27 @@ mod tests {
         assert_eq!(decoder.push(b"\"x.y\"}\n\n")[0].kind, "x.y");
     }
 
-    /// The shape `opencode models --verbose` prints (trimmed from opencode 2026-12).
+    /// The shape `GET /api/model` returns (trimmed from opencode 2026-12).
     #[test]
-    fn verbose_models_give_each_reference_and_its_list_price() {
-        let out = "opencode/amazon-ergo-1.0\n{\n  \"id\": \"amazon-ergo-1.0\",\n  \"providerID\": \"opencode\",\n  \"cost\": {\n    \"input\": 1.1,\n    \"output\": 3.3,\n    \"cache\": {\n      \"read\": 0.033\n    }\n  },\n  \"variants\": {}\n}\nlocal/free\n{\n  \"id\": \"free\",\n  \"providerID\": \"local\"\n}\n";
-        let models = parse_verbose_models(out).unwrap();
+    fn model_list_gives_each_enabled_reference_and_its_untiered_price() {
+        let body = json!({"location": {}, "data": [
+            {"id": "amazon-ergo-1.0", "providerID": "opencode", "enabled": true, "status": "active",
+             "cost": [{"input": 0.1, "output": 0.5, "cache": {"read": 0.01, "write": 0.125}}, {"tier": {"type": "context", "size": 100000}, "input": 0.5, "output": 2.5}]},
+            {"id": "free", "providerID": "local", "enabled": true},
+            {"id": "off", "providerID": "local", "enabled": false}]});
+        let models = serde_json::from_value::<ModelList>(body).unwrap().into_models().unwrap();
         assert_eq!(models.len(), 2);
-        assert_eq!((models[0].reference.as_str(), models[0].price.map(|p| (p.input_per_m, p.output_per_m))), ("opencode/amazon-ergo-1.0", Some((1.1, 3.3))));
+        assert_eq!((models[0].reference.as_str(), models[0].price.map(|p| (p.input_per_m, p.output_per_m))), ("opencode/amazon-ergo-1.0", Some((0.1, 0.5))));
         assert_eq!((models[1].reference.as_str(), models[1].price), ("local/free", None));
-        assert!(parse_verbose_models("x/y\n{\n  \"id\": 3\n}\n").is_err());
+        assert!(serde_json::from_value::<ModelList>(json!({"data": []})).unwrap().into_models().is_err());
+        assert!(serde_json::from_value::<ModelList>(json!({"data": [{"id": 3}]})).is_err());
+    }
+
+    /// Against the real server on this machine: `cargo test -p cockpit-agents live_models -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs the OpenCode server"]
+    async fn live_models_lists_the_servers_models() {
+        let models = list_models().await.unwrap();
+        println!("{} models, first: {:?}", models.len(), models[0]);
     }
 }

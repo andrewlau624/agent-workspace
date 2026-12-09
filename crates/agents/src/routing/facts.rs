@@ -44,6 +44,13 @@ impl<'a> ModelFactsService<'a> {
         store::set_aliases(self.db, harness, aliases)
     }
 
+    /// The names Claude Code accepts as a model (`sonnet`, ...), as last listed by `AgentService::models`; empty until it has been listed.
+    pub fn claude_models(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = store::aliases(self.db)?.into_iter().filter(|(h, _, _)| *h == Harness::ClaudeCode).map(|(_, alias, _)| alias).collect();
+        names.sort();
+        Ok(names)
+    }
+
     /// Every model that was used or has a list price, cheapest measured first, then cheapest listed,
     /// then the rest by name.
     pub fn all(&self) -> Result<Vec<ModelFacts>> {

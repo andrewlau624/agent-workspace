@@ -201,17 +201,19 @@ function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: H
 }
 
 /** The models of one harness, with what each was measured at (the composer's list for Claude Code). */
-function useHarnessModels(harness: Harness): { value: string; label: string; hint: string | null }[] {
+function useHarnessModels(harness: Harness): { models: { value: string; label: string; hint: string | null }[]; error: string | null } {
   const facts = useQuery(() => api.modelFacts(), [], "model-facts").data;
-  const listed = useQuery(() => (harness === "claude_code" ? api.modelsList() : harness === "codex" ? api.codexModels() : api.opencodeModels().then((ids) => ids.map((value) => ({ value, display_name: "", resolved_model: null as string | null })))), [harness]).data ?? [];
-  return listed
+  const query = useQuery(() => (harness === "claude_code" ? api.modelsList() : harness === "codex" ? api.codexModels() : api.opencodeModels().then((ids) => ids.map((value) => ({ value, display_name: "", resolved_model: null as string | null })))), [harness]);
+  const listed = query.data ?? [];
+  const models = listed
     .filter((m) => m.value !== "default")
     .map((m) => ({ value: m.value, label: harness === "opencode" ? modelLabel({ harness, model: m.value }) : modelName({ description: "", ...m }), hint: factsHint(factsFor(facts, harness, m.resolved_model, m.value)) }));
+  return { models, error: query.error ?? null };
 }
 
 /** A spawn_session card: the model the child runs, which the user can change before approving. */
 function ModelMenu({ harness, shown, chip, value, onPick }: { harness: Harness; shown: string | null; chip: string | null; value: string | null; onPick: (model: string | null) => void }) {
-  const models = useHarnessModels(harness);
+  const { models, error } = useHarnessModels(harness);
   return (
     <div className="ask-run-as">
       <span className="ask-quiet">Model</span>
@@ -225,7 +227,7 @@ function ModelMenu({ harness, shown, chip, value, onPick }: { harness: Harness; 
               <Icon name="updown" size="sm" />
             </span>
           }
-          items={[{ label: "As asked", checked: value === null, onSelect: () => onPick(null) }, ...models.map((m, n) => ({ label: m.label, hint: m.hint, title: m.value, section: n === 0 ? harnessName(harness) : undefined, checked: value === m.value, onSelect: () => onPick(m.value) }))]}
+          items={[{ label: "As asked", checked: value === null, onSelect: () => onPick(null) }, ...(error ? [{ label: `Could not list ${harnessName(harness)} models`, title: error, disabled: true, onSelect: () => {} }] : []), ...models.map((m, n) => ({ label: m.label, hint: m.hint, title: m.value, section: n === 0 ? harnessName(harness) : undefined, checked: value === m.value, onSelect: () => onPick(m.value) }))]}
         />
       </span>
       {chip && <Chip>{chip}</Chip>}
