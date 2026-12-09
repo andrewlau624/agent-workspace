@@ -10,6 +10,7 @@ import { useAction, useQuery } from "../../../lib/hooks";
 import { prIntents } from "../../../lib/intent";
 import { ago, baseName, prTone } from "../../../lib/model";
 import { conversation } from "./conversation";
+import { PrFiles } from "./PrFiles";
 import type { Finding, Severity } from "../../../rrw/types";
 import type { ActivityItem, SessionChanges, WorkItem } from "../../../types";
 import { Counts } from "../Work";
@@ -290,23 +291,7 @@ export function PullRequest({ pr, projectId, sessionId, changes }: { pr: WorkIte
         </>
       )}
 
-      {tab === "files" && (
-        <>
-          {d && d.files.length === 0 && <Empty>No files changed</Empty>}
-          {d && d.files.length > 0 && (
-            <ul className="prx-list" aria-label="Files">
-              {d.files.map((f) => (
-                <li key={f.path} className="prx-check">
-                  <span className="prx-name" title={f.path}>
-                    {f.path}
-                  </span>
-                  <Counts add={f.additions} del={f.deletions} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
+      {tab === "files" && d && <PrFiles key={`${d.repo}#${d.number}@${d.head_sha}`} pr={d} />}
 
       {tab === "checks" && (
         <>

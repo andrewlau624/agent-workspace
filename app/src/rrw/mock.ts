@@ -1,5 +1,6 @@
 // In-memory reviews and wiki for the browser preview (`bun run dev:mock`). Same contract as rrwReal.
 import type { RrwBackend } from "./api";
+import type { FileChange } from "../liveTypes";
 import type { Finding, PrDetails, Review, WikiPage, WikiProgress, WikiState } from "./types";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
@@ -66,6 +67,20 @@ function prSample(repo: string, number: number): PrDetails {
     ],
     analysis: analyses.get(`${repo}#${number}@${head}`) ?? null,
   };
+}
+/** Hunks for each file of `prSample`, consistent with its +/- counts only in shape. */
+function prDiffSample(repo: string, number: number): FileChange[] {
+  const hunk = (start: number, lines: string[]) => ({ old_start: start, old_lines: lines.filter((l) => !l.startsWith("+")).length, new_start: start, new_lines: lines.filter((l) => !l.startsWith("-")).length, lines });
+  return prSample(repo, number).files.map((f) => ({
+    path: f.path,
+    status: f.deletions === 0 ? "added" : "modified",
+    insertions: f.additions,
+    deletions: f.deletions,
+    binary: false,
+    hunks: f.path.endsWith("cursor.ts")
+      ? [hunk(1, ["+export interface Cursor {", "+  createdAt: string;", "+  id: string;", "+}", "+", "+export function encodeCursor(c: Cursor): string {", "+  return Buffer.from(JSON.stringify(c)).toString(\"base64url\");", "+}"])]
+      : [hunk(40, ["   const rows = await store.list({", "-    offset: page * limit,", "+    after: cursor ? decodeCursor(cursor) : undefined,", "     limit,", "   });"])],
+  }));
 }
 analyses.set("acme/ledger-api#431@4be09d13", {
   head_sha: "4be09d13",
@@ -188,6 +203,7 @@ export const rrwMock: RrwBackend = {
     }
     return delay(pr);
   },
+  prDiff: (repo, number) => delay(prDiffSample(repo, number)),
   onReviewFinished: reviewFinished.on,
 
 

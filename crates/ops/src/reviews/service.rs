@@ -12,6 +12,7 @@ use crate::work_items::{WorkItemKind, WorkItemService};
 use crate::workflows::review::{git, range, MAX_DIFF_CHARS};
 use crate::workflows::AgentRunner;
 use anyhow::{bail, ensure, Context, Result};
+use cockpit_core::patch::FileChange;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use serde::Deserialize;
@@ -410,10 +411,22 @@ impl<'a> ReviewService<'a> {
 
     /// The pull request as GitHub has it now, with its analysis when one exists for the head
     /// commit. `analyze` generates a missing one (one cheap model call over the diff).
-    pub fn pr_details(&self, repo: &str, number: i64, analyze: bool) -> Result<PrDetails> {
+    /// Refuses a number the work items track as an issue: it has nothing a pull request view shows.
+    fn require_pr(&self, repo: &str, number: i64) -> Result<()> {
         if WorkItemService::new(self.db).github_kind(repo, number)? == Some(WorkItemKind::Issue) {
             bail!("{repo}#{number} is an issue, not a pull request: it has no diff, checks or reviews to show");
         }
+        Ok(())
+    }
+
+    /// The pull request's diff as GitHub has it now, one entry per file with its hunks.
+    pub fn pr_diff(&self, repo: &str, number: i64) -> Result<Vec<FileChange>> {
+        self.require_pr(repo, number)?;
+        Ok(cockpit_core::patch::parse_patch(&self.gh.pr_diff(repo, number)?))
+    }
+
+    pub fn pr_details(&self, repo: &str, number: i64, analyze: bool) -> Result<PrDetails> {
+        self.require_pr(repo, number)?;
         let mut pr = self.gh.pr_view(repo, number)?;
         pr.analysis = self.store().analysis(repo, number, &pr.head_sha)?;
         if pr.analysis.is_some() || !analyze {
@@ -628,5 +641,15 @@ mod tests {
         assert_eq!(calls(tmp.path()), "");
         // A pull request is still read.
         assert_eq!(svc.pr_details("acme/api", 7, false).unwrap().number, 7);
+    }
+
+    #[test]
+    fn pr_diff_splits_ghs_diff_into_files() {
+        let (tmp, db) = crate::test_db();
+        let runner = FakeAgentRunner::default();
+        let svc = ReviewService::new(&db, &runner, fake_gh(tmp.path(), "sha1"), Config::default());
+        std::fs::write(tmp.path().join("diff.txt"), "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n fn a() {}\n+fn b() {}\n").unwrap();
+        let files = svc.pr_diff("acme/api", 7).unwrap();
+        assert_eq!((files.len(), files[0].path.as_str(), files[0].insertions, files[0].hunks[0].lines.len()), (1, "a.rs", 1, 2));
     }
 }

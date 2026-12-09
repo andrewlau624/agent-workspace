@@ -2,6 +2,7 @@
 //! parse → service → shape. No logic here. Contract: app/WIRING.md, "Reviews, wiki".
 use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
+use cockpit_core::patch::FileChange;
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
 use cockpit_ops::reviews::{AddressRequest, Finding, Gh, GhError, PostOutcome, PrDetails, Review, ReviewFilter, ReviewRequest, ReviewService};
@@ -98,6 +99,13 @@ pub async fn review_post(db: State<'_, Db>, finding_ids: Vec<String>) -> CmdResu
 pub async fn pr_details(db: State<'_, Db>, repo: String, number: i64, analyze: Option<bool>) -> CmdResult<PrDetails> {
     let db = db.inner().clone();
     blocking(move || logged(&db, "rrw.pr_details", with_reviews(&db, |svc| svc.pr_details(&repo, number, analyze.unwrap_or(false))))).await
+}
+
+/// The pull request's diff through `gh pr diff`, split into files with hunks.
+#[tauri::command]
+pub async fn pr_diff(db: State<'_, Db>, repo: String, number: i64) -> CmdResult<Vec<FileChange>> {
+    let db = db.inner().clone();
+    blocking(move || logged(&db, "rrw.pr_diff", with_reviews(&db, |svc| svc.pr_diff(&repo, number)))).await
 }
 
 // ───────── wiki ─────────

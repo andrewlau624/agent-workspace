@@ -18,6 +18,7 @@ import type {
   WikiRequest,
   WikiState,
 } from "./types";
+import type { FileChange } from "../liveTypes";
 
 type Unsubscribe = () => void;
 
@@ -37,6 +38,8 @@ export interface RrwBackend {
   reviewPost(findingIds: string[]): Promise<PostOutcome>;
   /** Pull request details; `analyze` generates the analysis when none is cached for the head commit (one cheap model call). */
   prDetails(repo: string, number: number, analyze?: boolean): Promise<PrDetails>;
+  /** The pull request's diff (`gh pr diff`), one entry per file with its hunks. */
+  prDiff(repo: string, number: number): Promise<FileChange[]>;
   /** A review run ended (the same `Review` `reviewRun` resolves with). */
   onReviewFinished(callback: (review: Review) => void): Unsubscribe;
 
@@ -77,6 +80,7 @@ export const rrwReal: RrwBackend = {
   reviewSendToAgent: (findingIds, sessionId) => invoke("review_send_to_agent", { findingIds, sessionId: sessionId ?? null }),
   reviewPost: (findingIds) => invoke("review_post", { findingIds }),
   prDetails: (repo, number, analyze) => invoke("pr_details", { repo, number, analyze: analyze ?? null }),
+  prDiff: (repo, number) => invoke("pr_diff", { repo, number }),
   onReviewFinished: (callback) => on(REVIEW_FINISHED, callback),
 
 

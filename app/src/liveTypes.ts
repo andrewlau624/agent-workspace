@@ -251,7 +251,7 @@ export interface RewindOutcome {
   prompt: string; // the prompt that was rewound to, to put back in the composer
 }
 
-// ── the Changes tab: cockpit_agents::changes (what the session's folder differs in from its base) ──
+// ── the Changes tab and a pull request's Files: cockpit_core::patch (a session's folder against its base, or `gh pr diff`) ──
 export interface FileChange {
   path: string; // relative to the repository root
   status: "added" | "modified" | "deleted" | "renamed";

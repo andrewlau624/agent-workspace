@@ -221,6 +221,7 @@ pub fn run() {
             rrw::review_send_to_agent,
             rrw::review_post,
             rrw::pr_details,
+            rrw::pr_diff,
             rrw::wiki_generate,
             rrw::wiki_status,
             rrw::wiki_list,
