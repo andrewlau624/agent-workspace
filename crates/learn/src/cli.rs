@@ -30,7 +30,9 @@ pub enum LearnCmd {
         /// Skill that was in use when the correction was made.
         #[arg(long)]
         skill: Option<String>,
-        #[arg(long)]
+        /// The session the correction is about; defaults to the Claude Code session running the command
+        /// (`CLAUDE_CODE_SESSION_ID`), so a note from an automation's session can improve that automation.
+        #[arg(long, env = "CLAUDE_CODE_SESSION_ID")]
         session: Option<String>,
     },
     /// Show the correction queue.
