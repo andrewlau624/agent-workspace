@@ -386,7 +386,7 @@ impl CockpitMcp {
             Err(e) => failed(e),
         }
     }
-    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Pick the agent profile whose description fits the task and is the cheapest that does it well (list_agents gives each profile's when-to-use description and its model's measured speed and cost): a cheap profile for search or mechanical work, a strong one for planning, review or hard debugging. For a short subtask whose result you need before you go on, prefer your Agent tool, which offers the same Claude Code profiles as subagents in your own session. Use a child for longer work that should run on its own branch, or for a profile on another harness. A harness ('claude_code', 'opencode' or 'codex') and a model override the profile's: harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (Claude Code children take both; Codex children take images but not PDFs; OpenCode children take neither). When you name no model and usage is near the plan's limit, the child runs on the user's first fallback model (list_agents' routing says when and compares speed and cost); a model you name always wins. By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
+    #[tool(description = "Start a child session: another agent that works on one task in parallel with you, in its own git worktree of this repository on a new branch cut from your current branch (your uncommitted changes are not there). Give it a complete, self-contained task prompt; it knows nothing of this conversation. Pick the agent profile whose description fits the task and is the cheapest that does it well (list_agents gives each profile's when-to-use description and its model's measured speed and cost): a cheap profile for search or mechanical work, a strong one for planning, review or hard debugging. For a short subtask whose result you need before you go on, prefer your Agent tool, which offers the same Claude Code profiles as subagents in your own session. Use a child for longer work that should run on its own branch, or for a profile on another harness. A harness ('claude_code', 'opencode' or 'codex') and a model override the profile's: harness 'opencode' with model 'opencode-go/<model>' runs it on OpenCode. Pass harness and model (list_agents lists each harness's models) to run a task on a cheaper or faster model than yours when it does not need a strong one. Work that already has its context (a known bug with a repro, a plan to carry out, a follow-up in the same files) goes to a cheaper model (sonnet, or a listed OpenCode or Codex model); keep opus for open-ended diagnosis, planning and review. When the user names an agent or a model (\"use deepseek\", \"run it on OpenCode\"), call list_agents first to get the exact profile name or model id. With nothing named, the user's default child agent is used, else a session like yours. images takes absolute paths of png, jpg, gif, webp or pdf files; parent_images: true passes on the images the user pasted into your chat in their latest message that had any (Claude Code children take both; Codex children take images but not PDFs; OpenCode children take neither). When you name no model and usage is near the plan's limit, the child runs on the user's first fallback model (list_agents' routing says when and compares speed and cost); a model you name always wins. By default the user is asked to approve first, which can take a while. Only a few children may run at once; when the limit is reached this fails and says so. Returns the child's session id; use list_child_sessions to see its state and read its result.")]
     async fn spawn_session(&self, Parameters(p): Parameters<SpawnSessionParams>) -> Result<CallToolResult, McpError> {
         match self.tools.spawn_session(&p).await {
             Ok(out) => ok(out),
@@ -449,6 +449,9 @@ impl HarnessModels {
         json!({ "installed": self.installed, "models": models, "models_error": models_error })
     }
 }
+
+/// How to choose a model when delegating; in `list_agents`' answer and the `spawn_session` description.
+const DELEGATION_GUIDANCE: &str = "Work that already has its context (a known bug with a repro, a plan to carry out, a follow-up in the same files) goes to a cheaper model (sonnet, or a listed OpenCode or Codex model); keep opus for open-ended diagnosis, planning and review.";
 
 /// What the user picked on a `spawn_session` approval card (the answer's `run_as`): another agent
 /// (`profile_id`, or `like_parent`) and/or another model (`harness` + `model`).
@@ -646,7 +649,7 @@ impl Tools {
         let agent = |p: &crate::profiles::types::Profile| {
             let model_facts = match &p.input.model {
                 Some(model) => facts_json(&facts.get(&ModelRef { harness: p.input.harness, model: model.clone() })),
-                None => json!({ "summary": "no model pinned: runs the harness's default model (as a subagent, your model)" }),
+                None => json!({ "summary": "no model pinned: runs the harness's default model (as a child session)" }),
             };
             json!({
                 "id": p.id, "name": p.input.name, "description": p.input.description, "harness": p.input.harness, "model": p.input.model, "effort": p.input.effort,
@@ -662,6 +665,8 @@ impl Tools {
             "default_child_agent": default,
             "usage": usage,
             "routing": { "prefer_fallback_at_percent": routing.prefer_fallback_at, "active": routing.active, "fallback_models": fallbacks, "guidance": routing.guidance },
+            "delegation_guidance": DELEGATION_GUIDANCE,
+            "claude_code": { "installed": true, "models": ModelFactsService::new(&self.db).claude_models()? },
             "opencode": opencode.to_json(),
             "codex": codex.to_json(),
         }))

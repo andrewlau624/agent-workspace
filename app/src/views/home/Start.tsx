@@ -5,6 +5,7 @@ import { Page } from "../../components/layout";
 import { Chip, Icon, Menu, type MenuItem } from "../../components/ui";
 import { preflightLines } from "../../lib/connectorPicker";
 import { useQuery } from "../../lib/hooks";
+import { modelLabel } from "../../lib/routing";
 import { baseName, HARNESS_LABEL, isScratch, modelName, recentFolders } from "../../lib/model";
 import type { Harness } from "../../types";
 import type { ProfileEntry } from "../../agentsApi";
@@ -82,6 +83,17 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
       ...(codexModels.data ?? []).map((m) => ({ label: modelName(m), title: m.description || undefined, checked: m.value === codexModel, onSelect: () => setCodexModel(m.value) })),
     ],
   };
+  // OpenCode's models are `providerID/modelID`; null = OpenCode's own default.
+  const [opencodeModel, setOpencodeModel] = useState<string | null>(null);
+  const opencodeModels = useQuery(() => (harness === "opencode" ? api.opencodeModels() : Promise.resolve([])), [harness]);
+  const opencodeControl: Control = {
+    label: opencodeModel ? modelLabel({ harness: "opencode", model: opencodeModel }) : "OpenCode default",
+    items: [
+      { label: "OpenCode default", section: "Model", checked: opencodeModel === null, onSelect: () => setOpencodeModel(null) },
+      ...(opencodeModels.error ? [{ label: "Could not list OpenCode models", title: opencodeModels.error, disabled: true, onSelect: () => {} }] : []),
+      ...(opencodeModels.data ?? []).map((m) => ({ label: modelLabel({ harness: "opencode", model: m }), title: m, checked: m === opencodeModel, onSelect: () => setOpencodeModel(m) })),
+    ],
+  };
   // OpenCode takes no attachments; Codex takes images (a PDF is refused when the session starts).
   const takesFiles = harness !== "opencode";
 
@@ -94,7 +106,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     setDraft("");
     setAttached([]);
     const where = startFolder(picked, places);
-    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : harness === "codex" ? codexModel : null, permissionMode: plan ? "plan" : choice.mode, profileId, connectorsOff, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
+    app.start({ prompt, cwd: where.cwd, folder: where.folder, workItemId: project?.id, workspaceId: where.workspaceId, harness, model: harness === "claude_code" ? choice.model : harness === "codex" ? codexModel : opencodeModel, permissionMode: plan ? "plan" : choice.mode, profileId, connectorsOff, attachments: files.map(({ media_type, data, name }) => ({ media_type, data, name })) }).then(
       () => setConnectorsOff([]),
       () => (putDraft(key, prompt), setAttached((now) => (now.length ? now : files))),
     );
@@ -114,9 +126,9 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
     { label: "New project…", icon: "plus", onSelect: app.newProject },
   ];
   const agentItems: MenuItem[] = [
+    ...HARNESSES.map((h, n) => ({ label: HARNESS_LABEL[h], section: n === 0 ? "Harness" : undefined, checked: !profileId && h === harness, onSelect: () => (setProfileId(null), setHarness(h)) })),
     ...(profiles.data ?? []).map((p: ProfileEntry, n) => ({ label: p.name, title: p.description, section: n === 0 ? "Agent" : undefined, checked: p.id === profileId, onSelect: () => (setProfileId(p.id), setHarness(p.harness)) })),
     { label: "No agent", checked: !profileId, onSelect: () => setProfileId(null) },
-    ...HARNESSES.map((h, n) => ({ label: HARNESS_LABEL[h], section: n === 0 ? "Harness" : undefined, checked: !profileId && h === harness, onSelect: () => (setProfileId(null), setHarness(h)) })),
   ];
   const chip = (label: string, title?: string) => (
     <span className="composer-chip" title={title}>
@@ -141,7 +153,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
           sendMenu={[{ label: "Start in plan mode", onSelect: () => send(true) }]}
           tools={
             <>
-              <SettingsMenu model={harness === "claude_code" ? model : harness === "codex" ? codexControl : { label: "", items: [] }} mode={mode} />
+              <SettingsMenu model={harness === "claude_code" ? model : harness === "codex" ? codexControl : opencodeControl} mode={mode} />
               <span data-pick="folder">
                 <Menu align="start" label="Where it runs" items={folderItems} trigger={chip(folder ? (place?.label ?? baseName(folder)) : picked === undefined && startsAt.data?.repo ? `${baseName(startsAt.data.repo)} · new worktree` : "No folder", folder ?? undefined)} />
               </span>
@@ -151,7 +163,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
                 </span>
               )}
               <span data-pick="agent">
-                <Menu align="start" label="Agent" items={agentItems} trigger={chip(profile?.name ?? HARNESS_LABEL[harness])} />
+                <Menu align="start" label="Agent" items={agentItems} trigger={chip(profile ? (harness === "claude_code" ? profile.name : `${profile.name} · ${HARNESS_LABEL[harness]}`) : HARNESS_LABEL[harness])} />
               </span>
               <button type="button" className="menu-trigger" data-pick="connectors" aria-label="Connectors for this session" onClick={() => setPicking(true)}>
                 {chip(connectorsOff.length ? `${connectorsOff.length} connector${connectorsOff.length === 1 ? "" : "s"} off` : "Connectors")}
