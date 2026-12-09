@@ -43,7 +43,7 @@ impl Gh {
 
     /// Open pull requests (`what`: `prs`) or issues (`issues`) the user is involved in, across GitHub. Read only.
     pub fn search_open(&self, what: &str, limit: u32) -> Result<Vec<Value>> {
-        let fields = if what == "prs" { "number,title,url,repository,state,isDraft" } else { "number,title,url,repository,state" };
+        let fields = if what == "prs" { "number,title,url,repository,state,isDraft,updatedAt" } else { "number,title,url,repository,state,updatedAt" };
         let raw = self.ok(&["search", what, "--involves", "@me", "--state", "open", "--json", fields, "--limit", &limit.to_string()])?;
         serde_json::from_str(raw.trim()).with_context(|| format!("gh search {what} did not print a JSON list"))
     }

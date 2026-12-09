@@ -131,6 +131,43 @@ fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue(
 }
 
 #[test]
+fn linear_issues_carry_their_cycle_phase_and_list_the_current_cycle_first() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let day = chrono::Duration::days(1);
+    let now = chrono::Utc::now();
+    let at = |d: chrono::DateTime<chrono::Utc>| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let cycle = |n: i64, from: i64, to: i64| json!({ "number": n, "name": null, "starts_at": at(now + day * from as i32), "ends_at": at(now + day * to as i32) });
+    let issue = |id: &str, updated: i64, cycle: serde_json::Value| json!({ "identifier": id, "title": id, "url": format!("https://linear.app/acme/issue/{id}"), "updated_at": at(now - day * updated as i32), "cycle": cycle });
+    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [
+        issue("ENG-1", 1, cycle(13, -20, -6)),
+        issue("ENG-2", 2, serde_json::Value::Null),
+        issue("ENG-3", 90, cycle(14, -6, 8)),
+        issue("ENG-4", 3, cycle(15, 8, 22)),
+        issue("ENG-5", 1, cycle(14, -6, 8)),
+        // Absent fields (an older cached answer, or a model that left them out) are tolerated.
+        { "identifier": "ENG-6", "title": "Bare", "url": "https://linear.app/acme/issue/ENG-6" },
+        // A cycle whose times are not times is dropped, the issue kept.
+        issue("ENG-7", 4, json!({ "number": 9, "starts_at": "soon", "ends_at": "later" })),
+    ] })));
+    let found = svc.candidates("linear", false).unwrap();
+    let got: Vec<_> = found.iter().map(|c| (c.identifier.as_str(), c.cycle.as_ref().map(|c| c.number), c.cycle_phase)).collect();
+    use super::CyclePhase::*;
+    assert_eq!(got, [("ENG-5", Some(14), Some(Current)), ("ENG-3", Some(14), Some(Current)), ("ENG-4", Some(15), Some(Upcoming)), ("ENG-2", None, None), ("ENG-7", None, None), ("ENG-6", None, None), ("ENG-1", Some(13), Some(Past))]);
+    assert!(found[0].updated_at.as_deref().is_some_and(|u| u.ends_with('Z')));
+    // ENG-3 is 90 days quiet but in the current cycle: not stale. ENG-1 is recent: not stale.
+    assert!(found.iter().all(|c| !c.stale), "{:?}", found.iter().map(|c| (&c.identifier, c.stale)).collect::<Vec<_>>());
+    let now = chrono::Utc::now();
+    let old = (now - chrono::Duration::days(crate::project_sources::service::STALE_AFTER_DAYS + 1)).to_rfc3339();
+    assert!(crate::project_sources::service::is_stale(Some(&old), None, now).unwrap());
+    assert!(crate::project_sources::service::is_stale(Some(&old), Some(Past), now).unwrap());
+    assert!(!crate::project_sources::service::is_stale(Some(&old), Some(Current), now).unwrap());
+    assert!(!crate::project_sources::service::is_stale(None, None, now).unwrap());
+    assert!(runner.requests.lock().unwrap()[0].prompt.contains("cycle"), "the read asks for each issue's cycle");
+}
+
+#[test]
 fn github_candidates_come_from_gh_search() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
