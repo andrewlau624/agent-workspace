@@ -99,9 +99,29 @@ and failures go to the `errors` table.
 |---|---|---|
 | notify | 2 s | `NotifyService::drain` with the ops crate's `OsascriptNotifier`: one macOS banner per attention item worth one, not yet announced; then the Dock badge (count of `needs_you`) when it changed |
 | tick | 30 s | `ops::tick`: scheduler pass; due workflow runs start on their own threads |
-| github | 30 s | `ops::github_poll`: `GithubService::sync` (no repos configured: nothing) |
+| github | 30 s | `ops::github_poll`: `GithubService::sync` (no repos configured: nothing); then `check_watches::settle` (below) |
 | drain | 5 min (first after 1 min) | `learn::process`, then `insight::process` (`skills ingest`, `brag process`). These call a model. |
 | collect | 30 min (first after 3 min) | `insight::collect` (`brag collect`, `skills outcomes`; `gh`, read-only) |
+
+### Waiting on CI (`check_watches.rs`, `cockpit_agents::check_watch`)
+
+An agent waiting on a pull request's checks calls the cockpit MCP tool `watch_checks(pr)` instead of polling `gh`, then
+goes on or ends its turn. The tool writes a `check_watches` row (agents crate, migration 010: session, `owner/name`,
+number, canonical URL, `created_at`; calling it again re-arms it). After every GitHub poll the app's
+`check_watches::settle` reads each watch, asks ops `WorkItemService::checks_outcome(repo, number, created_at)` and, for
+an outcome with news (`ChecksOutcome::news`), calls `AgentService::settle_check_watch`: the watch is deleted (unless
+re-armed since it was read), a `Notice` next-turn note names the pull request and the outcome, and the session gets a
+turn ("News about the CI checks you are watching (see the note).") the same way a parent hears from its children:
+queued behind a running turn, a turn of its own when it rests, and with its next turn when it is stopped, done, in a
+terminal or on another harness.
+
+- Outcomes: `Passed`, `Failed` (the failed checks' names) once no check is queued or running; `Ended` when the pull
+  request closed or merged; `NotFollowed` when its repository is not linked, or a sync since the watch did not track it.
+  `Running` (a check not completed, or none reported yet) and `NotReadYet` wait.
+- Only checks read by a sync that started after the watch count (`github_repos.last_ok_at > created_at`), so the
+  previous commit's finished checks never answer a watch made right after a push. `last_ok_at` moves at most once a
+  minute on an unchanged repo, so the first answer can take up to about 90 s.
+- Not built: a UI for watches, and a pull request whose repository has no CI at all waits until it closes.
 
 ## Environment (`boot.rs`)
 
@@ -711,7 +731,8 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
 - `SessionLink`: `{ session_id, parent_session_id, kind: "child" | "fork" | null, child_ids, profile_id, profile_name }`,
   for every session that has a parent, children or a profile. `sessionsList` is unchanged: join by `session_id` to indent
   children under their parent and to show each session's agent. A fork (`sessionFork`) is `kind: "fork"`.
-- The agent's side: the cockpit MCP server has `spawn_session(prompt, profile?)` and `list_child_sessions()`. With
+- The agent's side: the cockpit MCP server has `spawn_session(prompt, profile?)` and `list_child_sessions()` (whose
+  description tells the agent it is woken by its children's news, so not to poll it). With
   `ChildSettings.require_approval` (default true) `spawn_session` first files a decision card (`kind: "decision"`, payload
   `{ tool: "spawn_session", question, options: ["Start it", "Don't start it"], context: <the task>, profile }`, answered
   like any decision with `{"choice": "Start it"}`); the child shows as `awaiting_approval`, then `queued`. The app starts

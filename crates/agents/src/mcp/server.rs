@@ -8,6 +8,7 @@
 //! sessions), then `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` in case a harness provides one,
 //! and otherwise the most recently active session the hooks recorded for this project directory.
 use anyhow::{Context, Result};
+use crate::check_watch::CheckWatchService;
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::types::{InboxKind, InboxState, NotifyLevel, SessionState};
@@ -263,6 +264,12 @@ pub struct PublishArtifactParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct WatchChecksParams {
+    /// The pull request's link, e.g. https://github.com/owner/name/pull/123.
+    pub pr: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct LinkToProjectParams {
     /// What it is: `github` (an issue or pull request URL), `linear` (a Linear issue URL), `url` (any other web page), `file` or `folder` (an absolute path).
     pub kind: String,
@@ -402,9 +409,17 @@ impl CockpitMcp {
         }
     }
 
-    #[tool(description = "List the child sessions you started with spawn_session: each one's state (awaiting_approval, queued, starting, started, denied, failed), its session's state (working, waiting, background, idle, done, failed), its branch and worktree, its result (its last message) once it is idle or done, and its stop (cause, detail, retry time) when it stopped on its own. You are also told on your next turn when a child finishes or stops.")]
+    #[tool(description = "List the child sessions you started with spawn_session: each one's state (awaiting_approval, queued, starting, started, denied, failed), its session's state (working, waiting, background, idle, done, failed), its branch and worktree, its result (its last message) once it is idle or done, and its stop (cause, detail, retry time) when it stopped on its own. When a child finishes its turn or stops you get a message about it: Agent Cockpit wakes you with it when your turn has ended, or queues it behind your current turn (a session in a terminal or on another harness gets it with its next message). So do not call this in a loop or sleep waiting for a child: go on with other work or end your turn.")]
     async fn list_child_sessions(&self) -> Result<CallToolResult, McpError> {
         match self.tools.list_child_sessions() {
+            Ok(out) => ok(out),
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(description = "Wait for a pull request's CI checks without holding your turn. Call it with the pull request's link after you push to it or open it, then go on with work that does not depend on CI, or end your turn. Agent Cockpit reads the checks through its own GitHub poll (about every 30 seconds) and, once every check has completed, sends you one message naming the pull request and whether they passed or which failed; you are also told if the pull request is closed or merged first, or if Agent Cockpit does not follow its repository. Never poll CI yourself: no sleep loops, no repeated gh run view or gh pr checks, no --watch. Call it again after a new push to wait for the new checks.")]
+    async fn watch_checks(&self, Parameters(p): Parameters<WatchChecksParams>) -> Result<CallToolResult, McpError> {
+        match self.tools.watch_checks(&p.pr) {
             Ok(out) => ok(out),
             Err(e) => failed(e),
         }
@@ -672,6 +687,13 @@ impl Tools {
         }))
     }
 
+    /// Records that the calling session waits on a pull request's checks; the app tells it when they finish.
+    pub fn watch_checks(&self, pr: &str) -> Result<String> {
+        let session = self.session_id().context("watch_checks only works inside a session Agent Cockpit knows about")?;
+        let watch = CheckWatchService::new(&self.db).watch(&session, pr)?;
+        Ok(format!("Watching the checks of {}. You will get one message when they have all finished (passed, or which failed), or when the pull request closes or merges. Do not poll CI: go on with work that does not depend on it, or end your turn.", watch.url))
+    }
+
     pub fn list_child_sessions(&self) -> Result<String> {
         let parent = self.session_id().context("list_child_sessions only works inside a session Agent Cockpit knows about")?;
         let children = crate::children::ChildService::new(&self.db).list(&parent)?;
@@ -699,7 +721,7 @@ fn facts_json(f: &ModelFacts) -> Value {
 
 #[tool_handler(
     name = "cockpit",
-    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing. The user's agent profiles are also your Agent tool's subagents: delegate a self-contained subtask to the one whose description fits, the cheapest that does it well (a cheap one for searching or mechanical work, a strong one for planning, review and hard debugging), and keep the conversation's own model for the work only it can do; wiki_search looks things up in the project's generated wiki."
+    instructions = "Agent Cockpit: reach the user who is supervising this session. request_decision asks and waits; notify tells without waiting; publish_artifact saves an explanation they will read; learn records a correction or preference; automation_propose proposes a scheduled or triggered automation for them to approve; spawn_session starts a child session on a task in its own worktree (list_agents shows which agents and models it can run as) and list_child_sessions reads how your children are doing; watch_checks tells you when a pull request's CI checks finish, so you never poll CI. The user's agent profiles are also your Agent tool's subagents: delegate a self-contained subtask to the one whose description fits, the cheapest that does it well (a cheap one for searching or mechanical work, a strong one for planning, review and hard debugging), and keep the conversation's own model for the work only it can do; wiki_search looks things up in the project's generated wiki."
 )]
 impl ServerHandler for CockpitMcp {}
 
@@ -734,6 +756,19 @@ mod tests {
         assert_eq!((item.payload["level"].as_str(), item.payload["source"].as_str()), (Some("warning"), Some("mcp")));
         assert!(tools.notify("  ", NotifyLevel::Info).is_err());
         assert_eq!(item.work_item_id, None, "a session in no project");
+    }
+
+    #[test]
+    fn watch_checks_records_the_callers_watch() {
+        let (_dir, db, tools) = tools(Some("s1"));
+        crate::init(&db).unwrap();
+        let out = tools.watch_checks("https://github.com/acme/app/pull/7").unwrap();
+        assert!(out.starts_with("Watching the checks of https://github.com/acme/app/pull/7.") && out.contains("Do not poll CI"), "{out}");
+        let watches = CheckWatchService::new(&db).list().unwrap();
+        assert_eq!(watches.iter().map(|w| (w.session_id.as_str(), w.repo.as_str(), w.number)).collect::<Vec<_>>(), [("s1", "acme/app", 7)]);
+        assert!(tools.watch_checks("https://github.com/acme/app/issues/7").is_err());
+        let (_other, _, nobody) = self::tools(None);
+        assert!(nobody.watch_checks("https://github.com/acme/app/pull/7").unwrap_err().to_string().contains("only works inside a session"));
     }
 
     #[test]
