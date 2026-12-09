@@ -8,7 +8,7 @@ license.workspace = true
 anyhow = "1.0.105"
 chrono = "0.4.45"
 clap = { version = "4.6.10", features = ["derive"] }
-cockpit-core = { version = "0.3.0", path = "../core" }
+cockpit-core = { version = "0.4.0", path = "../core" }
 regex = "1.13.2"
 rusqlite = "0.43.0"
 serde = { version = "1.0.229", features = ["derive"] }

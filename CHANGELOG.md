@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+
+### Fixed
+
+- The app no longer bogs down until chats stop loading and messages stop sending. Views re-read on every change, each re-read ran git again, and a new read never cancelled the one before it, so reads piled up (hundreds of blocked threads, 1000% CPU). Each view now re-reads only when what it shows changes, git's answers are kept until a checkout changes, and one read per view runs at a time.
+- "Unable to open database file": the app ran out of the 256 open files a Mac app gets from the Dock. It now raises its limit at launch.
+- A pull request that merges or closes stays listed and shows Merged or Closed, instead of disappearing (it was archived the moment its work finished; archiving is now only yours to do).
+
+### Added
+
+- Terminals in any worktree of a chat's repositories: the Terminal tab lists this chat's place, its pull requests' worktrees (yours too), folders and every worktree of each repo. Open several side by side, or "Run…" one command in each chosen place (one command per repo, remembered; suggestions from package.json scripts and Makefile targets).
+
+### Changed
+
+- Easier to read: pull request and issue descriptions, comments, inbox questions, check names and review findings are set in body text at full ink, with only the author and time lines in grey; diff code reads in ink on its tint, with the +/- sign in colour.
+
 ## 0.3.0 (2026-12-09)
 
 ### Added

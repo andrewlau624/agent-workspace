@@ -8,7 +8,7 @@ license.workspace = true
 anyhow = "1.0.105"
 chrono = "0.4.45"
 clap = { version = "4.6.10", features = ["derive"] }
-cockpit-core = { version = "0.3.0", path = "../core" }
+cockpit-core = { version = "0.4.0", path = "../core" }
 dirs = "7.0.0"
 glob = "0.3.4"
 portable-pty = "0.9.0"
