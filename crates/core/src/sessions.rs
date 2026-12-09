@@ -140,6 +140,11 @@ impl<'a> SessionService<'a> {
         Ok(self.db.conn()?.query_row(&format!("SELECT {COLS} FROM sessions WHERE id = ?1"), [id], from_row).optional()?)
     }
 
+    /// The session that started it (a child or a fork), if any.
+    pub fn parent_of(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.db.conn()?.prepare_cached("SELECT parent_session_id FROM sessions WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten())
+    }
+
     /// Most recently updated first. Leaves out archived sessions and the sessions of archived work items.
     pub fn list(&self, state: Option<SessionState>, limit: u32) -> Result<Vec<Session>> {
         let conn = self.db.conn()?;

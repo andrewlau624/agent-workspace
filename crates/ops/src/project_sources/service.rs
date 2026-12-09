@@ -269,6 +269,12 @@ impl<'a> ProjectSources<'a> {
                 Err(e) => report.skipped.push(format!("GitHub could not be read for {repo} {branch}: {}", first_line(&e.to_string()))),
             }
         }
+        // The pull requests its sessions (and their children) acted on: their transcripts' pr-links. Rule 2 of the work
+        // graph homes them to this project already; attaching makes the membership explicit and tracked.
+        let links = SessionLinkService::new(self.db);
+        for s in &sessions {
+            found.extend(links.of_session(&s.id)?.into_iter().map(|l| (l.url, String::new(), None)));
+        }
         let store = WorkItemStore { db: self.db };
         for (url, title, state) in found {
             let Some((repo, number, _, canonical)) = github_item(&url) else { continue };

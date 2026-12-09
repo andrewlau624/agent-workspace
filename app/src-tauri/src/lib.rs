@@ -21,6 +21,7 @@ mod rrw;
 mod types;
 mod updates;
 mod watch;
+mod work_graph;
 // Profiles, connectors, children (app/WIRING.md).
 mod children;
 mod connector_controls;
@@ -181,6 +182,7 @@ pub fn run() {
             ops::project_generate_identity,
             ops::project_generate_links,
             chat_links::sessions_tickets,
+            work_graph::work_rows,
             ops::project_place,
             ops::project_places,
             ops::session_places,

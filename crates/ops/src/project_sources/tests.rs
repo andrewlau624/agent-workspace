@@ -306,3 +306,28 @@ fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
     assert!(svc.chat_tickets("in-project").unwrap().is_empty());
     assert_eq!(runner.requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_project_attaches_the_pull_requests_its_chats_acted_on() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Review fixes").unwrap();
+    let other = WorkItemService::new(&db).create("Elsewhere").unwrap();
+    // A chat in a scratch folder: no branch to ask GitHub about, only its transcript's pr-links (real case: 0 resources
+    // while its chat had pr-linked three PRs).
+    let scratch = tmp.path().join("scratch-chat");
+    std::fs::create_dir_all(&scratch).unwrap();
+    session_in(&db, "chat", &project.id, &scratch, "Fix review comments");
+    let links = cockpit_core::session_links::SessionLinkService::new(&db);
+    for n in [7149, 7153] {
+        links.record("chat", &format!("https://github.com/acme/server/pull/{n}"), cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
+    }
+    // One of them the user put in another project: left there.
+    WorkItemService::new(&db).add_resource(&other.id, ResourceKind::Github, "https://github.com/acme/server/pull/7153", None, false).unwrap();
+
+    let report = svc.generate_links(&project.id, None).unwrap();
+    assert_eq!(report.added.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["https://github.com/acme/server/pull/7149"]);
+    assert!(runner.requests.lock().unwrap().is_empty(), "no Linear identifiers: no model call");
+    assert!(svc.generate_links(&project.id, None).unwrap().added.is_empty());
+}

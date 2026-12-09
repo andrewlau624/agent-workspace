@@ -145,7 +145,7 @@ impl<'a> PlaceService<'a> {
     }
 
     /// A folder the app made for a session started with no folder.
-    fn is_scratch(&self, path: &str) -> bool {
+    pub(crate) fn is_scratch(&self, path: &str) -> bool {
         std::fs::canonicalize(&self.scratch).is_ok_and(|root| Path::new(path).starts_with(root))
     }
 

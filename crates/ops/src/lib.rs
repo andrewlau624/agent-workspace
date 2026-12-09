@@ -14,6 +14,7 @@ pub mod scheduler;
 pub mod terminals;
 pub mod workflows;
 pub mod work_items;
+pub mod work_graph;
 pub mod workspaces;
 pub mod reviews;
 pub mod rrw_cli;
