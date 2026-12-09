@@ -1,6 +1,7 @@
 // MOCK DATA. Not real. Served only through src/mock/index.ts, behind src/mock/flag.ts.
 // Shapes are the assumed phase-2 contracts recorded in app/WIRING.md.
 import type {
+  SessionTicket,
   Artifact,
   Automation,
   BragEntry,
@@ -73,6 +74,11 @@ export const sessions: Session[] = [
   s({ id: "ses-webhooks", state: "done", title: "Drop legacy webhooks table", work_item_id: "wi-405", repo: "acme/ledger-api", branch: "chore/drop-webhooks", started_at: ago(3 * D), updated_at: ago(2 * D), ended_at: ago(2 * D), summary: "Removed the table, its model and two dead endpoints; migration verified on a staging copy." }),
   s({ id: "ses-flaky", state: "failed", title: "Bisect flaky upload test", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(30 * H), updated_at: ago(29 * H), ended_at: ago(29 * H), summary: "Hit the usage limit after 14 of 22 bisect steps.", stop: { cause: "rate_limited", detail: "The 5-hour usage limit is reached", stopped_at: ago(29 * H), retry_at: ago(-25), acknowledged_at: null } }),
   s({ id: "ses-deps", state: "done", title: "Weekly dependency bump", origin: "workflow", harness: "opencode", model: "opencode-go/qwen3-coder", repo: "acme/console", branch: "chore/deps-w49", started_at: ago(4 * D), updated_at: ago(4 * D), ended_at: ago(4 * D), summary: "Bumped 9 packages; CI green." }),
+];
+
+/** The Linear tickets of chats outside projects (the backend finds them in the background). */
+export const sessionTickets: SessionTicket[] = [
+  { session_id: "ses-release-ci", identifier: "REL-24", url: "https://linear.app/acme/issue/REL-24", title: "Ship console 2.4", state: "In Progress" },
 ];
 
 /** Which session a fork came from (the backend keeps this as `sessions.parent_session_id`). */

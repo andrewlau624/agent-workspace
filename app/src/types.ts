@@ -423,6 +423,17 @@ export interface SessionPullRequests {
   /** The branch of the session's own folder when git says it is not the repo's default branch (`origin/HEAD`). */
   feature_branch: string | null;
 }
+/** A Linear ticket of a chat outside projects, named by it or by the branches of its pull requests (cockpit_ops::project_sources::SessionTicket). */
+export interface SessionTicket {
+  session_id: string;
+  /** `ENG-123`. */
+  identifier: string;
+  url: string;
+  title: string;
+  /** As Linear names it: `In Progress`, ... */
+  state: string | null;
+}
+
 export interface StartedWork {
   work_item: WorkItem;
   session_id: string;

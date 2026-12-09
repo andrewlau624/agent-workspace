@@ -10,7 +10,8 @@ import { prChip } from "../lib/sessionPrs";
 import { remedyAction } from "../lib/remedy";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
-import type { Session, SessionInspection, WorkItem } from "../types";
+import type { Session, SessionInspection, SessionTicket, WorkItem } from "../types";
+import { BrandMark } from "../components/BrandMark";
 import { SessionMenu } from "../components/SessionMenu";
 import { useTerminalAsked } from "../lib/terminalAsk";
 import { renameTab, useTabstripSlot } from "./project/ProjectView";
@@ -23,6 +24,7 @@ import { Counts } from "./session/Work";
 import { MIN_COLUMN, useChanges, useWorkspace, Workspace, type Tab } from "./session/Workspace";
 
 const NO_PRS: WorkItem[] = [];
+const NO_TICKETS: SessionTicket[] = [];
 
 export const SESSION_SHORTCUTS = [
   { keys: "↵", label: "Send the message (queued while a turn runs)" },
@@ -104,6 +106,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const prsQuery = useQuery(() => api.sessionPullRequests(session.id), [session.id], `session-prs:${session.id}`);
   const prs = prsQuery.data ?? NO_PRS;
   const chip = prChip(prs);
+  // A chat outside projects: the Linear tickets it or its pull requests name (a project's are its sources).
+  const ticketsQuery = useQuery(() => (session.work_item_id ? Promise.resolve(NO_TICKETS) : api.sessionsTickets([session.id])), [session.id, session.work_item_id], `session-tickets:${session.id}`);
+  const tickets = ticketsQuery.data ?? NO_TICKETS;
   const [prFocus, setPrFocus] = useState<string | null>(null);
   const openPr = (id: string) => (setPrFocus(id), show("pr"));
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
@@ -176,6 +181,12 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
               </button>
             )}
+            {tickets.map((t) => (
+              <a key={t.identifier} className="crumb-chip" href={t.url} target="_blank" rel="noreferrer" title={[t.title, t.state].filter(Boolean).join(" · ")} aria-label={`Linear ticket ${t.identifier}`}>
+                <BrandMark name="linear" />
+                {t.identifier}
+              </a>
+            ))}
             {chip?.kind === "many" && (
               <Menu
                 label={`${chip.prs.length} pull requests`}
