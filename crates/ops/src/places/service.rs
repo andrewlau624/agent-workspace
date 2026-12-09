@@ -1,5 +1,5 @@
 use super::store::{PlaceStore, SessionFolder};
-use super::types::{Place, SessionPullRequests};
+use super::types::{Place, PlaceKind, PlacePullRequest, RepoPlaces, SessionPullRequests};
 use crate::exec;
 use crate::repos::service::RepoService;
 use crate::work_items::store::WorkItemStore;
@@ -188,6 +188,53 @@ impl<'a> PlaceService<'a> {
 
     /// Where the session can open a terminal: its own folder first, then the rest.
     pub fn for_session(&self, session_id: &str) -> Result<Vec<Place>> {
+        let (seeds, cwd) = self.session_seeds(session_id)?;
+        self.resolve(seeds, cwd.as_deref())
+    }
+
+    /// What a terminal of the session can open in: `for_session`, plus the main checkout and every worktree of the repo
+    /// of each of its pull requests (`pull_requests`), so the user's own `git worktree add` of a pull request in another
+    /// linked repo is listed too. A place on one of those pull requests' head branches carries it. Its own folder first,
+    /// then the places of its pull requests, then the rest.
+    pub fn for_terminal(&self, session_id: &str) -> Result<Vec<Place>> {
+        let (mut seeds, cwd) = self.session_seeds(session_id)?;
+        let prs = self.pull_requests(session_id)?;
+        let repos = RepoService::new(self.db);
+        for pr in &prs {
+            if let Some(clone) = pr.repo.as_deref().map(|repo| repos.path(repo)).transpose()?.flatten() {
+                push_seed(&mut seeds, &clone.to_string_lossy(), None)?;
+            }
+        }
+        let mut places = self.resolve(seeds, cwd.as_deref())?;
+        let store = WorkItemStore { db: self.db };
+        for place in &mut places {
+            let (Some(repo), Some(branch)) = (&place.repo, &place.branch) else { continue };
+            // Matched as `pull_requests` matches them: on the head GitHub records, a fork's branch of the same name is not it.
+            let here = store.pull_requests_from(repo, branch)?;
+            place.pull_request = prs.iter().find(|pr| here.iter().any(|h| h.id == pr.id)).map(|pr| PlacePullRequest { id: pr.id.clone(), number: pr.number.unwrap_or_default() });
+        }
+        places.sort_by_key(|p| (!p.is_cwd, p.pull_request.is_none()));
+        Ok(places)
+    }
+
+    /// Every worktree of each linked repo that has a local clone, by repo name. A clone whose folder is gone is left out
+    /// (Settings → Repositories says so).
+    pub fn linked_repos(&self) -> Result<Vec<RepoPlaces>> {
+        let mut out = vec![];
+        for linked in RepoService::new(self.db).list()? {
+            let Some(path) = &linked.path else { continue };
+            let mut seeds = vec![];
+            push_seed(&mut seeds, path, None)?;
+            if seeds.is_empty() {
+                continue;
+            }
+            out.push(RepoPlaces { repo: linked.repo, places: self.resolve(seeds, None)? });
+        }
+        Ok(out)
+    }
+
+    /// The folders the app knows for the session (`for_session`), and its own folder when it still exists.
+    fn session_seeds(&self, session_id: &str) -> Result<(Vec<Seed>, Option<String>)> {
         let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
         let mut seeds = vec![];
         self.add_session(&mut seeds, &SessionFolder { id: session.id.clone(), cwd: session.cwd.clone(), workspace_id: session.workspace_id.clone() })?;
@@ -212,7 +259,7 @@ impl<'a> PlaceService<'a> {
         };
         // The session's own folder is a place even when it is a scratch folder; no other scratch folder is.
         seeds.retain(|s| cwd.as_deref() == Some(s.path.as_str()) || !self.is_scratch(&s.path));
-        self.resolve(seeds, cwd.as_deref())
+        Ok((seeds, cwd))
     }
 
     /// Where a new session of the project can run: its worktrees, folders and repos, the folders its sessions use, and their repos' worktrees.
@@ -275,10 +322,19 @@ impl<'a> PlaceService<'a> {
         let workspaces = WorkspaceStore { db: self.db };
         let mut repos: Vec<Repo> = vec![];
         let mut places: Vec<Place> = vec![];
-        let mut add = |path: &Path, repo: Option<&Repo>, workspace_id: Option<String>| -> Result<()> {
+        // `known`: a seed, not only a worktree git listed beside one.
+        let mut add = |path: &Path, repo: Option<&Repo>, workspace_id: Option<String>, known: bool| -> Result<()> {
             let path_str = path.to_string_lossy().into_owned();
-            if let Some(known) = places.iter_mut().find(|p| p.path == path_str) {
-                known.workspace_id = known.workspace_id.take().or(workspace_id);
+            let kind = match repo.and_then(|r| r.worktrees.first()) {
+                Some(main) if main.path == path => PlaceKind::Clone,
+                _ if known => PlaceKind::Folder,
+                _ => PlaceKind::Worktree,
+            };
+            if let Some(listed) = places.iter_mut().find(|p| p.path == path_str) {
+                listed.workspace_id = listed.workspace_id.take().or(workspace_id);
+                if listed.kind == PlaceKind::Worktree {
+                    listed.kind = kind;
+                }
                 return Ok(());
             }
             // The worktree the folder is in: the deepest one that contains it.
@@ -299,13 +355,13 @@ impl<'a> PlaceService<'a> {
                 Some(id) => Some(id),
                 None => workspaces.find(&path_str)?.map(|w| w.id),
             };
-            places.push(Place { is_cwd: cwd == Some(path_str.as_str()), path: path_str, repo: repo.map(|r| r.label.clone()), branch, label, workspace_id });
+            places.push(Place { is_cwd: cwd == Some(path_str.as_str()), path: path_str, repo: repo.map(|r| r.label.clone()), branch, label, workspace_id, kind, pull_request: None });
             Ok(())
         };
         for seed in seeds {
             let path = PathBuf::from(&seed.path);
             let Some(common_dir) = self.common_dir(&path)? else {
-                add(&path, None, seed.workspace_id)?;
+                add(&path, None, seed.workspace_id, true)?;
                 continue;
             };
             let at = match repos.iter().position(|r| r.common_dir == common_dir) {
@@ -317,12 +373,12 @@ impl<'a> PlaceService<'a> {
                     repos.push(Repo { common_dir, label, worktrees });
                     let repo = repos.last().expect("just pushed");
                     for worktree in &repo.worktrees {
-                        add(&worktree.path, Some(repo), None)?;
+                        add(&worktree.path, Some(repo), None, false)?;
                     }
                     repos.len() - 1
                 }
             };
-            add(&path, Some(&repos[at]), seed.workspace_id)?;
+            add(&path, Some(&repos[at]), seed.workspace_id, true)?;
         }
         places.sort_by_key(|p| !p.is_cwd);
         Ok(places)
@@ -549,6 +605,60 @@ mod tests {
         let tree = places.iter().find(|p| p.path == real(&pr_tree)).expect("the pull request's worktree is a place");
         assert_eq!((tree.repo.as_deref(), tree.branch.as_deref(), tree.is_cwd), (Some("o/other"), Some("fix/other"), false));
         assert!(places.iter().any(|p| p.path == real(&repo)), "and the clone itself");
+    }
+
+    #[test]
+    fn a_terminal_of_a_chat_spanning_two_repos_opens_in_each_pull_requests_worktree() {
+        let (dir, db) = test_db();
+        // A server clone and a site clone, both linked.
+        let server = temp_repo(&dir.path().join("server"));
+        git(&server, &["remote", "add", "origin", "https://github.com/o/server.git"]);
+        let site = temp_repo(&dir.path().join("site"));
+        git(&site, &["remote", "add", "origin", "https://github.com/o/site.git"]);
+        let repos = RepoService::new(&db);
+        repos.add(&server).unwrap();
+        repos.add(&site).unwrap();
+        // The chat runs in a server worktree; the user made the site's worktrees by hand, one of them for the site PR.
+        let server_tree = dir.path().join("server-fix");
+        git(&server, &["worktree", "add", "-q", "-b", "fix/api", server_tree.to_str().unwrap()]);
+        let site_tree = dir.path().join("site-fix");
+        git(&site, &["worktree", "add", "-q", "-b", "fix/page", site_tree.to_str().unwrap()]);
+        let site_other = dir.path().join("site-other");
+        git(&site, &["worktree", "add", "-q", "-b", "other", site_other.to_str().unwrap()]);
+        session(&db, "s", &server_tree);
+        pr(&db, "pr1", "o/server", "o/server", "fix/api", "2026-01-01T00:00:00Z");
+        pr(&db, "pr2", "o/site", "o/site", "fix/page", "2026-01-02T00:00:00Z");
+        // Another site PR on a branch checked out here, but not this chat's.
+        pr(&db, "pr3", "o/site", "o/site", "other", "2026-01-03T00:00:00Z");
+        let svc = PlaceService::new(&db, dir.path().join("scratch"));
+        assert!(!svc.for_session("s").unwrap().iter().any(|p| p.repo.as_deref() == Some("o/site")), "until the chat links the site PR, the site is not its place");
+
+        // The chat linked the site pull request (its transcript's `pr-link`).
+        SessionLinkService::new(&db).record("s", "https://github.com/o/site/pull/2", LinkSource::Transcript, None).unwrap();
+        let places = PlaceService::new(&db, dir.path().join("scratch")).for_terminal("s").unwrap();
+        let shown: Vec<(String, &str, String, Option<i64>, bool)> = places.iter().map(|p| (p.path.clone(), p.label.as_str(), p.kind.to_string(), p.pull_request.as_ref().map(|pr| pr.number), p.is_cwd)).collect();
+        assert_eq!(shown[..2], [
+            // Its own folder first, then the other pull request's worktree the user made by hand.
+            (real(&server_tree), "server · fix/api", PlaceKind::Folder.to_string(), Some(1), true),
+            (real(&site_tree), "site · fix/page", PlaceKind::Worktree.to_string(), Some(2), false),
+        ]);
+        let mut rest = shown[2..].to_vec();
+        rest.sort();
+        let mut want = vec![
+            (real(&server), "server · trunk", PlaceKind::Clone.to_string(), None, false),
+            (real(&site), "site · trunk", PlaceKind::Clone.to_string(), None, false),
+            (real(&site_other), "site · other", PlaceKind::Worktree.to_string(), None, false),
+        ];
+        want.sort();
+        assert_eq!(rest, want);
+        assert_eq!(places[1].pull_request.as_ref().map(|pr| pr.id.as_str()), Some("pr2"));
+
+        // Every worktree of every linked repo, by repo, its main checkout first.
+        let linked: Vec<(String, Vec<String>)> = svc.linked_repos().unwrap().into_iter().map(|r| (r.repo, r.places.into_iter().map(|p| p.path).collect())).collect();
+        assert_eq!(linked, vec![
+            ("o/server".to_owned(), vec![real(&server), real(&server_tree)]),
+            ("o/site".to_owned(), vec![real(&site), real(&site_tree), real(&site_other)]),
+        ]);
     }
 
     #[test]
