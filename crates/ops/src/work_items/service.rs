@@ -690,6 +690,11 @@ impl<'a> WorkItemService<'a> {
         let workspaces = WorkspaceService::new(self.db, config.worktree_root());
         let mut out = Cleanup::default();
         for workspace in workspaces.list(Some(&project))?.into_iter().filter(|w| w.kind == cockpit_core::types::WorkspaceKind::Worktree) {
+            // The user's own worktree, picked up because the branch was checked out there: forgotten, never removed.
+            if !workspaces.is_ours(&workspace)? {
+                workspaces.forget(&workspace)?;
+                continue;
+            }
             if let Some(working) = workspaces.live_sessions(&workspace)?.into_iter().find(|s| s.state == SessionState::Working) {
                 out.kept.push(KeptWorktree { workspace, reason: format!("session \"{}\" is working in it", working.title.as_deref().unwrap_or(&working.id)) });
                 continue;

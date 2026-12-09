@@ -203,6 +203,21 @@ impl<'a> WorkspaceService<'a> {
                 git(&repo_root, &["fetch", "origin", "--quiet", &format!("pull/{number}/head:{branch}")]).with_context(|| format!("fetch pull request #{number}"))?;
             }
         }
+        // The branch is already checked out in a worktree of the user's (git refuses a second one): the work happens
+        // there. It is recorded like ours, and `remove` leaves it in place, since only worktrees under `root` are ours.
+        if let Some(theirs) = checkout_of(&repo_root, &branch)? {
+            let workspace = Workspace {
+                id: cockpit_core::new_id(),
+                kind: WorkspaceKind::Worktree,
+                path: Some(std::fs::canonicalize(&theirs)?.to_string_lossy().into_owned()),
+                repo: Some(repo),
+                branch: Some(branch),
+                work_item_id: item.map(|i| i.id),
+                created_at: cockpit_core::now(),
+            };
+            self.store.insert(&workspace)?;
+            return Ok(workspace);
+        }
         // Reject a bad include file before anything is created.
         include_patterns(&repo_root)?;
         let dir_name = repo_root.file_name().context("repo has no directory name")?;
@@ -253,6 +268,21 @@ impl<'a> WorkspaceService<'a> {
         Ok(status.stdout.lines().filter(|line| line.len() > 3).map(|line| line[3..].trim_matches('"').to_owned()).filter(|file| !placed.iter().any(|p| Path::new(file).starts_with(p))).collect())
     }
 
+    /// Whether we made this worktree (it is under our root). One outside is the user's, picked up by `create`: never removed.
+    pub fn is_ours(&self, workspace: &Workspace) -> Result<bool> {
+        let Some(path) = workspace.path.as_deref() else { return Ok(false) };
+        if !self.root.exists() {
+            return Ok(false);
+        }
+        Ok(Path::new(path).starts_with(std::fs::canonicalize(&self.root)?))
+    }
+
+    /// Forgets a worktree of the user's that a project picked up; the folder stays.
+    pub fn forget(&self, workspace: &Workspace) -> Result<()> {
+        ensure!(!self.is_ours(workspace)?, "workspace {} is one of ours: remove it instead", workspace.id);
+        self.store.delete(&workspace.id)
+    }
+
     /// Removes the worktree and its row. A worktree with uncommitted work is refused unless `force`.
     pub fn remove(&self, id_or_path: &str, force: bool) -> Result<Workspace> {
         let canonical = std::fs::canonicalize(id_or_path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| id_or_path.to_owned());
@@ -262,6 +292,7 @@ impl<'a> WorkspaceService<'a> {
         };
         ensure!(workspace.kind == WorkspaceKind::Worktree, "workspace {} is a {}, not a worktree; cockpit does not delete folders", workspace.id, workspace.kind);
         let path = PathBuf::from(workspace.path.as_deref().context("worktree row has no path")?);
+        ensure!(self.is_ours(&workspace)?, "{} is your own worktree, so Agent Workspace leaves it in place", path.display());
         if path.is_dir() {
             let dirty = self.dirty_paths(&path)?;
             if !dirty.is_empty() && !force {
@@ -279,6 +310,21 @@ impl<'a> WorkspaceService<'a> {
         self.store.delete(&workspace.id)?;
         Ok(workspace)
     }
+}
+
+/// The worktree (or the main checkout) of `repo_root` that has `branch` checked out, from `git worktree list --porcelain`.
+fn checkout_of(repo_root: &Path, branch: &str) -> Result<Option<PathBuf>> {
+    let list = git(repo_root, &["worktree", "list", "--porcelain"])?;
+    let wanted = format!("refs/heads/{branch}");
+    let mut path: Option<&str> = None;
+    for line in list.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p);
+        } else if line.strip_prefix("branch ") == Some(wanted.as_str()) {
+            return Ok(path.map(PathBuf::from).filter(|p| p.is_dir()));
+        }
+    }
+    Ok(None)
 }
 
 /// Removes `dir` when nothing is in it.
@@ -367,6 +413,30 @@ pub(crate) mod tests {
         assert!(svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w2".into()), base: Some("no-such-branch".into()), ..Default::default() }).is_err());
         assert!(!dir.path().join("worktrees/repo").exists());
         assert!(repo.join("node_modules/pkg").exists(), "the shared node_modules must survive");
+    }
+
+    #[test]
+    fn a_branch_checked_out_in_the_users_worktree_is_worked_on_there_and_never_removed() {
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        add_item(&db, "w1", "Fix checks", Some(9));
+        let svc = WorkspaceService::new(&db, dir.path().join("worktrees"));
+        // The user keeps the pull request's branch in a worktree of their own, outside ours.
+        let theirs = dir.path().join("mine/fix-ci");
+        git(&repo, &["worktree", "add", "-b", "fix/ci", &theirs.to_string_lossy()]).unwrap();
+
+        let ws = svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w1".into()), branch: Some("fix/ci".into()), ..Default::default() }).unwrap();
+        assert_eq!(ws.path.as_deref(), Some(std::fs::canonicalize(&theirs).unwrap().to_string_lossy().as_ref()));
+        assert!(!dir.path().join("worktrees").exists(), "no second checkout was attempted");
+        // Asked again, the same one.
+        assert_eq!(svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w1".into()), branch: Some("fix/ci".into()), ..Default::default() }).unwrap().id, ws.id);
+
+        let refused = svc.remove(&ws.id, true).unwrap_err().to_string();
+        assert!(refused.contains("your own worktree"), "{refused}");
+        assert!(theirs.is_dir(), "the user's worktree is still there");
+        assert!(!svc.is_ours(&ws).unwrap());
+        svc.forget(&ws).unwrap();
+        assert!(theirs.is_dir() && svc.list(Some("w1")).unwrap().is_empty(), "forgotten, folder kept");
     }
 
     #[test]
