@@ -1,8 +1,10 @@
 //! Route: which target a distilled rule belongs in (spec §7 table), as a delta op.
 use crate::apply::git_toplevel;
+use crate::automation::prompt_target;
 use crate::config::Paths;
 use crate::text::slug;
 use crate::types::*;
+use cockpit_core::automation::SessionAutomation;
 use std::path::Path;
 
 pub const LESSONS_GLOBAL: &str = "lessons:global";
@@ -11,6 +13,8 @@ pub const SECTION_CODE: &str = "Code";
 pub const SECTION_EXPLANATIONS: &str = "Explanations";
 pub const SECTION_CONVENTIONS: &str = "Conventions";
 pub const SECTION_SKILL: &str = "Learned corrections";
+/// The heading, inside an automation's prompt, of the section whose lines delta ops own.
+pub const SECTION_AUTOMATION: &str = "Learned corrections";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routed {
@@ -60,8 +64,8 @@ pub fn owned_by_user(root: &Path, owners: &[String]) -> bool {
     })
 }
 
-/// Picks the target for one accepted correction.
-pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> Routed {
+/// Picks the target for one accepted correction. `automation` started the session it came from, if one did.
+pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled, automation: Option<&SessionAutomation>) -> Routed {
     let cwd = c.cwd.as_deref();
     let repo = cwd.and_then(|dir| git_toplevel(Path::new(dir)));
     let lessons = || {
@@ -72,6 +76,8 @@ pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> 
         }
         add(TargetKind::Lessons, if global { LESSONS_GLOBAL } else { LESSONS_REPO }, None, vec![text])
     };
+    // A correction in a session an automation started fixes that automation's prompt (a `run:` automation has none).
+    let in_automation = || automation.and_then(prompt_target).map(|file| add(TargetKind::Automation, file, Some(SECTION_AUTOMATION), vec![draft.line()]));
     // A prohibition goes to a hook when one can detect it: prose is not enforced.
     if draft.kind == RuleKind::NeverDo {
         return match (&d.hook, &repo) {
@@ -79,12 +85,15 @@ pub fn route(paths: &Paths, c: &Candidate, draft: &RuleDraft, d: &Distilled) -> 
                 let name = slug(&draft.rule);
                 add(TargetKind::Hook, root.join(format!(".claude/hookify.{name}.local.md")), None, hook_file(&name, hook, &draft.rule, &draft.why))
             }
-            _ => lessons(),
+            _ => in_automation().unwrap_or_else(lessons),
         };
     }
     // A correction made while a skill was running fixes that skill.
     if let Some(file) = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd)) {
         return add(TargetKind::Skill, file, Some(SECTION_SKILL), vec![draft.line()]);
+    }
+    if let Some(routed) = in_automation() {
+        return routed;
     }
     match draft.kind {
         RuleKind::CodeStyle => add(TargetKind::Profile, paths.profile_file(), Some(SECTION_CODE), vec![draft.line()]),

@@ -8,6 +8,7 @@ use crate::store::Store;
 use crate::text::{conflicts, similar};
 use crate::types::*;
 use anyhow::{ensure, Context, Result};
+use cockpit_core::automation::{Automations, SessionAutomation};
 use cockpit_core::hook::HookEvent;
 use cockpit_core::{new_id, now, Db};
 use std::collections::HashSet;
@@ -18,6 +19,9 @@ pub struct LearnService<'a> {
     pub(crate) db: &'a Db,
     pub(crate) store: Store<'a>,
     pub paths: Paths,
+    /// Automations, as the app sees them through ops: which one started a session, and whether a changed
+    /// workflow file still loads. Without it no rule goes to an automation, and one cannot be applied.
+    automations: Option<&'a dyn Automations>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -56,7 +60,7 @@ pub(crate) fn blank_proposal(tier: Tier, op: Op, target_kind: TargetKind, target
 }
 
 fn file_backed(kind: TargetKind) -> bool {
-    matches!(kind, TargetKind::Profile | TargetKind::AgentsMd | TargetKind::Skill)
+    matches!(kind, TargetKind::Profile | TargetKind::AgentsMd | TargetKind::Skill | TargetKind::Automation)
 }
 
 /// A proposal as the Learnings page shows it: names, not paths.
@@ -70,6 +74,7 @@ fn change(p: &Proposal) -> Change {
         TargetKind::Skill | TargetKind::NewSkill => skill(),
         TargetKind::Hook => file.trim_start_matches("hookify.").trim_end_matches(".local.md").to_owned(),
         TargetKind::Profile | TargetKind::AgentsMd => file.clone(),
+        TargetKind::Automation => path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     };
     let rule = p.rule.as_ref().map(|r| r.rule.clone());
     let title = match (p.structural, p.target_kind) {
@@ -99,7 +104,22 @@ fn change(p: &Proposal) -> Change {
 
 impl<'a> LearnService<'a> {
     pub fn new(db: &'a Db, paths: Paths) -> Self {
-        Self { db, store: Store::new(db), paths }
+        Self { db, store: Store::new(db), paths, automations: None }
+    }
+
+    pub fn with_automations(mut self, automations: &'a dyn Automations) -> Self {
+        self.automations = Some(automations);
+        self
+    }
+
+    /// The automation that started the candidate's session. Fails open: a lookup that fails (the workflow file
+    /// no longer loads) is logged, and the rule is routed as if no automation ran.
+    fn automation_of(&self, c: &Candidate) -> Option<SessionAutomation> {
+        let (automations, session) = (self.automations?, c.session_id.as_deref()?);
+        automations.of_session(session).unwrap_or_else(|e| {
+            self.db.log_error("learn", &format!("candidate {}: which automation started session {session}: {e:#}; routed without it", c.id));
+            None
+        })
     }
 
     pub fn store(&self) -> &Store<'a> {
@@ -263,13 +283,13 @@ impl<'a> LearnService<'a> {
                 continue;
             }
             // A correction that reverses a rule in a file edits that line in place; otherwise it is routed fresh.
-            let in_file = |r: &&Rule| file_backed(r.target_kind) && std::fs::read_to_string(&r.target_path).is_ok_and(|t| t.lines().filter(|l| *l == r.line).count() == 1);
+            let in_file = |r: &&Rule| file_backed(r.target_kind) && apply::target_lines(r.target_kind, &r.target_path).is_ok_and(|t| t.iter().filter(|l| **l == r.line).count() == 1);
             let (op, routed, rule_ids) = match contradicted.filter(in_file) {
                 Some(old) => {
                     let delta = Delta { section: None, old: vec![old.line.clone()], new: vec![draft.line()] };
                     (Op::Edit, Routed { target_kind: old.target_kind, target_path: old.target_path.clone(), delta }, vec![old.id.clone()])
                 }
-                None => (Op::Add, route::route(&self.paths, &c, &draft, &d), vec![]),
+                None => (Op::Add, route::route(&self.paths, &c, &draft, &d, self.automation_of(&c).as_ref()), vec![]),
             };
             // A whole new file (skill, hook) is not a one-rule change.
             let tier = if matches!(routed.target_kind, TargetKind::NewSkill | TargetKind::Hook) { Tier::Structural } else { Tier::Delta };
@@ -319,7 +339,7 @@ impl<'a> LearnService<'a> {
         }
         let old_rules = p.rule_ids.iter().map(|id| self.store.rule(id)).collect::<Result<Vec<_>>>()?;
         let lessons_ref = old_rules.first().and_then(|r| r.target_ref.as_deref());
-        let applied = match apply::apply(&self.paths, &p, lessons_ref) {
+        let applied = match apply::apply(&self.paths, &p, lessons_ref, self.automations) {
             Ok(applied) => applied,
             Err(e) => {
                 p.error = Some(format!("{e:#}"));
@@ -360,7 +380,7 @@ impl<'a> LearnService<'a> {
         ensure!(p.state == ProposalState::Approved, "proposal {} is {}; only an applied change can be undone", p.id, p.state);
         let info = p.undo.clone().unwrap_or_default();
         let written = info.rule_id.as_deref().map(|id| self.store.rule(id)).transpose()?;
-        let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref())).with_context(|| format!("undo proposal {}", p.id))?;
+        let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref()), self.automations).with_context(|| format!("undo proposal {}", p.id))?;
         if let Some(mut rule) = written {
             rule.state = RuleState::Deleted;
             rule.updated_at = now();
@@ -477,8 +497,8 @@ impl<'a> LearnService<'a> {
         let mut rules = Vec::new();
         for mut rule in self.store.rules(Some(RuleState::Active))? {
             if file_backed(rule.target_kind) {
-                let text = std::fs::read_to_string(&rule.target_path).unwrap_or_default();
-                if !text.lines().any(|l| l == rule.line) {
+                let lines = apply::target_lines(rule.target_kind, &rule.target_path).unwrap_or_default();
+                if !lines.contains(&rule.line) {
                     rule.state = RuleState::Deleted;
                     rule.updated_at = now();
                     self.store.save_rule(&rule)?;
