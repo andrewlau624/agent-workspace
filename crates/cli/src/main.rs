@@ -41,7 +41,7 @@ fn open_db() -> Result<Db> {
 }
 
 /// Set by a crate on the `claude -p` children it spawns for its own model calls.
-const INTERNAL_ENV: &[&str] = &["COCKPIT_INTERNAL", "COCKPIT_LEARN_CHILD", "COCKPIT_INSIGHT_INTERNAL"];
+const INTERNAL_ENV: &[&str] = &[cockpit_ops::headless::INTERNAL_ENV, cockpit_learn::distill::CHILD_ENV, cockpit_insight::INTERNAL_ENV];
 
 /// The session state a hook event implies, if any.
 fn state_for(event: &str) -> Option<SessionState> {

@@ -507,7 +507,7 @@ mod tests {
         assert_eq!((findings[1].file.as_str(), findings[1].line_start, findings[1].line_end, findings[1].validated, findings[1].state), ("a.rs", 1, 1, false, FindingState::Open));
         // Both passes are read-only, budgeted and save no transcript; pass 2 is a different session.
         let requests = runner.requests.lock().unwrap().clone();
-        assert!(requests.iter().all(|r| r.permission_mode == crate::workflows::types::PermissionMode::DontAsk && r.max_cost.is_some() && r.disallowed_tools.contains(&"Edit".to_owned()) && r.ephemeral));
+        assert!(requests.iter().all(|r| r.permission_mode == crate::workflows::types::PermissionMode::DontAsk && r.max_cost.is_some() && r.disallowed_tools.contains(&"Edit".to_owned()) && r.ephemeral && r.env.contains(&(crate::headless::INTERNAL_ENV.to_owned(), "1".to_owned()))));
         assert_ne!(requests[0].session_id, requests[1].session_id);
         assert!(requests[0].prompt.contains("panic!()") && requests[1].prompt.contains("0. [P1] b panics"));
         drop(requests);
