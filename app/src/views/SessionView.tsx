@@ -147,12 +147,12 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const background = backgroundLine(session);
   const controls = (
     <>
+          {background && (
+            <span className="crumb-tag crumb-note" title={session.background_tasks.map((t) => t.description || t.task_type || t.task_id).join("\n")}>
+              {background}
+            </span>
+          )}
           <span className="crumb-tags">
-            {background && (
-              <span className="crumb-tag" title={session.background_tasks.map((t) => t.description || t.task_type || t.task_id).join("\n")}>
-                {background}
-              </span>
-            )}
             {claude && <TagMenu control={model} label="Model" />}
             {fuller && (
               <ContextMenu
