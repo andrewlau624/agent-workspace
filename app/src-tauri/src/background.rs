@@ -1,7 +1,8 @@
 //! The loop the app runs while it is open (there is no daemon): attention banners and the dock badge every couple of
 //! seconds, the workflow scheduler and the GitHub poll (then the sessions waiting on checks) about every 30 s, the model-backed
 //! learn/brag drains every few minutes, due session retries every 15 s, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
-//! everything that came due during sleep runs on the next pass.
+//! everything that came due during sleep runs on the next pass. The first GitHub pass also reads Home's grouping once, so
+//! the git it needs is cached before Home asks.
 use cockpit_core::Db;
 use cockpit_ops::attention::FeedService;
 use cockpit_ops::notify::{NotifyService, OsascriptNotifier};
@@ -80,12 +81,19 @@ impl DockBadge {
 pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
         let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db, retry_app, github_app) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone(), app.clone(), app.clone());
+        let warmed = AtomicBool::new(false);
         [
             Job::new("retry", RETRY_EVERY, Duration::ZERO, move || crate::agents::retry_due(&retry_app)),
             Job::new("tick", TICK_EVERY, Duration::ZERO, move || crate::ops::tick(&tick_app, &tick_db)),
             // First the chats' pull requests and the repos they are in, so the poll covers them; then the sessions
             // waiting on a pull request's checks hear the ones that finished.
             Job::new("github", TICK_EVERY, Duration::ZERO, move || {
+                // Once per launch, first: Home's grouping reads git for every recent chat; later reads take the cached answers.
+                if !warmed.swap(true, Ordering::SeqCst) {
+                    if let Err(e) = crate::work_graph::warm(&github_db) {
+                        github_db.log_error("app.work_rows.warm", &format!("{e:#}"));
+                    }
+                }
                 if let Err(e) = crate::chat_links::refresh(&github_db) {
                     github_db.log_error("app.chat_links", &format!("{e:#}"));
                 }

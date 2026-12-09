@@ -10,3 +10,9 @@ pub async fn work_rows(db: State<'_, Db>) -> Result<WorkRows, CmdError> {
     let db = db.inner().clone();
     crate::ops::blocking(move || WorkGraphService::new(&db, cockpit_core::paths::scratch()).rows()).await
 }
+
+/// Reads the rows once so the git answers they need (each chat's own branch, cached for the process by
+/// `PlaceService::own_feature_branch`) are there before Home first asks: a cold read takes seconds with hundreds of chats.
+pub(crate) fn warm(db: &Db) -> anyhow::Result<()> {
+    WorkGraphService::new(db, cockpit_core::paths::scratch()).rows().map(|_| ())
+}
