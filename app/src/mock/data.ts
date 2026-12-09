@@ -41,6 +41,7 @@ export const workItems: WorkItem[] = [
   wi({ id: "wi-88", source: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", repo: "acme/console", number: 88, status: "open", created_at: ago(5 * D), updated_at: ago(2 * H) }),
   wi({ id: "wi-512", source: "github", kind: "pr", title: "Pin the release 2.4 CI images", url: "https://github.com/acme/console/pull/512", repo: "acme/console", number: 512, status: "open", head_ref: "release/2.4-ci", base_ref: "release/2.4", checks_failed: 1, needs_attention: true, created_at: ago(26 * H), updated_at: ago(30) }),
   wi({ id: "wi-infra-77", source: "github", kind: "pr", title: "Bump runner images for 2.4", url: "https://github.com/acme/infra/pull/77", repo: "acme/infra", number: 77, status: "open", head_ref: "release/2.4-runners", base_ref: "main", created_at: ago(25 * H), updated_at: ago(40) }),
+  wi({ id: "wi-415", source: "github", kind: "pr", title: "Re-subscribe the retry consumer after a Redis reconnect", url: "https://github.com/acme/ledger-api/pull/415", repo: "acme/ledger-api", number: 415, status: "open", head_ref: "fix/retry-reconnect", base_ref: "main", created_at: ago(3 * H), updated_at: ago(50) }),
   wi({ id: "wi-97", source: "github", kind: "issue", title: "CSV export times out past 50k rows", url: "https://github.com/acme/console/issues/97", repo: "acme/console", number: 97, status: "open", created_at: ago(6 * H), updated_at: ago(6 * H) }),
   wi({ id: "wi-m1", source: "manual", kind: null, title: "Draft the Q1 on-call handbook", url: null, repo: null, number: null, status: "open", created_at: ago(4 * D), updated_at: ago(26 * H) }),
   wi({ id: "wi-405", source: "github", changed_since_seen: true, kind: "pr", title: "Drop the legacy webhooks table", url: "https://github.com/acme/ledger-api/pull/405", repo: "acme/ledger-api", number: 405, status: "merged", created_at: ago(9 * D), updated_at: ago(2 * D) }),
@@ -79,7 +80,7 @@ export const sessions: Session[] = [
 ];
 
 /** The pull requests each chat acted on (its transcript's pr-links), by pull request, the first to act first. */
-export const sessionLinks: Record<string, string[]> = { "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"] };
+export const sessionLinks: Record<string, string[]> = { "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"], "wi-415": ["ses-retry", "ses-flaky"] };
 
 /** The Linear tickets of chats outside projects (the backend finds them in the background). */
 export const sessionTickets: SessionTicket[] = [

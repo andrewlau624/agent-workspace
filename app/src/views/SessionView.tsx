@@ -5,7 +5,7 @@ import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
-import { backgroundLine, prTone, routeHash, sessionTitle } from "../lib/model";
+import { backgroundLine, prTone, routeHash, sessionTitle, touchedElsewhere } from "../lib/model";
 import { prChip } from "../lib/sessionPrs";
 import { remedyAction } from "../lib/remedy";
 import { reportUsage, usageAge } from "../lib/usage";
@@ -112,6 +112,8 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const [prFocus, setPrFocus] = useState<string | null>(null);
   const openPr = (id: string) => (setPrFocus(id), show("pr"));
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
+  // Pull requests this chat also touched whose home is another row (a chat that opened it first, a project): a chip to that row.
+  const elsewhere = useMemo(() => touchedElsewhere(app.entries, session.id), [app.entries, session.id]);
   const claude = session.harness === "claude_code";
   const model = useModelControl({ sessionId: session.id, inspection });
   const mode = useModeControl({ sessionId: session.id, inspection });
@@ -181,6 +183,11 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
               </button>
             )}
+            {elsewhere.map(({ part, home }) => (
+              <a key={part.item.id} className="crumb-chip" href={routeHash(home.route)} title={`Also touched ${part.item.title}: it lives in ${home.title}`} aria-label={`Also touched pull request ${part.item.number ?? part.item.title}, which lives in ${home.title}`}>
+                <Icon name="link" />#{part.item.number}
+              </a>
+            ))}
             {tickets.map((t) => (
               <a key={t.identifier} className="crumb-chip" href={t.url} target="_blank" rel="noreferrer" title={[t.title, t.state].filter(Boolean).join(" · ")} aria-label={`Linear ticket ${t.identifier}`}>
                 <BrandMark name="linear" />

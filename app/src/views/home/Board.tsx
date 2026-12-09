@@ -11,12 +11,13 @@ import { AnswerCard } from "../../components/AnswerCard";
 import { Section as LayoutSection } from "../../components/layout";
 import { Glyph, sessionGlyph, type GlyphKind } from "../../components/glyphs";
 import { SessionMenu } from "../../components/SessionMenu";
+import { TouchedChip } from "../../components/TouchedChip";
 import { prefetchSession } from "../../components/shell/Kept";
 import { InlineEdit, Menu } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, homeSplit, openStop, prGroups, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine, type Entry, type RowPart } from "../../lib/model";
+import { ago, groupWhere, homeSplit, openStop, prGroups, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine, touchedBy } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
 import { useNow } from "../session/Work";
 import type { SourceCandidate } from "../../sourcesApi";
@@ -28,13 +29,14 @@ const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
   pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
-function Row({ href, glyph, title, where, end, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; end?: string; warm?: string; action?: ReactNode }) {
+function Row({ href, glyph, title, where, after, end, warm, action }: { href: string; glyph: ReactNode; title: string; where?: string; /** A quiet mark after `where`, never clipped by it. */ after?: ReactNode; end?: string; warm?: string; action?: ReactNode }) {
   return (
     <div className="home-row">
       <a className="home-link" href={href} {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})} onPointerEnter={warm ? () => prefetchSession(warm) : undefined} onFocus={warm ? () => prefetchSession(warm) : undefined}>
         <span className="pane-glyph">{glyph}</span>
         <span className="home-title">{title}</span>
         {where && <span className="home-where">{where}</span>}
+        {after}
         {end && <span className="home-end">{end}</span>}
       </a>
       {action}
@@ -96,14 +98,6 @@ function LinearStart({ issue }: { issue: SourceCandidate }) {
       {INTENT_LABEL.explain}
     </button>
   );
-}
-
-/** A row's pull requests ("server #7164, site #1091"), its tickets, and the other chats that touched them. */
-function groupWhere(entry: Entry, parts: RowPart[]): string {
-  const refs = parts.map(({ item }) => (item.repo && item.number ? `${item.repo.split("/").pop()} #${item.number}` : item.title)).join(", ");
-  const tickets = entry.tickets.map((t) => t.identifier ?? t.title);
-  const touched = new Set(parts.flatMap((p) => p.alsoTouched)).size;
-  return [refs, ...tickets, touched > 0 && `also touched by ${touched === 1 ? "another chat" : `${touched} other chats`}`].filter(Boolean).join(" · ");
 }
 
 const SEVERITY_GLYPH: Record<Severity, GlyphKind> = { blocking: "needs", error: "failed", warning: "unread", info: "unread" };
@@ -239,6 +233,7 @@ export function HomeBoard() {
               glyph={<Glyph kind="pr" tone={prTone(pr)} />}
               title={alone ? pr.title : entry.title}
               where={groupWhere(entry, parts)}
+              after={<TouchedChip names={touchedBy(parts, app.sessions, app.prompts)} />}
               end={prPhrase(pr)}
               action={prIntents(pr)[0] ? <AddressAction itemId={pr.id} intent={prIntents(pr)[0]!} className="btn home-start" /> : undefined}
             />

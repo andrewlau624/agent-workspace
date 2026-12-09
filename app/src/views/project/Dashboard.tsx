@@ -10,7 +10,9 @@ import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } f
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { parseRef } from "../../lib/refs";
-import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
+import { ago, baseName, groupWhere, sessionMark, sessionTitle, touchedBy, type Entry } from "../../lib/model";
+import { Glyph } from "../../components/glyphs";
+import { TouchedChip } from "../../components/TouchedChip";
 import type { ActivityItem, ProjectPatch, ProjectResource, ResourceKind } from "../../types";
 import type { Artifact, Session, WorkItem } from "../../types";
 import "../../styles/project.css";
@@ -110,6 +112,44 @@ function activityTitle(a: ActivityItem): string {
 const plain = (text: string) => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 const firstLine = (text: string) => text.split("\n").find((l) => l.trim())?.trim() ?? "";
 
+/** The project's row as Home groups it (`work_rows`): the pull requests and issues whose home is here (attached ones, and
+ * the ones its chats acted on first), its chats and its tickets, each pull request opening in its tab. */
+function GroupRow({ entry, onOpen }: { entry: Entry; onOpen: (tab: string) => void }) {
+  const app = useApp();
+  const chats = entry.sessions.length;
+  return (
+    <ul className="list" aria-label="Its pull requests, chats and tickets">
+      <li className="row row-static">
+        <span className="row-icon">
+          <Glyph kind="pr" />
+        </span>
+        <span className="row-main">
+          <span className="row-title">
+            {entry.parts.map((p, n) => (
+              <span key={p.item.id}>
+                {n > 0 && ", "}
+                <button type="button" className="link" title={p.item.title} onClick={() => onOpen(`p:${p.item.id}`)}>
+                  {groupWhere({ ...entry, tickets: [] }, [p])}
+                </button>
+              </span>
+            ))}
+            {entry.tickets.map((t) => (
+              <span key={t.url}>
+                {" · "}
+                <a className="link" href={t.url} target="_blank" rel="noreferrer" title={[t.title, t.state].filter(Boolean).join(" · ")}>
+                  {t.identifier ?? t.title}
+                </a>
+              </span>
+            ))}
+          </span>
+        </span>
+        <TouchedChip names={touchedBy(entry.parts, app.sessions, app.prompts)} />
+        <span className="row-end">{chats === 1 ? "1 chat" : `${chats} chats`}</span>
+      </li>
+    </ul>
+  );
+}
+
 /** The project at a glance: what waits for you first, then plain lists where a click goes there. */
 export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, actions, children }: { actions?: ReactNode; item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
   const app = useApp();
@@ -169,6 +209,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   const loadError = resources.error ?? activity.error ?? checks.error;
   // What the work is about, as its tickets say it: the project's own, then the issues attached to it. Other people wrote it.
   const tickets = [item, ...app.items.filter((i) => i.parent_id === item.id && i.kind === "issue")].filter((t) => t.body?.trim());
+  // Its row on Home: what is grouped here.
+  const group = app.entries.find((e) => e.key === `item:${item.id}`);
 
   const update = (patch: ProjectPatch) => app.updateProject(item, patch);
   // A note, an artifact or a link goes to another project: it leaves this list at once.
@@ -214,6 +256,7 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
     >
       <InlineEdit as="p" className="dash-desc" label="Description" placeholder="Add a description" value={project.description ?? ""} onSave={(description) => update({ description })} />
       <div className="dash">
+        {group && (group.parts.length > 0 || group.tickets.length > 0) && <GroupRow entry={group} onOpen={onOpen} />}
         {tickets.map((t) => (
           <section key={t.id} className="section" aria-label="Ticket">
             <h2 className="section-title">{t.id === item.id ? "Ticket" : prTitle(t.repo, t.number, t.title)}</h2>

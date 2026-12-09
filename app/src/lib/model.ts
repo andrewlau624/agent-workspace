@@ -296,6 +296,26 @@ export function prGroups(entries: Entry[]): { entry: Entry; prs: RowPart[] }[] {
     .sort((a, b) => urgent(a.prs[0]!.item, b.prs[0]!.item));
 }
 
+/** A row's pull requests and issues ("server #7164, site #1091") and its tickets ("ENG-12"): what it holds, refs first. */
+export function groupWhere(entry: Entry, parts: RowPart[]): string {
+  const refs = parts.map(({ item }) => (item.repo && item.number ? `${baseName(item.repo)} #${item.number}` : item.title)).join(", ");
+  return [refs, ...entry.tickets.map((t) => t.identifier ?? t.title)].filter(Boolean).join(" · ");
+}
+
+/** The other chats that also touched a row's parts, by title, first to act first: what its "also touched" chip names. */
+export function touchedBy(parts: RowPart[], sessions: Session[], prompts: Prompts): string[] {
+  const ids = [...new Set(parts.flatMap((p) => p.alsoTouched))];
+  return ids.map((id) => {
+    const s = sessions.find((x) => x.id === id);
+    return s ? sessionTitle(s, prompts) : `chat ${id.slice(0, 8)}`;
+  });
+}
+
+/** The pull requests and issues a chat acted on whose home is another row, each with that row (`work_rows`' also_touched). */
+export function touchedElsewhere(entries: Entry[], sessionId: string): { part: RowPart; home: Entry }[] {
+  return entries.flatMap((home) => home.parts.filter((p) => p.alsoTouched.includes(sessionId)).map((part) => ({ part, home })));
+}
+
 /** The entry a route shows, if any: a project page, or a session on its own. */
 export const entryOf = (entries: Entry[], route: Route) => entries.find((e) => (route.view === "item" ? e.key === `item:${route.id}` : route.view === "session" && e.key === `session:${route.id}`));
 

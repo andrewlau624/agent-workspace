@@ -307,6 +307,9 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .home-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row-h); border-radius: var(--r-sm); }
 .home-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+/* "Also touched by another chat": a quiet mark right after the row's refs, which give way to it. */
+.home-where:has(+ .touched-chip) { flex: 0 1 auto; }
+.touched-chip { flex: none; display: inline-flex; align-items: center; gap: var(--space-0); color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .home-end { flex: none; margin-left: auto; color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 /* A session row's "…" shows on hover or focus, like the sidebar's. */
 .home-row > .menu { flex: none; opacity: 0; }

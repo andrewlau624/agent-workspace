@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { buildEntries, keptWorktree, prGroups, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import { buildEntries, groupWhere, keptWorktree, prGroups, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -50,6 +50,11 @@ test("a chat's two pull requests and its ticket are one row; an unrelated pull r
 
   // Home's "Pull requests": the chat's row with its two (the one that needs the user first), then the loose one waits in "To pick up".
   expect(prGroups(entries).map((g) => [g.entry.key, g.prs.map((p) => p.item.id)])).toEqual([["session:chat", ["site1091", "server7164"]]]);
+  // The row names its refs and ticket first; the other chat is a chip of its own, and that chat sees where the PR lives.
+  expect(groupWhere(row, row.parts)).toBe("server #7164, site #1091 · ENG-12");
+  expect(touchedBy(row.parts, [chat], {})).toEqual(["chat other"]);
+  expect(touchedElsewhere(entries, "other").map(({ part, home }) => [part.item.id, home.key])).toEqual([["site1091", "session:chat"]]);
+  expect(touchedElsewhere(entries, "chat")).toEqual([]);
   // Without the grouping (not loaded yet) every pull request is its own card, as before.
   expect(buildEntries([chat], items, [], {}).map((e) => e.key).sort()).toEqual(["item:docs5", "item:server7164", "item:site1091", "session:chat"]);
 });
