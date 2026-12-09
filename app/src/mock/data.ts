@@ -203,6 +203,7 @@ const run = (id: string, workflow: string, status: WorkflowRun["status"], starte
 
 export const workflowRuns: WorkflowRun[] = [
   run("r-101", "pr-feedback", "running", 3, null, "Working through 2 review comments on #88", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.21 }),
+  run("r-102", "dependency-bumps", "running", 1, null, "", null),
   run("r-100", "pr-feedback", "waiting", 48, null, "Two reviewers disagree about the border token", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.38, inbox_item_id: "in-3", stage: "agent" }),
   run("r-099", "pre-pr-review", "succeeded", 2 * H, 4, "2 findings · 1 dropped", "ses-retry", { work_item_id: "wi-412", scope_key: "wi-412", cost_usd: 0.74 }),
   run("r-096", "ci-fix", "failed", 3 * H, 2, "Verify failed: `bun run test`", null, { cost_usd: 1.12, published: { branch: "fix/retry-queue", commit: "4395bbc", pr_url: "https://github.com/acme/ledger-api/pull/417", draft: true } }),
