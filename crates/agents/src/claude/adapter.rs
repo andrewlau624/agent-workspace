@@ -525,8 +525,6 @@ fn attachments_json(attachments: &[Attachment]) -> Value {
     json!(attachments.iter().map(|a| json!({ "mediaType": a.media_type, "data": a.data, "name": a.name })).collect::<Vec<_>>())
 }
 
-/// The sidecar's `init` payload (also the `init` part of its `inspect` answer) → `InitInfo`.
-
 /// A list the sidecar sends in a typed shape (`key` of `raw`): empty when absent; when it does not decode,
 /// empty with the reason added to `errors` (the service logs them), never dropped silently.
 fn decode_list<T: serde::de::DeserializeOwned>(raw: &Value, key: &str, what: &str, errors: &mut Vec<String>) -> Vec<T> {
@@ -537,6 +535,7 @@ fn decode_list<T: serde::de::DeserializeOwned>(raw: &Value, key: &str, what: &st
     })
 }
 
+/// The sidecar's `init` payload (also the `init` part of its `inspect` answer) → `InitInfo`.
 pub(crate) fn init_info(raw: &Value, session_id: SessionId) -> InitInfo {
     let text = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
     let names = |k: &str| raw.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
