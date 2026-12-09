@@ -37,3 +37,34 @@ pub fn bundled(name: &str) -> Option<PathBuf> {
     let bin = dir.join(name);
     (in_bundle && bin.is_file()).then_some(bin)
 }
+
+/// A Mac app started from the Dock gets a soft limit of 256 open files. Every database connection holds three (the
+/// database, its WAL and its shared memory) and every child process its pipes, so a busy moment ran out and SQLite
+/// failed with "unable to open database file". Raises the soft limit to the hard one (capped at what macOS allows a
+/// process, `OPEN_MAX`-style 10240). Returns the limit now in force, or why it could not be raised.
+pub fn raise_open_files() -> Result<u64, String> {
+    const WANTED: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit/setrlimit only read and write the struct passed in.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(format!("getrlimit: {}", std::io::Error::last_os_error()));
+    }
+    let target = WANTED.min(limit.rlim_max);
+    if limit.rlim_cur >= target {
+        return Ok(limit.rlim_cur);
+    }
+    let raised = libc::rlimit { rlim_cur: target, rlim_max: limit.rlim_max };
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } != 0 {
+        return Err(format!("setrlimit to {target}: {}", std::io::Error::last_os_error()));
+    }
+    Ok(target)
+}
+
+#[cfg(test)]
+mod open_files_tests {
+    #[test]
+    fn the_open_file_limit_is_raised_past_the_docks_256() {
+        let limit = super::raise_open_files().unwrap();
+        assert!(limit > 256, "{limit}");
+    }
+}

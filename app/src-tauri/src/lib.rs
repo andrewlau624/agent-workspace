@@ -33,9 +33,14 @@ use cockpit_core::Db;
 
 pub fn run() {
     let env_failure = boot::prepare_env();
+    // Before anything opens files: the Dock's 256 is too few for the database pool and the processes the app runs.
+    let open_files = boot::raise_open_files();
     let db = Db::open_default().expect("open cockpit database");
     if let Some(failure) = env_failure {
         db.log_error("boot.login_env", &failure);
+    }
+    if let Err(failure) = open_files {
+        db.log_error("boot.open_files", &failure);
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
