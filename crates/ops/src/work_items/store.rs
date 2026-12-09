@@ -149,6 +149,12 @@ impl WorkItemStore<'_> {
         Ok(rows)
     }
 
+    /// The live (not archived) tracked pull request `number` of `repo` (`owner/name`, compared without case as GitHub does).
+    pub fn live_pull_request(&self, repo: &str, number: i64) -> Result<Option<WorkItem>> {
+        let sql = format!("{} WHERE w.source = 'github' AND w.kind = 'pr' AND w.archived_at IS NULL AND w.repo = ?1 COLLATE NOCASE AND w.number = ?2 ORDER BY w.created_at LIMIT 1", select());
+        Ok(self.db.conn()?.query_row(&sql, params![repo, number], from_row).optional()?)
+    }
+
     pub fn update(&self, id: &str, patch: &ProjectPatch) -> Result<()> {
         let now = cockpit_core::now();
         let mut conn = self.db.conn()?;
