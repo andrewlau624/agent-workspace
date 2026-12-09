@@ -18,6 +18,7 @@ pub mod refs;
 pub mod remedy;
 pub mod project;
 pub mod search;
+pub mod session_links;
 pub mod sessions;
 pub mod tools;
 pub mod types;

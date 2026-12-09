@@ -1,22 +1,22 @@
-//! Ties chats to the pull requests they opened or pushed to. Most chats start in a scratch folder and `cd` into a clone,
-//! so their folder never finds their PRs; their transcript's `pr-link` records do (the agents crate keeps them,
-//! `cockpit_agents::session_pr`). Feature crates never call each other, so this bridge hands those links to the ops
-//! crate: a session's pull requests include them, and each linked PR's repo is followed (polled, its clone found among
-//! the folders the app knows) so the automations get its events without the user linking it by hand.
+//! Ties chats to the pull requests they acted on. Most chats start in a scratch folder and `cd` into a clone, so their
+//! folder never finds their PRs; their transcript's `pr-link` records do. The agents crate reads them into core's session
+//! links (`cockpit_agents::session_pr`, `cockpit_core::session_links`), which the ops crate reads; feature crates never
+//! call each other, so this bridge runs the passes that need both: the scan, then following each linked PR's repo
+//! (polled, its clone found among the folders the app knows) so the automations get its events without the user linking
+//! it by hand; and finding the Linear tickets of chats outside projects.
 use cockpit_agents::claude::transcript::default_projects_root;
 use cockpit_agents::session_pr::SessionPrService;
-use cockpit_core::refs::Ref;
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
-use cockpit_ops::places::{PlaceService, SessionPullRequests};
+use cockpit_ops::places::PlaceService;
 use cockpit_ops::project_sources::{ProjectSources, SessionTicket};
 use cockpit_ops::repos::RepoService;
 use cockpit_ops::reviews::Gh;
-use cockpit_ops::work_items::WorkItem;
 use cockpit_ops::workflows::CliAgentRunner;
 use crate::types::CmdError;
 use tauri::State;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// How many of the most recently updated sessions lend their folders to the search for a clone.
@@ -31,30 +31,13 @@ pub fn refresh(db: &Db) -> anyhow::Result<()> {
     follow_linked_repos(db, &cockpit_core::paths::scratch())
 }
 
-/// The session's pull requests (`PlaceService::pull_requests`), with the ones its transcript links to.
-pub fn session_pull_requests(db: &Db, session_id: &str) -> anyhow::Result<Vec<WorkItem>> {
-    let linked = SessionPrService::new(db).of_session(session_id)?.into_iter().map(|l| Ref::GithubPr { repo: l.repo, number: l.number }).collect::<Vec<_>>();
-    PlaceService::new(db, cockpit_core::paths::scratch()).pull_requests(session_id, &linked)
-}
-
-/// `session_pull_requests` of many sessions at once.
-pub fn sessions_pull_requests(db: &Db, session_ids: &[String]) -> anyhow::Result<Vec<SessionPullRequests>> {
-    let mut linked: HashMap<String, Vec<Ref>> = HashMap::new();
-    for link in SessionPrService::new(db).list()? {
-        linked.entry(link.session_id).or_default().push(Ref::GithubPr { repo: link.repo, number: link.number });
-    }
-    PlaceService::new(db, cockpit_core::paths::scratch()).pull_requests_by_session(session_ids, &linked)
-}
-
 /// The Linear tickets of the recent chats outside projects (`ProjectSources::chat_tickets`), on the background thread
 /// every few minutes (`background.rs`): each new identifier costs one connector read. A chat that fails is logged.
 pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
     let runner = CliAgentRunner;
     let sources = ProjectSources::new(db, &runner, Gh::default());
-    let prs = SessionPrService::new(db);
     for session in SessionService::new(db).list(None, TICKET_SESSIONS)?.into_iter().filter(|s| s.work_item_id.is_none()) {
-        let linked = prs.of_session(&session.id)?.into_iter().map(|l| Ref::GithubPr { repo: l.repo, number: l.number }).collect::<Vec<_>>();
-        if let Err(e) = sources.chat_tickets(&session.id, &linked) {
+        if let Err(e) = sources.chat_tickets(&session.id) {
             db.log_error("app.chat_links.tickets", &format!("{}: {e:#}", session.id));
         }
     }
@@ -74,7 +57,7 @@ pub async fn sessions_tickets(db: State<'_, Db>, session_ids: Vec<String>) -> Re
 pub fn follow_linked_repos(db: &Db, scratch: &Path) -> anyhow::Result<()> {
     let repos = RepoService::new(db);
     let mut sessions_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for link in SessionPrService::new(db).list()? {
+    for link in SessionLinkService::new(db).list()? {
         sessions_of.entry(link.repo).or_default().push(link.session_id);
     }
     let mut known: Option<Vec<PathBuf>> = None;
@@ -164,7 +147,7 @@ mod tests {
         // A repo the user unlinked is not followed again.
         RepoService::new(&db).follow("acme/old", None).unwrap();
         RepoService::new(&db).remove("acme/old").unwrap();
-        SessionPrService::new(&db).record("chat", "https://github.com/acme/old/pull/1", None).unwrap();
+        SessionLinkService::new(&db).record("chat", "https://github.com/acme/old/pull/1", cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
 
         SessionPrService::new(&db).scan(&dir.path().join("projects")).unwrap();
         follow_linked_repos(&db, &scratch).unwrap();
@@ -179,8 +162,7 @@ mod tests {
             [cockpit_core::now()],
         )
         .unwrap();
-        assert_eq!(session_pull_requests(&db, "chat").unwrap().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["pr5"]);
-        assert_eq!(sessions_pull_requests(&db, &["chat".into()]).unwrap()[0].pull_request_ids, ["pr5"]);
+        assert_eq!(PlaceService::new(&db, scratch.clone()).pull_requests("chat").unwrap().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["pr5"]);
         let workflows = dir.path().join("workflows");
         std::fs::create_dir_all(&workflows).unwrap();
         std::fs::write(workflows.join("ci-fix.yaml"), "name: ci-fix\ntrigger: { github: ci_failed }\nworkspace: item_worktree\ncheckin: never\nprompt: Fix {{pr.url}}\n").unwrap();

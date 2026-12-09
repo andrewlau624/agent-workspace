@@ -1,9 +1,10 @@
-//! Reads new `pr-link` records out of Claude Code transcripts and answers which pull requests each session links to.
+//! Reads new `pr-link` records out of Claude Code transcripts into core's session links.
 use super::store;
-use super::types::{Scan, SessionPrLink};
+use super::types::Scan;
 use crate::claude::transcript;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use cockpit_core::refs::{self, Ref};
+use cockpit_core::session_links::{LinkSource, SessionLinkService};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::Harness;
 use cockpit_core::Db;
@@ -19,21 +20,6 @@ pub struct SessionPrService<'a> {
 impl<'a> SessionPrService<'a> {
     pub fn new(db: &'a Db) -> Self {
         Self { db }
-    }
-
-    /// Records that the session links to the pull request at `url` (`first_seen_at`: when, else now). The first sighting
-    /// of a pull request in a session is kept.
-    pub fn record(&self, session_id: &str, url: &str, first_seen_at: Option<&str>) -> Result<SessionPrLink> {
-        let conn = self.db.conn()?;
-        self.record_on(&conn, session_id, url, first_seen_at)
-    }
-
-    fn record_on(&self, conn: &rusqlite::Connection, session_id: &str, url: &str, first_seen_at: Option<&str>) -> Result<SessionPrLink> {
-        let Some(Ref::GithubPr { repo, number }) = refs::parse(url) else { bail!("`{}` is not a GitHub pull request link", url.trim()) };
-        let url = Ref::GithubPr { repo: repo.clone(), number }.url();
-        let link = SessionPrLink { session_id: session_id.to_owned(), repo, number, url, first_seen_at: first_seen_at.map_or_else(cockpit_core::now, str::to_owned) };
-        store::put(conn, &link)?;
-        Ok(link)
     }
 
     /// Reads what was appended to the transcripts of the recent Claude Code sessions (hosted and terminal alike) since the
@@ -73,21 +59,15 @@ impl<'a> SessionPrService<'a> {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         for link in &links {
-            self.record_on(&tx, session_id, &link.pr_url, link.timestamp.as_deref())?;
+            match refs::parse(&link.pr_url) {
+                Some(Ref::GithubPr { .. }) => drop(SessionLinkService::record_on(&tx, session_id, &link.pr_url, LinkSource::Transcript, link.timestamp.as_deref())?),
+                // One odd record must not stop the transcript from being read past it.
+                _ => self.db.log_error("agents.session_pr.scan", &format!("{session_id}: pr-link `{}` is not a GitHub pull request link; skipped", link.pr_url)),
+            }
         }
         store::put_scan(&tx, session_id, &Scan { transcript_path, offset })?;
         tx.commit()?;
         Ok(links.len())
-    }
-
-    /// Every session's links.
-    pub fn list(&self) -> Result<Vec<SessionPrLink>> {
-        store::list(self.db)
-    }
-
-    /// The session's links, first seen first.
-    pub fn of_session(&self, session_id: &str) -> Result<Vec<SessionPrLink>> {
-        store::of_session(self.db, session_id)
     }
 }
 
@@ -125,9 +105,10 @@ mod tests {
         file.flush().unwrap();
 
         let prs = SessionPrService::new(&db);
+        let links = SessionLinkService::new(&db);
         assert_eq!(prs.scan(&root).unwrap(), 1);
-        let links = prs.of_session("s1").unwrap();
-        assert_eq!(links.iter().map(|l| (l.repo.as_str(), l.number, l.url.as_str(), l.first_seen_at.as_str())).collect::<Vec<_>>(), [("acme/web", 7, "https://github.com/acme/web/pull/7", "2026-03-01T10:00:00.000Z")]);
+        let got = links.of_session("s1").unwrap();
+        assert_eq!(got.iter().map(|l| (l.repo.as_str(), l.number, l.url.as_str(), l.first_seen_at.as_str())).collect::<Vec<_>>(), [("acme/web", 7, "https://github.com/acme/web/pull/7", "2026-03-01T10:00:00.000Z")]);
         assert_eq!(prs.scan(&root).unwrap(), 0, "nothing new");
 
         // The rest of the line, a second push to #7 and a new PR: only what was appended is read.
@@ -135,15 +116,14 @@ mod tests {
         writeln!(file, "{}", pr_link(7, "2026-03-01T12:00:00.000Z")).unwrap();
         file.flush().unwrap();
         assert_eq!(prs.scan(&root).unwrap(), 2);
-        let links = prs.of_session("s1").unwrap();
-        assert_eq!(links.iter().map(|l| (l.number, l.first_seen_at.as_str())).collect::<Vec<_>>(), [(7, "2026-03-01T10:00:00.000Z"), (8, "2026-03-01T11:00:00.000Z")], "#7 keeps its first sighting");
-        assert_eq!(prs.list().unwrap().len(), 2);
+        let got = links.of_session("s1").unwrap();
+        assert_eq!(got.iter().map(|l| (l.number, l.first_seen_at.as_str())).collect::<Vec<_>>(), [(7, "2026-03-01T10:00:00.000Z"), (8, "2026-03-01T11:00:00.000Z")], "#7 keeps its first sighting");
+        assert_eq!(links.list().unwrap().len(), 2);
 
         // A transcript that was rewritten shorter is read again from its start.
         std::fs::write(&transcript, format!("{}\n", pr_link(9, "2026-03-02T10:00:00.000Z"))).unwrap();
         assert_eq!(prs.scan(&root).unwrap(), 1);
-        assert_eq!(prs.of_session("s1").unwrap().len(), 3);
+        assert_eq!(links.of_session("s1").unwrap().len(), 3);
 
-        assert!(prs.record("s1", "https://github.com/acme/web/issues/3", None).is_err(), "an issue is not a pull request");
     }
 }

@@ -6,8 +6,8 @@ use crate::work_items::store::WorkItemStore;
 use crate::work_items::{ResourceKind, WorkItem, WorkItemKind};
 use crate::workspaces::store::WorkspaceStore;
 use crate::workspaces::WorkspaceService;
-use anyhow::{bail, Context, Result};
-use cockpit_core::refs::Ref;
+use anyhow::{Context, Result};
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use std::cell::RefCell;
@@ -66,17 +66,16 @@ impl<'a> PlaceService<'a> {
     /// The session's pull requests: every tracked one whose head is the branch checked out in one of
     /// its places (`for_session`: its folders, its project's, its child sessions'), and the ones its
     /// project holds. Matched on (repo, branch) as GitHub records the head; a place whose repo is not
-    /// a GitHub `owner/name` has none. `linked` are the pull requests the session itself opened or pushed to (its
-    /// transcript's `pr-link` records, `cockpit_agents::session_pr`): the tracked ones count as its own. The ones on the
-    /// session's own folder or linked first, then the most recently updated.
-    pub fn pull_requests(&self, session_id: &str, linked: &[Ref]) -> Result<Vec<WorkItem>> {
+    /// a GitHub `owner/name` has none. The pull requests it or its child sessions acted on (`cockpit_core::session_links`,
+    /// its transcript's `pr-link` records) count as its own: the tracked live ones. The ones on the session's own folder
+    /// or linked first, then the most recently updated.
+    pub fn pull_requests(&self, session_id: &str) -> Result<Vec<WorkItem>> {
         let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
         let store = WorkItemStore { db: self.db };
         let mut own: Vec<WorkItem> = vec![];
         let mut rest: Vec<WorkItem> = vec![];
-        for link in linked {
-            let Ref::GithubPr { repo, number } = link else { bail!("{} is not a pull request", link.url()) };
-            own.extend(store.live_pull_request(repo, *number)?);
+        for link in SessionLinkService::new(self.db).of_session(session_id)? {
+            own.extend(store.live_pull_request(&link.repo, link.number)?);
         }
         for place in self.for_session(session_id)? {
             let (Some(repo), Some(branch)) = (&place.repo, &place.branch) else { continue };
@@ -92,15 +91,9 @@ impl<'a> PlaceService<'a> {
         Ok(own.into_iter().chain(rest).filter(|pr| seen.insert(pr.id.clone())).collect())
     }
 
-    /// `pull_requests` of each session, by id (`linked`: each session's, none when absent): what a list of sessions marks each row with.
-    pub fn pull_requests_by_session(&self, session_ids: &[String], linked: &HashMap<String, Vec<Ref>>) -> Result<Vec<SessionPullRequests>> {
-        session_ids
-            .iter()
-            .map(|id| {
-                let prs = self.pull_requests(id, linked.get(id).map_or(&[][..], Vec::as_slice))?;
-                Ok(SessionPullRequests { session_id: id.clone(), pull_request_ids: prs.into_iter().map(|pr| pr.id).collect(), feature_branch: self.feature_branch(id)? })
-            })
-            .collect()
+    /// `pull_requests` of each session, by id: what a list of sessions marks each row with.
+    pub fn pull_requests_by_session(&self, session_ids: &[String]) -> Result<Vec<SessionPullRequests>> {
+        session_ids.iter().map(|id| Ok(SessionPullRequests { session_id: id.clone(), pull_request_ids: self.pull_requests(id)?.into_iter().map(|pr| pr.id).collect(), feature_branch: self.feature_branch(id)? })).collect()
     }
 
     /// The branch of the session's own folder, when git says it is not the repo's default branch.
@@ -363,6 +356,7 @@ mod tests {
     use crate::work_items::WorkItemService;
     use crate::workspaces::service::tests::temp_repo;
     use crate::workspaces::CreateWorktree;
+    use cockpit_core::session_links::LinkSource;
     use cockpit_core::sessions::SessionSeen;
     use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 
@@ -500,33 +494,36 @@ mod tests {
         let svc = PlaceService::new(&db, dir.path().join("scratch"));
         let ids = |prs: Vec<WorkItem>| prs.into_iter().map(|p| p.id).collect::<Vec<_>>();
         // Its own folder's first even though it is older; then by last update.
-        assert_eq!(ids(svc.pull_requests("s", &[]).unwrap()), vec!["pr1", "pr2"]);
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr2"]);
 
         let project = WorkItemService::new(&db).create("App").unwrap();
         SessionService::new(&db).set_work_item("s", Some(&project.id)).unwrap();
         WorkItemStore { db: &db }.attach(&project.id, "pr4", "https://github.com/o/other/pull/4").unwrap();
-        assert_eq!(ids(svc.pull_requests("s", &[]).unwrap()), vec!["pr1", "pr4", "pr2"]);
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr4", "pr2"]);
 
         // A session outside any repo and project has none.
         let loose = dir.path().join("loose");
         std::fs::create_dir_all(&loose).unwrap();
         session(&db, "loose", &loose);
-        let by_session = svc.pull_requests_by_session(&["s".into(), "loose".into()], &HashMap::new()).unwrap();
+        let by_session = svc.pull_requests_by_session(&["s".into(), "loose".into()]).unwrap();
         // No `origin/HEAD` yet: nothing to compare the branch with, so no feature branch is claimed.
         assert_eq!(by_session, vec![
             SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into(), "pr2".into()], feature_branch: None },
             SessionPullRequests { session_id: "loose".into(), pull_request_ids: vec![], feature_branch: None },
         ]);
-        assert!(svc.pull_requests("missing", &[]).is_err());
+        assert!(svc.pull_requests("missing").is_err());
 
         // A chat whose transcript links to pull requests (it `cd`'d into a clone from a scratch folder) has them as its own,
-        // the tracked live ones: not one GitHub never told about, not an archived one.
-        let pr = |repo: &str, number| Ref::GithubPr { repo: repo.into(), number };
-        let linked = HashMap::from([("loose".to_owned(), vec![pr("O/App", 6), pr("o/app", 99), pr("o/app", 5)])]);
-        let by_session = svc.pull_requests_by_session(&["loose".into()], &linked).unwrap();
-        assert_eq!(by_session[0].pull_request_ids, ["pr6"]);
-        assert_eq!(ids(svc.pull_requests("s", &[pr("o/app", 6)]).unwrap()), vec!["pr6", "pr1", "pr4", "pr2"], "linked ones count as its own");
-        assert!(svc.pull_requests("s", &[Ref::GithubIssue { repo: "o/app".into(), number: 6 }]).is_err());
+        // the tracked live ones: not one GitHub never told about, not an archived one; and its child sessions' too.
+        let links = SessionLinkService::new(&db);
+        for (session, number) in [("loose", 6), ("loose", 99), ("loose", 5)] {
+            links.record(session, &format!("https://github.com/O/App/pull/{number}"), LinkSource::Transcript, None).unwrap();
+        }
+        assert_eq!(svc.pull_requests_by_session(&["loose".into()]).unwrap()[0].pull_request_ids, ["pr6"]);
+        session(&db, "kid", &loose);
+        SessionService::new(&db).set_field("kid", "parent_session_id", Some("s")).unwrap();
+        links.record("kid", "https://github.com/o/app/pull/6", LinkSource::Transcript, None).unwrap();
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr6", "pr1", "pr4", "pr2"], "a child's links count as its parent's own");
 
         // Once git knows the default branch: `feat/a` is a feature branch, the main checkout on it is not.
         let main_branch = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["branch", "--show-current"]).output().unwrap().stdout).unwrap().trim().to_owned();

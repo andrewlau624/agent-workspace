@@ -684,14 +684,14 @@ pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<
 #[tauri::command]
 pub async fn session_pull_requests(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<WorkItem>> {
     let db = db.inner().clone();
-    blocking(move || crate::chat_links::session_pull_requests(&db, &session_id)).await
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests(&session_id)).await
 }
 
 /// `session_pull_requests` of many sessions at once, by id: what lists of sessions mark their rows with.
 #[tauri::command]
 pub async fn sessions_pull_requests(db: State<'_, Db>, session_ids: Vec<String>) -> CmdResult<Vec<SessionPullRequests>> {
     let db = db.inner().clone();
-    blocking(move || crate::chat_links::sessions_pull_requests(&db, &session_ids)).await
+    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests_by_session(&session_ids)).await
 }
 
 /// Sends work (`work_item_start`'s intent, a workflow run handed to a session) to a session that exists, the way the composer does (queued

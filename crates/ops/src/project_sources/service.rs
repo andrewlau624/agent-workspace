@@ -15,6 +15,7 @@ use crate::workflows::AgentRunner;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::artifacts::{ArtifactKind, ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::refs::{self, is_linear_identifier, Ref};
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
@@ -349,19 +350,18 @@ impl<'a> ProjectSources<'a> {
     }
 
     /// Finds the Linear tickets of a chat outside projects (a project's are its resources, `generate_links`): the
-    /// identifiers in its title and summary, and in the branches of its places and of the pull requests it opened or
-    /// pushed to (`linked`, its transcript's; the tracked ones' head branches). Each identifier is asked about once per
+    /// identifiers in its title and summary, and in the branches of its places and of the pull requests it (or a child)
+    /// acted on (`cockpit_core::session_links`; the tracked ones' head branches). Each identifier is asked about once per
     /// chat. Returns the chat's tickets.
-    pub fn chat_tickets(&self, session_id: &str, linked: &[Ref]) -> Result<Vec<SessionTicket>> {
+    pub fn chat_tickets(&self, session_id: &str) -> Result<Vec<SessionTicket>> {
         let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
         if session.work_item_id.is_none() {
             let text: Vec<String> = [session.title.clone(), session.summary.clone()].into_iter().flatten().collect();
             let mut branches: Vec<String> = session.branch.clone().into_iter().collect();
             branches.extend(PlaceService::new(self.db, cockpit_core::paths::scratch()).for_session(session_id)?.into_iter().filter_map(|p| p.branch));
             let prs = WorkItemStore { db: self.db };
-            for link in linked {
-                let Ref::GithubPr { repo, number } = link else { bail!("{} is not a pull request", link.url()) };
-                branches.extend(prs.live_pull_request(repo, *number)?.and_then(|pr| pr.head_ref));
+            for link in SessionLinkService::new(self.db).of_session(session_id)? {
+                branches.extend(prs.live_pull_request(&link.repo, link.number)?.and_then(|pr| pr.head_ref));
             }
             let asked = store::asked(self.db, session_id)?;
             let (wanted, issues) = self.find_linear(&text, &branches, &asked)?;
