@@ -24,6 +24,29 @@ export interface Query<T> {
  * finds no difference re-renders nothing.
  */
 let anonymous = 0;
+
+/** The keys whose load is running, each with whether a change came in meanwhile. */
+const inFlight = new Map<string, { again: boolean }>();
+
+/**
+ * Runs `load` for `key` unless a load of that key is already running; then it only notes that it is wanted again, and
+ * one more load runs when the current one ends. A backend call cannot be cancelled, so starting a new one per change
+ * piled slow reads up behind each other (hundreds of blocked threads when changes come faster than a read takes).
+ */
+export function loadOnce(key: string, load: () => Promise<void>): void {
+  const running = inFlight.get(key);
+  if (running) {
+    running.again = true;
+    return;
+  }
+  const entry = { again: false };
+  inFlight.set(key, entry);
+  void load().finally(() => {
+    inFlight.delete(key);
+    if (entry.again) loadOnce(key, load);
+  });
+}
+
 export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?: string, topics?: readonly Topic[]): Query<T> {
   const own = useRef("");
   if (!own.current) own.current = `~${++anonymous}`;
@@ -37,13 +60,17 @@ export function useQuery<T>(fn: () => Promise<T>, deps: readonly unknown[], key?
   const reload = useCallback(() => {
     let live = true;
     register(k, () => fnRef.current());
-    fnRef.current().then(
-      (next) => {
-        if (!live) return;
-        store(k, next);
-        setError(null);
-      },
-      (e) => live && setError(message(e)),
+    // At most one load of a key at a time; a change during it means one more load after it (`loadOnce`).
+    loadOnce(k, () =>
+      fnRef.current().then(
+        (next) => {
+          store(k, next);
+          if (live) setError(null);
+        },
+        (e) => {
+          if (live) setError(message(e));
+        },
+      ),
     );
     return () => {
       live = false;
