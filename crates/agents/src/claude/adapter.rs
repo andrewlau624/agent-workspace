@@ -455,7 +455,9 @@ pub(crate) fn resync_events(hosted: &[Value], live: &Mutex<HashSet<SessionId>>) 
             events.push(AgentEvent::StateChanged { session_id: session_id.clone(), harness, state });
         }
         let tasks = session.get("tasks").cloned().and_then(|t| serde_json::from_value(t).ok()).unwrap_or_default();
-        events.push(AgentEvent::Live { session_id, event: LiveEvent::TasksRunning { tasks } });
+        events.push(AgentEvent::Live { session_id: session_id.clone(), event: LiveEvent::TasksRunning { tasks } });
+        let call = session.get("call").cloned().and_then(|c| serde_json::from_value(c).ok());
+        events.push(AgentEvent::Live { session_id, event: LiveEvent::ToolRunning { call } });
     }
     let mut known = live.lock().unwrap();
     let gone: Vec<SessionId> = known.iter().filter(|id| !ids.contains(*id)).cloned().collect();
@@ -813,11 +815,13 @@ mod tests {
     #[test]
     fn after_lost_events_the_hosted_states_are_read_again_and_vanished_sessions_closed() {
         let live = Mutex::new(HashSet::from(["s1".to_string(), "gone".to_string()]));
-        let hosted = [json!({"sessionId": "s1", "state": "background", "tasks": [{"task_id": "b1", "description": "make ci-local", "task_type": "local_bash", "parent_task_id": null, "started_at": "t"}]})];
+        let hosted = [json!({"sessionId": "s1", "state": "working", "tasks": [{"task_id": "b1", "description": "make ci-local", "task_type": "local_bash", "parent_task_id": null, "started_at": "t"}],
+            "call": {"tool_use_id": "t1", "tool": "Bash", "input": {"command": "gh run watch"}, "started_at_ms": 1_800_000_000_000_i64}})];
         let events = resync_events(&hosted, &live);
-        assert!(matches!(&events[0], AgentEvent::StateChanged { session_id, state: SessionState::Background, .. } if session_id == "s1"));
+        assert!(matches!(&events[0], AgentEvent::StateChanged { session_id, state: SessionState::Working, .. } if session_id == "s1"));
         assert!(matches!(&events[1], AgentEvent::Live { event: LiveEvent::TasksRunning { tasks }, .. } if tasks.len() == 1));
-        assert!(matches!(&events[2], AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::Lost, .. } if session_id == "gone"));
+        assert!(matches!(&events[2], AgentEvent::Live { event: LiveEvent::ToolRunning { call: Some(call) }, .. } if call.tool_use_id == "t1"));
+        assert!(matches!(&events[3], AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::Lost, .. } if session_id == "gone"));
         assert_eq!(*live.lock().unwrap(), HashSet::from(["s1".to_string()]));
     }
 

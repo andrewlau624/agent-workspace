@@ -1,8 +1,9 @@
 //! Records where each finished turn's time went and sums it up for `cockpit sessions timings`.
 use super::store::{self, ToolRow, TurnRow};
-use super::types::{HeldCalls, TimingReport, ToolTiming, TurnTiming};
+use super::types::{ForegroundCall, HeldCalls, TimingReport, ToolTiming, TurnTiming};
 use crate::claude::transcript::summarize_input;
 use anyhow::{Context, Result};
+use cockpit_core::lifecycle::{RunningCall, SessionLifecycle};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::tools::{Capability, Tool};
 use cockpit_core::types::Harness;
@@ -10,6 +11,12 @@ use cockpit_core::Db;
 
 /// A foreground command this long held its turn: it could have run in the background (`launch::WAITING_GUIDANCE`).
 pub const HELD_CALL_MS: u64 = 60_000;
+
+/// A foreground command still running this long is news while it runs (`HeldCallSource`). Not `HELD_CALL_MS`: a
+/// minute is the bar for "could have gone to the background" when the turn is looked back on, but live it would
+/// flag every ordinary build and test run. Claude Code's Bash call times out after 2 minutes unless it asks for
+/// more (10 at most), so one past 5 minutes asked for a long wait: a sleep or poll loop, a watch, a hung command.
+pub const HELD_NEWS_MS: u64 = 5 * 60_000;
 
 pub struct TurnTimingService<'a> {
     db: &'a Db,
@@ -69,6 +76,12 @@ impl TurnTimingService<'_> {
         Ok(held)
     }
 
+    /// The call the session's turn waits on now, as the harness reported it; `None`: it returned or the turn ended.
+    pub fn set_running(&self, session_id: &str, call: Option<&ForegroundCall>) -> Result<()> {
+        let call = call.map(running_call).transpose()?;
+        SessionLifecycle::new(self.db).set_running_call(session_id, call.as_ref())
+    }
+
     /// Retention: drops the turns (and their calls) ended before `before` (RFC3339). Returns how many turns went.
     pub fn prune(&self, before: &str) -> Result<usize> {
         store::prune(self.db, before)
@@ -76,19 +89,27 @@ impl TurnTimingService<'_> {
 }
 
 fn tool_row(t: &ToolTiming) -> Result<ToolRow> {
-    let started = chrono::DateTime::from_timestamp_millis(t.started_at_ms).with_context(|| format!("tool call {} started at {} ms, not a time", t.tool_use_id, t.started_at_ms))?;
     Ok(ToolRow {
         tool_use_id: t.tool_use_id.clone(),
         // Under its current name (`Task` is `Agent`), so one tool is counted once.
         tool: Tool::parse(&t.tool).to_string(),
         summary: summarize_input(&t.tool, &t.input),
-        started_at: started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        started_at: rfc3339_ms(t.started_at_ms, &t.tool_use_id)?,
         ms: t.ms,
         subagent: t.subagent,
         background: t.background,
         is_error: t.is_error,
         finished: t.finished,
     })
+}
+
+fn running_call(c: &ForegroundCall) -> Result<RunningCall> {
+    Ok(RunningCall { tool_use_id: c.tool_use_id.clone(), tool: c.tool.clone(), summary: summarize_input(&c.tool, &c.input), started_at: rfc3339_ms(c.started_at_ms, &c.tool_use_id)? })
+}
+
+fn rfc3339_ms(ms: i64, call: &str) -> Result<String> {
+    let at = chrono::DateTime::from_timestamp_millis(ms).with_context(|| format!("tool call {call} started at {ms} ms, not a time"))?;
+    Ok(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 /// Wall time covered by the main thread's tool calls: calls that ran side by side count once.

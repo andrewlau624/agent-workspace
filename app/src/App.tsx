@@ -99,6 +99,8 @@ export function useApp(): AppState {
 
 const GO_KEYS: Record<string, Route> = { h: { view: "home" }, w: { view: "work" }, s: { view: "skills" }, a: { view: "activity" }, f: { view: "automations" }, l: { view: "learnings" }, d: { view: "done" }, ",": { view: "settings" } };
 const EMPTY: never[] = [];
+/** How often the feed is read again while a session's turn waits on a call (the backend's `HeldCallSource` dates it). */
+const HELD_FEED_EVERY_MS = 30_000;
 const NO_PROMPTS: Prompts = {};
 const NARROW = 900; // below this the list pane gets out of the way on its own
 
@@ -136,7 +138,7 @@ export function App() {
       // The window is on the session before the backend has made it: a stand-in row and page, swapped for the real ones.
       const ghost = `${GHOST}${Date.now().toString(36)}`;
       const now = new Date().toISOString();
-      const row: Session = { id: ghost, harness: o.harness ?? "claude_code", origin: "app", state: "working", cwd: o.cwd ?? null, repo: null, branch: null, title: null, model: o.model ?? null, transcript_path: null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null, summary: null, started_at: now, updated_at: now, ended_at: null, changed_since_seen: false, stop: null, background_tasks: [] };
+      const row: Session = { id: ghost, harness: o.harness ?? "claude_code", origin: "app", state: "working", cwd: o.cwd ?? null, repo: null, branch: null, title: null, model: o.model ?? null, transcript_path: null, work_item_id: o.workItemId ?? null, workspace_id: o.workspaceId ?? null, summary: null, started_at: now, updated_at: now, ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null };
       const from = location.hash;
       seed(ghost, o.prompt);
       go(sessionRoute(row));
@@ -264,6 +266,14 @@ export function App() {
   const items = useQuery(() => api.workItemsList(), [], "items", ["work_items", "github_events", "pr_checks"]);
   const prompts = useQuery(() => api.sessionPrompts(), [], "prompts", ["sessions"]);
   const attention = useQuery(() => api.attentionList(), [], "attention");
+  // A session held on a long command becomes news with time, not with a write: read the feed again while any turn waits on a call.
+  const holding = (sessions.data ?? EMPTY).some((s: Session) => s.running_call);
+  const reloadAttention = attention.reload;
+  useEffect(() => {
+    if (!holding) return;
+    const t = setInterval(reloadAttention, HELD_FEED_EVERY_MS);
+    return () => clearInterval(t);
+  }, [holding, reloadAttention]);
 
   // Every listed session's pull requests in one call: rows of sessions are marked with them. A ghost (a session still
   // being started) has no row in the backend yet and would fail the whole call.

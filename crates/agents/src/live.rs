@@ -375,6 +375,12 @@ pub enum LiveEvent {
         #[serde(default)]
         tasks: Vec<cockpit_core::lifecycle::RunningTask>,
     },
+    /// The main thread's oldest foreground tool call still running, once it has run a few seconds (the sidecar's
+    /// `tool_running`); `None` when it returned or the turn ended. Kept on the session row (`Session.running_call`).
+    ToolRunning {
+        #[serde(default)]
+        call: Option<crate::timing::types::ForegroundCall>,
+    },
     /// The tasks running in the background now (the whole list each time).
     BackgroundTasksChanged {
         #[serde(default)]

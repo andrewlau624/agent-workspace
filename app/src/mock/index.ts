@@ -6,6 +6,7 @@ import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
 import type { AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
+import { toolCapability } from "../lib/tools";
 import { createLiveMock } from "./live";
 import { createAgentsMock } from "./agents";
 import { createUpdateMock } from "../updateApi";
@@ -251,6 +252,8 @@ function bragDocument(period: BragPeriod): string {
   return parts.join("\n");
 }
 
+/** The backend's `timing::service::HELD_NEWS_MS`. */
+const HELD_NEWS_MS = 5 * 60_000;
 const PROMPT = "\x1b[38;5;69m~/workspace\x1b[0m $ ";
 function termReply(line: string): string {
   const cmd = line.trim();
@@ -485,7 +488,7 @@ export const mock: Backend = {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
       title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [],
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
@@ -496,7 +499,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], parent_session_id: sid,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid,
     };
     state.sessions.unshift(ses);
     data.forkOf[ses.id] = sid;
@@ -724,6 +727,13 @@ export const mock: Backend = {
           const subject: AttentionItem["subject"] = x.session_id ? { kind: "session", id: x.session_id } : x.work_item_id ? { kind: "project", id: x.work_item_id } : { kind: "app" };
           return [item(`inbox:${x.id}`, x.kind === "notice" ? (waiting ? "waiting" : "agent_notice") : x.kind, subject, blocking ? "blocking" : "info", `${lead[x.kind] ?? ""}${x.title}`, x.body, x.created_at, x.id)];
         }),
+      // `HeldCallSource`: a command the turn has waited on for 5 minutes or more.
+      ...state.sessions.flatMap((x) => {
+        const call = x.running_call;
+        const ms = call ? Date.now() - Date.parse(call.started_at) : 0;
+        if (!call || toolCapability(call.tool) !== "runs" || ms < HELD_NEWS_MS) return [];
+        return [item(`held:${x.id}:${call.tool_use_id}`, "command_held", { kind: "session", id: x.id }, "info", `Held ${Math.floor(ms / 60_000)} min on: ${call.summary}`, x.title ?? "", new Date(Date.parse(call.started_at) + HELD_NEWS_MS).toISOString())];
+      }),
       ...state.sessions.filter((x) => x.state === "failed").map((x) => item(`stop:${x.id}`, "session_stopped", { kind: "session", id: x.id }, "error", `${x.title ?? "A session"} failed`, "", x.updated_at)),
       ...state.workItems.filter((x) => x.needs_attention && x.status === "open").map((x) => item(`checks_failed:${x.id}`, "checks_failed", { kind: "project", id: x.parent_id ?? x.id }, "error", `Checks failed: ${x.title}`, "", x.updated_at)),
     ];

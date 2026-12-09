@@ -91,6 +91,8 @@ export type LiveEvent =
   | { kind: "task_updated"; task_id: string; patch: TaskPatch }
   | { kind: "task_notification"; task_id: string; tool_use_id: string | null; status: "completed" | "failed" | "stopped"; task_type: string | null; output_file: string; summary: string; usage: TaskUsage | null; duration_ms: number | null }
   | { kind: "background_tasks_changed"; tasks: BackgroundTask[] }
+  // the main thread's oldest foreground call still running, once it has run a few seconds (kept on the row as `Session.running_call`)
+  | { kind: "tool_running"; call: { tool_use_id: string; tool: string; input: unknown; started_at_ms: number } | null }
   | { kind: "subagent_message"; parent_tool_use_id: string; agent_id: string | null; subagent_type: string | null; message: Message }
   // notices
   | { kind: "notification"; key: string; text: string; priority: string; color: string | null }

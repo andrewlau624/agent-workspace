@@ -672,6 +672,8 @@ impl AgentService {
             // What still runs in the session, and what the user queued: both outlive the process.
             AgentEvent::Live { session_id, event: crate::live::LiveEvent::TasksRunning { tasks } } => SessionLifecycle::new(&self.db).set_tasks(session_id, tasks),
             AgentEvent::Live { session_id, event: crate::live::LiveEvent::QueueChanged { items, .. } } => self.mirror_queue(session_id, items),
+            // The call the turn waits on, for the session's line and the attention feed (`timing::HeldCallSource`).
+            AgentEvent::Live { session_id, event: crate::live::LiveEvent::ToolRunning { call } } => TurnTimingService::new(&self.db).set_running(session_id, call.as_ref()),
             AgentEvent::RequestCancelled { request_id, .. } => {
                 let item = self.pending.lock().unwrap().iter().find(|(_, p)| &p.request_id == request_id).map(|(id, _)| id.clone());
                 if let Some(item_id) = item {

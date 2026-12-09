@@ -21,6 +21,19 @@ pub struct ToolTiming {
     pub finished: bool,
 }
 
+/// The main thread's oldest foreground call still running, as the sidecar reports it while a turn runs
+/// (`measure.ts` `ForegroundCall`, live event `tool_running`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ForegroundCall {
+    pub tool_use_id: String,
+    pub tool: String,
+    /// The call's input; only its one-line summary is kept.
+    #[serde(default)]
+    pub input: Value,
+    /// When it was asked for (epoch ms).
+    pub started_at_ms: i64,
+}
+
 /// One finished turn's timing, from `UsageEvent` (kind `Turn`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnTiming {

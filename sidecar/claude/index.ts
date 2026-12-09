@@ -82,6 +82,8 @@ interface Live extends Tracked<Queued> {
   stream: StreamState;
   /** Each tool call of the turn, timed (measure.ts), sent with the turn's `usage`. */
   tools: ToolClock;
+  /** Fires when the foreground call not yet reported has run `CALL_SHOWN_AFTER_MS` (`reportCall`). */
+  callTimer?: ReturnType<typeof setTimeout>;
   /** Next-turn context not yet sent (`StartParams.context`, `send`'s `context`): it goes with the next message pushed. */
   context?: string;
 }
@@ -112,6 +114,11 @@ const PROBE_TIMEOUT_MS = 45_000;
 const STREAM_FLUSH_MS = Number(process.env.COCKPIT_SIDECAR_STREAM_MS ?? 40);
 /** How long the end of a turn waits for the context size before it is reported without it. */
 const TURN_CONTEXT_TIMEOUT_MS = 2000;
+/**
+ * A foreground tool call is reported to the app (`tool_running`, stored on the session row) once it has run this
+ * long: the open transcript shows every call already, and most calls return sooner, so they cost no write.
+ */
+const CALL_SHOWN_AFTER_MS = 5000;
 
 const live = new Map<string, Live>();
 /** The model list is only available from a running CLI: the last answer is kept for when none is live. */
@@ -256,6 +263,16 @@ function atRest(session: Live): boolean {
   return session.state === "idle" || session.state === "failed";
 }
 
+/** Tells the app the main thread's foreground call (`tool_running`) when it changed, and wakes when the next one is due. */
+function reportCall(session: Live): void {
+  if (session.callTimer) clearTimeout(session.callTimer);
+  session.callTimer = undefined;
+  const change = session.tools.foregroundChange(CALL_SHOWN_AFTER_MS);
+  if (change !== undefined) emitLive(session.sessionId, { kind: "tool_running", call: change as unknown as Json | null });
+  const wait = session.tools.untilShown(CALL_SHOWN_AFTER_MS);
+  if (wait !== null && live.get(session.sessionId) === session) session.callTimer = setTimeout(() => reportCall(session), wait);
+}
+
 /** The set of running tasks changed: the app is told, and a session resting on background work settles when it ends. */
 function tasksChanged(session: Live): void {
   emitLive(session.sessionId, { kind: "tasks_running", tasks: runningTasks(session) });
@@ -299,6 +316,7 @@ function closeSession(sessionId: string, reason: CloseReason): boolean {
   if (!session) return false;
   emit("closed", sessionId, closedEvent(session, reason, pendingOf(sessionId)));
   if (session.idleTimer) clearTimeout(session.idleTimer);
+  if (session.callTimer) clearTimeout(session.callTimer);
   live.delete(sessionId);
   session.stream.reset();
   releasePending(sessionId, "session closed");
@@ -466,6 +484,7 @@ async function pump(session: Live): Promise<void> {
     emit("closed", sessionId, closedEvent(session, "process_exit", pendingOf(sessionId), String((error as Error)?.message ?? error)));
     live.delete(sessionId);
     if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (session.callTimer) clearTimeout(session.callTimer);
     session.stream.reset();
     releasePending(sessionId, "session failed");
   }
@@ -483,6 +502,7 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
       const uuid = typeof raw.uuid === "string" ? raw.uuid : null;
       const parent = message.parent_tool_use_id ?? null;
       session.tools.onMessage(message.type, message.message.content, Boolean(parent));
+      reportCall(session);
       if (message.type === "assistant") {
         emitUsage(sessionId, message.message as unknown as Json, Boolean(parent));
         if (!parent && message.message.model !== "<synthetic>") session.lastModel = message.message.model;
@@ -559,6 +579,8 @@ async function forward(session: Live, message: SDKMessage): Promise<void> {
         tools: session.tools.take() as unknown as Json[],
         interrupted: session.turn.interrupted,
       });
+      // The turn's calls were taken: nothing holds it any more.
+      reportCall(session);
       emit("finished", sessionId, {
         ok,
         result: message.subtype === "success" ? message.result : null,
@@ -806,8 +828,8 @@ async function handle(method: string, params: Json): Promise<unknown> {
     case "is_live":
       return { live: live.has(requireString(params, "sessionId")) };
     case "live_sessions":
-      // Every hosted session's state and running tasks: what an app that fell behind on events reads again.
-      return { sessions: [...live.values()].map((s) => ({ sessionId: s.sessionId, state: s.state, tasks: runningTasks(s) })) };
+      // Every hosted session's state, running tasks and reported foreground call: what an app that fell behind on events reads again.
+      return { sessions: [...live.values()].map((s) => ({ sessionId: s.sessionId, state: s.state, tasks: runningTasks(s), call: s.tools.shownCall() as unknown as Json | null })) };
     case "start": {
       const start = params as unknown as StartParams;
       requireString(params, "cwd");

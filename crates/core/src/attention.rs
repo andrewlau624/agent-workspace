@@ -21,7 +21,8 @@ crate::text_enum!(
     /// for input (an inbox notice with `notification_type`). `AgentNotice`: an agent's `notify`. `SessionStopped`:
     /// a session stopped for a reason other than the user interrupting it. `NewActivity`: comments and reviews on
     /// the project's issues and pull requests since the user last looked. `Problem`: a failure recorded in `errors`.
-    AttentionKind { Question, Permission, Decision, Waiting, AgentNotice, SessionStopped, ChecksFailed, ChangesRequested, OpenThreads, NewActivity, AutomationFailed, SyncFailed, ConnectorUnhealthy, Problem }
+    /// `CommandHeld`: a session's turn has waited a long time on one foreground command (`cockpit_agents::timing`).
+    AttentionKind { Question, Permission, Decision, Waiting, AgentNotice, SessionStopped, ChecksFailed, ChangesRequested, OpenThreads, NewActivity, AutomationFailed, SyncFailed, ConnectorUnhealthy, Problem, CommandHeld }
 );
 
 crate::text_enum!(

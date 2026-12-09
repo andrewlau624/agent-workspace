@@ -2,11 +2,12 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
-import { routeHash, sessionNote, sessionRoute, sessionTitle } from "../../lib/model";
+import { routeHash, runningCallLine, sessionNote, sessionRoute, sessionTitle } from "../../lib/model";
 import { type Capability, toolCapability } from "../../lib/tools";
 import type { LiveEvent, Session } from "../../types";
 import { Glyph, sessionGlyph } from "../glyphs";
 import { SessionMenu } from "../SessionMenu";
+import { useNow } from "../../views/session/Work";
 import { InlineEdit } from "../ui";
 import { prefetchSession } from "./Kept";
 import { PaneRow } from "./ListPane";
@@ -78,6 +79,8 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
   const title = sessionTitle(session, app.prompts);
   const href = routeHash(sessionRoute(session));
   const glyph = sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id));
+  // The call its turn waits on says more than the live phrase ("Running a command"), and its time ticks.
+  const now = useNow(Boolean(session.running_call));
   if (renaming)
     return (
       <span className="pane-row pane-edit" data-child={child || undefined}>
@@ -91,7 +94,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
       active={href === current}
       glyph={<Glyph {...glyph} />}
       title={title}
-      phrase={phrase ?? sessionNote(session) ?? undefined}
+      phrase={runningCallLine(session, now) ?? phrase ?? sessionNote(session, now) ?? undefined}
       unread={session.changed_since_seen}
       child={child}
       draggable
