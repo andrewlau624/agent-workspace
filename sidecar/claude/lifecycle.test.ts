@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type QueuedItem, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type QueuedItem, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 
 function session(): Tracked {
   return { sessionId: "s1", state: "working", busy: true, queue: [], holdQueue: false, tasks: new Map(), background: new Map(), turn: newTurnSignals() };
@@ -56,6 +56,21 @@ describe("the queue", () => {
     startTurn(s);
     expect(s.holdQueue).toBe(false);
     expect(nextAfterTurn(s, true)?.id).toBe("q1");
+  });
+
+  test("a turn Claude Code starts itself makes the session busy once and keeps a held queue held", () => {
+    const s = session();
+    s.busy = false;
+    s.holdQueue = true;
+    s.queue.push(queued("q1", "x"));
+    trackTask(s, started("b1", "make ci-local"));
+    expect(startOwnTurn(s)).toBe(true);
+    expect(startOwnTurn(s)).toBe(false);
+    expect([s.busy, s.holdQueue]).toEqual([true, true]);
+    // The task that woke it ends during the turn: the session is still busy, so it does not rest.
+    trackTask(s, notified("b1"));
+    expect(s.busy).toBe(true);
+    expect(nextAfterTurn(s, true)).toBeUndefined();
   });
 
   test("an interrupted turn holds the queue the same way", () => {

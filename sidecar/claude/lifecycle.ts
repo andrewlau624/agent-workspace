@@ -63,6 +63,19 @@ export function startTurn(s: Tracked): void {
 }
 
 /**
+ * Claude Code started a turn by itself (a background task's notification, a peer's message): the session is busy
+ * as in a turn the user started, so a message sent now queues instead of going into the turn, and a task that ends
+ * meanwhile does not set it idle. A queue held since an interrupted or failed turn stays held: the user did not
+ * start this one. True when this started a turn.
+ */
+export function startOwnTurn(s: Tracked): boolean {
+  if (s.busy) return false;
+  s.turn = newTurnSignals();
+  s.busy = true;
+  return true;
+}
+
+/**
  * The tasks running now: those started and not ended plus the SDK's background list, without the
  * ones the SDK marks `ambient` (not activity).
  */

@@ -649,7 +649,8 @@ fn parse_record_in(record: &Value, session_id: &str, subagent: bool) -> Option<M
                 timestamp: text("timestamp"),
             });
         }
-        _ => return None, // attachment, system, api-request, queue-operation, file-history-snapshot, ...
+        "attachment" => return queued_prompt(record, session_id),
+        _ => return None, // system, api-request, queue-operation, file-history-snapshot, ...
     };
     let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
     if (flag("isSidechain") && !subagent) || flag("isMeta") || flag("isCompactSummary") {
@@ -667,6 +668,31 @@ fn parse_record_in(record: &Value, session_id: &str, subagent: bool) -> Option<M
         blocks,
         timestamp: text("timestamp"),
     })
+}
+
+/// A message the user sent while a turn ran. Claude Code takes it into the running turn and stores it only as a
+/// `queued_command` attachment, never as a `user` record, so without this it never shows in the conversation.
+/// Only the user's own prompts: a peer's message or a task notification (`origin.kind` set, or `commandMode`
+/// `task-notification`) is context for the model, not something the user said.
+fn queued_prompt(record: &Value, session_id: &str) -> Option<Message> {
+    let attachment = record.get("attachment")?;
+    if attachment.get("type")?.as_str()? != "queued_command" || attachment.get("commandMode")?.as_str()? != "prompt" {
+        return None;
+    }
+    let flag = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let human = match attachment.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str) {
+        None | Some("human") => true,
+        Some(_) => false,
+    };
+    if !human || flag(attachment, "isMeta") || flag(record, "isSidechain") {
+        return None;
+    }
+    let blocks = normalize_content(attachment.get("prompt")?);
+    if blocks.is_empty() {
+        return None;
+    }
+    let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(Message { id: text("uuid"), session_id: text("sessionId").unwrap_or_else(|| session_id.to_owned()), role: Role::User, blocks, timestamp: text("timestamp") })
 }
 
 /// Normalizes an Anthropic Messages API `content` value (a string or an array of blocks).
@@ -918,6 +944,37 @@ mod tests {
             lines.push(r#"{"type":"assistant","uuid":"a5","parentUuid":"u3","message":{"id":"msg_4","role":"assistant","content":[{"type":"text","text":"Undone."}]}}"#);
         }
         lines.join("\n") + "\n"
+    }
+
+    /// What Claude Code 2.1.332 writes when messages arrive during a turn: only an attachment, no `user` record.
+    #[test]
+    fn a_message_sent_during_a_turn_shows_as_the_users_and_a_notification_or_peer_message_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"ship it"}}"#,
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Pushing."}]}}"#,
+            r#"{"type":"attachment","uuid":"q1","parentUuid":"a1","timestamp":"2026-12-10T19:09:38.701Z","attachment":{"type":"queued_command","prompt":"into pull 7164 instead","commandMode":"prompt","rowSource":"local","hostsOwnTurn":true}}"#,
+            r#"{"type":"queue-operation","operation":"remove","content":"into pull 7164 instead"}"#,
+            r#"{"type":"attachment","uuid":"q2","parentUuid":"q1","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","commandMode":"task-notification","origin":{"kind":"task-notification"}}}"#,
+            r#"{"type":"attachment","uuid":"q3","parentUuid":"q2","attachment":{"type":"queued_command","prompt":"<agent-message from=\"a1\">report</agent-message>","commandMode":"prompt","origin":{"kind":"peer","from":"a1"},"isMeta":true}}"#,
+            r#"{"type":"attachment","uuid":"q4","parentUuid":"q3","attachment":{"type":"queued_command","prompt":"and close the old one","commandMode":"prompt","origin":{"kind":"human"}}}"#,
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"q4","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"On 7164."}]}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let messages = read_messages(&path).unwrap();
+        let shown: Vec<(String, Role, String)> = messages.iter().map(|m| (m.id.clone().unwrap(), m.role.clone(), match &m.blocks[0] { Block::Text { text } => text.clone(), other => panic!("{other:?}") })).collect();
+        assert_eq!(
+            shown,
+            [
+                ("u1".into(), Role::User, "ship it".into()),
+                ("a1".into(), Role::Assistant, "Pushing.".into()),
+                ("q1".into(), Role::User, "into pull 7164 instead".into()),
+                ("q4".into(), Role::User, "and close the old one".into()),
+                ("a2".into(), Role::Assistant, "On 7164.".into()),
+            ]
+        );
+        assert_eq!(messages[2].timestamp.as_deref(), Some("2026-12-10T19:09:38.701Z"));
     }
 
     #[test]

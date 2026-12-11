@@ -38,7 +38,7 @@ import { StreamState } from "./stream.ts";
 import { type ModelTotals, ToolClock, turnModels } from "./measure.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
-import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 import { type Attachment, type StartParams, parseAttachments, sessionOptions, userMessage } from "./options.ts";
 import { query as sessionQuery, forkSession } from "./query.ts";
 
@@ -492,6 +492,8 @@ async function pump(session: Live): Promise<void> {
 
 async function forward(session: Live, message: SDKMessage): Promise<void> {
   const { sessionId } = session;
+  // Output of the main thread with no turn running: Claude Code started one by itself.
+  if ((message.type === "stream_event" || message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id && startOwnTurn(session) && session.state !== "waiting") setState(session, "working");
   switch (message.type) {
     case "stream_event":
       session.stream.onEvent(message.event as unknown as Json, message.parent_tool_use_id);
