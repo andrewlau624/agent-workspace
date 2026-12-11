@@ -1,7 +1,7 @@
 {
   "name": "cockpit-claude-sidecar",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "Hosts the Claude Agent SDK for Agent Cockpit. Newline-delimited JSON-RPC 2.0 over stdio.",
   "scripts": {

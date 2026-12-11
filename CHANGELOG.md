@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-10)
+
+### Fixed
+
+- A message sent while the agent was working no longer disappears from the chat. Claude Code stores such a message only as a queued command, which the chat did not read; it now shows as yours, where it was sent.
+- A chat whose agent woke up by itself (a background task or subagent finished) no longer shows as idle while it works. A message sent then waits in the queue instead of vanishing into the running turn.
+- A connector that cannot connect (a server that is down) is reported once per chat, on that chat, instead of once per turn on Home, where it kept coming back as new in "Needs you".
+
 ## 0.4.0 (2026-12-09)
 
 ### Fixed
