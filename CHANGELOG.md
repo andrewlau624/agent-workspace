@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 (2026-12-11)
+
+### Fixed
+
+- A chat's terminal menu (the Terminal tab's "+" and "Open terminal in") lists only that chat's places: its folder, its project's worktrees and folders, its repos' main checkouts, and the worktree of each pull request it is working on. It no longer lists every worktree of every linked repo, so a terminal cannot open in another chat's work by mistake.
+
 ## 0.4.2 (2026-12-11)
 
 ### Fixed
