@@ -17,4 +17,5 @@ strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]
+cockpit-core = { version = "0.4.4", path = "../core", features = ["test-home"] }
 tempfile = "3.27.0"
