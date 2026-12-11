@@ -1,6 +1,6 @@
 #!/bin/bash
 # Bumps the version everywhere it lives, writes the CHANGELOG section, commits "Release vX.Y.Z" and
-# creates the local annotated tag vX.Y.Z. Pushing the tag (`git push origin main vX.Y.Z`) starts the
+# creates the local annotated tag vX.Y.Z. Pushing the tag (`git push origin HEAD:main vX.Y.Z`) starts the
 # release build (.github/workflows/release.yml).
 #
 #   scripts/version.sh patch | minor | major | X.Y.Z
@@ -18,6 +18,14 @@ cd "$ROOT"
 for tool in git sed cargo; do
   command -v "$tool" >/dev/null || { echo "version.sh: $tool is not on PATH (see CLAUDE.md for the PATH setup)" >&2; exit 1; }
 done
+# The release commit must land on main as a fast-forward: refuse if HEAD is behind or has diverged from origin/main,
+# otherwise the push is rejected after the commit and tag already exist (or the tag ships commits main never gets).
+git fetch -q origin main
+if ! git merge-base --is-ancestor origin/main HEAD; then
+  if git merge-base --is-ancestor HEAD origin/main; then why="HEAD is behind origin/main"; else why="HEAD has diverged from origin/main"; fi
+  echo "version.sh: $why; rebase onto origin/main first so the release fast-forwards main" >&2
+  exit 1
+fi
 
 current="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
 IFS=. read -r major minor patch <<<"${current%%-*}"
@@ -44,7 +52,8 @@ for f in app/package.json sidecar/claude/package.json; do
 done
 cargo update --workspace --offline -q 2>/dev/null || cargo update --workspace -q
 
-# CHANGELOG: the commits since the last tag, grouped by their conventional prefix when they have one.
+# CHANGELOG: the commits since the last tag, grouped by their conventional prefix when they have one. Commit
+# titles here are prose without a prefix (CLAUDE.md), so most land under "Changes".
 last="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
 range="${last:+$last..}HEAD"
 section="$(mktemp)"
@@ -57,7 +66,7 @@ section="$(mktemp)"
     [ -n "$lines" ] && printf '### %s\n\n%s\n\n' "${group#*:}" "$lines"
   done
   other="$(git log --no-merges --format=%s "$range" | grep -vE '^(feat|fix|perf|refactor|docs|chore|ci|test|build|style)(\([^)]*\))?!?: ' | grep -v '^Release v' | sed 's/^/- /' || true)"
-  [ -n "$other" ] && printf '### Other\n\n%s\n\n' "$other"
+  [ -n "$other" ] && printf '### Changes\n\n%s\n\n' "$other"
 } >"$section"
 if [ -f CHANGELOG.md ]; then
   { sed -n '1,/^## /{/^## /!p;}' CHANGELOG.md; cat "$section"; sed -n '/^## /,$p' CHANGELOG.md; } >CHANGELOG.md.new
@@ -73,4 +82,4 @@ committed=1
 git tag -a "v$next" -m "Release v$next"
 echo "Committed and tagged v$next (local only)."
 echo "To reword the notes first: edit CHANGELOG.md, git commit --amend -a --no-edit, git tag -fa v$next -m \"Release v$next\""
-echo "Then: git push origin main v$next"
+echo "Then: git push origin HEAD:main v$next"
