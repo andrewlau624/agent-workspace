@@ -102,15 +102,21 @@ impl AttentionSource for AutomationSource {
     }
 }
 
-/// The GitHub sync: a failure that stops it as a whole, each linked repository that fails to sync, and each automation
-/// that starts on GitHub events while no repository is linked (so it can never start).
+/// How long a sync failure lasts before it is news: a network blip or a GitHub hiccup clears on the next sync (every
+/// 30 s), and the user can do nothing about it while it lasts.
+const SYNC_GRACE_MINUTES: i64 = 10;
+
+/// The GitHub sync: a failure that stops it as a whole, each linked repository that fails to sync (each once it has
+/// lasted `SYNC_GRACE_MINUTES`), and each automation that starts on GitHub events while no repository is linked (so it
+/// can never start).
 pub struct SyncSource;
 
 impl AttentionSource for SyncSource {
     fn items(&self, db: &Db) -> Result<Vec<AttentionItem>> {
         let subject = Subject::Settings { section: SettingsSection::Repositories };
+        let settled = (chrono::Utc::now() - chrono::Duration::minutes(SYNC_GRACE_MINUTES)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let mut out = vec![];
-        if let Some((error, since)) = RepoService::new(db).sync_failure()? {
+        if let Some((error, since)) = RepoService::new(db).sync_failure()?.filter(|(_, since)| *since <= settled) {
             out.push(AttentionItem::new("sync".to_owned(), AttentionKind::SyncFailed, subject.clone(), Severity::Error, "GitHub sync is not running".to_owned(), error, since));
         }
         let conn = db.conn()?;
@@ -119,6 +125,9 @@ impl AttentionSource for SyncSource {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
         for row in rows {
             let (repo, error, since) = row?;
+            if since > settled {
+                continue;
+            }
             out.push(AttentionItem::new(format!("sync:{repo}"), AttentionKind::SyncFailed, subject.clone(), Severity::Warning, format!("{repo} does not sync"), error, since));
         }
         out.extend(no_repo_items(db, &cockpit_core::paths::workflows_dir())?);
@@ -251,6 +260,13 @@ mod tests {
         assert_eq!(items.iter().map(|i| (i.key.as_str(), i.created_at.as_str(), &i.subject)).collect::<Vec<_>>(), vec![("sync", "2026-03-01T00:01:00Z", &Subject::Settings { section: SettingsSection::Repositories })]);
         db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at, last_ok_at, last_error) VALUES ('acme/web', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z', 'HTTP 404')", []).unwrap();
         assert_eq!(SyncSource.items(&db).unwrap().iter().find(|i| i.key == "sync:acme/web").map(|i| i.created_at.as_str()), Some("2026-02-01T00:00:00Z"));
+
+        // A failure that began moments ago (a network blip) is not news until it has lasted the grace period.
+        let now = cockpit_core::now();
+        repos.record_run(&now, Some("me"), None).unwrap();
+        repos.record_run(&now, None, Some("gh api user: error connecting to api.github.com")).unwrap();
+        db.conn().unwrap().execute("UPDATE github_repos SET last_ok_at = ?1", [&now]).unwrap();
+        assert!(SyncSource.items(&db).unwrap().iter().all(|i| i.key.starts_with("sync:no-repo:")), "{:?}", SyncSource.items(&db).unwrap());
     }
 
     #[test]

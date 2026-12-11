@@ -328,9 +328,11 @@ fn first_line(text: &str, max: usize) -> String {
 /// How far back recorded failures are news.
 const PROBLEM_DAYS: i64 = 7;
 
-/// Failures recorded in `errors` this week, one item per origin, place and message, and how often. A failure that
-/// repeats unchanged is dated from its first time this week, like a lasting condition: once seen or dismissed it
-/// stays so while it repeats; a different message is new news.
+/// Failures recorded for the user this week (`record_problem`: they name a place or carry a remedy), one item per
+/// origin, place and message, and how often. A failure that repeats unchanged is dated from its first time this week,
+/// like a lasting condition: once seen or dismissed it stays so while it repeats; a different message is new news.
+/// What `Db::log_error` records (a background job's or a hook's fault, with neither place nor remedy) is a diagnostic,
+/// not news: the user can do nothing about it, and the jobs retry on their own.
 pub struct ProblemSource;
 
 impl AttentionSource for ProblemSource {
@@ -339,7 +341,7 @@ impl AttentionSource for ProblemSource {
         let conn = db.conn()?;
         let mut stmt = conn.prepare(
             "SELECT e.origin, e.session_id, e.work_item_id, e.message, e.ts, e.remedy, g.n, g.first FROM errors e
-             JOIN (SELECT MIN(id) AS first, COUNT(*) AS n FROM errors WHERE ts >= ?1 GROUP BY origin, session_id, work_item_id, message) g ON g.first = e.id",
+             JOIN (SELECT MIN(id) AS first, COUNT(*) AS n FROM errors WHERE ts >= ?1 AND (session_id IS NOT NULL OR work_item_id IS NOT NULL OR remedy IS NOT NULL) GROUP BY origin, session_id, work_item_id, message) g ON g.first = e.id",
         )?;
         let rows = stmt.query_map([since], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?))
@@ -366,21 +368,6 @@ pub fn record_problem(db: &Db, origin: &str, problem: &Problem, session_id: Opti
         params![crate::now(), origin, problem.message, session_id, work_item_id, remedy],
     )?;
     Ok(())
-}
-
-/// `record_problem` for a failure that repeats while nothing changes (a connector that fails on every start of
-/// the same session): written the first time only, so it is one item and not news again each time. True if written.
-pub fn record_problem_once(db: &Db, origin: &str, problem: &Problem, session_id: Option<&str>, work_item_id: Option<&str>) -> Result<bool> {
-    let seen: bool = db.conn()?.query_row(
-        "SELECT EXISTS (SELECT 1 FROM errors WHERE origin = ?1 AND message = ?2 AND session_id IS ?3 AND work_item_id IS ?4)",
-        params![origin, problem.message, session_id, work_item_id],
-        |r| r.get(0),
-    )?;
-    if seen {
-        return Ok(false);
-    }
-    record_problem(db, origin, problem, session_id, work_item_id)?;
-    Ok(true)
 }
 
 /// The core sources, in the order the feed reads them.
@@ -471,20 +458,24 @@ mod tests {
         let (_dir, db) = db();
         let at = |id: i64, ts: &str| db.conn().unwrap().execute("UPDATE errors SET ts = ?2 WHERE id = ?1", params![id, ts]).unwrap();
         let recent = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        db.log_error("hook.parse", "bad json");
-        db.log_error("hook.parse", "bad json");
-        db.log_error("hook.parse", "bad yaml");
+        let in_p1 = |message: &str| record_problem(&db, "build", &Problem::plain(message), None, Some("p1")).unwrap();
+        in_p1("bad json");
+        in_p1("bad json");
+        in_p1("bad yaml");
         at(1, &recent(30));
         at(2, &recent(1));
         let link = Remedy::LinkRepository { repo: "acme/web".into() };
         record_problem(&db, "session.place", &Problem { message: "acme/web has no clone".into(), remedy: Some(link.clone()) }, Some("s1"), None).unwrap();
-        db.conn().unwrap().execute("INSERT INTO errors (ts, origin, message) VALUES ('2020-01-01T00:00:00Z', 'old', 'long ago')", []).unwrap();
+        record_problem(&db, "old", &Problem::plain("long ago"), None, Some("p1")).unwrap();
+        at(5, "2020-01-01T00:00:00Z");
+        // A background job's fault, with neither place nor remedy, is a diagnostic: never news.
+        db.log_error("app.background.github", "gh api user: error connecting to api.github.com");
         let items = list(&db);
         assert_eq!(items.len(), 3, "{items:?}");
         // The same failure again is one item, dated from its first time; a different message is its own item.
-        let json = items.iter().find(|i| i.key == "problem:hook.parse:::1").unwrap();
-        assert_eq!((json.title.as_str(), json.reason.as_str(), &json.subject, json.kind, json.created_at.as_str()), ("bad json", "bad json (2 times this week)", &Subject::App, AttentionKind::Problem, recent(30).as_str()));
-        assert!(items.iter().any(|i| i.key == "problem:hook.parse:::3"));
+        let json = items.iter().find(|i| i.key == "problem:build::p1:1").unwrap();
+        assert_eq!((json.title.as_str(), json.reason.as_str(), &json.subject, json.kind, json.created_at.as_str()), ("bad json", "bad json (2 times this week)", &Subject::Project { id: "p1".into() }, AttentionKind::Problem, recent(30).as_str()));
+        assert!(items.iter().any(|i| i.key == "problem:build::p1:3"));
         let place = items.iter().find(|i| i.key == "problem:session.place:s1::4").unwrap();
         assert_eq!((&place.subject, place.remedy.as_ref()), (&Subject::Session { id: "s1".into() }, Some(&link)));
     }
@@ -493,12 +484,13 @@ mod tests {
     fn a_problem_that_repeats_unchanged_stays_seen_once_its_place_was_looked_at() {
         let (_dir, db) = db();
         let svc = AttentionService::new(&db, &CORE_SOURCES);
-        db.log_error("app.background.collect", "gh pr view failed");
+        let fail = |message: &str| record_problem(&db, "session.place", &Problem::plain(message), Some("s1"), None).unwrap();
+        fail("acme/web has no clone");
         assert!(svc.list().unwrap()[0].needs_you);
-        svc.mark_seen(&Subject::App).unwrap();
-        db.log_error("app.background.collect", "gh pr view failed");
+        svc.mark_seen(&Subject::Session { id: "s1".into() }).unwrap();
+        fail("acme/web has no clone");
         assert!(!svc.list().unwrap()[0].needs_you, "the same failure again is not news");
-        db.log_error("app.background.collect", "gh is not logged in");
+        fail("gh is not logged in");
         db.conn().unwrap().execute("UPDATE errors SET ts = '2999-01-01T00:00:00Z' WHERE message = 'gh is not logged in'", []).unwrap();
         assert_eq!(svc.list().unwrap().iter().filter(|i| i.needs_you).map(|i| i.title.as_str()).collect::<Vec<_>>(), ["gh is not logged in"]);
     }
@@ -518,17 +510,6 @@ mod tests {
         // It happens again after the dismiss: back in the feed.
         db.conn().unwrap().execute("UPDATE inbox_items SET created_at = '2999-01-01T00:00:00Z' WHERE id <> ?1", [&question]).unwrap();
         assert!(keys(&svc).contains(&notice));
-    }
-
-    #[test]
-    fn a_problem_recorded_once_is_written_the_first_time_per_place() {
-        let (_dir, db) = db();
-        let failed = Problem::plain("pacific could not connect");
-        assert!(record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
-        assert!(!record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
-        assert!(record_problem_once(&db, "connectors", &failed, Some("s2"), None).unwrap());
-        let item = list(&db).into_iter().find(|i| i.key == "problem:connectors:s1::1").unwrap();
-        assert_eq!(item.reason, "pacific could not connect");
     }
 
     #[test]
@@ -554,21 +535,21 @@ mod tests {
     fn banners_start_after_the_first_pass_and_repeat_only_after_a_look() {
         let (_dir, db) = db();
         let svc = AttentionService::new(&db, &CORE_SOURCES);
-        db.log_error("daemon.run", "before the first pass");
+        record_problem(&db, "daemon.run", &Problem::plain("before the first pass"), Some("s1"), None).unwrap();
         assert!(svc.unannounced().unwrap().is_empty(), "the first pass only starts the clock");
         let back = "2000-01-01T00:00:00Z";
         db.conn().unwrap().execute("UPDATE kv SET v = ?1 WHERE k = ?2", params![back, BANNERS_SINCE]).unwrap();
         inbox(&db, InboxKind::Notice, None, "Just so you know", json!({"level": "info"}));
         let due = svc.unannounced().unwrap();
-        assert_eq!(due.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["problem:daemon.run:::1"], "information gets no banner");
-        svc.mark_notified("problem:daemon.run:::1").unwrap();
+        assert_eq!(due.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["problem:daemon.run:s1::1"], "information gets no banner");
+        svc.mark_notified("problem:daemon.run:s1::1").unwrap();
         assert!(svc.unannounced().unwrap().is_empty());
         // It fails again before the user looked: no second banner.
         db.conn().unwrap().execute("UPDATE errors SET ts = '2999-01-01T00:00:00Z'", []).unwrap();
         assert!(svc.unannounced().unwrap().is_empty());
-        // The user looked (at Home, the place of an app-wide problem), then it failed again: a new banner.
+        // The user looked (at the session), then it failed again: a new banner.
         db.conn().unwrap().execute("UPDATE attention_notified SET notified_at = '2001-01-01T00:00:00Z'", []).unwrap();
-        svc.mark_seen(&Subject::App).unwrap();
+        svc.mark_seen(&Subject::Session { id: "s1".into() }).unwrap();
         assert_eq!(svc.unannounced().unwrap().len(), 1);
     }
 }

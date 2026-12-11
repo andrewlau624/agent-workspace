@@ -140,11 +140,13 @@ mod tests {
         new(InboxKind::Learning, None, "A rule to review", serde_json::json!({}));
         new(InboxKind::Digest, None, "Brag digest", serde_json::json!({}));
         db.conn().unwrap().execute("INSERT INTO workflow_runs (id, workflow, reason, status, error, started_at, scope_key) VALUES ('r1', 'nightly', 'schedule', 'failed', 'tests failed', ?1, '')", [cockpit_core::now()]).unwrap();
+        cockpit_core::attention::record_problem(&db, "session.place", &cockpit_core::remedy::Problem::plain("acme/web has no clone"), Some("s1"), None).unwrap();
+        // A background job's fault is a diagnostic, never a banner.
         db.log_error("daemon.run", "the scheduler crashed");
         assert_eq!(svc.drain().unwrap(), 6);
         assert_eq!(svc.drain().unwrap(), 0);
         let mut titles: Vec<String> = fake.sent.lock().unwrap().iter().map(|n| n.title.clone()).collect();
         titles.sort();
-        assert_eq!(titles, vec!["Automation failed: nightly", "Deploy broke", "Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app", "the scheduler crashed"]);
+        assert_eq!(titles, vec!["Automation failed: nightly", "Deploy broke", "Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app", "acme/web has no clone"]);
     }
 }

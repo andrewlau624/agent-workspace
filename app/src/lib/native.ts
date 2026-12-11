@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 
 /** The band at the top of the window that drags it: the title bar (`--bar-h` in tokens.css). */
 const DRAG_BAND = 44;
-const CONTROL = "button, a, input, textarea, select, summary, label, [role='tab'], [role='option'], [role='menuitem'], [draggable='true'], [contenteditable], [data-modal], .menu-pop, .inline-edit, .toast, .banner";
+const CONTROL = "button, a, input, textarea, select, summary, label, [role='tab'], [role='option'], [role='menuitem'], [draggable='true'], [contenteditable], [data-modal], .menu-pop, .inline-edit, .toast";
 const EDITABLE = "input, textarea, [contenteditable]";
 
 const element = (t: EventTarget | null) => (t instanceof Element ? t : t instanceof Node ? t.parentElement : null);

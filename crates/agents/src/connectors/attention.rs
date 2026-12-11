@@ -5,6 +5,7 @@ use super::policy::paused;
 use super::types::ConnectorHealth;
 use anyhow::Result;
 use cockpit_core::attention::{AttentionItem, AttentionKind, AttentionSource, SettingsSection, Severity, Subject};
+use cockpit_core::remedy::Remedy;
 use cockpit_core::Db;
 use std::path::PathBuf;
 
@@ -22,12 +23,16 @@ impl AttentionSource for ConnectorHealthSource {
         let paused = paused(db)?;
         let mut out = vec![];
         for c in list.connectors.into_iter().filter(|c| !paused.contains(&c.name)) {
-            let (severity, what) = match c.health {
-                ConnectorHealth::NeedsAuth => (Severity::Warning, "needs you to sign in"),
-                ConnectorHealth::Failed => (Severity::Error, "cannot connect"),
+            // Signing in happens in Settings → Connectors (the item's place); a server that cannot connect is offered
+            // the one thing that works from here, turning it off.
+            let (severity, what, remedy) = match c.health {
+                ConnectorHealth::NeedsAuth => (Severity::Warning, "needs you to sign in", None),
+                ConnectorHealth::Failed => (Severity::Error, "cannot connect", Some(Remedy::PauseConnector { name: c.name.clone() })),
                 ConnectorHealth::Connected | ConnectorHealth::Pending | ConnectorHealth::NotChecked | ConnectorHealth::Disabled | ConnectorHealth::Unknown => continue,
             };
-            out.push(AttentionItem::new(format!("connector:{}", c.name), AttentionKind::ConnectorUnhealthy, Subject::Settings { section: SettingsSection::Connectors }, severity, format!("{} {what}", c.name), c.status_text, list.checked_at.clone()));
+            let mut item = AttentionItem::new(format!("connector:{}", c.name), AttentionKind::ConnectorUnhealthy, Subject::Settings { section: SettingsSection::Connectors }, severity, format!("{} {what}", c.name), c.status_text, list.checked_at.clone());
+            item.remedy = remedy;
+            out.push(item);
         }
         Ok(out)
     }
@@ -59,6 +64,8 @@ mod tests {
         let got: Vec<(&str, Severity, &str, &str)> = items.iter().map(|i| (i.key.as_str(), i.severity, i.title.as_str(), i.reason.as_str())).collect();
         assert_eq!(got, vec![("connector:Ramp", Severity::Warning, "Ramp needs you to sign in", "Needs authentication"), ("connector:Asana", Severity::Error, "Asana cannot connect", "HTTP 410")]);
         assert_eq!((&items[0].subject, items[0].created_at.as_str()), (&Subject::Settings { section: SettingsSection::Connectors }, "2026-12-01T00:00:00Z"));
+        // Signing in is done in its place; a server that cannot connect is offered turning it off.
+        assert_eq!((items[0].remedy.as_ref(), items[1].remedy.as_ref()), (None, Some(&Remedy::PauseConnector { name: "Asana".into() })));
 
         crate::connectors::policy::set_paused(&db, "Ramp", true).unwrap();
         let keys: Vec<String> = source.items(&db).unwrap().into_iter().map(|i| i.key).collect();

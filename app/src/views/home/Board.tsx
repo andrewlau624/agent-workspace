@@ -129,7 +129,7 @@ const dismiss = (keys: string[], fail: (e: unknown) => void) => void api.attenti
 function AttentionRow({ item }: { item: AttentionItem }) {
   const app = useApp();
   const route = subjectRoute(item.subject, (id) => app.sessions.find((s) => s.id === id)?.work_item_id ?? null) ?? { view: "home" };
-  const remedy = item.remedy ? remedyAction(item.remedy) : null;
+  const remedy = item.remedy ? remedyAction(item.remedy, app.fail) : null;
   return (
     <Row
       href={routeHash(route)}

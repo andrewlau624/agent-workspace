@@ -165,7 +165,8 @@ export function SessionConnectorsChip({ session }: { session: Session }) {
     <>
       <button type="button" className="crumb-chip" aria-label="Connectors in this session" title={problems.map((p) => `${connectorName(p.name)}: ${p.state === "failed" ? "not working" : "needs sign-in"}`).join("\n") || "Connectors"} onClick={() => setOpen(true)}>
         {first ? (
-          <Chip tone="danger">{problems.length === 1 ? `${connectorName(first.name)} ${first.state === "failed" ? "is not working" : "needs sign-in"}` : `${problems.length} connectors need you`}</Chip>
+          // Neutral, not red: a server that is down is not the user's doing, and the picker it opens says what can be done.
+          <Chip tone="neutral" icon="alert">{problems.length === 1 ? `${connectorName(first.name)} ${first.state === "failed" ? "is not working" : "needs sign-in"}` : `${problems.length} connectors need you`}</Chip>
         ) : (
           <>
             {shown.map((r) => (

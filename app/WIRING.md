@@ -82,7 +82,7 @@ since a held command becomes news with time, not with a write.
 - `attentionDismiss(keys: string[]): Promise<void>` → `attention_dismiss`: Home's "Needs you" row "…" → Dismiss, and the section's "Clear all" / "Clear N" (every item but the blocking ones). Each key leaves the feed until it happens again (`attention_dismissed`, core migration 012: hidden while `created_at` ≤ `dismissed_at`). A blocking item (an agent waits on it) or a key the feed does not list fails.
 - Seen state is per place (`attention_seen`, core migration 008): an item is seen when its place was opened after it happened. Lasting conditions are dated from when they began (a sync failing since its last success), so they stay seen while they last. So is a `problem` that repeats unchanged: one item per origin, place and message, dated from its first time this week.
 - Banners: `NotifyService::drain` (every 2 s in the app, and the CLI daemon) shows one for every unseen item that is not `info`, created after the first pass, once per unseen episode (a failure that recurs banners again only after the user looked).
-- Errors with a remedy: a command whose error carries `cockpit_core::remedy::Actionable` rejects with `{ message, remedy }` (else the plain string); `api.ts` turns it into a `CommandError`, and the toast offers the remedy (`lib/remedy.ts`) and stays until taken or dismissed. `link_repository` opens Settings → Repositories naming the repo (`#/settings/repositories/<owner/name>`). A new session's place problems are recorded on the session and shown as a banner in it with the same remedy.
+- Errors with a remedy: a command whose error carries `cockpit_core::remedy::Actionable` rejects with `{ message, remedy }` (else the plain string); `api.ts` turns it into a `CommandError`, and the toast offers the remedy (`lib/remedy.ts`) and stays until taken or dismissed. `link_repository` opens Settings → Repositories naming the repo (`#/settings/repositories/<owner/name>`); `pause_connector` turns the connector off everywhere (`connectorPause`). A new session's place problems are recorded on the session and reach the user as a "Needs you" item with the same remedy; nothing is drawn over the session.
 
 `answerable: false` (a terminal session with no waiting hook) shows the item without answer buttons.
 
@@ -715,9 +715,9 @@ only if no level switches it off; off means not started (`deniedMcpServers`).
   Connectors keeps its own rows (pause in each row's ⋯ menu, usage in Show details).
 - Preflight: the composer runs `connectorsPreflight(profile.mcp_servers, folder)` for the chosen agent and shows each
   connector that is not ready as a chip; clicking copies the fixing command (`claude mcp login …`, `gh auth login`).
-- A connector that fails at a session's start or reopen (`system:init` status `failed`) is written as an `errors` row,
-  origin `agents.connectors.session_failed` (`connectors::live::record_init`, from `AgentService::apply`): the attention
-  feed reads it. The session header shows the same failure live from `sessionConnectors`.
+- A connector that cannot connect is one attention item per connector (`ConnectorHealthSource`, from the last
+  `connectors_list`), with a "Turn off <name>" remedy (`pause_connector`); not one per session it failed in. The session
+  header shows the same failure live from `sessionConnectors`, in the warning tone, with "Turn off" first.
 - Connector triggers: an installed automation whose trigger is `connector` shows whether its connector is ready
   (`triggerSources`) and "Check now" (`triggerCheck(name, 0, true)`: one model run that lists and starts nothing) in
   `views/WorkflowsView.tsx`. There is no trigger builder: automations are files (or `automationPropose`).

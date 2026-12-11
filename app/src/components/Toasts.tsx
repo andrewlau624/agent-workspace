@@ -45,9 +45,9 @@ export function useToasts(): [Toast[], Toaster, (id: number, acted?: boolean) =>
     live.current = [...live.current.slice(-3), { ...t, id: ++seq }];
     setToasts(live.current);
   }, []);
-  const fail = useCallback((error: unknown) => {
+  const fail = useCallback(function report(error: unknown) {
     const remedy = remedyOf(error);
-    push(remedy ? { text: humanError(error), tone: "error", action: remedyAction(remedy), ms: null } : { text: humanError(error), tone: "error", ms: 8000 });
+    push(remedy ? { text: humanError(error), tone: "error", action: remedyAction(remedy, report), ms: null } : { text: humanError(error), tone: "error", ms: 8000 });
   }, [push]);
   const notify = useCallback((text: string, action?: Toast["action"]) => push({ text, tone: "info", action, ms: action ? 6000 : 3000 }), [push]);
   const later = useCallback(

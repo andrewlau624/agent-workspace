@@ -6,7 +6,7 @@
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 body { background: var(--chrome); color: var(--ink); font: var(--w-regular) var(--text-md) / var(--lh-md) var(--font-sans); font-feature-settings: "cv11", "ss03"; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; cursor: default; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
 /* Content can be selected and copied; so can anything typed. */
-input, textarea, [contenteditable], .md, .msg, .code, .tool-out, .article, .banner-text, .toast-text, .diagram-failed, .ask-title, .ask-body, .ask-q, .ask-code, .selectable { -webkit-user-select: text; user-select: text; cursor: auto; }
+input, textarea, [contenteditable], .md, .msg, .code, .tool-out, .article, .toast-text, .diagram-failed, .ask-title, .ask-body, .ask-q, .ask-code, .selectable { -webkit-user-select: text; user-select: text; cursor: auto; }
 a, img, svg { -webkit-user-drag: none; }
 [draggable="true"] { -webkit-user-drag: element; }
 .page, .pane-body, .start, .session-scroll, .panel-body, .side-panel-body, .palette-list, .dialog-body, .menu-pop, .split > *, .ask-stack { overscroll-behavior: contain; }
@@ -47,8 +47,6 @@ a { color: inherit; text-decoration: none; }
 .toast-x:hover { opacity: 1; }
 .load-error { padding: var(--space-8) var(--space-6); color: var(--ink-2); text-align: center; }
 .inline-error .link, .load-error .link, .send-error .link, .turn-failed .link { margin-left: var(--space-3); }
-.banner { position: absolute; z-index: 20; top: var(--space-3); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: var(--space-2); max-width: min(var(--column), calc(100% - var(--measure-xs))); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-radius: var(--r-md); background: var(--danger-tint); color: var(--danger-text); font-size: var(--text-sm); box-shadow: var(--shadow-1); }
-.banner-text { flex: 1; overflow-wrap: anywhere; max-height: 6em; overflow: auto; }
 .inline-error { padding: 0 var(--space-2); color: var(--danger-text); font-size: var(--text-sm); }
 
 /* Page frame, header, section, card: layout.css. */

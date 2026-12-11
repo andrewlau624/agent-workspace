@@ -37,7 +37,9 @@ test("an item opens its place: a session inside its project", () => {
 test("Link repository opens Settings → Repositories with the repository named", () => {
   const loc = { hash: "" };
   (globalThis as unknown as { location: typeof loc }).location = loc;
-  const action = remedyAction({ action: "link_repository", repo: "acme/web" });
+  const action = remedyAction({ action: "link_repository", repo: "acme/web" }, (e) => {
+    throw e;
+  });
   action.run();
   expect(action.label).toBe("Link repository");
   expect(parseRoute(loc.hash)).toEqual({ view: "settings", section: "repositories", repo: "acme/web" });

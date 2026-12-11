@@ -718,7 +718,17 @@ pub async fn session_pull_requests(db: State<'_, Db>, session_id: String) -> Cmd
 #[tauri::command]
 pub async fn sessions_pull_requests(db: State<'_, Db>, session_ids: Vec<String>) -> CmdResult<Vec<SessionPullRequests>> {
     let db = db.inner().clone();
-    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).pull_requests_by_session(&session_ids)).await
+    let read = db.clone();
+    logged(&db, "app.sessions_pull_requests", blocking(move || PlaceService::new(&read, cockpit_core::paths::scratch()).pull_requests_by_session(&session_ids)).await)
+}
+
+/// A read the app makes in the background on every change (not on the user's click): its failure is a diagnostic in
+/// `errors`, not a toast. The views keep what they last showed and the next change reads again.
+pub(crate) fn logged<T>(db: &Db, origin: &str, result: CmdResult<T>) -> CmdResult<T> {
+    if let Err(e) = &result {
+        db.log_error(origin, &e.message);
+    }
+    result
 }
 
 /// Sends work (`work_item_start`'s intent, a workflow run handed to a session) to a session that exists, the way the composer does (queued

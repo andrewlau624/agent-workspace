@@ -8,7 +8,8 @@ use tauri::State;
 #[tauri::command]
 pub async fn work_rows(db: State<'_, Db>) -> Result<WorkRows, CmdError> {
     let db = db.inner().clone();
-    crate::ops::blocking(move || WorkGraphService::new(&db, cockpit_core::paths::scratch()).rows()).await
+    let read = db.clone();
+    crate::ops::logged(&db, "app.work_rows", crate::ops::blocking(move || WorkGraphService::new(&read, cockpit_core::paths::scratch()).rows()).await)
 }
 
 /// Reads the rows once so the git answers they need (each chat's own branch, cached for the process by

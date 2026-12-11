@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub enum Remedy {
     /// Link the local clone of `repo` (`owner/name`): Settings → Repositories, with `repo` named.
     LinkRepository { repo: String },
+    /// Turn the connector `name` off everywhere (`cockpit_agents::connectors::policy::set_paused`): a server that cannot
+    /// connect is then left out of new and reopened sessions, and is no longer news.
+    PauseConnector { name: String },
 }
 
 /// An error that says what to do about it.

@@ -286,7 +286,7 @@ export function App() {
   const prLists = useQuery(() => api.sessionsPullRequests(sessionIds ? sessionIds.split(" ") : []), [places], "sessions-prs", PR_PLACE_TOPICS);
   const prsOf = useMemo(() => prsBySession(prLists.data ?? EMPTY, items.data ?? EMPTY), [prLists.data, items.data]);
   const featureBranchOf = useMemo(() => new Map((prLists.data ?? EMPTY).map((l) => [l.session_id, l.feature_branch])), [prLists.data]);
-  useEffect(() => void (prLists.error && fail(`Could not find the sessions' pull requests: ${prLists.error}`)), [prLists.error, fail]);
+  // A failed read keeps what was shown; the backend logs it (`ops::logged`) and the next change reads again.
   const loadError = sessions.error ?? inbox.error ?? items.error ?? prompts.error ?? attention.error;
   const reloadAll = () => (sessions.reload(), inbox.reload(), items.reload(), prompts.reload(), attention.reload());
   // Only a session blocked on the user waits for them: that is the inbox, its count, and "Needs you".
@@ -295,7 +295,6 @@ export function App() {
   const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
   // Each pull request's and issue's one home row: a chat's PRs and tickets fold into the chat's row, a project's into the project's.
   const workRows = useQuery(() => api.workRows(), [places], "work-rows", PR_PLACE_TOPICS);
-  useEffect(() => void (workRows.error && fail(`Could not group the pull requests: ${workRows.error}`)), [workRows.error, fail]);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS, workRows.data), [sessions.data, items.data, waiting, prompts.data, workRows.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
   promptsRef.current = prompts.data ?? NO_PROMPTS;

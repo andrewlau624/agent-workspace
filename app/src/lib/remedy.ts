@@ -1,4 +1,5 @@
 // What a remedy (`cockpit_core::remedy::Remedy`) does when the user takes it: one button, one place.
+import { api } from "../api";
 import type { AttentionItem, Remedy, Subject } from "../types";
 import { routeHash, type Route } from "./model";
 
@@ -9,12 +10,17 @@ export interface RemedyAction {
 
 const open = (route: Route) => () => void (location.hash = routeHash(route));
 
-export function remedyAction(remedy: Remedy): RemedyAction {
+/** `fail`: where a remedy that calls the backend reports its failure (the answer to the user's click). */
+export function remedyAction(remedy: Remedy, fail: (error: unknown) => void): RemedyAction {
   switch (remedy.action) {
     case "link_repository":
       return { label: "Link repository", run: open({ view: "settings", section: "repositories", repo: remedy.repo }) };
+    case "pause_connector": {
+      const name = remedy.name;
+      return { label: `Turn off ${name}`, run: () => void api.connectorPause(name, true).catch(fail) };
+    }
     default: {
-      const unknown: never = remedy.action;
+      const unknown: never = remedy;
       throw new Error(`no action for remedy ${String(unknown)}`);
     }
   }
