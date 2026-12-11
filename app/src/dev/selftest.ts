@@ -4,7 +4,7 @@
 // the window cannot be screenshotted or scripted from outside.
 // Reports go through the `dev_log` command, which prints `[selftest] SELFTEST …` lines to the `tauri dev` log.
 //
-//   VITE_COCKPIT_SELFTEST       comma-separated steps to run, in order: session,permission,terminal,learning,skills,brag,workflows,fork,canvas,project,question
+//   VITE_COCKPIT_SELFTEST       comma-separated steps to run, in order: session,permission,terminal,learning,skills,brag,workflows,fork,project,question
 //   VITE_COCKPIT_SELFTEST_ITEM  id of the seeded work item the `project` step opens
 //   Audit-round walks: chat, again (after a restart), walkb, walkc, walkd, walkf, model
 //   VITE_COCKPIT_SELFTEST_REPO  a throwaway clone for walkc; VITE_COCKPIT_SELFTEST_TICKET text of the ticket to start
@@ -172,16 +172,13 @@ const steps: Record<string, () => Promise<void>> = {
     await sleep(2500);
     await report("11 wiki", { wiki, progressSeen, rows: texts("[data-wiki] .wiki-page-row"), diagrams: all("[data-wiki] .wiki-main svg").length, artifacts: (await api.artifactsList({ work_item_id: id })).map((a) => `${a.kind}:${a.title}`) });
     await shot("r10-wiki");
-    await menu("[data-wiki] .wiki-page-head", "Place on canvas");
-    await sleep(1200);
-    const placed = texts(".toast");
     await menu("[data-wiki] .wiki-page-head", "Ask the wiki");
     await sleep(300);
     const ask = document.querySelector<HTMLInputElement>("[data-wiki] .wiki-ask input");
     type(ask, "What does this project do?");
     enter("[data-wiki] .wiki-ask input");
     const answeredWiki = await until(() => Boolean(document.querySelector("[data-wiki] .wiki-answer")), 120_000);
-    await report("11 wiki ask", { placed, answeredWiki, answer: texts("[data-wiki] .wiki-answer").map((t) => t.slice(0, 200)), cites: texts("[data-wiki] .wiki-cites") });
+    await report("11 wiki ask", { answeredWiki, answer: texts("[data-wiki] .wiki-answer").map((t) => t.slice(0, 200)), cites: texts("[data-wiki] .wiki-cites") });
     await shot("r11-wiki-answer");
     // Review of the branch's diff.
     const review = await api.reviewRun({ folder: dir, session_id: sid, work_item_id: id, model: "haiku", validator: "haiku", max_cost: 0.4 }).then(async (r) => ({ status: r.status, error: r.error, findings: r.finding_count, validated: r.validated_count, cost: r.cost_usd, list: (await api.reviewFindings(r.id)).map((f) => `${f.severity} ${f.file}:${f.line_start} ${f.title}${f.validated ? " ✓" : ""}`) }), (e) => ({ rejected: String(e) }));
@@ -347,54 +344,13 @@ Object.assign(steps, {
     const row = await api.sessionsGet(decodeURIComponent(location.hash).split(/\/session\/|\/s:/).pop() ?? "");
     await report("fork", { forked, parent, fork: location.hash, shown, row, messages: texts(".msg").length, toasts: texts(".toast") });
   },
-
-  /** Make the open session a project, then exercise the canvas commands on it directly (the `project` step drives the canvas view). */
-  async canvas() {
-    await openSession();
-    await menu(".crumb", "Make it a project");
-    await until(() => Boolean(document.querySelector("[data-modal]")), 3000);
-    click("[data-modal] .btn", "Create");
-    const promoted = await until(() => location.hash.startsWith("#/item/"), 10_000);
-    const itemId = decodeURIComponent(location.hash.replace("#/item/", ""));
-    await sleep(500);
-    const first = await api.canvasLoad(itemId);
-    const note = await api.canvasAdd(itemId, "note", "check the retry path", 40, 400);
-    await api.canvasSetText(note, "check the retry path first");
-    await api.canvasPlace(note, 60, 420, 280, 120);
-    const edge = await api.canvasConnect(first.nodes[0]!.id, note);
-    const withNote = await api.canvasLoad(itemId);
-    await api.canvasDisconnect(edge);
-    await api.canvasRemove(note);
-    const after = await api.canvasLoad(itemId);
-    const brief = (c: typeof first) => ({ nodes: c.nodes.map((n) => `${n.kind}@${n.x},${n.y} ${n.w}x${n.h} ${n.text}`.trim()), edges: c.edges.map((e) => e.origin) });
-    await report("canvas", { promoted, hash: location.hash, title: texts(".page-title"), workItems: (await api.workItemsList()).map((i) => `${i.source}:${i.title}`), first: brief(first), withNote: brief(withNote), after: brief(after), toasts: texts(".toast") });
-  },
 });
 
-const RESUME = "cockpit.selftest.resume";
 const startIn = (cwd: string, workItemId?: string) => (window as unknown as { cockpitStartSessionIn?: (cwd: string, workItemId?: string) => Promise<void> }).cockpitStartSessionIn?.(cwd, workItemId);
-const pointer = (el: Element, kind: string, x: number, y: number) => el.dispatchEvent(new PointerEvent(kind, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 1, isPrimary: true }));
-const centre = (el: Element) => {
-  const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-};
-/** A drag the way a pointer does it: down on `from`, a few moves across the canvas, up at the end point. */
-async function drag(from: Element, to: { x: number; y: number }) {
-  const canvas = document.querySelector(".canvas")!;
-  const start = centre(from);
-  pointer(from, "pointerdown", start.x, start.y);
-  for (const t of [0.3, 0.7, 1]) {
-    pointer(canvas, "pointermove", start.x + (to.x - start.x) * t, start.y + (to.y - start.y) * t);
-    await sleep(60);
-  }
-  pointer(canvas, "pointerup", to.x, to.y);
-  await sleep(500);
-}
-const boxes = () => all(".node").map((n) => `${n.className.replace("node ", "")}@${n.style.left},${n.style.top} ${(n.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50)}`);
 const tabs = () => texts(".tabstrip .tab");
 
 Object.assign(steps, {
-  /** The main path on a seeded project: board → project → dashboard → session tabs → a real prompt → canvas edits → page reload. */
+  /** The main path on a seeded project: board → project → dashboard → session tabs → a real prompt. */
   async project() {
     const itemId = env.VITE_COCKPIT_SELFTEST_ITEM ?? "";
     const dir = env.VITE_COCKPIT_SELFTEST_DIR ?? "";
@@ -441,31 +397,6 @@ Object.assign(steps, {
     }
     await sleep(500);
     await report("two session tabs", { tabs: tabs(), hash: location.hash, stored: localStorage.getItem(`cockpit.tabs.${itemId}`) });
-
-    click(".tabstrip .tab", "Canvas");
-    await until(() => all(".node").length >= 6, 10_000);
-    await sleep(1200);
-    await report("canvas shown", { boxes: boxes(), lines: all(".canvas-edges .edge").length, previews: texts(".node-session .node-body, .node-artifact .node-body").map((t) => t.slice(0, 40)) });
-    const box = document.querySelector<HTMLElement>(".node-session")!;
-    const at = centre(box);
-    await drag(box, { x: at.x - 90, y: at.y + 70 });
-    document.querySelector<HTMLElement>('[aria-label="Add a note"]')?.click();
-    await until(() => Boolean(document.querySelector(".node-edit")), 5000);
-    const edit = document.querySelector<HTMLTextAreaElement>(".node-edit")!;
-    edit.value = "check the retry path first";
-    edit.blur();
-    await until(() => texts(".node-note").some((t) => t.includes("retry path")), 5000);
-    const linesBefore = all(".canvas-edges .edge").length;
-    const note = document.querySelector<HTMLElement>(".node-note")!;
-    await drag(note.querySelector(".node-handle")!, centre(document.querySelector(".node-artifact")!));
-    const drawn = await until(() => all(".canvas-edges .edge").length === linesBefore + 1, 5000);
-    const saved = await api.canvasLoad(itemId);
-    const moved = saved.nodes.find((n) => n.id === box.dataset.node);
-    await report("canvas edited", { drawn, boxes: boxes(), lines: all(".canvas-edges .edge").length, saved: { moved: moved && [moved.x, moved.y], notes: saved.nodes.filter((n) => n.kind === "note").map((n) => n.text), userLines: saved.edges.filter((e) => e.origin === "user").length } });
-    // A real page reload: the steps after this one run from the reloaded page (see run()).
-    sessionStorage.setItem(RESUME, JSON.stringify({ moved: box.dataset.node, left: document.querySelector<HTMLElement>(`[data-node="${box.dataset.node}"]`)?.style.left, top: document.querySelector<HTMLElement>(`[data-node="${box.dataset.node}"]`)?.style.top, lines: all(".canvas-edges .edge").length }));
-    location.reload();
-    await sleep(60_000);
   },
 
   /** Answer the seeded inbox question with its first option. */
@@ -806,18 +737,8 @@ Object.assign(steps, {
 async function run() {
   await until(() => Boolean(document.querySelector(".rail")), 8000);
   await sleep(500);
-  let names = (env.VITE_COCKPIT_SELFTEST ?? "").split(",").map((s) => s.trim());
-  const resume = sessionStorage.getItem(RESUME);
-  if (resume) {
-    // The page was reloaded by the `project` step: what the canvas shows now came from the database.
-    sessionStorage.removeItem(RESUME);
-    const was = JSON.parse(resume) as { moved: string; left: string; top: string; lines: number };
-    await until(() => all(".node").length >= 6, 10_000);
-    await sleep(800);
-    const box = document.querySelector<HTMLElement>(`[data-node="${was.moved}"]`);
-    await report("canvas after reload", { hash: location.hash, tabs: tabs(), samePlace: box?.style.left === was.left && box?.style.top === was.top, place: [box?.style.left, box?.style.top], was: [was.left, was.top], note: texts(".node-note"), lines: all(".canvas-edges .edge").length, linesWas: was.lines });
-    names = names.slice(names.indexOf("project") + 1);
-  } else await report("start", await api.appInfo());
+  const names = (env.VITE_COCKPIT_SELFTEST ?? "").split(",").map((s) => s.trim());
+  await report("start", await api.appInfo());
   for (const name of names) {
     const step = steps[name];
     if (!step) continue;

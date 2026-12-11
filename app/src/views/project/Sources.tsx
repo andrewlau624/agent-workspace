@@ -49,7 +49,7 @@ const linearId = (url: string) => {
 };
 
 /** Name, short id and state of one source, as its row shows them. */
-export function describeSource(r: ProjectResource): { mark: string; title: string; id: string | null; state: string | null } {
+function describeSource(r: ProjectResource): { mark: string; title: string; id: string | null; state: string | null } {
   if (r.kind === "github") {
     const it = r.item;
     const ref = parseRef(r.value);

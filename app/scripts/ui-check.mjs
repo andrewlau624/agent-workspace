@@ -14,7 +14,6 @@ const SCREENS = [
   ["home", "#/home"],
   ["work", "#/work"],
   ["overview", "#/item/wi-431"],
-  ["canvas", "#/item/wi-431/canvas"],
   ["wiki", "#/item/wi-431/wiki"],
   ["session", "#/session/ses-retry"],
   ["session-background-chat", "#/session/ses-chat-bg"],
@@ -129,7 +128,7 @@ function inspect(phase) {
   // 2. Clipped content: wider than its box with no ellipsis, unless it scrolls on purpose.
   for (const el of document.querySelectorAll(".stage *, .rail *, .menu-pop *, .dialog *")) {
     if (el.children.length > 0 && !el.matches("button, a, .row-title, .side-label, .tab-title")) continue;
-    if (!visible(el) || !el.textContent.trim() || el.closest("pre, code, .xterm, .md, svg, textarea, input, .canvas, .sr-only")) continue;
+    if (!visible(el) || !el.textContent.trim() || el.closest("pre, code, .xterm, .md, svg, textarea, input, .sr-only")) continue;
     const cs = getComputedStyle(el);
     if (el.scrollWidth <= el.clientWidth + 1 || el.clientWidth === 0) continue;
     if (cs.textOverflow === "ellipsis" || /auto|scroll/.test(cs.overflowX) || cs.webkitLineClamp !== "none") continue;

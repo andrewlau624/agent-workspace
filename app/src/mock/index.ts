@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, Canvas, CanvasNode, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -346,53 +346,10 @@ function termReply(line: string): string {
   return `mock terminal: '${cmd}' was not run (PTY arrives with cockpit-ops)\r\n`;
 }
 
-/** Canvases grow on every load, the way the backend's do: the item, its sessions (a fork hangs off its parent), their artifacts. */
-const canvases = new Map<string, Canvas>();
-function canvasOf(workItemId: string): Canvas {
-  const c = canvases.get(workItemId) ?? { work_item_id: workItemId, nodes: [], edges: [] };
-  canvases.set(workItemId, c);
-  const SIZE = { item: [0, 300, 140, 0], session: [420, 340, 220, 0], artifact: [880, 340, 260, 0], source: [0, 300, 96, 180] } as const;
-  const ensure = (kind: "item" | "session" | "artifact" | "source", ref: string, from: string | null) => {
-    let node = c.nodes.find((n) => n.kind === kind && n.ref_id === ref);
-    if (!node) {
-      const [x, w, h, top] = SIZE[kind];
-      const column = c.nodes.filter((n) => n.kind === kind);
-      node = { id: id("cn"), kind, ref_id: ref, text: "", x, y: column.length ? Math.max(...column.map((n) => n.y + n.h)) + 40 : top, w, h };
-      c.nodes.push(node);
-      if (from) c.edges.push({ id: id("ce"), from_node: from, to_node: node.id, origin: "auto" });
-    }
-    return node.id;
-  };
-  const item = ensure("item", workItemId, null);
-  const own = state.sessions.filter((s) => s.work_item_id === workItemId).sort((a, b) => a.started_at.localeCompare(b.started_at));
-  const nodeOfSession = new Map<string, string>();
-  for (const s of own) {
-    const parent = data.forkOf[s.id];
-    nodeOfSession.set(s.id, ensure("session", s.id, (parent && nodeOfSession.get(parent)) || item));
-  }
-  for (const a of state.artifacts.filter((a) => a.work_item_id === workItemId || (a.session_id && nodeOfSession.has(a.session_id)))) ensure("artifact", a.id, (a.session_id && nodeOfSession.get(a.session_id)) || item);
-  // Connected sources: under the item, joined to the sessions on their branch (a PR) or naming them (a Linear issue).
-  const sources = resources.filter((r) => r.work_item_id === workItemId && (r.kind === "github" || r.kind === "linear" || r.kind === "url"));
-  const gone = c.nodes.filter((n) => n.kind === "source" && !sources.some((r) => r.id === n.ref_id)).map((n) => n.id);
-  c.nodes = c.nodes.filter((n) => !gone.includes(n.id));
-  c.edges = c.edges.filter((e) => !gone.includes(e.from_node) && !gone.includes(e.to_node));
-  for (const r of sources) {
-    const ident = linearOf(r.value)?.identifier.toLowerCase();
-    const related = own.filter((s) => (r.item?.head_ref && s.branch === r.item.head_ref) || (ident && (s.branch?.toLowerCase().includes(ident) || s.title?.toLowerCase().includes(ident))));
-    const first = related[0] ? nodeOfSession.get(related[0].id) ?? item : item;
-    const node = ensure("source", r.id, first);
-    for (const s of related.slice(1)) {
-      const from = nodeOfSession.get(s.id);
-      if (from && !c.edges.some((e) => e.from_node === from && e.to_node === node)) c.edges.push({ id: id("ce"), from_node: from, to_node: node, origin: "auto" });
-    }
-  }
-  return c;
-}
 /** Archived ids (sessions and work items) and rows removed from Recent; the first is seeded so the Archived page has content. */
 const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now() - 3 * 86_400_000).toISOString()]]);
 const hiddenRecents: Record<string, string> = {};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
-const nodeOf = (nodeId: string): CanvasNode => need([...canvases.values()].flatMap((c) => c.nodes).find((n) => n.id === nodeId), `canvas node ${nodeId}`);
 
 const liveMock = createLiveMock({
   id,
@@ -513,25 +470,6 @@ export const mock: Backend = {
     Object.assign(item, { state: "dismissed", answered_at: nowIso() } satisfies Partial<InboxItem>);
     changed();
   },
-  canvasLoad: async (wid) => structuredClone(canvasOf(wid)),
-  canvasPlace: async (nid, x, y, w, h) => void Object.assign(nodeOf(nid), { x, y, w, h }),
-  canvasAdd: async (wid, kind, text, x, y) => {
-    const node: CanvasNode = { id: id("cn"), kind, ref_id: null, text, x, y, w: 260, h: 140 };
-    canvasOf(wid).nodes.push(node);
-    return node.id;
-  },
-  canvasSetText: async (nid, text) => void (nodeOf(nid).text = text),
-  canvasRemove: async (nid) => {
-    for (const c of canvases.values()) Object.assign(c, { nodes: c.nodes.filter((n) => n.id !== nid), edges: c.edges.filter((e) => e.from_node !== nid && e.to_node !== nid) });
-  },
-  canvasConnect: async (from_node, to_node) => {
-    const edge = { id: id("ce"), from_node, to_node, origin: "user" as const };
-    need([...canvases.values()].find((c) => c.nodes.some((n) => n.id === from_node)), `canvas node ${from_node}`).edges.push(edge);
-    return edge.id;
-  },
-  canvasDisconnect: async (eid) => {
-    for (const c of canvases.values()) c.edges = c.edges.filter((e) => e.id !== eid);
-  },
   onChange: (cb) => {
     listeners.add(cb);
     return () => listeners.delete(cb);
@@ -586,7 +524,6 @@ export const mock: Backend = {
       id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid,
     };
     state.sessions.unshift(ses);
-    data.forkOf[ses.id] = sid;
     state.transcripts.set(ses.id, transcript(sid).map((m) => ({ ...m, session_id: ses.id })));
     changed();
     return structuredClone(ses);

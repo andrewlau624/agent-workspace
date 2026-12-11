@@ -107,7 +107,7 @@ pub enum WikiCmd {
         #[command(flatten)]
         scope: WikiScope,
     },
-    /// Remove the project's wiki (pages, files, canvas boxes).
+    /// Remove the project's wiki (pages and files).
     Delete {
         #[command(flatten)]
         scope: WikiScope,

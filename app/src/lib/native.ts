@@ -13,7 +13,6 @@ function selectable(el: Element | null): boolean {
   const style = getComputedStyle(el);
   return (style.userSelect || style.webkitUserSelect) !== "none";
 }
-const inCanvas = (t: EventTarget | null) => !!element(t)?.closest(".canvas");
 
 export function initNative() {
   const root = document.documentElement;
@@ -25,11 +24,11 @@ export function initNative() {
     e.preventDefault();
   });
 
-  // The page never zooms. The canvas has its own zoom and handles these itself.
-  for (const type of ["gesturestart", "gesturechange", "gestureend"]) window.addEventListener(type, (e) => inCanvas(e.target) || e.preventDefault(), { passive: false });
-  window.addEventListener("wheel", (e) => e.ctrlKey && !inCanvas(e.target) && e.preventDefault(), { passive: false });
+  // The page never zooms.
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) window.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  window.addEventListener("wheel", (e) => e.ctrlKey && e.preventDefault(), { passive: false });
   window.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && ["=", "+", "-", "_", "0"].includes(e.key) && !inCanvas(document.activeElement) && !inCanvas(e.target)) e.preventDefault();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && ["=", "+", "-", "_", "0"].includes(e.key)) e.preventDefault();
   });
 
   // Nothing is dragged out of the window as a ghost unless the app made it draggable.

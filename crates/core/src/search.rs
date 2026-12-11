@@ -1,5 +1,5 @@
 //! One search over everything the user made or was told: projects, sessions, notes and artifacts
-//! (titles and bodies), canvas notes, and the folders and links attached to projects.
+//! (titles and bodies), and the folders and links attached to projects.
 //!
 //! No index: the rows are read and matched here, and artifact bodies are read from their files, so
 //! a body an agent just rewrote is found at once. A personal database holds a few thousand short
@@ -10,12 +10,12 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
-text_enum!(SearchKind { Project, Session, Artifact, Note, Resource });
+text_enum!(SearchKind { Project, Session, Artifact, Resource });
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchHit {
     pub kind: SearchKind,
-    /// The id of the project, session, artifact, canvas node or resource.
+    /// The id of the project, session, artifact or resource.
     pub id: String,
     pub title: String,
     /// The text around the match, when it was not in the title.
@@ -172,20 +172,6 @@ impl<'a> SearchService<'a> {
             }
         }
 
-        // Canvas notes and links.
-        {
-            let mut stmt = conn.prepare(
-                "SELECT n.id, n.work_item_id, n.text, n.updated_at, w.title, w.archived_at IS NOT NULL FROM canvas_nodes n JOIN work_items w ON w.id = n.work_item_id WHERE n.kind IN ('note', 'link')",
-            )?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?)))?;
-            for row in rows {
-                let (id, work_item_id, text, updated_at, project, archived) = row?;
-                // A note has no title of its own: it is listed under its project's name.
-                let c = Candidate { title: "", fields: vec![("note", &text)] };
-                add(SearchKind::Note, id.clone(), project, c, archived, Some(updated_at), NavTarget::Canvas { work_item_id, node_id: id });
-            }
-        }
-
         // Folders, files and links attached to projects.
         {
             let mut stmt = conn.prepare(
@@ -207,7 +193,7 @@ impl<'a> SearchService<'a> {
         }
 
         // Within a rank: live before archived, then the thing itself before what is attached to it, then newest.
-        let order = |k: SearchKind| [SearchKind::Project, SearchKind::Session, SearchKind::Artifact, SearchKind::Note, SearchKind::Resource].iter().position(|x| *x == k);
+        let order = |k: SearchKind| [SearchKind::Project, SearchKind::Session, SearchKind::Artifact, SearchKind::Resource].iter().position(|x| *x == k);
         hits.sort_by(|(rank_a, a), (rank_b, b)| rank_a.cmp(rank_b).then(a.archived.cmp(&b.archived)).then(order(a.kind).cmp(&order(b.kind))).then(b.updated_at.cmp(&a.updated_at)).then(a.id.cmp(&b.id)));
         Ok(hits.into_iter().take(limit).map(|(_, hit)| hit).collect())
     }
@@ -218,12 +204,11 @@ mod tests {
     use super::*;
     use crate::archive::{Archivable, ArchiveService};
     use crate::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
-    use crate::canvas::{CanvasNodeKind, CanvasService};
     use crate::sessions::{Derived, SessionSeen, SessionService};
     use crate::types::{Harness, SessionOrigin, SessionState};
 
     #[test]
-    fn finds_projects_sessions_notes_bodies_canvas_notes_folders_and_archived_things() {
+    fn finds_projects_sessions_notes_bodies_folders_and_archived_things() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         let conn = db.conn().unwrap();
@@ -244,7 +229,6 @@ mod tests {
         ArchiveService::new(&db).archive(Archivable::Session, "s-old").unwrap();
         let artifacts = ArtifactService::new(&db, dir.path().join("home"));
         let note = artifacts.publish(&NewArtifact { title: "Week 3 notes", markdown: "# Heaps\n\nInsertion is O(log n), but building a heap is **amortized** O(n) overall.\n", work_item_id: Some("w1"), session_id: None, origin: ArtifactOrigin::User }).unwrap();
-        let node = CanvasService::new(&db).add("w1", CanvasNodeKind::Note, "ask the TA about the midterm curve", 0.0, 0.0).unwrap();
 
         let svc = SearchService::new(&db);
         let find = |q: &str| svc.search(q, DEFAULT_LIMIT).unwrap();
@@ -272,8 +256,7 @@ mod tests {
         std::fs::write(&note.path, "now about tries\n").unwrap();
         assert!(find("amortized").is_empty() && find("tries").len() == 1);
 
-        // Canvas notes, folder names.
-        assert_eq!(find("midterm curve")[0].target, NavTarget::Canvas { work_item_id: "w1".into(), node_id: node });
+        // Folder names.
         let folder = ids("cs61b-homework");
         assert!(folder.contains(&(SearchKind::Resource, "r-dir".to_owned())) && folder.contains(&(SearchKind::Session, "s-in".to_owned())));
 

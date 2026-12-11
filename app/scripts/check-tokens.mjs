@@ -14,8 +14,7 @@
 // SVG geometry is not a CSS value. viewBox, d, points, cx/cy/r, x/y, rx/ry, x1…y2, strokeWidth and dash arrays are
 // never inspected (they are coordinates in the icon's own grid). `width`/`height` attributes are geometry on SVG shape
 // elements (rect, image, use, pattern, mask, foreignObject, filter…), so they are skipped there. The outer <svg> takes
-// its rendered size from CSS (.icon-sm/md/lg), never from a number. Canvas world coordinates (node.x, ASK_W…) are data
-// held in variables, not literals, so they pass by construction.
+// its rendered size from CSS (.icon-sm/md/lg), never from a number.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";

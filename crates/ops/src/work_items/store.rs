@@ -243,7 +243,7 @@ impl WorkItemStore<'_> {
         Ok(())
     }
 
-    /// Deletes an item and what hangs off it alone: its canvas, its resources, its artifacts (rows and
+    /// Deletes an item and what hangs off it alone: its resources, its artifacts (rows and
     /// files). Its sessions stay, unlinked, and the issues and pull requests attached to it become
     /// projects of their own again.
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -254,8 +254,6 @@ impl WorkItemStore<'_> {
             let rows = stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
-        tx.execute("DELETE FROM canvas_edges WHERE work_item_id = ?1", [id])?;
-        tx.execute("DELETE FROM canvas_nodes WHERE work_item_id = ?1", [id])?;
         tx.execute("DELETE FROM artifacts WHERE work_item_id = ?1", [id])?;
         tx.execute("DELETE FROM project_resources WHERE work_item_id = ?1 OR ref_id = ?1", [id])?;
         tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;

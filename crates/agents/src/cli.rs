@@ -39,7 +39,7 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ArtifactCmd,
     },
-    /// Search projects, sessions, notes (titles and bodies), canvas notes and folders, archived ones included.
+    /// Search projects, sessions, notes (titles and bodies) and folders, archived ones included.
     Search {
         query: Vec<String>,
         #[arg(long, default_value_t = cockpit_core::search::DEFAULT_LIMIT)]

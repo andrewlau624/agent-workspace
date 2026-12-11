@@ -48,11 +48,11 @@ here. It must pass before each commit.
   no session ("Start"), Todos (unchecked boxes in project notes; ticking writes the note). No greeting, no stats.
 - **Work**: one card per project in lanes Needs you / Running / Ready / Done. The first three are derived; Done is the
   shipped log of 14 days. Drag only to Done (mark done) and from Done to Ready (reopen). Board | Table toggle, remembered.
-- **Project**: a tab strip over the main column. Fixed: Overview, Canvas, Wiki. Then one closable tab per open session or
+- **Project**: a tab strip over the main column. Fixed: Overview, Wiki. Then one closable tab per open session or
   note, then "+". Tabs are remembered per project; ⌘1–9 pick a tab, ⌘W closes one, ⌘⇧T reopens. Overview: sessions,
   resources, notes and artifacts, pull requests, checks, activity, and a message box that starts a session in the
   project. Wiki is per project and only the page tree and the page: refresh is in the header's Generate menu; ask,
-  place on canvas, rebuild and remove are behind the page's "…"; a stale page is a dot. Its pages are project artifacts.
+  rebuild and remove are behind the page's "…"; a stale page is a dot. Its pages are project artifacts.
 - **Agents** (More → Agents) are shown by name only: no avatar, emoji or colour anywhere. **Activity** (More) is the
   log of what you shipped (backend `brag`). There is no Recording feature.
 - **Session** (a project tab, or a chat on its own): breadcrumb (project › title, quiet model and mode tags, connector

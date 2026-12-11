@@ -100,7 +100,7 @@ analyses.set("acme/ledger-api#431@4be09d13", {
 // ───────── wiki ─────────
 
 // The wiki of the mock project wi-431 (repo ledger-api plus one note). Its pages carry artifact ids
-// `wiki-<slug>`; the main mock's artifact list and canvas do not know them.
+// `wiki-<slug>`; the main mock's artifact list does not know them.
 const WIKI_KEY = "wi-431";
 const WIKI_VERSIONS: Record<string, string> = { "repo:ledger-api": "9c1e7a2f", "note:keyset-cursor-flow": "2026-01-10T09:00:00Z", prs: "5f1d0c2a9b3e4d17", sessions: "a81c33e0f2b9d456" };
 const wikiPages: WikiPage[] = [
@@ -266,10 +266,6 @@ export const rrwMock: RrwBackend = {
       citations: [...hits.map((h) => ({ page: h.slug, title: h.title, file: null })), { page: null, title: null, file: first.sources[0] ?? "ledger-api/README.md" }],
       cost_usd: 0.01,
     };
-  },
-  wikiPlace: (projectId, slug) => {
-    need(pagesOf(projectId).find((p) => p.slug === slug), `page \`${slug}\``);
-    return delay(`cn-wiki-${slug}`);
   },
   wikiDelete: async (projectId) => {
     if (projectId === WIKI_KEY) wikiState = { status: "empty", synced_at: null, cost_usd: 0, error: null };

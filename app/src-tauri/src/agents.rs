@@ -31,7 +31,7 @@ pub struct Follows(Mutex<HashMap<u32, JoinHandle<()>>>);
 
 /// Messages go to the UI in batches, so opening a long transcript is a few IPC messages, not thousands.
 const FOLLOW_BATCH: usize = 512;
-/// A canvas preview shows the last few lines said: the end of the transcript is enough.
+/// A transcript preview shows the last few lines said: the end of the transcript is enough.
 const PREVIEW_TAIL_BYTES: u64 = 512 * 1024;
 /// How often a session whose transcript file does not exist yet is looked for again.
 const TRANSCRIPT_WAIT: Duration = Duration::from_millis(300);

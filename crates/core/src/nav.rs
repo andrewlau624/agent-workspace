@@ -8,8 +8,6 @@ pub enum NavTarget {
     Project { work_item_id: String },
     Session { session_id: String, work_item_id: Option<String> },
     Artifact { artifact_id: String, work_item_id: Option<String>, session_id: Option<String> },
-    /// A note or link box on a project's canvas.
-    Canvas { work_item_id: String, node_id: String },
     /// An open inbox item, answerable in place with `inbox_answer`.
     Inbox { inbox_item_id: String, session_id: Option<String>, work_item_id: Option<String> },
     WorkflowRun { workflow: String, run_id: String },

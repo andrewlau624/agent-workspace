@@ -42,7 +42,7 @@ export function subjectRoute(subject: Subject, sessionProject: (id: string) => s
   }
 }
 
-/** The place on screen, as the feed names it: a session, a project's overview or one of its pull requests, an automation, a settings section, Home. Anything else (a project's canvas, wiki or note) is no item's place. */
+/** The place on screen, as the feed names it: a session, a project's overview or one of its pull requests, an automation, a settings section, Home. Anything else (a project's wiki or note) is no item's place. */
 export function shownSubject(route: Route): Subject | null {
   if (route.view === "session") return { kind: "session", id: route.id };
   if (route.view === "item") {

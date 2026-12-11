@@ -3,7 +3,6 @@ use crate::agents::Agents;
 use crate::types::{AppInfo, NewNote};
 use cockpit_core::artifacts::{Artifact, ArtifactContent, ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::search::{SearchHit, SearchService};
-use cockpit_core::canvas::{Canvas, CanvasNodeKind, CanvasService};
 use cockpit_core::inbox::{InboxItem, InboxService};
 use cockpit_core::sessions::{Session, SessionService};
 use cockpit_core::types::{InboxKind, InboxState, SessionState};
@@ -82,7 +81,7 @@ pub async fn session_set_project(db: State<'_, Db>, session_id: String, work_ite
     Ok(session)
 }
 
-/// Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links, archived ones included.
+/// Projects, sessions, notes and artifacts (titles and bodies), folders and links, archived ones included.
 #[tauri::command]
 pub async fn search(db: State<'_, Db>, query: String, limit: Option<usize>) -> CmdResult<Vec<SearchHit>> {
     let db = db.inner().clone();
@@ -124,7 +123,7 @@ pub async fn artifact_set_project(db: State<'_, Db>, id: String, work_item_id: O
     shape(ArtifactService::open(&db).set_project(&id, work_item_id.as_deref()))
 }
 
-/// Deletes the artifact, its file, and its box on the canvas.
+/// Deletes the artifact and its file.
 #[tauri::command]
 pub async fn artifact_delete(db: State<'_, Db>, id: String) -> CmdResult<()> {
     shape(ArtifactService::open(&db).delete(&id))
@@ -134,45 +133,6 @@ pub async fn artifact_delete(db: State<'_, Db>, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn inbox_dismiss(db: State<'_, Db>, id: String) -> CmdResult<()> {
     shape(InboxService::new(&db).dismiss(&id))
-}
-
-// ───────── a work item's canvas (cockpit_core::canvas) ─────────
-
-#[tauri::command]
-pub async fn canvas_load(db: State<'_, Db>, work_item_id: String) -> CmdResult<Canvas> {
-    shape(CanvasService::new(&db).load(&work_item_id))
-}
-
-#[tauri::command]
-pub async fn canvas_place(db: State<'_, Db>, node_id: String, x: f64, y: f64, w: f64, h: f64) -> CmdResult<()> {
-    shape(CanvasService::new(&db).place(&node_id, x, y, w, h))
-}
-
-/// Returns the new node's id.
-#[tauri::command]
-pub async fn canvas_add(db: State<'_, Db>, work_item_id: String, kind: CanvasNodeKind, text: String, x: f64, y: f64) -> CmdResult<String> {
-    shape(CanvasService::new(&db).add(&work_item_id, kind, &text, x, y))
-}
-
-#[tauri::command]
-pub async fn canvas_set_text(db: State<'_, Db>, node_id: String, text: String) -> CmdResult<()> {
-    shape(CanvasService::new(&db).set_text(&node_id, &text))
-}
-
-#[tauri::command]
-pub async fn canvas_remove(db: State<'_, Db>, node_id: String) -> CmdResult<()> {
-    shape(CanvasService::new(&db).remove(&node_id))
-}
-
-/// Returns the new edge's id.
-#[tauri::command]
-pub async fn canvas_connect(db: State<'_, Db>, from_node: String, to_node: String) -> CmdResult<String> {
-    shape(CanvasService::new(&db).connect(&from_node, &to_node))
-}
-
-#[tauri::command]
-pub async fn canvas_disconnect(db: State<'_, Db>, edge_id: String) -> CmdResult<()> {
-    shape(CanvasService::new(&db).disconnect(&edge_id))
 }
 
 /// Dev self-test only (src/dev/selftest.ts): prints a line into the `tauri dev` output.

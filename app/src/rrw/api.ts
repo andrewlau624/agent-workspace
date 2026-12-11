@@ -67,9 +67,7 @@ export interface RrwBackend {
   wikiSearch(projectId: string, query: string, limit?: number): Promise<WikiHit[]>;
   /** One cheap model call; the answer cites pages and files. */
   wikiAsk(projectId: string, question: string): Promise<WikiAnswer>;
-  /** Puts a written page on the project's canvas (an artifact node); resolves with the canvas node id. `canvasRemove` takes it off. */
-  wikiPlace(projectId: string, slug: string, x: number, y: number): Promise<string>;
-  /** Removes the project's wiki: pages, their artifacts and canvas boxes. */
+  /** Removes the project's wiki: pages and their artifacts. */
   wikiDelete(projectId: string): Promise<void>;
   onWikiProgress(callback: (progress: WikiProgress) => void): Unsubscribe;
 }
@@ -106,7 +104,6 @@ export const rrwReal: RrwBackend = {
   wikiPage: (workItemId, slug) => invoke("wiki_page", { workItemId, slug }),
   wikiSearch: (workItemId, query, limit) => invoke("wiki_search", { workItemId, query, limit: limit ?? null }),
   wikiAsk: (workItemId, question) => invoke("wiki_ask", { workItemId, question }),
-  wikiPlace: (workItemId, slug, x, y) => invoke("wiki_place", { workItemId, slug, x, y }),
   wikiDelete: (workItemId) => invoke("wiki_delete", { workItemId }),
   onWikiProgress: (callback) => on(WIKI_PROGRESS, callback),
 };

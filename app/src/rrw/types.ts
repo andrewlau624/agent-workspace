@@ -189,7 +189,7 @@ export interface WikiPage {
   sources: string[];
   /** Source key → the version the page was written at. */
   source_state: Record<string, string>;
-  /** The artifact (kind "wiki") holding the page: in the project's artifact list, opens like one, can go on the canvas. */
+  /** The artifact (kind "wiki") holding the page: in the project's artifact list, opens like one. */
   artifact_id: string | null;
   updated_at: string | null;
   stale: boolean;

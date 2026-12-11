@@ -137,32 +137,6 @@ export interface InboxItem {
   answered_at: string | null;
 }
 
-// cockpit_core::canvas: what is laid out on a work item's canvas, and where
-/** `source`: a connected source of the project (its `ref_id` is the `ProjectResource` id). */
-export type CanvasNodeKind = "item" | "session" | "artifact" | "note" | "link" | "source";
-export type CanvasEdgeOrigin = "auto" | "user";
-export interface CanvasNode {
-  id: string;
-  kind: CanvasNodeKind;
-  ref_id: string | null; // the work item, session or artifact the node stands for; null for a note or link
-  text: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-export interface CanvasEdge {
-  id: string;
-  from_node: string;
-  to_node: string;
-  origin: CanvasEdgeOrigin;
-}
-export interface Canvas {
-  work_item_id: string;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-}
-
 // cockpit_app::types
 /** What the app and the processes it started use right now, in MB (`memory_usage`). */
 export interface MemoryUsage {
@@ -530,14 +504,13 @@ export type NavTarget =
   | { type: "project"; work_item_id: string }
   | { type: "session"; session_id: string; work_item_id: string | null }
   | { type: "artifact"; artifact_id: string; work_item_id: string | null; session_id: string | null }
-  | { type: "canvas"; work_item_id: string; node_id: string }
   | { type: "inbox"; inbox_item_id: string; session_id: string | null; work_item_id: string | null }
   | { type: "workflow_run"; workflow: string; run_id: string }
   | { type: "learnings" }
   | { type: "url"; url: string; work_item_id: string | null };
 
 // cockpit_core::search
-export type SearchKind = "project" | "session" | "artifact" | "note" | "resource"; // artifact: agent artifacts and the user's notes; note: a canvas note
+export type SearchKind = "project" | "session" | "artifact" | "resource"; // artifact: agent artifacts and the user's notes
 export interface SearchHit {
   kind: SearchKind;
   id: string;

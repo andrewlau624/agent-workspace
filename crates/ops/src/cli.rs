@@ -173,7 +173,7 @@ pub enum ItemCmd {
     /// uncommitted work stay, listed in the output and in an inbox notice).
     Archive { id: String },
     Unarchive { id: String },
-    /// Delete the item with its canvas and artifact rows. Its sessions stay, unlinked.
+    /// Delete the item with its artifact rows. Its sessions stay, unlinked.
     Remove { id: String },
     /// The work around one chat, project, link (pull request, issue, Linear ticket), branch or folder: the nodes one or
     /// two typed relations out, each relation with its source, its home row and the hard cases (MCP `work_graph`).

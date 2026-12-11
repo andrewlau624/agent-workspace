@@ -633,14 +633,7 @@ impl<'a> WikiService<'a> {
         Ok(WikiReport { state: self.state(&inv)?, written, kept, removed, failed, cost_usd: spent })
     }
 
-    /// Puts a written page on the project's canvas (its artifact gets a box, linked from the
-    /// project's box) and returns the canvas node's id. Placing it again moves it.
-    pub fn place_on_canvas(&self, work_item_id: &str, slug: &str, x: f64, y: f64) -> Result<String> {
-        let artifact = self.page(work_item_id, slug)?.artifact_id.with_context(|| format!("the page `{slug}` is not written yet"))?;
-        cockpit_core::canvas::CanvasService::new(self.db).place_artifact(work_item_id, &artifact, x, y)
-    }
-
-    /// Removes the project's wiki: its pages (their artifacts, files and canvas boxes) and its row.
+    /// Removes the project's wiki: its pages (their artifacts and files) and its row.
     pub fn delete(&self, work_item_id: &str) -> Result<()> {
         let _busy = Busy::take(work_item_id)?;
         for (_, artifact) in self.store().replace_plan(work_item_id, &[])? {
@@ -708,7 +701,6 @@ mod tests {
     use super::*;
     use crate::workflows::{AgentOutcome, FakeAgentRunner};
     use cockpit_core::artifacts::{ArtifactOrigin, NewArtifact};
-    use cockpit_core::canvas::CanvasService;
     use serde_json::json;
 
     fn sh(dir: &Path, script: &str) {
@@ -807,7 +799,7 @@ mod tests {
             assert!(!requests[0].cwd.exists(), "the scratch folder is removed");
         }
 
-        // Pages are project artifacts of kind wiki: listed, readable, nested, and not on the canvas until placed.
+        // Pages are project artifacts of kind wiki: listed, readable and nested.
         let artifacts = ArtifactService::new(&f.db, f.tmp.path().join("home"));
         let listed = artifacts.list(None, Some(&f.project)).unwrap();
         assert_eq!(listed.iter().filter(|a| a.kind == ArtifactKind::Wiki).count(), 3);
@@ -817,11 +809,6 @@ mod tests {
         let artifact_id = overview.artifact_id.clone().unwrap();
         assert!(overview.markdown.starts_with("# Page") && !overview.markdown.contains("```markdown") && !overview.markdown.contains("Sure,"));
         assert_eq!(artifacts.read(&artifact_id).unwrap().content, overview.markdown);
-        let canvas = CanvasService::new(&f.db);
-        let boxes = canvas.load(&f.project).unwrap().nodes.len();
-        let node = f.svc().place_on_canvas(&f.project, "overview", 600.0, 0.0).unwrap();
-        assert!(f.svc().place_on_canvas(&f.project, "nope", 0.0, 0.0).is_err());
-        assert_eq!(canvas.load(&f.project).unwrap().nodes.len(), boxes + 1);
 
         // Nothing changed: a refresh makes no model call.
         let calls = f.calls();
@@ -836,14 +823,13 @@ mod tests {
         let refreshed = f.generate();
         assert_eq!((refreshed.written, refreshed.kept.len(), refreshed.state.stale, f.calls()), (vec!["architecture".to_owned()], 2, false, calls + 1));
 
-        // The note changes: only the page written from it is rewritten, and it keeps its artifact and its box.
+        // The note changes: only the page written from it is rewritten, and it keeps its artifact.
         std::thread::sleep(Duration::from_millis(1100));
         artifacts.update(&note.id, None, Some("We bill weekly now.")).unwrap();
         assert_eq!(f.svc().status(&f.project).unwrap().stale_pages, vec!["overview".to_owned()]);
         f.queue([body("# Overview\n\nNow weekly billing, with enough words to count.")]);
         assert_eq!(f.generate().written, vec!["overview".to_owned()]);
         assert_eq!(f.svc().page(&f.project, "overview").unwrap().artifact_id, Some(artifact_id.clone()));
-        assert!(canvas.load(&f.project).unwrap().nodes.iter().any(|n| n.id == node));
     }
 
     #[test]

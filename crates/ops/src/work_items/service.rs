@@ -127,7 +127,7 @@ impl<'a> WorkItemService<'a> {
         self.require(id)
     }
 
-    /// Deletes the project with its canvas, resources and artifacts; its sessions stay, unlinked.
+    /// Deletes the project with its resources and artifacts; its sessions stay, unlinked.
     pub fn remove(&self, id: &str) -> Result<()> {
         self.store.remove(id)
     }
@@ -1388,11 +1388,10 @@ pub(crate) mod tests {
         assert!(svc.list().unwrap().contains(&item) && svc.list_archived().unwrap().is_empty());
 
         db.conn().unwrap().execute("INSERT INTO artifacts (id, work_item_id, title, kind, path, created_at) VALUES ('a1', ?1, 'Flow', 'markdown', '/x.md', ?2)", [&item.id, &cockpit_core::now()]).unwrap();
-        cockpit_core::canvas::CanvasService::new(&db).load(&item.id).unwrap();
         svc.remove(&item.id).unwrap();
         assert!(svc.get(&item.id).unwrap().is_none() && svc.remove(&item.id).is_err());
         assert_eq!(sessions.get("s1").unwrap().unwrap().work_item_id, None, "the session outlives the item");
-        let left: i64 = db.conn().unwrap().query_row("SELECT (SELECT COUNT(*) FROM artifacts) + (SELECT COUNT(*) FROM canvas_nodes)", [], |r| r.get(0)).unwrap();
+        let left: i64 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
     }
 }

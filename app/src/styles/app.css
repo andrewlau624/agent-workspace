@@ -144,7 +144,7 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-3); resize: v
 .palette-snippet { flex: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); }
 .palette-none { padding: var(--space-3) var(--space-2); color: var(--ink-3); }
 
-/* ───────── project: the overview (a page), the canvas, a note ───────── */
+/* ───────── project: the overview (a page), a note ───────── */
 .project { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dash { display: grid; gap: var(--page-gap); }
 .section-head .icon-btn { width: var(--ctl-md); height: var(--ctl-md); }

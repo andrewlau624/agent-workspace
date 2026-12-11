@@ -61,8 +61,6 @@ import type {
   BragAdd,
   BragEdit,
   BragEntry,
-  Canvas,
-  CanvasNodeKind,
   Check,
   BragPeriod,
   BragStatus,
@@ -114,16 +112,6 @@ export interface Backend {
    */
   inboxAnswer(id: string, answer: InboxAnswer, note?: string): Promise<Session | null>;
   inboxDismiss(id: string): Promise<void>;
-  // A work item's canvas (cockpit_core::canvas), drawn by views/project/Canvas.tsx.
-  canvasLoad(workItemId: string): Promise<Canvas>;
-  canvasPlace(nodeId: string, x: number, y: number, w: number, h: number): Promise<void>;
-  /** Adds a note or link node; resolves to its id. */
-  canvasAdd(workItemId: string, kind: CanvasNodeKind, text: string, x: number, y: number): Promise<string>;
-  canvasSetText(nodeId: string, text: string): Promise<void>;
-  canvasRemove(nodeId: string): Promise<void>;
-  /** Resolves to the new edge's id. */
-  canvasConnect(fromNode: string, toNode: string): Promise<string>;
-  canvasDisconnect(edgeId: string): Promise<void>;
   /** Fires when the database changed (any process), with the tables that did. */
   onChange(callback: (change: DbChanged) => void): Unsubscribe;
   /** The native folder picker. `null` when the user cancels. */
@@ -228,7 +216,7 @@ export interface Backend {
   fileSuggest(cwd: string, query: string, limit?: number): Promise<FileSuggestion[]>;
   /** The prompts sent from the app in `cwd`, newest first. */
   promptHistory(cwd: string, query?: string, limit?: number): Promise<PromptEntry[]>;
-  /** Projects, sessions, notes and artifacts (titles and bodies), canvas notes, folders and links; archived ones are flagged. */
+  /** Projects, sessions, notes and artifacts (titles and bodies), folders and links; archived ones are flagged. */
   search(query: string, limit?: number): Promise<SearchHit[]>;
   /** Archives or restores a session or a project. Archived things leave the default lists. */
   archiveSet(kind: "session" | "item", id: string, archived: boolean): Promise<void>;
@@ -257,7 +245,7 @@ export interface Backend {
   projectCreate(project: NewProject): Promise<WorkItem>;
   /** Rename, describe, pin, mark done or reopen. Absent fields stay as they are. */
   projectUpdate(workItemId: string, patch: ProjectPatch): Promise<WorkItem>;
-  /** Deletes the project with its canvas, resources and artifacts. Its sessions stay, as chats. */
+  /** Deletes the project with its resources and artifacts. Its sessions stay, as chats. */
   projectDelete(workItemId: string): Promise<void>;
   projectResources(workItemId: string): Promise<ProjectResource[]>;
   /** Adds a folder, file, url, github (issue / pull request URL) or repo (the clone's folder) to a project. */
@@ -407,13 +395,6 @@ const real: Backend = {
   artifactSetProject: (id, workItemId) => invoke("artifact_set_project", { id, workItemId }),
   artifactDelete: (id) => invoke("artifact_delete", { id }),
   inboxDismiss: (id) => invoke("inbox_dismiss", { id }),
-  canvasLoad: (workItemId) => invoke("canvas_load", { workItemId }),
-  canvasPlace: (nodeId, x, y, w, h) => invoke("canvas_place", { nodeId, x, y, w, h }),
-  canvasAdd: (workItemId, kind, text, x, y) => invoke("canvas_add", { workItemId, kind, text, x, y }),
-  canvasSetText: (nodeId, text) => invoke("canvas_set_text", { nodeId, text }),
-  canvasRemove: (nodeId) => invoke("canvas_remove", { nodeId }),
-  canvasConnect: (fromNode, toNode) => invoke("canvas_connect", { fromNode, toNode }),
-  canvasDisconnect: (edgeId) => invoke("canvas_disconnect", { edgeId }),
   onChange: (callback) => {
     const pending = listen<DbChanged>(DB_CHANGED, (e) => callback(e.payload));
     return () => void pending.then((off) => off());

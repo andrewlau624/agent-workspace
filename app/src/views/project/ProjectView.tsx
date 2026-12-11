@@ -9,7 +9,6 @@ import { useAction, useQuery, useStored, useViewCommands } from "../../lib/hooks
 import { sessionTitle } from "../../lib/model";
 import type { Session } from "../../types";
 import { Note } from "../session/Artifacts";
-import { Canvas } from "./Canvas";
 import { Dashboard } from "./Dashboard";
 import { HomeStart } from "../home/Start";
 import { Wiki } from "./Wiki";
@@ -49,13 +48,12 @@ export async function removeWorktrees(app: Pick<AppState, "notify" | "fail">, it
 }
 
 /**
- * A project: a strip of tabs over the whole main column. Dashboard, Canvas and Wiki are always there; every session and
+ * A project: a strip of tabs over the whole main column. Dashboard and Wiki are always there; every session and
  * note that is opened becomes a tab of its own, and "+" starts a new session in the project. Tabs are remembered per project.
  * A session tab is drawn by the window (components/shell/Kept.tsx), so it is still there when you come back to it.
  */
 const FIXED = [
   ["dashboard", "Overview", "layout"],
-  ["canvas", "Canvas", "canvas"],
   ["wiki", "Wiki", "book"],
 ] as const;
 export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
@@ -219,9 +217,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         </span>
       </div>
       <div className="project-body">
-        {isGhost(item.id) || tab.startsWith("s:") ? null : tab === "canvas" ? (
-          <Canvas item={item} onOpen={go} />
-        ) : tab === "wiki" ? (
+        {isGhost(item.id) || tab.startsWith("s:") ? null : tab === "wiki" ? (
           <Wiki item={item} />
         ) : tab === "new" ? (
           <div className="start">
@@ -269,7 +265,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             </>
           }
         >
-          Its notes and canvas are deleted. Its chats stay.
+          Its notes are deleted. Its chats stay.
         </Dialog>
       )}
     </div>

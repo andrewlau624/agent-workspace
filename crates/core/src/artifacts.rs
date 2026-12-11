@@ -212,7 +212,7 @@ impl<'a> ArtifactService<'a> {
         self.get(id)?.with_context(|| format!("artifact {id} disappeared"))
     }
 
-    /// Deletes the row, its file and its box on any canvas.
+    /// Deletes the row and its file.
     pub fn delete(&self, id: &str) -> Result<()> {
         let artifact = self.get(id)?.with_context(|| format!("no artifact {id}"))?;
         match std::fs::remove_file(&artifact.path) {
@@ -220,9 +220,7 @@ impl<'a> ArtifactService<'a> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("delete {}", artifact.path)),
         }
-        let conn = self.db.conn()?;
-        conn.execute("DELETE FROM canvas_nodes WHERE kind = 'artifact' AND ref_id = ?1", [id])?;
-        conn.execute("DELETE FROM artifacts WHERE id = ?1", [id])?;
+        self.db.conn()?.execute("DELETE FROM artifacts WHERE id = ?1", [id])?;
         Ok(())
     }
 

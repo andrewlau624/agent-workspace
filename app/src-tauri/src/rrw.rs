@@ -186,14 +186,7 @@ pub async fn wiki_ask(db: State<'_, Db>, work_item_id: String, question: String)
     blocking(move || with_wiki(&db, |svc| svc.ask(&work_item_id, &question, None))).await
 }
 
-/// Puts a written page on the project's canvas; returns the canvas node id.
-#[tauri::command]
-pub async fn wiki_place(db: State<'_, Db>, work_item_id: String, slug: String, x: f64, y: f64) -> CmdResult<String> {
-    let db = db.inner().clone();
-    blocking(move || with_wiki(&db, |svc| svc.place_on_canvas(&work_item_id, &slug, x, y))).await
-}
-
-/// Removes the project's wiki (pages, their artifacts and canvas boxes).
+/// Removes the project's wiki (pages and their artifacts).
 #[tauri::command]
 pub async fn wiki_delete(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
     let db = db.inner().clone();

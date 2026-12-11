@@ -92,8 +92,6 @@ export const sessionTickets: SessionTicket[] = [
   { session_id: "ses-release-ci", identifier: "REL-24", url: "https://linear.app/acme/issue/REL-24", title: "Ship console 2.4", state: "In Progress" },
 ];
 
-/** Which session a fork came from (the backend keeps this as `sessions.parent_session_id`). */
-export const forkOf: Record<string, string> = { "ses-keyset-fork": "ses-keyset" };
 /** Pull request → the project whose session branch it was opened from. */
 export const prOf: Record<string, string> = { "wi-405": "wi-412" };
 /** First prompts of the sessions above that have no title of their own. */

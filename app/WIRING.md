@@ -17,12 +17,11 @@ Commands are thin (parse → service → shape) and live in one module per backe
 | Module | api.ts → Tauri command | Service |
 |---|---|---|
 | `commands.rs` (core) | `appInfo` → `app_info`; `sessionsList` → `sessions_list`; `sessionsGet` → `sessions_get`; `inboxList` → `inbox_list`; `inboxAnswer` → `inbox_answer`; `inboxDismiss` → `inbox_dismiss` | `SessionService`, `InboxService`; answers go through `AgentService::answer_inbox` (see Inbox) |
-| | `canvasLoad/Place/Add/SetText/Remove/Connect/Disconnect` → `canvas_*` | `cockpit_core::canvas::CanvasService`, drawn by `views/project/Canvas.tsx` (a project's Canvas tab) |
 | | `onChange` → event `cockpit://db-changed` | `watch.rs` polls `PRAGMA data_version` every 250 ms |
 | | `pickFolder` → dialog plugin `open({ directory: true })`; `devLog` → `dev_log` (self-test only) | |
 | `memory.rs` | `memoryUsage` → `memory_usage`; `agentLimitSet` → `agent_limit_set` | Settings → Memory. `memory_usage`: `phys_footprint` of the app, its WebKit helpers (the processes macOS holds the app responsible for), the sidecar, what the sidecar started, and the terminals; one syscall per process. `agent_limit_set` stores the cap on live agent sessions (`kv` key `agents.max_live`, default 4, 0 = none) and sends it to the sidecar (`limits`), which hibernates the session idle longest; `send` resumes it in place. See `docs/audit/memory.md`. |
 | `maintenance.rs` | (none: the `prune` job in `background.rs`, daily) | Deletes `events` older than 90 days, `errors` older than 30 days or beyond the newest 5,000, `github_cache` rows not asked for in 30 days. |
-| `agents.rs` | `transcriptFollow` → `transcript_follow` + `transcript_unfollow`; `transcriptMessages` → `transcript_messages`; `transcriptTail` → `transcript_tail` | `AgentService::follow` (Claude Code transcript tail, so terminal sessions are live too) or `messages` + `subscribe` (OpenCode). One `ipc::Channel` carries the history and then the live tail, in batches of `Message`. The transcript view passes `tail_bytes` (16 MB): a larger file opens at its end and the command answers how many bytes were left out ("Load all" follows from the start). `transcript_tail` reads the last 512 KB only (canvas previews). The file is read in 2 MB pieces, never whole. A Claude Code session the app has (a row, or open in the sidecar) whose transcript Claude Code has not written yet answers `[]` from `transcript_messages`/`transcript_tail` (and the follow waits for the file); only an unknown id fails with "no Claude Code transcript". |
+| `agents.rs` | `transcriptFollow` → `transcript_follow` + `transcript_unfollow`; `transcriptMessages` → `transcript_messages`; `transcriptTail` → `transcript_tail` | `AgentService::follow` (Claude Code transcript tail, so terminal sessions are live too) or `messages` + `subscribe` (OpenCode). One `ipc::Channel` carries the history and then the live tail, in batches of `Message`. The transcript view passes `tail_bytes` (16 MB): a larger file opens at its end and the command answers how many bytes were left out ("Load all" follows from the start). `transcript_tail` reads the last 512 KB only. The file is read in 2 MB pieces, never whole. A Claude Code session the app has (a row, or open in the sidecar) whose transcript Claude Code has not written yet answers `[]` from `transcript_messages`/`transcript_tail` (and the follow waits for the file); only an unknown id fails with "no Claude Code transcript". |
 | | `sessionStart`, `sessionSend`, `sessionResume`, `sessionFork`, `sessionInterrupt` → `session_*` | `session_start` resolves the folder (a workspace, or the project's place via `ops::project_place_for_session`) and the project brief, then calls `cockpit_agents::profiles::start` (the profile's options over `AgentService::start`); the others call `AgentService::{send_message, resume, fork / fork_at, interrupt}`. A fork gets its own row with `parent_session_id`. |
 | | `sessionRetryNow` → `session_retry_now` | `AgentService::retry_now`: resumes a session whose retry is pending (`Session.stop.retry_at`) now. The background loop resumes due ones every 15 s (`AgentService::retry_due`). |
 | | `sessionPrompts` → `session_prompts` | `AgentService::first_prompt` for every session without a title (Claude Code transcripts; cached in the app). The UI names such a session by it. |
@@ -167,7 +166,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `workItemsList(): Promise<WorkItem[]>` (changed): projects, pinned first, with `description`, `pinned_at`, `upstream_state`, `role`, `head_ref`, `head_sha`, `base_ref`, `review_decision`, `unresolved_threads`, `parent_id`, `needs_attention`. `role: "review"` = the user's review was requested.
 - `projectCreate(project: NewProject): Promise<WorkItem>` → `project_create`: a new project; `folder` becomes its primary folder, `github_url` makes the project that issue or pull request.
 - `projectUpdate(workItemId: string, patch: ProjectPatch): Promise<WorkItem>` → `project_update`: rename, describe, pin, mark done (`done: true`) or reopen (`done: false`).
-- `projectDelete(workItemId: string): Promise<void>` → `project_delete`: deletes the project, its canvas, resources and artifacts; its sessions stay as chats.
+- `projectDelete(workItemId: string): Promise<void>` → `project_delete`: deletes the project, its resources and artifacts; its sessions stay as chats.
 - `projectResources(workItemId: string): Promise<ProjectResource[]>` → `project_resources`: folders, files, links, repos and linked issues / pull requests (each with state, head branch, review decision, unresolved threads, check counts). The project's own ticket has id `self:<id>`.
 - `projectResourceAdd(workItemId: string, kind: ResourceKind, value: string, label?: string, primary?: boolean): Promise<ProjectResource>` → `project_resource_add`: adds one; `github` takes an issue / pull request URL and attaches it (several pull requests per project are fine).
 - `projectResourceRemove(resourceId: string): Promise<void>` → `project_resource_remove`: removes or detaches one; a detached pull request becomes its own card again and is not re-linked by sync.
@@ -236,14 +235,13 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - Skill ratings attach to one recorded run of a skill, not to the skill.
 - A PR work item with no recorded GitHub event needs a branch name to get a worktree.
 - A project's pull requests and tickets are `project_resources` rows. One joins the project when it is attached by hand, when an agent of a session of the project adds it (the cockpit MCP `link_to_project` tool → `cockpit item link` → `WorkItemService::link_for_session`), or when GitHub sync finds a pull request on the branch of the project's worktree or of a worktree one of its sessions works in.
-- A canvas box is as tall as what it shows, up to its stored height; dragging its corner stores a new width and height (`canvas_place`).
 - Not exercised in the real app: OpenCode sessions, GitHub sync against configured repos, worktree creation, questions
   (`AskUserQuestion`) and decisions answered from the inbox, brag/skills edit actions.
 
 ## Screens
 
 Structure: `docs/audit/ia-decision.md`; look: `docs/DESIGN.md`. Routes are hashes (`lib/model.ts`): `#/home`, `#/work`,
-`#/item/<project>/<tab>` (tab: `dashboard` default, `canvas`, `wiki`, `new`, `s:<session>`, `a:<note>`), `#/session/<id>`
+`#/item/<project>/<tab>` (tab: `dashboard` default, `wiki`, `new`, `s:<session>`, `a:<note>`), `#/session/<id>`
 (a chat in no project), `#/automations/<name>`, `#/agents|skills|learnings|activity|done`, `#/settings/<section>`.
 Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritten.
 
@@ -259,7 +257,7 @@ Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritte
 ## Window and menu bar
 
 - `tauri.conf.json`: `titleBarStyle: "Overlay"`, `hiddenTitle`, `trafficLightPosition`. The window buttons sit in the sidebar's top row (`.side-head`); with the sidebar closed the tab strip and a loose session's top line leave room for them (`--lights`, set while `<html data-chrome="overlay">`: macOS, not full screen).
-- `lib/native.ts` (before React): the top 40 px drag the window where no control sits (`startDragging`), a double click there zooms it (`toggleMaximize`); the system context menu only on fields and selectable text; no page zoom outside the canvas; nothing drags out unless it is `draggable`. The rest is CSS at the top of `styles/app.css` (no overscroll, no selection on chrome, arrow cursor, instant press states, system scrollbars).
+- `lib/native.ts` (before React): the top 40 px drag the window where no control sits (`startDragging`), a double click there zooms it (`toggleMaximize`); the system context menu only on fields and selectable text; no page zoom; nothing drags out unless it is `draggable`. The rest is CSS at the top of `styles/app.css` (no overscroll, no selection on chrome, arrow cursor, instant press states, system scrollbars).
 - `src-tauri/src/menu.rs`: the menu bar. Items with an id emit `menu` with that id; `App.tsx` `command(id)` runs it, the same function its key handler calls (a keystroke heard by both runs once). Ids: `new-chat` ⌘N, `new-session` ⌘T, `new-project` ⌘⇧N, `open-folder` ⌘O, `close-tab` ⌘W, `reopen-tab` ⌘⇧T, `search` ⌘F / ⌘K, `settings` ⌘,, `toggle-sidebar` ⌘B, `back` ⌘[, `forward` ⌘], and `tab-1`…`tab-9` (keys only). Ids `App.tsx` does not know go to the view on screen (`useViewCommands`).
 
 Keyboard shortcuts are listed only in the palette (⌘K → "Keyboard shortcuts"); each view exports its own list (`*_SHORTCUTS`).
@@ -268,7 +266,7 @@ Keyboard shortcuts are listed only in the palette (⌘K → "Keyboard shortcuts"
 
 ```
 COCKPIT_HOME=<tmp> COCKPIT_PROFILE_DIR=<tmp> \
-VITE_COCKPIT_SELFTEST=session,permission,terminal,learning,skills,brag,workflows,fork,canvas,project,question,archive \
+VITE_COCKPIT_SELFTEST=session,permission,terminal,learning,skills,brag,workflows,fork,project,question,archive \
 VITE_COCKPIT_SELFTEST_DIR=<empty tmp folder> VITE_COCKPIT_SELFTEST_FLOW=<workflow name> VITE_COCKPIT_SELFTEST_ITEM=<work item id> bun tauri dev --no-watch
 ```
 
@@ -279,7 +277,7 @@ driven, so the `session` step calls the handler the picker feeds (`startSessionI
 a workflow file). `learning` expects one applied rule and one waiting proposal: two `cockpit learn add` (a code preference,
 and a procedure of three steps, which becomes a new skill) + `cockpit learn process`, run with the same `COCKPIT_PROFILE_DIR`
 and `COCKPIT_CLAUDE_DIR` as the app. `project` opens the work item `VITE_COCKPIT_SELFTEST_ITEM` from the board, runs a real
-session and a fork in it, edits its canvas and reloads the page; it expects that item (and, once it has sessions, two `artifacts` rows)
+session and a fork in it, and opens two session tabs; it expects that item (and, once it has sessions, two `artifacts` rows)
 to be inserted into the database from outside. `question` answers the first open question in the inbox. `archive` archives and restores a seeded loose session and the item, removes a row from Recent, and closes the item's session tabs. Do not edit files under `src/` while it runs: Vite reloads the page
 and the steps start again.
 
@@ -532,9 +530,7 @@ and `[[slug]]` links. At most 30 pages per project.
 Pages are project artifacts. Each written page is an artifact of kind `wiki` (`ArtifactKind` gained `"wiki"`), stored at
 `<home>/projects/<id>/artifacts/wiki/<slug>.md`: it is in `artifactsList({ work_item_id })`, opens with
 `artifactRead(page.artifact_id)`, and keeps its id across rewrites. A list of the user's own notes should filter
-`kind !== "wiki"`. Wiki pages get no canvas box by themselves (thirty would flood it): `wikiPlace` puts one on the canvas
-as an ordinary artifact node linked from the project's box, `canvasPlace` moves it, and `canvasRemove` takes it off
-(allowed for wiki boxes; other artifact boxes still cannot be removed).
+`kind !== "wiki"`.
 
 - Generate: one planning call, then one call per page, three at a time, all `haiku` by default; $3.00 per run by default.
   The model runs in a scratch folder holding the notes and a `current-work.md`, with the repos readable (`--add-dir`).
@@ -565,8 +561,7 @@ as an ordinary artifact node linked from the project's box, `canvasPlace` moves 
 | `wikiPage` | `(projectId: string, slug: string) => Promise<WikiPage>` | Body, `sources`, `source_state`, `artifact_id`, `stale`. |
 | `wikiSearch` | `(projectId: string, query: string, limit?: number) => Promise<WikiHit[]>` | Word matching over stored pages; no model. |
 | `wikiAsk` | `(projectId: string, question: string) => Promise<WikiAnswer>` | One `haiku` call ($0.40 cap) over the best-matching pages, free to read the code and notes; `citations` are wiki pages (`page`, `title`) or sources (`file`: `<label>/<path>` or `note:<slug>`). |
-| `wikiPlace` | `(projectId: string, slug: string, x: number, y: number) => Promise<string>` | Puts a written page on the project's canvas; resolves with the canvas node id. Calling it again moves the box. |
-| `wikiDelete` | `(projectId: string) => Promise<void>` | Removes the wiki: pages, their artifacts, files and canvas boxes. |
+| `wikiDelete` | `(projectId: string) => Promise<void>` | Removes the wiki: pages, their artifacts and files. |
 | `onWikiProgress` | `(cb: (p: WikiProgress) => void) => Unsubscribe` | Event `cockpit://wiki-progress` (`work_item_id`): "Planning", "Writing 3/12", "Wrote 12 of 12 pages", "Wiki up to date". |
 
 ### Mock (`src/rrw/mock.ts`)
@@ -578,7 +573,7 @@ as an ordinary artifact node linked from the project's box, `canvasPlace` moves 
 - Wiki: eight pages for project `wi-431` (repo `ledger-api`, one note, sessions, pull requests as sources), with Mermaid
   flowchart, sequence, state and ER diagrams and a `current-work` page; `invoices-module` is stale, and `wikiGenerate`
   rewrites it (0.7 s per page). Other projects are `empty`. Page `artifact_id`s are `wiki-<slug>`; the main mock's
-  artifact list and canvas do not hold them, so `wikiPlace` only returns a node id.
+  artifact list does not hold them.
 
 ### Verified, and not
 
@@ -586,8 +581,8 @@ Real runs (temp `COCKPIT_HOME`): a project wiki over two throwaway repos and a n
 repos), a second run that called no model, a refresh after a commit in one repo that rewrote exactly the two pages naming
 the changed file and kept the third, and a two-page wiki of a project with two notes and no repo, with search; a two-pass review of a branch with three planted bugs
 and an incremental re-review; `prDetails` with analysis on a public pull request. Not verified: `reviewPost` against real
-GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); every Tauri command inside the running app (they compile; the services under them are tested); `wikiAsk` and `wikiPlace` on a real
-project (tested with a fake model and in the canvas tests only).
+GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); every Tauri command inside the running app (they compile; the services under them are tested); `wikiAsk` on a real
+project (tested with a fake model only).
 
 ## Profiles, connectors, children
 

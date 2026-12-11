@@ -1,6 +1,6 @@
 // A project's wiki: its page tree on the left, the page on the right. Nothing else on screen: refreshing is in the
 // header's Generate menu, asking, rebuilding and removing are behind the page's quiet "…", and a stale page is only a
-// dot. Progress arrives through `onWikiProgress`. Pages are artifacts of the project, so they can go on its Canvas.
+// dot. Progress arrives through `onWikiProgress`. Pages are artifacts of the project.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
@@ -58,12 +58,8 @@ export function Wiki({ item }: { item: WorkItem }) {
   const ask = () =>
     question.trim() &&
     void api.wikiAsk(item.id, question.trim()).then((a) => setAnswer({ answer: a.answer, citations: a.citations }), app.fail);
-  const place = (slug: string) =>
-    void api
-      .wikiPlace(item.id, slug, 80 + Math.round(Math.random() * 240), 80 + Math.round(Math.random() * 160))
-      .then(() => app.notify("Placed on the canvas", { label: "Open Canvas", run: () => app.go({ view: "item", id: item.id, tab: "canvas" }) }), app.fail);
   const remove = () =>
-    window.confirm("Remove this project's wiki? Its pages, artifacts and canvas boxes go.") &&
+    window.confirm("Remove this project's wiki? Its pages and artifacts go.") &&
     void api.wikiDelete(item.id).then(() => (setPicked(null), setAnswer(null), reload()), app.fail);
 
 
@@ -114,7 +110,6 @@ export function Wiki({ item }: { item: WorkItem }) {
                     label="Wiki"
                     items={[
                       { label: "Ask the wiki", icon: "search", disabled: !rows.length, onSelect: () => setAsking(true) },
-                      { label: "Place on canvas", icon: "canvas", onSelect: () => place(page.data!.slug) },
                       { label: "Rebuild every page", icon: "refresh", disabled: generating, onSelect: () => generate(true) },
                       { label: "Remove the wiki", icon: "trash", danger: true, disabled: generating, onSelect: remove },
                     ]}

@@ -19,7 +19,7 @@ export type Route =
   /** Settings, on one section. `repo`: in Repositories, the repository to link (a remedy opened it). */
   | { view: "settings"; section?: string; repo?: string }
   | { view: "session"; id: string }
-  /** A project and the tab that is open in it: "dashboard" (default), "canvas", "wiki", "new", a session ("s:<id>") or a note ("a:<id>"). */
+  /** A project and the tab that is open in it: "dashboard" (default), "wiki", "new", a session ("s:<id>") or a note ("a:<id>"). */
   | { view: "item"; id: string; tab?: string };
 
 /** The rail item a route belongs to (Settings belongs to none: it sits at the bottom). A session opened from a project stays under Projects: the window decides that (App.tsx). */

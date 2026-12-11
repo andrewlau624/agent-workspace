@@ -11,8 +11,6 @@ export function navRoute(t: NavTarget): Route | { url: string } {
     case "artifact":
       if (t.work_item_id) return { view: "item", id: t.work_item_id, tab: `a:${t.artifact_id}` };
       return t.session_id ? { view: "session", id: t.session_id } : { view: "home" };
-    case "canvas":
-      return { view: "item", id: t.work_item_id, tab: "canvas" };
     case "inbox":
       return { view: "home" };
     case "workflow_run":

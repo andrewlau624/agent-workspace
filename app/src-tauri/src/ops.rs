@@ -571,7 +571,7 @@ pub async fn project_update(db: State<'_, Db>, work_item_id: String, patch: Proj
     shape(WorkItemService::new(&db).update(&work_item_id, &patch))
 }
 
-/// Deletes the project with its canvas, resources and artifacts. Its sessions stay, as chats.
+/// Deletes the project with its resources and artifacts. Its sessions stay, as chats.
 #[tauri::command]
 pub async fn project_delete(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
     shape(WorkItemService::new(&db).remove(&work_item_id))

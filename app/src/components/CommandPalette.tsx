@@ -9,7 +9,6 @@ import { RAIL_META } from "./shell/Rail";
 import { currentTheme, toggleTheme } from "../lib/theme";
 import { BRAG_SHORTCUTS } from "../views/BragView";
 import { LEARNINGS_SHORTCUTS } from "../views/LearningsView";
-import { CANVAS_SHORTCUTS } from "../views/project/Canvas";
 import { PROJECT_SHORTCUTS } from "../views/project/ProjectView";
 import { SESSION_SHORTCUTS } from "../views/SessionView";
 import { SKILLS_SHORTCUTS } from "../views/SkillsView";
@@ -37,7 +36,7 @@ interface Command {
 const HIT_GROUPS: [SearchHit["kind"], string, IconName][] = [
   ["project", "Projects", "layout"],
   ["session", "Sessions", "chat"],
-  ["note", "Notes", "file"],
+  ["artifact", "Notes", "file"],
   ["resource", "Resources", "link"],
 ];
 const TABS: [Route, string, IconName, string][] = [
@@ -73,7 +72,6 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
   ],
   ["Project", PROJECT_SHORTCUTS],
   ["Session", SESSION_SHORTCUTS],
-  ["Canvas", CANVAS_SHORTCUTS],
   ["Skills", SKILLS_SHORTCUTS],
   ["Activity", BRAG_SHORTCUTS],
   ["Automations", WORKFLOWS_SHORTCUTS],
@@ -117,7 +115,6 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       session && { id: "inspector", label: "Show or hide the inspector", icon: "gauge" as const, run: () => viewCommand("inspector") },
       project && { id: "new-here", label: `New session in ${project.title}`, hint: "⌘T", icon: "plus" as const, run: () => app.newChat(project.id) },
       project && { id: "overview", label: `Open the overview of ${project.title}`, icon: "layout" as const, run: () => app.go({ view: "item", id: project.id }) },
-      project && { id: "canvas", label: `Open the canvas of ${project.title}`, icon: "canvas" as const, run: () => app.go({ view: "item", id: project.id, tab: "canvas" }) },
       session && { id: "archive", label: `Archive ${sessionTitle(session, app.prompts)}`, icon: "archive" as const, run: () => app.archive({ key: `session:${session.id}`, route: sessionRoute(session), item: null, sessions: [session] }) },
       open?.item && { id: "archive-project", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
     ].filter(Boolean) as Command[];
@@ -150,7 +147,7 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
     // Grouped by what they are; what needs you and the commands follow.
     const found: Command[] = [];
     for (const [kind, heading, icon] of HIT_GROUPS) {
-      const of = hits.filter((h) => h.kind === kind || (kind === "note" && h.kind === "artifact")).slice(0, 6);
+      const of = hits.filter((h) => h.kind === kind).slice(0, 6);
       of.forEach((h, n) => found.push({ id: `hit:${h.kind}:${h.id}`, label: h.title, snippet: h.snippet?.replace(/[#*`>]+/g, "").replace(/\s+/g, " ").trim() || undefined, hint: h.archived ? "Archived" : undefined, icon, group: n === 0 ? heading : undefined, run: () => openTarget(app, h.target) }));
     }
     const rest = local.filter((c) => !/^(session:|item:|s:)/.test(c.id) || found.length === 0).slice(0, 8);

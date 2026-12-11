@@ -74,7 +74,7 @@ export function ProjectRow({ entry, current, live, blocked }: { entry: Entry; cu
             </>
           }
         >
-          Its notes and canvas are deleted. Its chats stay.
+          Its notes are deleted. Its chats stay.
         </Dialog>
       )}
     </div>

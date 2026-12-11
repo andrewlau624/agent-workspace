@@ -1,4 +1,4 @@
-// The one answer card. The inbox, a session, a project dashboard, "Since you were away" and the canvas action box
+// The one answer card. The inbox, a session, a project dashboard and "Since you were away"
 // all answer an inbox item with this component, so the content and the keys are the same everywhere.
 import { useRef, useState } from "react";
 import { useApp } from "../App";
@@ -14,8 +14,8 @@ import { Button, Chip, Icon, Menu } from "./ui";
 
 export interface AnswerCardProps {
   item: InboxItem;
-  /** "page": the inbox detail. "inline": inside a session, a dashboard or a list. "box": the canvas action box (narrow; evidence opens on demand). */
-  variant?: "page" | "inline" | "box";
+  /** "page": the inbox detail. "inline": inside a session, a dashboard or a list. */
+  variant?: "page" | "inline";
   /** Offer to open the session it came from. Off inside that session. */
   source?: boolean;
   /** Called once an answer was accepted (or queued behind Undo). */
@@ -57,22 +57,15 @@ function repeatsEvidence(item: InboxItem): boolean {
 }
 
 const CLAMP = 8;
-function Evidence({ item, closed }: { item: InboxItem; closed: boolean }) {
+function Evidence({ item }: { item: InboxItem }) {
   const [all, setAll] = useState(false);
-  const [open, setOpen] = useState(!closed);
   const ev = item.kind === "permission" ? evidence(item.payload.tool_name, item.payload.input) : null;
   if (!ev) return null;
-  if (!open)
-    return (
-      <button type="button" className="ask-more" onClick={() => setOpen(true)}>
-        {ev.head || "Show"}
-      </button>
-    );
   const lines = all ? ev.lines : ev.lines.slice(0, CLAMP);
   return (
     <div className="ask-evidence">
       {/* Inline, the description is already the card's body: do not say it twice. A bare tool name ("Bash") says nothing. */}
-      {ev.head && ev.head !== (item.kind === "permission" ? item.payload.tool_name : undefined) && (closed || ev.head.trim() !== (item.body ?? "").trim()) && (
+      {ev.head && ev.head !== (item.kind === "permission" ? item.payload.tool_name : undefined) && ev.head.trim() !== (item.body ?? "").trim() && (
         <div className="ask-evidence-head" title={ev.title}>
           {ev.head}
         </div>
@@ -316,9 +309,9 @@ export function AnswerCard({ item, variant = "inline", source = true, onAnswered
         />
       </header>
 
-      {item.body && !plan && item.body.trim() !== item.title.trim() && !repeatsEvidence(item) && variant !== "box" && <Markdown className="ask-body" source={item.body} />}
+      {item.body && !plan && item.body.trim() !== item.title.trim() && !repeatsEvidence(item) && <Markdown className="ask-body" source={item.body} />}
       {(perm.agent_id || (perm.decision_reason && !plan)) && <p className="ask-quiet ask-why">{[perm.agent_id && "Asked by a subagent", !plan && perm.decision_reason].filter(Boolean).join(" · ")}</p>}
-      {plan ? perm.plan && variant !== "box" && <PlanText source={perm.plan} /> : <Evidence item={item} closed={variant === "box"} />}
+      {plan ? perm.plan && <PlanText source={perm.plan} /> : <Evidence item={item} />}
 
       {questions.length > 0 && answerable && <Questions questions={questions} busy={busy} onAnswer={(answers) => answer({ type: "answers", answers }, "Answered")} />}
       {item.kind === "decision" && (

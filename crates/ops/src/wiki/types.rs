@@ -48,7 +48,7 @@ pub struct WikiPage {
     /// Source key → the version the page was written at.
     pub source_state: BTreeMap<String, String>,
     /// The artifact (kind `wiki`) that holds the page: it is in the project's artifact list,
-    /// opens like any artifact, and can be placed on the canvas. `None` until written.
+    /// opens like any artifact. `None` until written.
     pub artifact_id: Option<String>,
     pub updated_at: Option<String>,
     /// A source changed since the page was written, or the page was never written.

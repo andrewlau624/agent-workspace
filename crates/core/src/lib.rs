@@ -5,7 +5,6 @@ pub mod archive;
 pub mod automation;
 pub mod attention;
 pub mod artifacts;
-pub mod canvas;
 pub mod changes;
 pub mod db;
 pub mod env;
