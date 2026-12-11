@@ -421,6 +421,8 @@ const agentsMock = createAgentsMock({ id, now: nowIso, changed, sessions: () => 
 
 /** When each place was last looked at (`attention_seen`). */
 const attentionSeen = new Map<string, string>();
+/** Items the user cleared, and when (`attention_dismissed`): out of the feed until they happen again. */
+const attentionDismissed = new Map<string, string>();
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
@@ -833,7 +835,18 @@ export const mock: Backend = {
       ...state.workItems.filter((x) => x.needs_attention && x.status === "open").map((x) => item(`checks_failed:${x.id}`, "checks_failed", { kind: "project", id: x.parent_id ?? x.id }, "error", `Checks failed: ${x.title}`, "", x.updated_at)),
     ];
     const rank = { blocking: 3, error: 2, warning: 1, info: 0 } as const;
-    return delay(items.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || rank[b.severity] - rank[a.severity] || b.created_at.localeCompare(a.created_at)));
+    const shown = items.filter((i) => !((attentionDismissed.get(i.key) ?? "") >= i.created_at));
+    return delay(shown.sort((a, b) => Number(b.needs_you) - Number(a.needs_you) || rank[b.severity] - rank[a.severity] || b.created_at.localeCompare(a.created_at)));
+  },
+  attentionDismiss: async (keys) => {
+    const items = await mock.attentionList();
+    for (const key of keys) {
+      const item = items.find((i) => i.key === key);
+      if (!item) throw new Error(`no attention item ${key} to dismiss`);
+      if (item.severity === "blocking") throw new Error(`${key} waits for an answer; it cannot be dismissed`);
+    }
+    for (const key of keys) attentionDismissed.set(key, nowIso());
+    changed();
   },
   attentionMarkSeen: async (subject) => {
     attentionSeen.set(subjectKey(subject), nowIso());

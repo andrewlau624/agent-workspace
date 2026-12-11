@@ -26,6 +26,13 @@ pub async fn attention_list(db: State<'_, Db>) -> Result<Vec<AttentionItem>, Cmd
     blocking(move || with_app_sources(|extra| FeedService::new(&db, extra).list())).await
 }
 
+/// The user cleared these items (`AttentionItem.key`) from the feed until they happen again.
+#[tauri::command]
+pub async fn attention_dismiss(db: State<'_, Db>, keys: Vec<String>) -> Result<(), CmdError> {
+    let db = db.inner().clone();
+    blocking(move || with_app_sources(|extra| FeedService::new(&db, extra).dismiss(&keys))).await
+}
+
 /// The user has `subject` open (a session, a project's overview, an automation, a settings section, Home).
 #[tauri::command]
 pub async fn attention_mark_seen(db: State<'_, Db>, subject: Subject) -> Result<(), CmdError> {

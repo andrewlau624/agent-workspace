@@ -122,6 +122,9 @@ function LinearStart({ issue }: { issue: SourceCandidate }) {
 
 const SEVERITY_GLYPH: Record<Severity, GlyphKind> = { blocking: "needs", error: "failed", warning: "unread", info: "unread" };
 
+/** Clears feed items until they happen again; the feed reads itself again when the table changes. */
+const dismiss = (keys: string[], fail: (e: unknown) => void) => void api.attentionDismiss(keys).catch(fail);
+
 /** One item of the feed that is not answered here: where it happened, why, and its remedy when it has one. */
 function AttentionRow({ item }: { item: AttentionItem }) {
   const app = useApp();
@@ -135,6 +138,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
       where={item.reason || undefined}
       end={ago(item.created_at)}
       warm={item.subject.kind === "session" ? item.subject.id : undefined}
+      menu={<Menu items={[{ label: "Dismiss", onSelect: () => dismiss([item.key], app.fail) }]} />}
       action={
         remedy ? (
           <button type="button" className="btn home-start" onClick={remedy.run}>
@@ -203,6 +207,8 @@ export function HomeBoard() {
     const s = app.sessions.find((x) => app.sessionPrs(x.id)[0]?.id === pr.id) ?? app.sessions.find((x) => app.sessionPrs(x.id).some((p) => p.id === pr.id));
     return routeHash(s ? sessionRoute(s) : { view: "item", id: pr.parent_id ?? pr.id, tab: `p:${pr.id}` });
   };
+  // What "Clear" dismisses: everything in "Needs you" except what an agent waits on (answered, not cleared).
+  const clearable = app.needsYou.filter((i) => i.severity !== "blocking").map((i) => i.key);
   const markAll = () => {
     const ids = unseen.map((s) => s.id);
     optimistic<Session[], unknown>("sessions", (list) => list.map((s) => (ids.includes(s.id) ? { ...s, changed_since_seen: false } : s)), Promise.all(ids.map((id) => api.sessionMarkSeen(id)))).catch(app.fail);
@@ -227,6 +233,13 @@ export function HomeBoard() {
           const blocker = i.inbox_item_id ? answerable.get(i.inbox_item_id) : undefined;
           return blocker ? <AnswerCard key={i.key} item={blocker} variant="inline" /> : <AttentionRow key={i.key} item={i} />;
         }}
+        action={
+          clearable.length > 0 ? (
+            <button type="button" className="home-action" onClick={() => dismiss(clearable, app.fail)}>
+              {clearable.length === app.needsYou.length ? "Clear all" : `Clear ${clearable.length}`}
+            </button>
+          ) : undefined
+        }
       />
       <Section
         label="Finished, unseen"

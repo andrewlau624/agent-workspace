@@ -36,6 +36,11 @@ impl<'a> FeedService<'a> {
         }
     }
 
+    /// The user cleared these items from the feed (`AttentionService::dismiss`).
+    pub fn dismiss(&self, keys: &[String]) -> Result<()> {
+        self.with(|feed| feed.dismiss(keys))
+    }
+
     pub fn unannounced(&self) -> Result<Vec<AttentionItem>> {
         self.with(|feed| feed.unannounced())
     }

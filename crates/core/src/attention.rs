@@ -131,13 +131,16 @@ impl<'a> AttentionService<'a> {
         Self { db, sources }
     }
 
-    /// Everything that needs attention: what needs the user first, then by weight, newest first.
+    /// Everything that needs attention, without what the user dismissed: what needs the user first, then by weight,
+    /// newest first.
     pub fn list(&self) -> Result<Vec<AttentionItem>> {
         let seen = self.seen()?;
+        let dismissed = self.dismissed()?;
         let mut items = vec![];
         for source in self.sources {
             items.extend(source.items(self.db)?);
         }
+        items.retain(|item| !dismissed.get(&item.key).is_some_and(|at| *at >= item.created_at));
         for item in &mut items {
             item.seen_at = seen.get(&item.subject.key()).filter(|at| **at >= item.created_at).cloned();
             item.needs_you = item.severity == Severity::Blocking || item.seen_at.is_none();
@@ -152,6 +155,24 @@ impl<'a> AttentionService<'a> {
             "INSERT INTO attention_seen (subject, seen_at) VALUES (?1, ?2) ON CONFLICT(subject) DO UPDATE SET seen_at = excluded.seen_at",
             params![subject.key(), crate::now()],
         )?;
+        Ok(())
+    }
+
+    /// The user cleared these items: each leaves the feed until it happens again (its `created_at` moves past now).
+    /// One that blocks an agent is answered, not dismissed: dismissing it, or a key the feed does not list, fails.
+    pub fn dismiss(&self, keys: &[String]) -> Result<()> {
+        let items = self.list()?;
+        let now = crate::now();
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        for key in keys {
+            let Some(item) = items.iter().find(|i| &i.key == key) else { bail!("no attention item {key} to dismiss") };
+            if item.severity == Severity::Blocking {
+                bail!("{key} waits for an answer; it cannot be dismissed");
+            }
+            tx.execute("INSERT INTO attention_dismissed (key, dismissed_at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET dismissed_at = excluded.dismissed_at", params![key, now])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -189,6 +210,13 @@ impl<'a> AttentionService<'a> {
     fn seen(&self) -> Result<HashMap<String, String>> {
         let conn = self.db.conn()?;
         let mut stmt = conn.prepare("SELECT subject, seen_at FROM attention_seen")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    fn dismissed(&self) -> Result<HashMap<String, String>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare("SELECT key, dismissed_at FROM attention_dismissed")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
@@ -300,7 +328,9 @@ fn first_line(text: &str, max: usize) -> String {
 /// How far back recorded failures are news.
 const PROBLEM_DAYS: i64 = 7;
 
-/// Failures recorded in `errors` this week, one item per origin and place: the latest message, and how often.
+/// Failures recorded in `errors` this week, one item per origin, place and message, and how often. A failure that
+/// repeats unchanged is dated from its first time this week, like a lasting condition: once seen or dismissed it
+/// stays so while it repeats; a different message is new news.
 pub struct ProblemSource;
 
 impl AttentionSource for ProblemSource {
@@ -308,16 +338,16 @@ impl AttentionSource for ProblemSource {
         let since = (chrono::Utc::now() - chrono::Duration::days(PROBLEM_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let conn = db.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT e.origin, e.session_id, e.work_item_id, e.message, e.ts, e.remedy, g.n FROM errors e
-             JOIN (SELECT MAX(id) AS id, COUNT(*) AS n FROM errors WHERE ts >= ?1 GROUP BY origin, session_id, work_item_id) g ON g.id = e.id",
+            "SELECT e.origin, e.session_id, e.work_item_id, e.message, e.ts, e.remedy, g.n, g.first FROM errors e
+             JOIN (SELECT MIN(id) AS first, COUNT(*) AS n FROM errors WHERE ts >= ?1 GROUP BY origin, session_id, work_item_id, message) g ON g.first = e.id",
         )?;
         let rows = stmt.query_map([since], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (origin, session_id, work_item_id, message, ts, remedy, n) = row?;
-            let key = format!("problem:{origin}:{}:{}", session_id.as_deref().unwrap_or_default(), work_item_id.as_deref().unwrap_or_default());
+            let (origin, session_id, work_item_id, message, ts, remedy, n, first) = row?;
+            let key = format!("problem:{origin}:{}:{}:{first}", session_id.as_deref().unwrap_or_default(), work_item_id.as_deref().unwrap_or_default());
             let reason = if n > 1 { format!("{message} ({n} times this week)") } else { message.clone() };
             let subject = Subject::of(session_id.as_deref(), work_item_id.as_deref());
             let mut item = AttentionItem::new(key, AttentionKind::Problem, subject, Severity::Warning, first_line(&message, 120), reason, ts);
@@ -437,19 +467,57 @@ mod tests {
     }
 
     #[test]
-    fn problems_group_by_origin_and_place_and_keep_their_remedy() {
+    fn problems_group_by_origin_place_and_message_and_keep_their_remedy() {
         let (_dir, db) = db();
+        let at = |id: i64, ts: &str| db.conn().unwrap().execute("UPDATE errors SET ts = ?2 WHERE id = ?1", params![id, ts]).unwrap();
+        let recent = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         db.log_error("hook.parse", "bad json");
-        db.log_error("hook.parse", "bad json again");
+        db.log_error("hook.parse", "bad json");
+        db.log_error("hook.parse", "bad yaml");
+        at(1, &recent(30));
+        at(2, &recent(1));
         let link = Remedy::LinkRepository { repo: "acme/web".into() };
         record_problem(&db, "session.place", &Problem { message: "acme/web has no clone".into(), remedy: Some(link.clone()) }, Some("s1"), None).unwrap();
         db.conn().unwrap().execute("INSERT INTO errors (ts, origin, message) VALUES ('2020-01-01T00:00:00Z', 'old', 'long ago')", []).unwrap();
         let items = list(&db);
-        assert_eq!(items.len(), 2, "{items:?}");
-        let hook = items.iter().find(|i| i.key == "problem:hook.parse::").unwrap();
-        assert_eq!((hook.title.as_str(), hook.reason.as_str(), &hook.subject, hook.kind), ("bad json again", "bad json again (2 times this week)", &Subject::App, AttentionKind::Problem));
-        let place = items.iter().find(|i| i.key == "problem:session.place:s1:").unwrap();
+        assert_eq!(items.len(), 3, "{items:?}");
+        // The same failure again is one item, dated from its first time; a different message is its own item.
+        let json = items.iter().find(|i| i.key == "problem:hook.parse:::1").unwrap();
+        assert_eq!((json.title.as_str(), json.reason.as_str(), &json.subject, json.kind, json.created_at.as_str()), ("bad json", "bad json (2 times this week)", &Subject::App, AttentionKind::Problem, recent(30).as_str()));
+        assert!(items.iter().any(|i| i.key == "problem:hook.parse:::3"));
+        let place = items.iter().find(|i| i.key == "problem:session.place:s1::4").unwrap();
         assert_eq!((&place.subject, place.remedy.as_ref()), (&Subject::Session { id: "s1".into() }, Some(&link)));
+    }
+
+    #[test]
+    fn a_problem_that_repeats_unchanged_stays_seen_once_its_place_was_looked_at() {
+        let (_dir, db) = db();
+        let svc = AttentionService::new(&db, &CORE_SOURCES);
+        db.log_error("app.background.collect", "gh pr view failed");
+        assert!(svc.list().unwrap()[0].needs_you);
+        svc.mark_seen(&Subject::App).unwrap();
+        db.log_error("app.background.collect", "gh pr view failed");
+        assert!(!svc.list().unwrap()[0].needs_you, "the same failure again is not news");
+        db.log_error("app.background.collect", "gh is not logged in");
+        db.conn().unwrap().execute("UPDATE errors SET ts = '2999-01-01T00:00:00Z' WHERE message = 'gh is not logged in'", []).unwrap();
+        assert_eq!(svc.list().unwrap().iter().filter(|i| i.needs_you).map(|i| i.title.as_str()).collect::<Vec<_>>(), ["gh is not logged in"]);
+    }
+
+    #[test]
+    fn a_dismissed_item_leaves_the_feed_until_it_happens_again_and_a_blocking_one_cannot_be_dismissed() {
+        let (_dir, db) = db();
+        let svc = AttentionService::new(&db, &CORE_SOURCES);
+        inbox(&db, InboxKind::Notice, Some("s1"), "Built", json!({"level": "warning"}));
+        let question = inbox(&db, InboxKind::Question, Some("s1"), "Which branch?", json!({}));
+        let keys = |svc: &AttentionService| svc.list().unwrap().into_iter().map(|i| i.key).collect::<Vec<_>>();
+        let notice = keys(&svc).into_iter().find(|k| !k.ends_with(&question)).unwrap();
+        svc.dismiss(&[notice.clone()]).unwrap();
+        assert_eq!(keys(&svc), [format!("inbox:{question}")]);
+        assert!(svc.dismiss(&[format!("inbox:{question}")]).unwrap_err().to_string().contains("cannot be dismissed"));
+        assert!(svc.dismiss(&["problem:nope".into()]).is_err(), "an unknown key fails loudly");
+        // It happens again after the dismiss: back in the feed.
+        db.conn().unwrap().execute("UPDATE inbox_items SET created_at = '2999-01-01T00:00:00Z' WHERE id <> ?1", [&question]).unwrap();
+        assert!(keys(&svc).contains(&notice));
     }
 
     #[test]
@@ -459,7 +527,7 @@ mod tests {
         assert!(record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
         assert!(!record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
         assert!(record_problem_once(&db, "connectors", &failed, Some("s2"), None).unwrap());
-        let item = list(&db).into_iter().find(|i| i.key == "problem:connectors:s1:").unwrap();
+        let item = list(&db).into_iter().find(|i| i.key == "problem:connectors:s1::1").unwrap();
         assert_eq!(item.reason, "pacific could not connect");
     }
 
@@ -492,8 +560,8 @@ mod tests {
         db.conn().unwrap().execute("UPDATE kv SET v = ?1 WHERE k = ?2", params![back, BANNERS_SINCE]).unwrap();
         inbox(&db, InboxKind::Notice, None, "Just so you know", json!({"level": "info"}));
         let due = svc.unannounced().unwrap();
-        assert_eq!(due.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["problem:daemon.run::"], "information gets no banner");
-        svc.mark_notified("problem:daemon.run::").unwrap();
+        assert_eq!(due.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["problem:daemon.run:::1"], "information gets no banner");
+        svc.mark_notified("problem:daemon.run:::1").unwrap();
         assert!(svc.unannounced().unwrap().is_empty());
         // It fails again before the user looked: no second banner.
         db.conn().unwrap().execute("UPDATE errors SET ts = '2999-01-01T00:00:00Z'", []).unwrap();
