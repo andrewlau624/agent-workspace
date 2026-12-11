@@ -258,7 +258,7 @@ export interface Backend {
   projectPlace(workItemId: string): Promise<SessionPlace>;
   /** Every folder a new session of the project can run in: its worktrees, folders and repos, its sessions' folders, and every worktree git lists for those repos. */
   projectPlaces(workItemId: string): Promise<Place[]>;
-  /** Every folder the session can open a terminal in: its own first, then its project's, its child sessions', and every worktree git lists for those repos. */
+  /** The session's own places, its own first: its folders, its project's, its child sessions', and their repos' main checkouts. Not the other worktrees git lists for those repos (other chats' checkouts). */
   sessionPlaces(sessionId: string): Promise<Place[]>;
   /** Where a terminal of the session can open: `sessionPlaces` plus its pull requests' clones and the worktree on each one's head branch, carrying it; its own first, then its pull requests'. No other worktree. */
   sessionTerminalPlaces(sessionId: string): Promise<Place[]>;

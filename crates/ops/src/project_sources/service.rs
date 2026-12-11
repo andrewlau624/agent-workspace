@@ -264,7 +264,7 @@ impl<'a> ProjectSources<'a> {
 
         // GitHub: pull requests of the project's branches, and the issues they close.
         let sessions = SessionService::new(self.db).of_work_item(project_id)?;
-        // The branches the sessions' folders are on, and the worktrees git lists beside them (`sessions.repo/branch` is only set for a session started in a worktree).
+        // The branches the sessions' own folders are on (`PlaceService::for_session`: not every worktree git lists beside them; `sessions.repo/branch` is only set for a session started in a worktree).
         let places = PlaceService::new(self.db, cockpit_core::paths::scratch());
         let mut branches: Vec<(String, String)> = Vec::new();
         for s in &sessions {

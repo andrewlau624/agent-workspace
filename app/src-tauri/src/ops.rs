@@ -691,8 +691,8 @@ pub async fn project_places(db: State<'_, Db>, work_item_id: String) -> CmdResul
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_project(&work_item_id)).await
 }
 
-/// Every folder the session can open a terminal in: its own first, then its project's, the
-/// folders of the sessions it started, and every worktree git lists for those repos.
+/// The session's own places (`PlaceService::for_session`): its own folder first, then its project's, the folders of
+/// the sessions it started, and their repos' main checkouts; not the other worktrees git lists for those repos.
 #[tauri::command]
 pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
     let db = db.inner().clone();

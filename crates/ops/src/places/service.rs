@@ -212,10 +212,16 @@ impl<'a> PlaceService<'a> {
         remembered(|g| &mut g.labels, common_dir, |_| true, || Ok(Stamped::new(vec![common_dir.join("config")], WorkspaceService::repo_label(path))))
     }
 
-    /// Where the session can open a terminal: its own folder first, then the rest.
+    /// The session's own places, its own folder first: the folders the app knows for it (`session_seeds`: its own, its
+    /// workspace, its project's, its child sessions') and their repos' main checkouts. Not the other worktrees git lists
+    /// for those repos: they are other chats', other tickets' and other tools' checkouts, and reading their branches
+    /// gave every chat in a busy repo the same dozen pull requests and tickets. A pull request a subagent pushed from a
+    /// worktree of its own reaches the session through its transcript's link (`SessionLinkService`).
     pub fn for_session(&self, session_id: &str) -> Result<Vec<Place>> {
         let (seeds, cwd) = self.session_seeds(session_id)?;
-        self.resolve(seeds, cwd.as_deref())
+        let mut places = self.resolve(seeds, cwd.as_deref())?;
+        places.retain(|p| p.kind != PlaceKind::Worktree);
+        Ok(places)
     }
 
     /// What a terminal of the session can open in: the chat's own places only. The folders the app knows for it
@@ -536,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_places_are_the_known_folders_and_every_worktree_git_lists() {
+    fn a_sessions_places_are_its_known_folders_and_their_main_checkouts_not_every_worktree_git_lists() {
         let (dir, db) = test_db();
         let repo = temp_repo(dir.path());
         let sessions = SessionService::new(&db);
@@ -571,24 +577,23 @@ mod tests {
         let svc = PlaceService::new(&db, scratch_root);
         let places = svc.for_session("s1").unwrap();
         let made_path = real(made.path.as_deref().map(Path::new).unwrap());
-        // The session's own folder first; the rest in the order git lists them.
+        // The session's own folder first, then its child's folder and the repo's main checkout. The worktrees git lists
+        // beside them (the project's, an agent's by hand, a detached one) are not this session's.
         assert_eq!((places[0].path.clone(), places[0].label.as_str(), places[0].is_cwd), (real(&sub), "repo · trunk · docs", true));
         let mut rest: Vec<(String, Option<&str>, &str, Option<&str>, bool)> = places[1..].iter().map(|p| (p.path.clone(), p.branch.as_deref(), p.label.as_str(), p.workspace_id.as_deref(), p.is_cwd)).collect();
         rest.sort();
-        let mut want = vec![
-            (real(&repo), Some("trunk"), "repo · trunk", None, false),
-            // The app's worktree is known by its row.
-            (made_path, Some("feat/app"), "repo · feat/app", Some(made.id.as_str()), false),
-            (real(&by_hand), Some("agent/fix"), "repo · agent/fix", None, false),
-            (real(&detached), None, "repo · detached", None, false),
-            (real(&notes), None, "notes", None, false),
-        ];
+        let mut want = vec![(real(&repo), Some("trunk"), "repo · trunk", None, false), (real(&notes), None, "notes", None, false)];
         want.sort();
         assert_eq!(rest, want);
-        assert!(places.iter().all(|p| p.repo.as_deref() == if p.path == real(&notes) { None } else { Some("repo") }));
+        assert!(![real(&by_hand), real(&detached), made_path.clone()].iter().any(|p| places.iter().any(|x| &x.path == p)));
 
-        // In the project, the session also gets the project's places; the project alone has no "own" folder.
+        // In the project, the session also gets the project's places: its worktree, known by its row.
         sessions.set_work_item("s1", Some(&project.id)).unwrap();
+        let in_project = svc.for_session("s1").unwrap();
+        let made_place = in_project.iter().find(|p| p.path == made_path).expect("the project's worktree is the session's place");
+        assert_eq!((made_place.branch.as_deref(), made_place.workspace_id.as_deref()), (Some("feat/app"), Some(made.id.as_str())));
+        assert!(!in_project.iter().any(|p| p.path == real(&by_hand) || p.path == real(&detached)));
+        // The project alone has no "own" folder; a new session of it may run in any worktree of its repo.
         let project_places = svc.for_project(&project.id).unwrap();
         assert!(project_places.iter().all(|p| !p.is_cwd));
         assert_eq!(project_places.len(), 5, "the session's subfolder and the repo's four worktrees: {project_places:?}");
@@ -628,8 +633,8 @@ mod tests {
 
         db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, head_ref, head_repo) VALUES ('pr4', 'github', 'pr', 'Fix', 'https://github.com/o/other/pull/4', 'o/other', 4, 'open', 'open', ?1, ?1, 'fix/other', 'o/other')", [cockpit_core::now()]).unwrap();
         WorkItemStore { db: &db }.attach(&project.id, "pr4", "https://github.com/o/other/pull/4").unwrap();
-        let places = svc.for_session("s").unwrap();
-        let tree = places.iter().find(|p| p.path == real(&pr_tree)).expect("the pull request's worktree is a place");
+        let places = svc.for_terminal("s").unwrap();
+        let tree = places.iter().find(|p| p.path == real(&pr_tree)).expect("the pull request's worktree is a terminal place");
         assert_eq!((tree.repo.as_deref(), tree.branch.as_deref(), tree.is_cwd), (Some("o/other"), Some("fix/other"), false));
         assert!(places.iter().any(|p| p.path == real(&repo)), "and the clone itself");
     }
@@ -690,7 +695,7 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         git(&repo, &["worktree", "add", "-q", "-b", "feat/a", a.to_str().unwrap()]);
         git(&repo, &["worktree", "add", "-q", "-b", "feat/b", b.to_str().unwrap()]);
-        // The session works in `a`; a subagent pushed `b` from its own worktree.
+        // The session works in `a`; another chat works in `b`.
         session(&db, "s", &a);
         pr(&db, "pr1", "o/app", "o/app", "feat/a", "2026-01-01T00:00:00Z");
         pr(&db, "pr2", "o/app", "O/App", "feat/b", "2026-01-03T00:00:00Z");
@@ -705,13 +710,14 @@ mod tests {
 
         let svc = PlaceService::new(&db, dir.path().join("scratch"));
         let ids = |prs: Vec<WorkItem>| prs.into_iter().map(|p| p.id).collect::<Vec<_>>();
-        // Its own folder's first even though it is older; then by last update.
-        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr2"]);
+        // Its own folder's; not the one on `b`, another chat's worktree of the same repo.
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1"]);
 
         let project = WorkItemService::new(&db).create("App").unwrap();
         SessionService::new(&db).set_work_item("s", Some(&project.id)).unwrap();
         WorkItemStore { db: &db }.attach(&project.id, "pr4", "https://github.com/o/other/pull/4").unwrap();
-        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr4", "pr2"]);
+        // Its own folder's first even though it is older; then by last update.
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr1", "pr4"]);
 
         // A session outside any repo and project has none.
         let loose = dir.path().join("loose");
@@ -720,7 +726,7 @@ mod tests {
         let by_session = svc.pull_requests_by_session(&["s".into(), "loose".into()]).unwrap();
         // No `origin/HEAD` yet: nothing to compare the branch with, so no feature branch is claimed.
         assert_eq!(by_session, vec![
-            SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into(), "pr2".into()], feature_branch: None },
+            SessionPullRequests { session_id: "s".into(), pull_request_ids: vec!["pr1".into(), "pr4".into()], feature_branch: None },
             SessionPullRequests { session_id: "loose".into(), pull_request_ids: vec![], feature_branch: None },
         ]);
         assert!(svc.pull_requests("missing").is_err());
@@ -735,7 +741,10 @@ mod tests {
         session(&db, "kid", &loose);
         SessionService::new(&db).set_field("kid", "parent_session_id", Some("s")).unwrap();
         links.record("kid", "https://github.com/o/app/pull/6", LinkSource::Transcript, None).unwrap();
-        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr6", "pr1", "pr4", "pr2"], "a child's links count as its parent's own");
+        assert_eq!(ids(svc.pull_requests("s").unwrap()), vec!["pr6", "pr1", "pr4"], "a child's links count as its parent's own");
+        // A pull request pushed from a worktree the app does not know (a subagent's) is the session's once its link reaches the transcript.
+        links.record("s", "https://github.com/o/app/pull/2", LinkSource::Transcript, None).unwrap();
+        assert!(ids(svc.pull_requests("s").unwrap()).contains(&"pr2".to_owned()));
 
         // Once git knows the default branch: `feat/a` is a feature branch, the main checkout on it is not.
         let main_branch = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["branch", "--show-current"]).output().unwrap().stdout).unwrap().trim().to_owned();
@@ -806,13 +815,9 @@ mod tests {
         git(&repo, &["worktree", "add", "-q", "-b", "feat/extra", extra.to_str().unwrap()]);
         let (changed, runs) = read();
         assert!(runs > 0);
-        // Its own folder's first; the sibling worktree's after it.
-        assert_eq!((changed[5].pull_request_ids.clone(), changed[5].feature_branch.as_deref()), (vec!["pr7".to_owned(), "pr3".to_owned()], Some("feat/five")));
-        assert!(PlaceService::new(&db, dir.path().join("scratch")).for_session("s0").unwrap().iter().any(|p| p.path == real(&extra)));
-        // A worktree whose folder is removed is no longer a place.
-        let extra = real(&extra);
-        std::fs::remove_dir_all(&extra).unwrap();
-        assert!(!PlaceService::new(&db, dir.path().join("scratch")).for_session("s0").unwrap().iter().any(|p| p.path == extra));
+        // Its own folder's only: another chat's worktree of the same repo (t3, on pr3's branch) is not this chat's.
+        assert_eq!((changed[5].pull_request_ids.clone(), changed[5].feature_branch.as_deref()), (vec!["pr7".to_owned()], Some("feat/five")));
+        assert!(!PlaceService::new(&db, dir.path().join("scratch")).for_session("s0").unwrap().iter().any(|p| p.path == real(&extra)), "a new worktree beside it is not its place");
     }
 
     #[test]
