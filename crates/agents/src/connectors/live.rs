@@ -11,6 +11,8 @@ use crate::inspect::types::{Applied, SettingChange};
 use crate::service::AgentService;
 use crate::types::InitInfo;
 use anyhow::{Context, Result};
+use cockpit_core::attention::record_problem_once;
+use cockpit_core::remedy::Problem;
 use cockpit_core::text_enum;
 use cockpit_core::Db;
 use serde::{Deserialize, Serialize};
@@ -33,12 +35,15 @@ fn state_of(status: &str) -> SessionConnectorState {
     }
 }
 
-/// A session's `system:init` answers each connector's status once per start or reopen: one that failed is written
-/// as an `errors` row, so the failure reaches the attention feed even when nobody has the session open.
-pub fn record_init(db: &Db, init: &InitInfo) {
+/// A session's `system:init` answers each connector's status on every start, reopen and turn: one that failed is
+/// written as an `errors` row on the session, so the failure reaches the attention feed even when nobody has the
+/// session open. Once per session and connector: the same failure again is not news.
+pub fn record_init(db: &Db, init: &InitInfo) -> Result<()> {
     for server in init.mcp_servers.iter().filter(|s| state_of(&s.status) == SessionConnectorState::Failed) {
-        db.log_error(SESSION_FAILED, &format!("{} could not connect in session {}", server.name, init.session_id));
+        let problem = Problem::plain(format!("{} could not connect", server.name));
+        record_problem_once(db, SESSION_FAILED, &problem, Some(&init.session_id), None)?;
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,9 +185,11 @@ mod tests {
         crate::init(&db).unwrap();
         let server = |name: &str, status: &str| crate::types::InitMcpServer { name: name.into(), status: status.into() };
         let init = InitInfo { session_id: "s1".into(), mcp_servers: vec![server("cockpit", "connected"), server("claude.ai Linear", "failed"), server("sentry", "needs-auth")], ..Default::default() };
-        record_init(&db, &init);
-        let rows: Vec<(String, String)> = db.conn().unwrap().prepare("SELECT origin, message FROM errors").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(rows, [(SESSION_FAILED.to_owned(), "claude.ai Linear could not connect in session s1".to_owned())]);
+        // Every start, reopen and turn sends `init` again: the same failure is written once, on its session.
+        record_init(&db, &init).unwrap();
+        record_init(&db, &init).unwrap();
+        let rows: Vec<(String, String, Option<String>)> = db.conn().unwrap().prepare("SELECT origin, message, session_id FROM errors").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(rows, [(SESSION_FAILED.to_owned(), "claude.ai Linear could not connect".to_owned(), Some("s1".to_owned()))]);
     }
 
     #[test]

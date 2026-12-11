@@ -726,10 +726,7 @@ impl AgentService {
             // Connector calls are counted as their messages arrive (`connectors::usage`).
             AgentEvent::Message { message, .. } => crate::connectors::usage::record_message(&self.db, message),
             // A connector that failed to connect at start or reopen goes to `errors`, where the attention feed reads it.
-            AgentEvent::Init(init) => {
-                crate::connectors::live::record_init(&self.db, init);
-                Ok(())
-            }
+            AgentEvent::Init(init) => crate::connectors::live::record_init(&self.db, init),
             AgentEvent::Finished { .. } | AgentEvent::Closed { .. } | AgentEvent::Usage(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
     }

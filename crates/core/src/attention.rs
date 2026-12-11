@@ -338,6 +338,21 @@ pub fn record_problem(db: &Db, origin: &str, problem: &Problem, session_id: Opti
     Ok(())
 }
 
+/// `record_problem` for a failure that repeats while nothing changes (a connector that fails on every start of
+/// the same session): written the first time only, so it is one item and not news again each time. True if written.
+pub fn record_problem_once(db: &Db, origin: &str, problem: &Problem, session_id: Option<&str>, work_item_id: Option<&str>) -> Result<bool> {
+    let seen: bool = db.conn()?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM errors WHERE origin = ?1 AND message = ?2 AND session_id IS ?3 AND work_item_id IS ?4)",
+        params![origin, problem.message, session_id, work_item_id],
+        |r| r.get(0),
+    )?;
+    if seen {
+        return Ok(false);
+    }
+    record_problem(db, origin, problem, session_id, work_item_id)?;
+    Ok(true)
+}
+
 /// The core sources, in the order the feed reads them.
 pub const CORE_SOURCES: [&dyn AttentionSource; 3] = [&InboxSource, &StopSource, &ProblemSource];
 
@@ -435,6 +450,17 @@ mod tests {
         assert_eq!((hook.title.as_str(), hook.reason.as_str(), &hook.subject, hook.kind), ("bad json again", "bad json again (2 times this week)", &Subject::App, AttentionKind::Problem));
         let place = items.iter().find(|i| i.key == "problem:session.place:s1:").unwrap();
         assert_eq!((&place.subject, place.remedy.as_ref()), (&Subject::Session { id: "s1".into() }, Some(&link)));
+    }
+
+    #[test]
+    fn a_problem_recorded_once_is_written_the_first_time_per_place() {
+        let (_dir, db) = db();
+        let failed = Problem::plain("pacific could not connect");
+        assert!(record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
+        assert!(!record_problem_once(&db, "connectors", &failed, Some("s1"), None).unwrap());
+        assert!(record_problem_once(&db, "connectors", &failed, Some("s2"), None).unwrap());
+        let item = list(&db).into_iter().find(|i| i.key == "problem:connectors:s1:").unwrap();
+        assert_eq!(item.reason, "pacific could not connect");
     }
 
     #[test]
