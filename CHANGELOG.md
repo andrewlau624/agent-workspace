@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4 (2026-12-11)
+
+### Fixed
+
+- A chat shows its own pull requests and tickets only. It counted the pull request of every other worktree of its repos (other chats', other tickets', other tools'), so in a busy repo every chat showed the same dozen or so. A pull request a subagent pushed from its own worktree still counts, through the chat's transcript.
+
 ## 0.4.3 (2026-12-11)
 
 ### Fixed
