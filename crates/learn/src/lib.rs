@@ -41,3 +41,9 @@ pub fn on_hook(db: &Db, event: &HookEvent) -> Result<Option<String>> {
     Ok(None)
 }
 const NAMESPACE: &str = "learn";
+
+#[cfg(test)]
+#[test]
+fn migration_versions_are_contiguous() {
+    cockpit_core::db::check_contiguous(NAMESPACE, MIGRATIONS).unwrap();
+}

@@ -48,6 +48,13 @@ const RRW_NAMESPACE: &str = "ops_rrw";
 const RRW_MIGRATIONS: &[Migration] = &[Migration { version: 1, sql: include_str!("../migrations/rrw/001_init.sql") }, Migration { version: 2, sql: include_str!("../migrations/rrw/002_project_wiki.sql") }, Migration { version: 3, sql: include_str!("../migrations/rrw/003_drop_recordings.sql") }];
 
 #[cfg(test)]
+#[test]
+fn migration_versions_are_contiguous() {
+    cockpit_core::db::check_contiguous(NAMESPACE, MIGRATIONS).unwrap();
+    cockpit_core::db::check_contiguous(RRW_NAMESPACE, RRW_MIGRATIONS).unwrap();
+}
+
+#[cfg(test)]
 pub(crate) fn test_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("cockpit.db")).unwrap();

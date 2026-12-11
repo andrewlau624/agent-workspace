@@ -65,6 +65,12 @@ pub fn on_hook(db: &Db, event: &HookEvent) -> Result<Option<String>> {
 }
 const NAMESPACE: &str = "agents";
 
+#[cfg(test)]
+#[test]
+fn migration_versions_are_contiguous() {
+    cockpit_core::db::check_contiguous(NAMESPACE, MIGRATIONS).unwrap();
+}
+
 pub mod children;
 pub mod connectors;
 pub mod launch;

@@ -10,6 +10,17 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
+/// Errors unless `migrations` are numbered exactly 1..=n in list order. `Db::migrate` only applies versions above
+/// the highest one already applied, so a duplicate, gap filled later, or out-of-order number would be skipped
+/// silently on existing databases. Each crate's tests call this on its lists.
+pub fn check_contiguous(namespace: &str, migrations: &[Migration]) -> Result<()> {
+    for (i, m) in migrations.iter().enumerate() {
+        let want = i as u32 + 1;
+        anyhow::ensure!(m.version == want, "migration list {namespace}: entry {} has version {}, expected {want}", i + 1, m.version);
+    }
+    Ok(())
+}
+
 pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { version: 1, sql: include_str!("../migrations/001_core.sql") },
     Migration { version: 2, sql: include_str!("../migrations/002_canvas.sql") },
@@ -167,6 +178,22 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_migration_versions_are_contiguous() {
+        check_contiguous("core", CORE_MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn non_contiguous_migration_versions_are_rejected() {
+        let m = |version| Migration { version, sql: "" };
+        assert!(check_contiguous("t", &[]).is_ok());
+        assert!(check_contiguous("t", &[m(1), m(2)]).is_ok());
+        assert!(check_contiguous("t", &[m(1), m(1)]).is_err(), "duplicate");
+        assert!(check_contiguous("t", &[m(1), m(3)]).is_err(), "gap");
+        assert!(check_contiguous("t", &[m(2), m(1)]).is_err(), "out of order");
+        assert!(check_contiguous("t", &[m(0)]).is_err(), "starts at 1");
+    }
 
     #[test]
     fn migrations_apply_once() {
