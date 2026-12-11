@@ -106,16 +106,14 @@ function useTerminal(id: string | undefined, mount: React.RefObject<HTMLDivEleme
 
 /**
  * The terminals of every place the session has (its folder, its pull requests' worktrees in any linked repo, its
- * project's and child sessions' folders, every worktree git lists for their repos, and any worktree of a linked repo it
- * opened one in), one tab each, two side by side on demand. Opening the panel with none starts one; "Open terminal in…"
+ * project's and child sessions' folders and their repos' main checkouts, and any other folder it opened one in), one tab each, two side by side on demand. Opening the panel with none starts one; "Open terminal in…"
  * from a session menu opens that one; "Run…" opens one per chosen place with a command typed in.
  */
 export function Terminals({ session, onClose }: { session: Session; onClose?: () => void }) {
   const app = useApp();
   // Read again when the sessions' places or the tables they come from change, not on every write a working chat makes.
   const places = useQuery(() => api.sessionTerminalPlaces(session.id), [session.id, app.placesKey], `terminal-places:${session.id}`, ["workspaces", "work_items", "project_resources", "github_repos", "session_pr_links"]);
-  const linked = useQuery(() => api.linkedRepoPlaces(), [], "linked-repo-places", ["github_repos", "workspaces"]);
-  const choices = terminalChoices(session.cwd, places.data ?? [], linked.data);
+  const choices = terminalChoices(session.cwd, places.data ?? []);
   const elsewhere = openedElsewhere.get(session.id) ?? new Set<string>();
   const own = (cwd: string | null) => cwd === session.cwd || (places.data ?? []).some((p) => p.path === cwd);
   const folders = [...new Set([session.cwd, ...(places.data ?? []).map((p) => p.path), ...elsewhere])];
@@ -189,10 +187,7 @@ export function Terminals({ session, onClose }: { session: Session; onClose?: ()
   }, [list.data, asked]);
 
   const toItem = (c: TerminalChoice, n: number): MenuItem => ({ label: c.label, title: c.title, hint: c.hint, section: c.section !== choices[n - 1]?.section ? c.section : undefined, onSelect: () => void open(c.path) });
-  const starts: MenuItem[] = [
-    ...choices.map(toItem),
-    ...(linked.data === undefined && !linked.error ? [{ label: "Finding worktrees…", disabled: true, onSelect: () => {} }] : []),
-  ];
+  const starts: MenuItem[] = choices.map(toItem);
   const runItem: MenuItem = { label: "Run…", icon: "play", title: "Run a command in each chosen place, each in its own terminal", onSelect: () => setRunning(true) };
   // One shell needs no tab row: "New terminal" and "Run…" are then in the panel's "…".
   const inPanel = usePanelMenu(terminals.length < 2 ? [runItem, ...starts] : []);

@@ -189,7 +189,6 @@ pub fn run() {
             ops::project_places,
             ops::session_places,
             ops::session_terminal_places,
-            ops::linked_repo_places,
             ops::session_pull_requests,
             ops::sessions_pull_requests,
             ops::work_item_start,

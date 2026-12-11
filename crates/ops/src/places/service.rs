@@ -1,5 +1,5 @@
 use super::store::{PlaceStore, SessionFolder};
-use super::types::{Place, PlaceKind, PlacePullRequest, RepoPlaces, SessionPullRequests};
+use super::types::{Place, PlaceKind, PlacePullRequest, SessionPullRequests};
 use crate::exec;
 use crate::repos::service::RepoService;
 use crate::work_items::store::WorkItemStore;
@@ -218,10 +218,12 @@ impl<'a> PlaceService<'a> {
         self.resolve(seeds, cwd.as_deref())
     }
 
-    /// What a terminal of the session can open in: `for_session`, plus the main checkout and every worktree of the repo
-    /// of each of its pull requests (`pull_requests`), so the user's own `git worktree add` of a pull request in another
-    /// linked repo is listed too. A place on one of those pull requests' head branches carries it. Its own folder first,
-    /// then the places of its pull requests, then the rest.
+    /// What a terminal of the session can open in: the chat's own places only. The folders the app knows for it
+    /// (`session_seeds`) and their repos' main checkouts, the main checkout of the repo of each of its pull requests
+    /// (`pull_requests`), and the worktree on the head branch of each pull request it linked or its project holds, so the
+    /// user's own `git worktree add` of one in another linked repo is listed too. No other worktree git lists for those
+    /// repos. A place on one of its pull requests' head branches carries it. Its own folder first, then the places of
+    /// its pull requests, then the rest.
     pub fn for_terminal(&self, session_id: &str) -> Result<Vec<Place>> {
         let (mut seeds, cwd) = self.session_seeds(session_id)?;
         let prs = self.pull_requests(session_id)?;
@@ -239,24 +241,19 @@ impl<'a> PlaceService<'a> {
             let here = store.pull_requests_from(repo, branch)?;
             place.pull_request = prs.iter().find(|pr| here.iter().any(|h| h.id == pr.id)).map(|pr| PlacePullRequest { id: pr.id.clone(), number: pr.number.unwrap_or_default() });
         }
+        // Of the worktrees git lists beside them, only the ones on the head branch of a pull request the chat linked (its
+        // transcript, or its child sessions') or its project holds: a sibling worktree's pull request counts toward the
+        // chat's list (`pull_requests`), but that worktree is another chat's place, not this one's.
+        let mut anchored: HashSet<String> = HashSet::new();
+        for link in SessionLinkService::new(self.db).of_session(session_id)? {
+            anchored.extend(store.live_pull_request(&link.repo, link.number)?.map(|pr| pr.id));
+        }
+        if let Some(item) = SessionService::new(self.db).get(session_id)?.and_then(|s| s.work_item_id) {
+            anchored.extend(store.members(&store.project_of(&item)?)?.into_iter().filter(|m| m.kind == Some(WorkItemKind::Pr)).map(|m| m.id));
+        }
+        places.retain(|p| p.kind != PlaceKind::Worktree || p.pull_request.as_ref().is_some_and(|pr| anchored.contains(&pr.id)));
         places.sort_by_key(|p| (!p.is_cwd, p.pull_request.is_none()));
         Ok(places)
-    }
-
-    /// Every worktree of each linked repo that has a local clone, by repo name. A clone whose folder is gone is left out
-    /// (Settings → Repositories says so).
-    pub fn linked_repos(&self) -> Result<Vec<RepoPlaces>> {
-        let mut out = vec![];
-        for linked in RepoService::new(self.db).list()? {
-            let Some(path) = &linked.path else { continue };
-            let mut seeds = vec![];
-            push_seed(&mut seeds, path, None)?;
-            if seeds.is_empty() {
-                continue;
-            }
-            out.push(RepoPlaces { repo: linked.repo, places: self.resolve(seeds, None)? });
-        }
-        Ok(out)
     }
 
     /// The folders the app knows for the session (`for_session`), and its own folder when it still exists.
@@ -674,21 +671,15 @@ mod tests {
         ]);
         let mut rest = shown[2..].to_vec();
         rest.sort();
+        // Then the two repos' main checkouts. The site worktree on another branch (another PR's) is not this chat's.
         let mut want = vec![
             (real(&server), "server · trunk", PlaceKind::Clone.to_string(), None, false),
             (real(&site), "site · trunk", PlaceKind::Clone.to_string(), None, false),
-            (real(&site_other), "site · other", PlaceKind::Worktree.to_string(), None, false),
         ];
         want.sort();
         assert_eq!(rest, want);
+        assert!(!places.iter().any(|p| p.path == real(&site_other)));
         assert_eq!(places[1].pull_request.as_ref().map(|pr| pr.id.as_str()), Some("pr2"));
-
-        // Every worktree of every linked repo, by repo, its main checkout first.
-        let linked: Vec<(String, Vec<String>)> = svc.linked_repos().unwrap().into_iter().map(|r| (r.repo, r.places.into_iter().map(|p| p.path).collect())).collect();
-        assert_eq!(linked, vec![
-            ("o/server".to_owned(), vec![real(&server), real(&server_tree)]),
-            ("o/site".to_owned(), vec![real(&site), real(&site_tree), real(&site_other)]),
-        ]);
     }
 
     #[test]

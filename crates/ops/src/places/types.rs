@@ -37,15 +37,6 @@ pub struct PlacePullRequest {
     pub number: i64,
 }
 
-/// Every worktree of one linked repo.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct RepoPlaces {
-    /// `owner/name`.
-    pub repo: String,
-    /// Its main checkout first, then the other worktrees in the order git lists them.
-    pub places: Vec<Place>,
-}
-
 /// The pull requests of one session, by id, in `PlaceService::pull_requests` order.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionPullRequests {

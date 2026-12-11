@@ -409,11 +409,6 @@ export interface PlacePullRequest {
   id: string; // the tracked work item
   number: number;
 }
-/** Every worktree of one linked repo (cockpit_ops::places::RepoPlaces). */
-export interface RepoPlaces {
-  repo: string; // owner/name
-  places: Place[]; // its main checkout first
-}
 
 /** What starting work asks the agent to do. Picks the prompt, built from the item's own data. */
 export type WorkIntent = "explain" | "review" | "fix_checks" | "address_review" | "resolve_conflicts";

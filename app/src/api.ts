@@ -51,7 +51,6 @@ import type {
   SessionOwner,
   SessionPlace,
   Place,
-  RepoPlaces,
   RepoCommands,
   SessionPullRequests,
   SessionTicket,
@@ -261,10 +260,8 @@ export interface Backend {
   projectPlaces(workItemId: string): Promise<Place[]>;
   /** Every folder the session can open a terminal in: its own first, then its project's, its child sessions', and every worktree git lists for those repos. */
   sessionPlaces(sessionId: string): Promise<Place[]>;
-  /** Where a terminal of the session can open: `sessionPlaces` plus every worktree of its pull requests' repos, each place on one of its pull requests' branches carrying it; its own first, then its pull requests'. */
+  /** Where a terminal of the session can open: `sessionPlaces` plus its pull requests' clones and the worktree on each one's head branch, carrying it; its own first, then its pull requests'. No other worktree. */
   sessionTerminalPlaces(sessionId: string): Promise<Place[]>;
-  /** Every worktree of each linked repo with a local clone, by repo, its main checkout first. */
-  linkedRepoPlaces(): Promise<RepoPlaces[]>;
   /** The session's pull requests: the tracked ones whose head is the branch of one of its places, and its project's. The one on its own folder first, then the most recently updated. */
   sessionPullRequests(sessionId: string): Promise<WorkItem[]>;
   /** `sessionPullRequests` of each session, by id: what lists of sessions mark their rows with. */
@@ -522,7 +519,6 @@ const real: Backend = {
   projectPlaces: (workItemId) => invoke("project_places", { workItemId }),
   sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
   sessionTerminalPlaces: (sessionId) => invoke("session_terminal_places", { sessionId }),
-  linkedRepoPlaces: () => invoke("linked_repo_places"),
   sessionPullRequests: (sessionId) => invoke("session_pull_requests", { sessionId }),
   sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
   sessionsTickets: (sessionIds) => invoke("sessions_tickets", { sessionIds }),

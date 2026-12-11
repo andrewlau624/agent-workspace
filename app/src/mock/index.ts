@@ -101,7 +101,7 @@ const mockWorktrees: Record<string, { path: string; branch: string }[]> = {
 };
 const worktreePlaces = (repo: string): Place[] =>
   (mockWorktrees[repo] ?? []).map((w, n) => ({ path: w.path, repo, branch: w.branch, label: `${repo.split("/").pop()} · ${w.branch}`, workspace_id: state.workspaces.find((x) => x.path === w.path)?.id ?? null, is_cwd: false, kind: n === 0 ? "clone" : "worktree", pull_request: null }));
-/** The backend's `PlaceService::for_terminal`: the session's places, every worktree of its repos and of its pull requests' repos, each place on one of its pull requests' branches marked; own first, then its pull requests'. */
+/** The backend's `PlaceService::for_terminal`: the session's places and its repos' main checkouts, plus the worktree on each of its pull requests' branches (marked), no other worktree; own first, then its pull requests'. */
 function mockTerminalPlaces(sid: string): Place[] {
   const ses = sessionOf(sid);
   const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
@@ -113,7 +113,7 @@ function mockTerminalPlaces(sid: string): Place[] {
     const pr = prs.find((x) => x.repo === p.repo && x.head_ref === p.branch);
     p.pull_request = pr ? { id: pr.id, number: pr.number ?? 0 } : null;
   }
-  return places.sort((a, b) => Number(b.is_cwd) - Number(a.is_cwd) || Number(!!b.pull_request) - Number(!!a.pull_request));
+  return places.filter((p) => p.kind !== "worktree" || p.pull_request).sort((a, b) => Number(b.is_cwd) - Number(a.is_cwd) || Number(!!b.pull_request) - Number(!!a.pull_request));
 }
 /** "Run…" suggestions: what each mock repo's package.json or Makefile declares. */
 const mockCommands: Record<string, RepoCommands["suggestions"]> = {
@@ -730,7 +730,6 @@ export const mock: Backend = {
     return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
   },
   sessionTerminalPlaces: async (sid) => delay(mockTerminalPlaces(sid)),
-  linkedRepoPlaces: async () => delay(repos.filter((r) => r.path).map((r) => ({ repo: r.repo, places: worktreePlaces(r.repo) }))),
   sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
   sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   sessionsTickets: async (ids) => delay(data.sessionTickets.filter((t) => ids.includes(t.session_id))),

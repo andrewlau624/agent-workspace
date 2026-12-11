@@ -8,7 +8,7 @@ use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
 use cockpit_ops::terminals::{Attached, OpenTerminal, RepoCommands, TerminalCommandService, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::launch::BlockingLauncher;
 use cockpit_core::project::SessionPlace;
-use cockpit_ops::places::{Place, PlaceService, RepoPlaces, SessionPullRequests};
+use cockpit_ops::places::{Place, PlaceService, SessionPullRequests};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
@@ -699,19 +699,12 @@ pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_session(&session_id)).await
 }
 
-/// Where a terminal of the session can open: `session_places` plus every worktree of its pull requests' repos, each
-/// place on one of its pull requests' branches marked with it; its own folder first, then its pull requests' places.
+/// Where a terminal of the session can open: `session_places` plus its pull requests' clones and the worktree on each
+/// one's head branch, marked with it; its own folder first, then its pull requests' places.
 #[tauri::command]
 pub async fn session_terminal_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
     let db = db.inner().clone();
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_terminal(&session_id)).await
-}
-
-/// Every worktree of each linked repo with a local clone, by repo.
-#[tauri::command]
-pub async fn linked_repo_places(db: State<'_, Db>) -> CmdResult<Vec<RepoPlaces>> {
-    let db = db.inner().clone();
-    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).linked_repos()).await
 }
 
 /// The session's pull requests: the ones on the branches of its places, and its project's.

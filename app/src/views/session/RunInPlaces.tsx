@@ -21,7 +21,7 @@ const SOURCE: Record<RepoCommands["suggestions"][number]["source"], string> = { 
 export function RunInPlaces({ cwd, places, onClose, onRun }: { cwd: string | null; places: Place[]; onClose: () => void; onRun: (runs: PlannedRun[]) => Promise<void> }) {
   const app = useApp();
   // The session's places in the terminal menu's order: its own, its pull requests', its folders, the other worktrees.
-  const choices = terminalChoices(cwd, places, undefined).flatMap((c) => (c.place ? [{ ...c, place: c.place }] : []));
+  const choices = terminalChoices(cwd, places).flatMap((c) => (c.place ? [{ ...c, place: c.place }] : []));
   const [chosen, setChosen] = useState(() => new Set(choices.filter((c) => c.section === "This chat" || c.section === "Pull requests").map((c) => c.place.path)));
   const picked = choices.filter((c) => chosen.has(c.place.path));
   const keys = [...new Set(picked.map((c) => commandKey(c.place)))];
