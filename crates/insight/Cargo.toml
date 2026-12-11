@@ -8,7 +8,7 @@ license.workspace = true
 anyhow = "1.0.105"
 chrono = "0.4.45"
 clap = { version = "4.6.10", features = ["derive"] }
-cockpit-core = { version = "0.4.4", path = "../core" }
+cockpit-core = { version = "0.4.5", path = "../core" }
 regex = "1.13.2"
 rusqlite = "0.43.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -17,5 +17,5 @@ strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]
-cockpit-core = { version = "0.4.4", path = "../core", features = ["test-home"] }
+cockpit-core = { version = "0.4.5", path = "../core", features = ["test-home"] }
 tempfile = "3.27.0"

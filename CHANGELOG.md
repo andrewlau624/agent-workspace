@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.5 (2026-12-11)
+
+### Fixed
+
+- No more red bar over a chat when a connector is down, and no red toasts when a background read of pull requests fails. A connector that cannot connect is one "Needs you" item for that connector (not one per chat), with a "Turn off" button; its chip in the chat header is no longer red.
+- "Needs you" lists only what you can act on. Background faults (database busy, GitHub briefly unreachable, a pull request GitHub does not know) are logged, not shown. A GitHub sync failure shows once it has lasted 10 minutes.
+
+### Changes (development)
+
+- Tests never read or write your real `~/.cockpit`: every test build gets a throwaway home.
+- Every migration list is checked to be numbered 1..n in order.
+- `scripts/version.sh` refuses a release that is not a fast-forward of `origin/main`, and names prose commits "Changes".
+
 ## 0.4.4 (2026-12-11)
 
 ### Fixed
