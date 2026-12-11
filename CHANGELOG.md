@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2 (2026-12-11)
+
+### Fixed
+
+- "Needs you" can be cleared: each row's "…" has Dismiss, and the section has "Clear all" (everything but what an agent waits on, which still needs your answer). A dismissed item comes back only if it happens again.
+- A failure that repeats unchanged (a background `gh` call failing on one pull request, a connector that is down) is one item, dated from its first time, so it no longer comes back as new after every retry. A different failure is still news.
+
+### Removed
+
+- The project canvas: its tab, palette entry and shortcuts, "Place on canvas" in the wiki, and its tables.
+
 ## 0.4.1 (2026-12-10)
 
 ### Fixed
