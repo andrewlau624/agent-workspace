@@ -35,6 +35,10 @@ pub struct Connector {
     pub scope_text: Option<String>,
     /// The catalogue entry this server is, when it is a well-known one.
     pub catalog_id: Option<String>,
+    /// A server the user added themselves while the claude.ai connector of the same catalogue entry is also listed: that
+    /// connector's name. The local one can usually be removed.
+    #[serde(default)]
+    pub superseded_by: Option<String>,
 }
 
 /// `claude mcp get <name>`.
@@ -104,6 +108,10 @@ pub struct CatalogEntry {
     pub docs_url: String,
     /// The add command was checked against Claude Code's documentation or this machine's own config.
     pub verified: bool,
+    /// The name `claude mcp list` gives the claude.ai connector of the same service ("claude.ai Slack"), when claude.ai
+    /// has one. With that connector listed, this entry is not suggested, and a local server of it is a duplicate.
+    #[serde(default)]
+    pub claude_ai_name: Option<String>,
 }
 
 /// A catalogue entry with whether the user already has it.

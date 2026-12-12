@@ -441,6 +441,11 @@ impl AgentService {
         busy_among(&self.db, &hosted)
     }
 
+    /// The Claude Code sessions the sidecar hosts now (what `mcp_live` can reach).
+    pub fn live_claude_sessions(&self) -> Vec<SessionId> {
+        self.claude.as_ref().map(|c| c.live_sessions()).unwrap_or_default()
+    }
+
     /// of a turn), and in any case stored on its row, which is what a reopen starts it with.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<SettingChange> {
         let model = model.trim();

@@ -1,6 +1,7 @@
 // What a remedy (`cockpit_core::remedy::Remedy`) does when the user takes it: one button, one place.
 import { api } from "../api";
 import type { AttentionItem, Remedy, Subject } from "../types";
+import { signInConnector } from "./connectorSignIn";
 import { routeHash, type Route } from "./model";
 
 export interface RemedyAction {
@@ -19,6 +20,13 @@ export function remedyAction(remedy: Remedy, fail: (error: unknown) => void): Re
       const name = remedy.name;
       return { label: `Turn off ${name}`, run: () => void api.connectorPause(name, true).catch(fail) };
     }
+    case "sign_in_connector": {
+      // The browser opens for the sign-in; Settings → Connectors shows the connector while it runs.
+      const name = remedy.name;
+      return { label: "Sign in", run: () => (open({ view: "settings", section: "connectors" })(), void signInConnector(api, name).catch(fail)) };
+    }
+    case "open_connectors":
+      return { label: "Open connectors", run: open({ view: "settings", section: "connectors" }) };
     default: {
       const unknown: never = remedy;
       throw new Error(`no action for remedy ${String(unknown)}`);

@@ -82,7 +82,7 @@ since a held command becomes news with time, not with a write.
 - `attentionDismiss(keys: string[]): Promise<void>` → `attention_dismiss`: Home's "Needs you" row "…" → Dismiss, and the section's "Clear all" / "Clear N" (every item but the blocking ones). Each key leaves the feed until it happens again (`attention_dismissed`, core migration 012: hidden while `created_at` ≤ `dismissed_at`). A blocking item (an agent waits on it) or a key the feed does not list fails.
 - Seen state is per place (`attention_seen`, core migration 008): an item is seen when its place was opened after it happened. Lasting conditions are dated from when they began (a sync failing since its last success), so they stay seen while they last. So is a `problem` that repeats unchanged: one item per origin, place and message, dated from its first time this week.
 - Banners: `NotifyService::drain` (every 2 s in the app, and the CLI daemon) shows one for every unseen item that is not `info`, created after the first pass, once per unseen episode (a failure that recurs banners again only after the user looked).
-- Errors with a remedy: a command whose error carries `cockpit_core::remedy::Actionable` rejects with `{ message, remedy }` (else the plain string); `api.ts` turns it into a `CommandError`, and the toast offers the remedy (`lib/remedy.ts`) and stays until taken or dismissed. `link_repository` opens Settings → Repositories naming the repo (`#/settings/repositories/<owner/name>`); `pause_connector` turns the connector off everywhere (`connectorPause`). A new session's place problems are recorded on the session and reach the user as a "Needs you" item with the same remedy; nothing is drawn over the session.
+- Errors with a remedy: a command whose error carries `cockpit_core::remedy::Actionable` rejects with `{ message, remedy }` (else the plain string); `api.ts` turns it into a `CommandError`, and the toast offers the remedy (`lib/remedy.ts`) and stays until taken or dismissed. `link_repository` opens Settings → Repositories naming the repo (`#/settings/repositories/<owner/name>`); `pause_connector` turns the connector off everywhere (`connectorPause`); `sign_in_connector` opens Settings → Connectors and runs the sign-in (`lib/connectorSignIn.ts`); `open_connectors` opens Settings → Connectors. A new session's place problems are recorded on the session and reach the user as a "Needs you" item with the same remedy; nothing is drawn over the session.
 
 `answerable: false` (a terminal session with no waiting hook) shows the item without answer buttons.
 
@@ -652,6 +652,8 @@ connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChang
 connectorAddKnown(id: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_add_known
 connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_remove
 connectorGithub(): Promise<GithubConnector>                                     // connector_github
+connectorSignIn(name: string, cwd?: string | null): Promise<ConnectorSignIn>   // connector_sign_in
+connectorSignInStatus(name: string): Promise<ConnectorSignIn | null>           // connector_sign_in_status
 ```
 
 - `cwd` is the project folder the CLI runs in (`~` is expanded). Project and local servers only show from their project;
@@ -676,7 +678,9 @@ connectorGithub(): Promise<GithubConnector>                                     
   switched with `ConnectorPicker` (below). `Connector`: `name`, `target` (command or URL; URL query
   values, bearer tokens and secret-named values are masked), `transport`, `health` (`connected | needs_auth | failed |
   pending | not_checked | disabled | unknown`), `status_text` (the CLI's own words), `scope` (`local | project | user |
-  other`, null when unknown), `scope_text`, `catalog_id`. `pending` is a `.mcp.json` server not yet approved; `not_checked`
+  other`, null when unknown), `scope_text`, `catalog_id`, `superseded_by` (a server the user added while the claude.ai
+  connector of the same catalogue entry is listed too: that one's name; a failing one says so on its row and in its
+  attention item). `pending` is a `.mcp.json` server not yet approved; `not_checked`
   is the CLI declining to start servers in a folder the user has not trusted. `other` is a claude.ai connector, a plugin's or
   a managed server: it cannot be added or removed here.
 - The list takes seconds (the CLI health-checks every server; 5 s for four servers here). Show a loading state; do not poll.
@@ -685,14 +689,37 @@ connectorGithub(): Promise<GithubConnector>                                     
   CLI's own message (for example `MCP server x already exists in project config`).
 - `ConnectorChange`: `{ name, scope, command, message }`: the command that ran (secrets masked) and what the CLI printed.
 - `CatalogEntry`: `id`, `name`, `kind: "mcp" | "cli"`, `description`, `unlocks: string[]`, `transport`, `target`, `args`,
-  `add_command` (for display), `needs`, `docs_url`, `verified`, `installed`, `installed_as`. Entries: GitHub (`cli`: no MCP
+  `add_command` (for display), `needs`, `docs_url`, `verified`, `claude_ai_name`, `installed`, `installed_as`.
+  `claude_ai_name` is the exact name `claude mcp list` gives the service's claude.ai connector (Linear, Slack, Notion);
+  a listed server of that name is the entry (`catalog_id`), so the entry is `installed` (`installed_as` that name) and is
+  not suggested again. No name matching beyond that equality. Entries: GitHub (`cli`: no MCP
   server, `gh auth login`), Linear, Slack, Sentry, Playwright, Context7, Figma, Notion. `verified: false` (Linear, Slack,
   Figma) means the URL is from the vendor's documentation and was not checked from this machine.
 - `GithubConnector`: `{ installed, authenticated, account, host, scopes, accounts, message }`. Tokens are never read.
-- Sign-in is not a command: OAuth opens a browser and waits. `ConnectorDetail.login_command` (`claude mcp login <name>`) is
-  for a terminal pane; `claude mcp logout <name>` likewise.
-- Mock: claude.ai Linear, Gmail, Slack, Notion (needs sign-in), Context7, Playwright (paused), a failing custom server
-  and a signed-in GitHub in memory; add and remove change the list and answer with the command string;
+- **Sign-in.** `connectorSignIn(name)` starts `claude mcp login <name>` (`ConnectorService::login`) as a background job
+  (`connectors::signin::SignInService`, kept in memory per connector) with its own 5-minute limit (`SIGN_IN_TIMEOUT`), not
+  the 90 s of the other CLI calls: the CLI opens the browser and returns when the user is done. It answers at once with
+  `ConnectorSignIn { name, state, message, started_at, finished_at, reconnected, reconnect_failed }`, `state` =
+  `running | signed_in | failed | timed_out` (a timeout is the typed `CliTimedOut`, not text); a second start while one
+  runs rejects. Once signed in, every live Claude Code session whose `mcp_status` shows the server `needs-auth` or
+  `failed` reconnects it (`mcp_reconnect`, as `session_connector_reconnect`), and the list is read again so the cache and
+  the attention item catch up. The app polls `connectorSignInStatus` (`lib/connectorSignIn.ts`, every second). Settings →
+  Connectors' Sign in, the picker's Sign in and the attention item's remedy all run it, claude.ai connectors included
+  (the CLI signs those in too). `ConnectorDetail.login_command` and `claude mcp logout <name>` stay commands to copy.
+- **Known limits (no typed source).** Health on this page is read from the words of `claude mcp list` (`health_of`):
+  neither `list` nor `get` has JSON output (Claude Code 2.1.332), and the SDK's typed `McpServerStatus.status` exists
+  only inside a running session (the session picker uses it). There is no typed signal for a server that cannot register
+  an OAuth client itself (no dynamic client registration; `McpServerStatus` has only an `error` string), so "add with a
+  client ID" (`claude mcp add --client-id`) is not offered.
+- **Linear reads** (`cockpit_ops::project_sources::linear`: Home's Linear candidates, a pasted Linear source's title, a
+  project's Generate, chat tickets) go through the Linear connector. Before a run they check the cached list
+  (`CachedLinear` in `src-tauri/src/connectors.rs`, the best server of catalogue entry `linear`): needs sign-in, failing
+  or missing skips the run with an `Actionable` error (`sign_in_connector` / `open_connectors`). The run's answer has a
+  typed `available`; when it is false the read fails the same way, and nothing is cached (no "not found" marker, no empty
+  list). The background ticket pass records such a failure once as a `problem` and stops.
+- Mock: claude.ai Linear, Gmail, Slack, Notion (needs sign-in), a failing local `slack` superseded by claude.ai Slack,
+  Context7, Playwright (paused), a failing custom server and a signed-in GitHub in memory; a sign-in runs 2 s, then the
+  connector is connected; add and remove change the list and answer with the command string;
   a duplicate name, a bad name and a missing folder reject with the real messages. The list waits 1.5 s.
 
 ### Connector controls (`connector_controls.rs`)
@@ -705,7 +732,8 @@ only if no level switches it off; off means not started (`deniedMcpServers`).
 - `ConnectorPicker(target)`, one component for every level. `target`: `global` (pause), `project` (`connectorPolicySet`
   on `{ kind: "project" }`), `profile` (the agent editor's draft `mcp_servers`, saved with the profile; null = every
   connector), `draft` (the composer's `connectors_off`, sent with `sessionStart`), `session` (`sessionConnectorSet`, live
-  when the session is open here, else at its reopen; Reconnect is `sessionConnectorReconnect`). Non-session rows come from
+  when the session is open here, else at its reopen; Reconnect is `sessionConnectorReconnect`, offered only for
+  `failed`). A connector that needs sign-in has Sign in at every level instead (`connectorSignIn`, see Connectors). Non-session rows come from
   one `connectorsResolve` asked with that level's ids only, so a row switched off by a broader level shows why and has no
   switch. Each row shows its cost and, outside a session, `connectorUsage` (calls in 30 days).
 - Mounted: the composer's "Connectors" chip (`views/home/Start.tsx`, a dialog), a Claude Code session header's connector

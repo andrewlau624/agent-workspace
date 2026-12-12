@@ -93,6 +93,22 @@ export interface SessionProfile {
 
 /** "other": a claude.ai connector, a plugin's or a managed server; not added or removed here. */
 export type ConnectorScope = "local" | "project" | "user" | "other";
+/** `cockpit_agents::connectors::signin::SignInState`. */
+export type SignInState = "running" | "signed_in" | "failed" | "timed_out";
+
+/** One connector's sign-in from the app (`connectorSignIn`). */
+export interface ConnectorSignIn {
+  name: string;
+  state: SignInState;
+  /** The CLI's words when it failed, or the time limit when it timed out. */
+  message: string | null;
+  started_at: string;
+  finished_at: string | null;
+  /** Live sessions that reconnected it after the sign-in. */
+  reconnected: string[];
+  reconnect_failed: { session_id: string; error: string }[];
+}
+
 export type ConnectorHealth = "connected" | "needs_auth" | "failed" | "pending" | "not_checked" | "disabled" | "unknown";
 export type ConnectorTransport = "stdio" | "http" | "sse";
 
@@ -109,6 +125,8 @@ export interface Connector {
   scope_text: string | null;
   /** The catalogue entry this server is, when it is a well-known one. */
   catalog_id: string | null;
+  /** A server the user added while the claude.ai connector of the same catalogue entry is listed too: that one's name. */
+  superseded_by: string | null;
 }
 
 export interface ConnectorDetail {
@@ -182,6 +200,8 @@ export interface CatalogEntry {
   docs_url: string;
   /** The add command was checked against Claude Code's docs or this machine. */
   verified: boolean;
+  /** The name `claude mcp list` gives this service's claude.ai connector ("claude.ai Slack"); with it listed, the entry is installed. */
+  claude_ai_name: string | null;
   installed: boolean;
   /** The configured server's name when installed under another name. */
   installed_as: string | null;
@@ -365,6 +385,11 @@ export interface AgentsBackend {
   /** Runs `claude mcp remove`. */
   connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>;
   connectorGithub(): Promise<GithubConnector>;
+  /** Runs `claude mcp login <name>` in the background (the browser opens; up to 5 minutes), then reconnects the live
+   *  sessions waiting on it. Answers at once with the running job; poll `connectorSignInStatus`. Rejects while one runs. */
+  connectorSignIn(name: string, cwd?: string | null): Promise<ConnectorSignIn>;
+  /** The last sign-in of `name` in this app run; null when none was started. */
+  connectorSignInStatus(name: string): Promise<ConnectorSignIn | null>;
 
   // ── children (src-tauri/src/children.rs) ──
   /** Starts a child now, in its own worktree. Rejects with the limit in the message when the parent has no free slot. */
@@ -406,6 +431,8 @@ export const agentsReal: AgentsBackend = {
   connectorAddKnown: (id, scope, cwd) => invoke("connector_add_known", { id, scope: scope ?? null, cwd: cwd ?? null }),
   connectorRemove: (name, scope, cwd) => invoke("connector_remove", { name, scope: scope ?? null, cwd: cwd ?? null }),
   connectorGithub: () => invoke("connector_github"),
+  connectorSignIn: (name, cwd) => invoke("connector_sign_in", { name, cwd: cwd ?? null }),
+  connectorSignInStatus: (name) => invoke("connector_sign_in_status", { name }),
 
   childSpawn: (request) => invoke("child_spawn", { request }),
   childrenList: (parentSessionId) => invoke("children_list", { parentSessionId }),

@@ -15,6 +15,7 @@ fn http(id: &str, name: &str, url: &str, description: &str, unlocks: &[&str], ne
         needs: needs.into(),
         docs_url: docs_url.into(),
         verified,
+        claude_ai_name: None,
     }
 }
 
@@ -32,10 +33,17 @@ fn stdio(id: &str, name: &str, command: &str, args: &[&str], description: &str, 
         needs: needs.into(),
         docs_url: docs_url.into(),
         verified,
+        claude_ai_name: None,
     }
 }
 
-const SIGN_IN: &str = "Sign in once after adding: run `claude mcp login <name>` in a terminal, or `/mcp` inside a session.";
+const SIGN_IN: &str = "Sign in once after adding: Sign in on its row in Settings → Connectors, or `/mcp` inside a session.";
+
+/// The entry with the name its claude.ai connector is listed under (`claude mcp list`, seen on this machine for Linear and
+/// Notion; Slack's from the claude.ai connector directory).
+fn on_claude_ai(entry: CatalogEntry, name: &str) -> CatalogEntry {
+    CatalogEntry { claude_ai_name: Some(name.to_owned()), ..entry }
+}
 
 pub fn catalog() -> Vec<CatalogEntry> {
     vec![
@@ -52,9 +60,10 @@ pub fn catalog() -> Vec<CatalogEntry> {
             needs: "The gh CLI, signed in (`gh auth login`). No MCP server is added.".into(),
             docs_url: "https://cli.github.com/manual/gh_auth_login".into(),
             verified: true,
+            claude_ai_name: None,
         },
-        http("linear", "Linear", "https://mcp.linear.app/mcp", "Issues, projects and cycles in Linear.", &["Read and search issues", "Create and update issues", "Comment and change status"], SIGN_IN, "https://linear.app/docs/mcp", false),
-        http("slack", "Slack", "https://mcp.slack.com/mcp", "Search and read Slack, and post messages.", &["Search messages and channels", "Read threads", "Draft and send messages"], "A Slack workspace that allows the Slack MCP server; sign in after adding.", "https://docs.slack.dev/ai/mcp-server", false),
+        on_claude_ai(http("linear", "Linear", "https://mcp.linear.app/mcp", "Issues, projects and cycles in Linear.", &["Read and search issues", "Create and update issues", "Comment and change status"], SIGN_IN, "https://linear.app/docs/mcp", false), "claude.ai Linear"),
+        on_claude_ai(http("slack", "Slack", "https://mcp.slack.com/mcp", "Search and read Slack, and post messages.", &["Search messages and channels", "Read threads", "Draft and send messages"], "A Slack workspace that allows the Slack MCP server; sign in after adding.", "https://docs.slack.dev/ai/mcp-server", false), "claude.ai Slack"),
         http("sentry", "Sentry", "https://mcp.sentry.dev/mcp", "Errors, issues and traces from Sentry.", &["Look up an error and its stack trace", "Search issues by project", "Read traces and releases"], SIGN_IN, "https://docs.sentry.io/product/sentry-mcp/", true),
         stdio(
             "playwright",
@@ -79,6 +88,6 @@ pub fn catalog() -> Vec<CatalogEntry> {
             true,
         ),
         http("figma", "Figma", "https://mcp.figma.com/mcp", "Designs, components and variables from Figma files.", &["Read a frame's layout and styles", "Pull design tokens and components", "Turn a design into code"], SIGN_IN, "https://developers.figma.com/docs/figma-mcp-server/", false),
-        http("notion", "Notion", "https://mcp.notion.com/mcp", "Pages and databases in Notion.", &["Search and read pages", "Create and update pages", "Query databases"], SIGN_IN, "https://developers.notion.com/docs/mcp", true),
+        on_claude_ai(http("notion", "Notion", "https://mcp.notion.com/mcp", "Pages and databases in Notion.", &["Search and read pages", "Create and update pages", "Query databases"], SIGN_IN, "https://developers.notion.com/docs/mcp", true), "claude.ai Notion"),
     ]
 }
