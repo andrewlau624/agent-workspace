@@ -6,11 +6,11 @@ import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph } from "../components/glyphs";
 import { ListPane, PaneEmpty, PaneRow } from "../components/shell/ListPane";
-import { Button, Empty, Icon, IconButton, type IconName } from "../components/ui";
+import { Button, Empty, Icon, IconButton, Segmented, type IconName } from "../components/ui";
 import { Page, Section } from "../components/layout";
 import { useQuery } from "../lib/hooks";
-import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText } from "../lib/model";
-import type { Automation, AutomationOptions, Autonomy, LinkedRepo, RunStatus, WorkflowRun } from "../types";
+import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText, type Tone } from "../lib/model";
+import type { Automation, AutomationEvent, AutomationOptions, Autonomy, CostSeries, EventOutcome, EventReason, FailureKind, LinkedRepo, RunStatus, WorkflowRun } from "../types";
 import type { TriggerCheck } from "../connectorControlsApi";
 import { connectorName } from "../components/brandMarks";
 
@@ -30,10 +30,53 @@ const title = (name: string) =>
     .join(" ");
 
 const money = (usd: number) => (usd > 0 ? `$${usd.toFixed(2)}` : "");
+const EVENTS = 50;
+const EVENT_ICON: Record<EventOutcome, IconName> = { fired: "check-circle", skipped: "circle", queued: "clock", dropped: "x", failed: "x-circle", expired: "help" };
+const EVENT_TONE: Record<EventOutcome, Tone> = { fired: "ok", skipped: "neutral", queued: "run", dropped: "neutral", failed: "danger", expired: "neutral" };
+const EVENT_LABEL: Record<EventOutcome, string> = { fired: "Fired", skipped: "Skipped", queued: "Queued", dropped: "Dropped", failed: "Failed", expired: "Expired" };
+/** Why, in a few words; the row's detail says the rest. */
+const REASON: Record<EventReason, string> = {
+  paused: "paused",
+  not_in_projects: "not one of its projects",
+  hourly_cap: "hourly cap",
+  daily_budget: "daily budget",
+  preflight: "preflight failed",
+  already_running: "a run is going on it",
+  superseded: "a newer event replaced it",
+  missed: "missed while asleep",
+  session_busy: "a session works there",
+  no_session: "no live session",
+  no_messenger: "session not reachable",
+  check_failed: "check failed",
+  unanswered: "question unanswered",
+  dismissed: "question dismissed",
+  step: "its step failed",
+  rate_limit: "rate limit",
+  budget: "stopped at its budget",
+  missing_clone: "no local clone",
+  workspace: "worktree or folder not ready",
+};
+/** Failures that are the machine's or the account's, not the automation's: they do not count toward the pause. */
+const NOT_COUNTED: Record<FailureKind, boolean> = { step: false, rate_limit: true, budget: true, missing_clone: true, workspace: true };
 const fail = (app: ReturnType<typeof useApp>) => (e: unknown) => app.fail(e instanceof Error ? e.message : String(e));
 
 function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (next: boolean) => void }) {
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} title={on ? "On" : "Off"} onClick={() => onChange(!on)} />;
+}
+
+/** The last 30 days of spend as a line; nothing when it spent nothing. */
+function Sparkline({ cost }: { cost: CostSeries }) {
+  if (cost.total_usd <= 0) return null;
+  const top = Math.max(...cost.days);
+  const step = 100 / Math.max(1, cost.days.length - 1);
+  const points = cost.days.map((d, i) => `${(i * step).toFixed(1)},${(30 - (d / top) * 28 - 1).toFixed(1)}`).join(" ");
+  const said = `$${cost.total_usd.toFixed(2)} in the last 30 days`;
+  return (
+    <svg className="auto-spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label={said}>
+      <title>{said}</title>
+      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
 }
 
 /** Where an automation applies: repositories of a GitHub trigger, or the one folder it works in. */
@@ -83,13 +126,17 @@ function Detail({ a, onRun, onOptions }: { a: Automation; onRun: () => void; onO
   const w = a.workflow;
   if (!w) return null;
   const at = w.trigger.type === "at" ? `${String(w.trigger.hour).padStart(2, "0")}:${String(w.trigger.minute).padStart(2, "0")}` : null;
-  const when = triggerText(w.trigger.type === "github" ? { ...w.trigger, repos: [] } : w.trigger).replace(" · ", " ");
+  const trigger = triggerText(w.trigger.type === "github" ? { ...w.trigger, repos: [] } : w.trigger).replace(" · ", " ");
+  const when = w.schedule ? (w.trigger.type === "manual" ? w.schedule.summary : `${trigger}; ${w.schedule.summary.charAt(0).toLowerCase()}${w.schedule.summary.slice(1)}`) : trigger;
   const facts = [
     when.charAt(0).toUpperCase() + when.slice(1),
+    w.action.type === "project_session" ? "Messages the project's session" : w.action.type === "session" ? "Messages one session" : "",
+    w.preflight ? (w.preflight.type === "shell" ? `Checks \`${w.preflight.run}\` first` : w.preflight.check === "clone" ? "Checks for a clone first" : "Checks the worktree first") : "",
     a.autonomy ? MAY[a.autonomy] : "",
     a.enabled && a.state?.next_run ? `Next ${relTime(a.state.next_run)}` : "",
     w.step.type !== "shell" ? `Up to $${w.max_cost.toFixed(2)} a run` : "",
     a.week.runs ? `${a.week.runs} ${a.week.runs === 1 ? "run" : "runs"} this week, ${a.week.ok} ok${a.week.cost_usd ? `, ${money(a.week.cost_usd)}` : ""}` : "",
+    a.cost.total_usd > 0 ? `${money(a.cost.total_usd)} in 30 days` : "",
   ].filter(Boolean);
   return (
     <div className="auto-detail">
@@ -149,13 +196,44 @@ function RunRow({ run }: { run: WorkflowRun }) {
         </span>
         <span className="row-main">
           <span className="row-title">{said || RUN_LABEL[run.status]}</span>
-          <span className="row-meta">{[title(run.workflow), relTime(run.started_at), run.published?.draft ? "draft" : ""].filter(Boolean).join(" · ")}</span>
+          <span className="row-meta">{[title(run.workflow), relTime(run.started_at), run.published?.draft ? "draft" : "", run.failure && NOT_COUNTED[run.failure] ? `${REASON[run.failure]}, not counted toward pausing` : ""].filter(Boolean).join(" · ")}</span>
         </span>
         <span className="row-end run-cost">{money(run.cost_usd)}</span>
       </div>
       {open && out && <pre className="code run-out">{out}</pre>}
     </li>
   );
+}
+
+/** One event the automation saw: what it was, what became of it and why, its session and cost. */
+function EventRow({ event }: { event: AutomationEvent }) {
+  const app = useApp();
+  const [open, setOpen] = useState(false);
+  const session = event.session_id;
+  const why = event.reason ? REASON[event.reason] : "";
+  return (
+    <li>
+      <div className="row run-row" aria-expanded={session ? undefined : open} onClick={() => (session ? app.go({ view: "session", id: session }) : setOpen(!open))}>
+        <span className={`row-icon tone-${EVENT_TONE[event.outcome]}`} title={EVENT_LABEL[event.outcome]}>
+          <Icon name={EVENT_ICON[event.outcome]} />
+        </span>
+        <span className="row-main">
+          <span className="row-title">{event.title}</span>
+          <span className="row-meta">{[EVENT_LABEL[event.outcome], why, relTime(event.occurred_at)].filter(Boolean).join(" · ")}</span>
+        </span>
+        <span className="row-end run-cost">{money(event.cost_usd)}</span>
+      </div>
+      {open && event.detail && <pre className="code run-out">{event.detail}</pre>}
+    </li>
+  );
+}
+
+/** The automation's Events tab, newest first. */
+function Events({ name }: { name: string }) {
+  const events = useQuery(() => api.automationEvents(name, EVENTS), [name]);
+  if (events.error) return <p className="inline-error">{events.error}</p>;
+  if (events.data && events.data.length === 0) return <Empty>No events yet</Empty>;
+  return <ul className="list">{(events.data ?? []).map((e) => <EventRow key={e.id} event={e} />)}</ul>;
 }
 
 function NewAutomation({ onDone }: { onDone: () => void }) {
@@ -201,7 +279,22 @@ export function AutomationsPane() {
       {automations.error && <p className="inline-error">{automations.error}</p>}
       <div className="pane-list">
         {(automations.data ?? []).map((a) => (
-          <PaneRow key={a.name} row={`automation:${a.name}`} href={`#/automations/${encodeURIComponent(a.name)}`} active={a.name === selected} glyph={<Glyph kind={a.workflow?.trigger.type === "github" ? "pr" : "clock"} tone="draft" />} title={title(a.name)} phrase={next(a)} end={state(a)} tall />
+          <PaneRow
+            key={a.name}
+            row={`automation:${a.name}`}
+            href={`#/automations/${encodeURIComponent(a.name)}`}
+            active={a.name === selected}
+            glyph={<Glyph kind={a.workflow?.trigger.type === "github" ? "pr" : "clock"} tone="draft" />}
+            title={title(a.name)}
+            phrase={next(a)}
+            end={
+              <span className="auto-end">
+                <Sparkline cost={a.cost} />
+                {state(a)}
+              </span>
+            }
+            tall
+          />
         ))}
       </div>
       {automations.data?.length === 0 && <PaneEmpty>No automations yet</PaneEmpty>}
@@ -217,6 +310,7 @@ export function AutomationsMain({ name }: { name?: string }) {
   const repos = useQuery(() => api.repoList(), []);
   const a = name ? automations.data?.find((x) => x.name === name) : undefined;
   const [shown, setShown] = useState(RUNS);
+  const [tab, setTab] = useState<"runs" | "events">("runs");
   useEffect(() => setShown(RUNS), [name]);
 
   const reload = () => (automations.reload(), runs.reload());
@@ -257,15 +351,32 @@ export function AutomationsMain({ name }: { name?: string }) {
           <Detail a={a} onRun={() => runNow(a)} onOptions={(options) => change(a, a.enabled, options)} />
         </div>
       )}
-      <Section className="auto-recent" title="Recent runs">
-        {runs.error && <p className="inline-error">{runs.error}</p>}
-        {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
-        {list.length > shown && (
-          <Button variant="ghost" onClick={() => setShown(shown + RUNS)}>
-            Show more
-          </Button>
-        )}
-      </Section>
+      {a && (
+        <Segmented
+          label="Runs or events"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "runs", label: "Runs" },
+            { value: "events", label: "Events" },
+          ]}
+        />
+      )}
+      {a && tab === "events" ? (
+        <Section className="auto-recent" title="Events">
+          <Events name={a.name} />
+        </Section>
+      ) : (
+        <Section className="auto-recent" title="Recent runs">
+          {runs.error && <p className="inline-error">{runs.error}</p>}
+          {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
+          {list.length > shown && (
+            <Button variant="ghost" onClick={() => setShown(shown + RUNS)}>
+              Show more
+            </Button>
+          )}
+        </Section>
+      )}
     </Page>
   );
 }

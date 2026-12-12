@@ -1,15 +1,16 @@
 use super::publish::{self, GhPrHost, PrHost, PrRequest};
 use super::runner::{mcp_config, MCP_SERVER};
 use super::store::RunStore;
-use super::types::{placeholders, AgentOutcome, AgentRequest, AgentRunner, Checkin, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode, EVENT_VARS, GLOBAL_VARS, OUTCOME_SCHEMA, PARK_SECONDS};
+use super::types::{placeholders, Action, AgentOutcome, AgentRequest, AgentRunner, BuiltinCheck, Checkin, EnvironmentError, EventOutcome, EventReason, FailureKind, Preflight, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode, EVENT_VARS, GLOBAL_VARS, OUTCOME_SCHEMA, PARK_SECONDS, PREFLIGHT_TIMEOUT_SECONDS};
 use crate::config::{expand_tilde, Config};
 use crate::exec;
 use crate::github::store::GithubStore;
 use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::service::scope_of;
-use crate::scheduler::types::DueReason;
+use crate::scheduler::types::{DropCause, Due, DueReason};
 use crate::scheduler::SchedulerService;
 use crate::work_items::{ProjectNotes, SessionMessenger, WorkItemService};
+use crate::repos::RepoService;
 use crate::workspaces::WorkspaceService;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, TimeZone};
@@ -17,6 +18,7 @@ use cockpit_core::inbox::{InboxItem, InboxService, NewInboxItem};
 use cockpit_core::lifecycle::{Retry, SessionLifecycle, Stop};
 use cockpit_core::next_turn::{NextTurnService, TurnFacts};
 use cockpit_core::refs::{self, Ref};
+use cockpit_core::remedy::{remedy_of, Remedy};
 use cockpit_core::sessions::{Session, SessionSeen, SessionService};
 use cockpit_core::types::{Harness, InboxKind, InboxState, SessionOrigin, SessionState, StopCause};
 use cockpit_core::Db;
@@ -72,6 +74,14 @@ impl Job {
 
 /// Jobs that are due, and errors for workflow files that failed validation.
 pub type DueRuns = (Vec<Job>, Vec<String>);
+
+/// Where a run's task went: its own session (or none, for a shell step), or a message to an
+/// existing session, whose id the run's event links to.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Delivery {
+    Own,
+    To(String),
+}
 
 /// Where a run happens and what it is attached to.
 pub(super) struct Place {
@@ -299,7 +309,16 @@ impl<'a> WorkflowService<'a> {
         }
         let scheduler = self.scheduler();
         let schedules: Vec<_> = workflows.iter().map(Workflow::schedule).collect();
-        let due = scheduler.tick(now, &schedules)?;
+        let tick = scheduler.tick(now, &schedules)?;
+        let paused = |name: &str| -> Result<bool> { Ok(scheduler.state(name)?.is_some_and(|s| s.paused_reason.is_some())) };
+        self.note_dropped(&tick.dropped)?;
+        for d in &tick.queued {
+            // A paused automation's events are not waiting: they are skipped below when they come out.
+            if !paused(&d.workflow)? {
+                self.note_due(d, EventOutcome::Queued, EventReason::AlreadyRunning, Some("Waits for the run already going on this item, or for a free agent slot".to_owned()))?;
+            }
+        }
+        let due = tick.due;
         let store = self.store();
         let utc = |t: DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let hour_ago = utc(now.with_timezone(&chrono::Utc) - chrono::Duration::hours(1));
@@ -310,19 +329,25 @@ impl<'a> WorkflowService<'a> {
         let mut jobs = vec![];
         for d in due {
             let workflow = workflows.iter().find(|w| w.name == d.workflow).cloned().expect("due names come from these workflows");
-            if scheduler.state(&workflow.name)?.is_some_and(|s| s.paused_reason.is_some()) {
+            if let Some(state) = scheduler.state(&workflow.name)?.filter(|s| s.paused_reason.is_some()) {
+                self.note_due(&d, EventOutcome::Skipped, EventReason::Paused, state.paused_reason.map(|r| format!("Paused after {r}")))?;
                 continue;
             }
             if !workflow.projects.is_empty() && !workflow.projects.contains(&d.scope) && !workflow.projects.contains(&crate::work_items::store::WorkItemStore { db: self.db }.project_of(&d.scope)?) {
+                self.note_due(&d, EventOutcome::Skipped, EventReason::NotInProjects, Some("Not one of the projects this automation is limited to".to_owned()))?;
                 continue;
             }
             let so_far = admitted.entry(workflow.name.clone()).or_insert(0);
             if store.started_since(&workflow.name, &hour_ago)? + *so_far >= workflow.max_runs_per_hour {
-                self.skip(&workflow, &d.scope, d.reason, format!("Over {} runs an hour", workflow.max_runs_per_hour))?;
+                let why = format!("Over {} runs an hour", workflow.max_runs_per_hour);
+                self.note_due(&d, EventOutcome::Skipped, EventReason::HourlyCap, Some(why.clone()))?;
+                self.skip(&workflow, &d.scope, d.reason, why)?;
                 continue;
             }
             if workflow.is_agent() && spent_today >= budget {
-                if self.skip(&workflow, &d.scope, d.reason, format!("Daily budget of ${budget:.2} reached"))? && !InboxService::new(self.db).list(Some(InboxState::Open), Some(InboxKind::Notice))?.iter().any(|i| i.payload["source"] == "automation_budget") {
+                let why = format!("Daily budget of ${budget:.2} reached");
+                self.note_due(&d, EventOutcome::Skipped, EventReason::DailyBudget, Some(why.clone()))?;
+                if self.skip(&workflow, &d.scope, d.reason, why)? && !InboxService::new(self.db).list(Some(InboxState::Open), Some(InboxKind::Notice))?.iter().any(|i| i.payload["source"] == "automation_budget") {
                     InboxService::new(self.db).create(NewInboxItem {
                         kind: InboxKind::Notice, session_id: None, work_item_id: None, title: format!("Automations stopped for today: ${spent_today:.2} of ${budget:.2} spent"),
                         body: "Agent automations start again tomorrow. Shell automations keep running. Change `[automations] daily_budget` in config.toml to raise the cap.".to_owned(), payload: json!({ "source": "automation_budget" }),
@@ -335,6 +360,29 @@ impl<'a> WorkflowService<'a> {
         }
         jobs.extend(self.answered()?);
         Ok((jobs, errors))
+    }
+
+    /// Records the events the scheduler dropped. Missed clock occurrences of one automation are one
+    /// event (the newest), saying how many there were, not one row per occurrence slept through.
+    fn note_dropped(&self, dropped: &[(Due, DropCause)]) -> Result<()> {
+        let mut missed: Vec<(&Due, usize)> = vec![];
+        for (d, cause) in dropped {
+            match cause {
+                DropCause::Superseded => self.note_due(d, EventOutcome::Dropped, EventReason::Superseded, Some("A newer event on the same item replaced it; that one runs instead".to_owned()))?,
+                DropCause::Missed => match missed.iter_mut().find(|(m, _)| m.workflow == d.workflow) {
+                    Some(entry) => *entry = (d, entry.1 + 1),
+                    None => missed.push((d, 1)),
+                },
+            }
+        }
+        for (d, count) in missed {
+            let detail = match count {
+                1 => "Came due while the Mac slept; `missed` does not replay it".to_owned(),
+                n => format!("{n} occurrences came due while the Mac slept; `missed` does not replay them"),
+            };
+            self.note_due(d, EventOutcome::Dropped, EventReason::Missed, Some(detail))?;
+        }
+        Ok(())
     }
 
     /// Parked runs whose decision was answered and whose lock is free. Runs whose question was
@@ -362,6 +410,11 @@ impl<'a> WorkflowService<'a> {
                     (run.status, run.outcome, run.finished_at) = (RunStatus::Succeeded, Some(RunOutcome::Blocked), Some(cockpit_core::now()));
                     run.summary = Some("Not answered".to_owned());
                     store.update(&run)?;
+                    let (reason, detail) = match state {
+                        Some(InboxState::Dismissed) => (EventReason::Dismissed, "Its question was dismissed"),
+                        _ => (EventReason::Unanswered, "Its question was not answered within 3 days"),
+                    };
+                    self.event_store().settle_run(&run.id, EventOutcome::Expired, Some(reason), Some(detail), None)?;
                     self.close_session(&run, SessionState::Idle)?;
                     scheduler.unlock(&run.workflow, &run.id)?;
                 }
@@ -454,23 +507,45 @@ impl<'a> WorkflowService<'a> {
         let scope = event.as_ref().map(scope_of).unwrap_or_default();
         let mut run = WorkflowRun::new(&workflow.name, reason, &scope);
         run.event_id = event.as_ref().map(|e| e.id).filter(|id| *id > 0);
-        ensure!(self.scheduler().try_lock(&workflow.name, &scope, &run.id, workflow.is_agent())?, "{} is already running{}", workflow.name, if scope.is_empty() { "" } else { " here" });
-        let outcome = self.store().insert(&run).and_then(|_| self.execute(workflow, &mut run, vars, event.as_ref()));
+        self.launch(workflow, run, vars, event.as_ref())
+    }
+
+    /// Takes the run's lock, records it and its event, does the step and closes the books. An
+    /// event whose item already has a run going is dropped (and the call fails, saying so).
+    pub(super) fn launch(&self, workflow: &Workflow, mut run: WorkflowRun, vars: &[(String, String)], event: Option<&GithubEvent>) -> Result<WorkflowRun> {
+        if !self.scheduler().try_lock(&workflow.name, &run.scope_key, &run.id, workflow.is_agent())? {
+            let why = format!("{} is already running{}", workflow.name, if run.scope_key.is_empty() { "" } else { " here" });
+            self.note_due(&Due { workflow: workflow.name.clone(), scope: run.scope_key.clone(), reason: run.reason.clone() }, EventOutcome::Dropped, EventReason::AlreadyRunning, Some(why.clone()))?;
+            bail!(why);
+        }
+        if let DueReason::Connector { connector, item_id, title, url } = &run.reason {
+            self.db.conn()?.execute("INSERT OR REPLACE INTO run_sources (run_id, connector, item_id, title, url) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![run.id, connector, item_id, title, url])?;
+        }
+        let outcome = self.store().insert(&run).and_then(|_| self.note_fired(&run)).and_then(|_| self.execute(workflow, &mut run, vars, event));
         self.finish(workflow, run, outcome)
     }
 
     /// Closes the books on a run step: frees the lock, stores the row, keeps the session's state
     /// in line, and counts the result toward the automation's health.
-    fn finish(&self, workflow: &Workflow, mut run: WorkflowRun, outcome: Result<()>) -> Result<WorkflowRun> {
-        if let Err(e) = outcome {
-            run.status = RunStatus::Failed;
-            run.error = Some(format!("{e:#}"));
-        }
+    fn finish(&self, workflow: &Workflow, mut run: WorkflowRun, outcome: Result<Delivery>) -> Result<WorkflowRun> {
+        let delivered_to = match outcome {
+            Ok(Delivery::Own) => None,
+            Ok(Delivery::To(session)) => Some(session),
+            Err(e) => {
+                run.status = RunStatus::Failed;
+                run.failure = Some(EnvironmentError::kind_of(&e).unwrap_or(FailureKind::Step));
+                run.error = Some(format!("{e:#}"));
+                None
+            }
+        };
         if run.status == RunStatus::Running {
             (run.status, run.error) = (RunStatus::Failed, Some("the run ended without a result".to_owned()));
         }
         if run.status == RunStatus::Failed && run.error.is_none() {
             run.error = Some("the step failed".to_owned());
+        }
+        if run.status == RunStatus::Failed && run.failure.is_none() {
+            run.failure = Some(FailureKind::Step);
         }
         if run.summary.is_none() {
             run.summary = Some(first_line(run.error.as_deref().unwrap_or(run.output_tail.lines().last().unwrap_or_default()), 140)).filter(|s| !s.is_empty());
@@ -484,14 +559,15 @@ impl<'a> WorkflowService<'a> {
         let unlocked = scheduler.unlock(&workflow.name, &run.id);
         self.store().update(&run)?;
         unlocked?;
+        self.settle_event(&run, delivered_to.as_deref())?;
         self.close_session(&run, match run.status {
             RunStatus::Waiting => SessionState::Waiting,
             RunStatus::Failed => SessionState::Failed,
             _ => SessionState::Done,
         })?;
         match run.status {
-            // The account's limit says nothing about the automation's health.
-            RunStatus::Failed if run.rate_limited => {}
+            // The account's limit, the budget cap or the machine's setup say nothing about the automation's health.
+            RunStatus::Failed if !run.failure.is_some_and(FailureKind::counts_toward_pause) => {}
             RunStatus::Failed => {
                 let streak = scheduler.record_result(&workflow.name, true)?;
                 let paused = scheduler.state(&workflow.name)?.is_some_and(|s| s.paused_reason.is_some());
@@ -519,7 +595,7 @@ impl<'a> WorkflowService<'a> {
         let sessions = SessionService::new(self.db);
         if let Some(session) = run.session_id.as_deref().map(|id| sessions.get(id)).transpose()?.flatten() {
             if state == SessionState::Failed {
-                let cause = if run.rate_limited { StopCause::RateLimited } else { StopCause::TurnFailed };
+                let cause = if run.failure == Some(FailureKind::RateLimit) { StopCause::RateLimited } else { StopCause::TurnFailed };
                 SessionLifecycle::new(self.db).stop(&session.id, &Stop { cause, detail: run.error.clone(), retry: Retry::Never })?;
             } else {
                 sessions.seen(&SessionSeen { id: &session.id, harness: session.harness, origin: session.origin, state, cwd: None, transcript_path: None })?;
@@ -528,9 +604,12 @@ impl<'a> WorkflowService<'a> {
         Ok(())
     }
 
-    /// Un-pauses an automation that paused itself.
+    /// Un-pauses an automation that paused itself. Events that waited through the pause are dropped.
     pub fn resume_automation(&self, name: &str) -> Result<()> {
-        self.scheduler().resume(name)
+        for d in self.scheduler().resume(name)? {
+            self.note_due(&d, EventOutcome::Dropped, EventReason::Paused, Some("Waited through the pause; resuming does not replay it".to_owned()))?;
+        }
+        Ok(())
     }
 
     fn place(&self, workflow: &Workflow, event: Option<&GithubEvent>) -> Result<Place> {
@@ -544,7 +623,9 @@ impl<'a> WorkflowService<'a> {
             }
             WorkspaceMode::Folder => {
                 let cwd = expand_tilde(workflow.folder.as_deref().expect("validated: folder is set"));
-                ensure!(cwd.is_dir(), "workspace folder {} does not exist", cwd.display());
+                if !cwd.is_dir() {
+                    return Err(EnvironmentError { kind: FailureKind::Workspace, message: format!("workspace folder {} does not exist", cwd.display()) }.into());
+                }
                 Ok(Place { cwd, workspace_id: None, work_item_id: item, repo, number })
             }
             WorkspaceMode::ItemWorktree => {
@@ -556,7 +637,12 @@ impl<'a> WorkflowService<'a> {
                     self.db.conn()?.execute("UPDATE work_items SET head_ref = ?2 WHERE id = ?1 AND kind = 'pr' AND COALESCE(head_ref, '') = ''", rusqlite::params![item, head])?;
                 }
                 let items = WorkItemService::new(self.db);
-                let workspaces = items.ensure_worktrees(&self.config, &item)?;
+                // Preparing the worktree fails on the machine's setup (no clone linked, a fetch or a
+                // `git worktree add` that fails), not on the automation.
+                let workspaces = items.ensure_worktrees(&self.config, &item).map_err(|e| {
+                    let kind = if remedy_of(&e).is_some_and(|r| matches!(r, Remedy::LinkRepository { .. })) { FailureKind::MissingClone } else { FailureKind::Workspace };
+                    EnvironmentError::wrap(kind, &e)
+                })?;
                 let workspace = workspaces.iter().find(|w| w.repo.as_deref() == Some(event.repo.as_str())).or(workspaces.first()).cloned().with_context(|| format!("{} has no repository to work in", event.title))?;
                 let project = workspace.work_item_id.clone().unwrap_or(item);
                 Ok(Place { cwd: PathBuf::from(workspace.path.context("worktree has no path")?), workspace_id: Some(workspace.id), work_item_id: Some(project), repo, number })
@@ -564,15 +650,35 @@ impl<'a> WorkflowService<'a> {
         }
     }
 
-    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)], event: Option<&GithubEvent>) -> Result<()> {
+    fn execute(&self, workflow: &Workflow, run: &mut WorkflowRun, vars: &[(String, String)], event: Option<&GithubEvent>) -> Result<Delivery> {
         // Render before creating anything, so a prompt that cannot be filled costs nothing.
         let prompt = match &workflow.step {
             Step::Agent { prompt } => Some(render(prompt, &context(workflow, event, vars)?)?),
             _ => None,
         };
-        let place = self.place(workflow, event)?;
+        // A message to an existing session needs no place of its own.
+        if let (Some(prompt), Action::ProjectSession | Action::Session { .. }) = (&prompt, &workflow.action) {
+            return self.message_session(workflow, run, event, prompt);
+        }
+        if let Some(Preflight::Check { check: BuiltinCheck::Clone }) = &workflow.preflight {
+            if let Err(e) = self.clone_ready(workflow, event) {
+                return Ok(self.preflight_skip(run, &format!("{e:#}")));
+            }
+        }
+        let place = match self.place(workflow, event) {
+            // "Can the worktree be made?" is the preflight: its failure skips the event.
+            Err(e) if workflow.preflight == Some(Preflight::Check { check: BuiltinCheck::Worktree }) && EnvironmentError::kind_of(&e).is_some() => return Ok(self.preflight_skip(run, &format!("{e:#}"))),
+            place => place?,
+        };
         run.cwd = Some(place.cwd.to_string_lossy().into_owned());
         run.work_item_id = place.work_item_id.clone();
+        if let Some(Preflight::Shell { run: command }) = &workflow.preflight {
+            let (ok, output, error) = self.shell(command, &place.cwd, self.env(workflow, run), Duration::from_secs(PREFLIGHT_TIMEOUT_SECONDS))?;
+            if !ok {
+                run.output_tail = exec::tail(&format!("$ {command}\n{}", output.trim()), OUTPUT_TAIL_CHARS);
+                return Ok(self.preflight_skip(run, error.as_deref().unwrap_or("it failed")));
+            }
+        }
         match (&workflow.step, prompt) {
             (Step::Shell { run: command }, _) => {
                 let (ok, output, error) = self.shell(command, &place.cwd, self.env(workflow, run), Duration::from_secs(u64::from(workflow.timeout_seconds)))?;
@@ -582,12 +688,14 @@ impl<'a> WorkflowService<'a> {
                 if ok {
                     run.summary = Some(first_line(run.output_tail.lines().last().unwrap_or_default(), 140)).filter(|s| !s.is_empty());
                 }
-                Ok(())
+                Ok(Delivery::Own)
             }
-            (Step::Review { model, validator, comment }, _) => self.review(workflow, run, &place, model, validator, *comment),
+            (Step::Review { model, validator, comment }, _) => self.review(workflow, run, &place, model, validator, *comment).map(|_| Delivery::Own),
             (Step::Agent { .. }, Some(prompt)) => {
                 if let Some(owner) = self.worktree_owner(&place)? {
-                    return self.defer_to_session(workflow, run, &owner, &prompt);
+                    let name = owner.title.clone().unwrap_or_else(|| owner.id.clone());
+                    let message = format!("The automation `{}` was triggered on the worktree this session works in, so it comes to you instead of a second agent:\n\n{prompt}", workflow.name);
+                    return self.deliver(run, &owner, &message, format!("Sent to session \"{name}\", which works in this worktree"), (EventReason::SessionBusy, format!("Waiting: session \"{name}\" works in this worktree")));
                 }
                 ensure!(self.cockpit.is_some() || matches!(workflow.checkin, Checkin::Never | Checkin::OnDecision | Checkin::BeforePush), "checkin: {} needs the cockpit MCP server, but no `cockpit` binary was found; set COCKPIT_BIN or put cockpit on PATH", workflow.checkin);
                 if self.cockpit.is_none() {
@@ -605,9 +713,33 @@ impl<'a> WorkflowService<'a> {
                 if known.is_some() && !outcome.success && outcome.error.as_deref().is_some_and(|e| e.contains("No conversation found")) {
                     outcome = self.agent_call(workflow, run, &place, &prompt, &uuid::Uuid::new_v4().to_string(), false)?;
                 }
-                self.after_agent(workflow, run, &place, outcome, true)
+                self.after_agent(workflow, run, &place, outcome, true).map(|_| Delivery::Own)
             }
             (Step::Agent { .. }, None) => unreachable!("agent steps always render a prompt"),
+        }
+    }
+
+    /// A failed preflight: the event is skipped, which neither counts toward the pause nor resets it.
+    fn preflight_skip(&self, run: &mut WorkflowRun, why: &str) -> Delivery {
+        (run.status, run.skipped_because) = (RunStatus::Skipped, Some(EventReason::Preflight));
+        run.error = Some(format!("Preflight failed: {}", first_line(why, 300)));
+        run.summary = run.error.clone();
+        Delivery::Own
+    }
+
+    /// The `clone` preflight: the run's repository has a local clone, or its folder is a git checkout.
+    fn clone_ready(&self, workflow: &Workflow, event: Option<&GithubEvent>) -> Result<()> {
+        match workflow.workspace {
+            WorkspaceMode::ItemWorktree => {
+                let repo = event.map(|e| e.repo.as_str()).filter(|r| !r.is_empty()).context("the event names no repository")?;
+                RepoService::new(self.db).require_path(repo).map(drop)
+            }
+            WorkspaceMode::Folder => {
+                let folder = expand_tilde(workflow.folder.as_deref().expect("validated: folder is set"));
+                ensure!(folder.join(".git").exists(), "{} is not a git checkout", folder.display());
+                Ok(())
+            }
+            WorkspaceMode::None => unreachable!("validated: a built-in preflight needs a repository"),
         }
     }
 
@@ -619,24 +751,48 @@ impl<'a> WorkflowService<'a> {
         Ok(workspaces.live_sessions(&workspace)?.into_iter().next())
     }
 
-    /// A second agent must not edit a worktree under the user's session: the run's task goes to
-    /// that session instead, queued behind its turn. Without a way to reach it the run is skipped,
-    /// and says which session holds the worktree.
-    fn defer_to_session(&self, workflow: &Workflow, run: &mut WorkflowRun, owner: &Session, prompt: &str) -> Result<()> {
-        let name = owner.title.clone().unwrap_or_else(|| owner.id.clone());
+    /// The `action:` of a step that messages an existing session: the named session, or the user's
+    /// live session on the event's project. With no such session the event is skipped.
+    fn message_session(&self, workflow: &Workflow, run: &mut WorkflowRun, event: Option<&GithubEvent>, prompt: &str) -> Result<Delivery> {
+        let sessions = SessionService::new(self.db);
+        let target = match &workflow.action {
+            Action::Session { id } => Some(sessions.get(id)?.with_context(|| format!("action: session {id} does not exist"))?),
+            Action::ProjectSession => {
+                let item = event.and_then(|e| e.work_item_id.clone()).context("action: project_session needs an event on one of your issues or pull requests")?;
+                let project = crate::work_items::store::WorkItemStore { db: self.db }.project_of(&item)?;
+                run.work_item_id = Some(project.clone());
+                sessions.of_work_item(&project)?.into_iter().find(|s| s.origin != SessionOrigin::Workflow && !matches!(s.state, SessionState::Done | SessionState::Failed))
+            }
+            Action::NewSession => unreachable!("only called for a message action"),
+        };
+        let Some(target) = target else {
+            (run.status, run.skipped_because) = (RunStatus::Skipped, Some(EventReason::NoSession));
+            run.error = Some("No live session on this project to send it to".to_owned());
+            run.summary = run.error.clone();
+            return Ok(Delivery::Own);
+        };
+        let name = target.title.clone().unwrap_or_else(|| target.id.clone());
+        let message = format!("The automation `{}` sends this to this session:\n\n{prompt}", workflow.name);
+        self.deliver(run, &target, &message, format!("Sent to session \"{name}\""), (EventReason::NoMessenger, format!("Not sent: session \"{name}\" cannot be reached from here")))
+    }
+
+    /// Hands the run's task to an existing session as a message, queued behind its turn. Without a
+    /// way to reach sessions (a host with no messenger) the run is skipped with `unreachable`.
+    fn deliver(&self, run: &mut WorkflowRun, target: &Session, message: &str, sent: String, unreachable: (EventReason, String)) -> Result<Delivery> {
         match self.messenger {
             Some(messenger) => {
-                messenger.send(&owner.id, &format!("The automation `{}` was triggered on the worktree this session works in, so it comes to you instead of a second agent:\n\n{prompt}", workflow.name))?;
-                (run.status, run.outcome) = (RunStatus::Succeeded, Some(RunOutcome::Done));
-                run.summary = Some(format!("Sent to session \"{name}\", which works in this worktree"));
+                messenger.send(&target.id, message)?;
+                (run.status, run.outcome, run.summary) = (RunStatus::Succeeded, Some(RunOutcome::Done), Some(sent));
+                Ok(Delivery::To(target.id.clone()))
             }
             None => {
-                run.status = RunStatus::Skipped;
-                run.error = Some(format!("Waiting: session \"{name}\" works in this worktree"));
+                let (reason, why) = unreachable;
+                (run.status, run.skipped_because) = (RunStatus::Skipped, Some(reason));
+                run.error = Some(why);
                 run.summary = run.error.clone();
+                Ok(Delivery::Own)
             }
         }
-        Ok(())
     }
 
     fn env(&self, workflow: &Workflow, run: &WorkflowRun) -> Vec<(String, String)> {
@@ -715,9 +871,11 @@ impl<'a> WorkflowService<'a> {
     /// command, and publishing.
     fn after_agent(&self, workflow: &Workflow, run: &mut WorkflowRun, place: &Place, outcome: AgentOutcome, may_retry: bool) -> Result<()> {
         run.output_tail = exec::tail(outcome.output.trim(), OUTPUT_TAIL_CHARS);
-        run.rate_limited = outcome.rate_limited;
+        if outcome.rate_limited {
+            run.failure = Some(FailureKind::RateLimit);
+        }
         if outcome.budget_exceeded {
-            (run.status, run.outcome) = (RunStatus::Failed, Some(RunOutcome::Blocked));
+            (run.status, run.outcome, run.failure) = (RunStatus::Failed, Some(RunOutcome::Blocked), Some(FailureKind::Budget));
             run.error = Some(format!("Stopped at its budget: ${:.2} of ${:.2} spent", run.cost_usd, workflow.max_cost));
             return Ok(());
         }
@@ -874,7 +1032,7 @@ impl<'a> WorkflowService<'a> {
                 self.after_agent(&workflow, &mut run, &place, outcome, true)
             }
         })();
-        self.finish(&workflow, run, outcome)
+        self.finish(&workflow, run, outcome.map(|_| Delivery::Own))
     }
 
     /// Runs `command` with `sh -c` in `cwd`: (succeeded, output, error).
@@ -935,6 +1093,7 @@ mod tests {
     use crate::workflows::library::{EnableOptions, LIBRARY};
     use crate::workflows::publish::FakePrHost;
     use crate::workflows::runner::FakeAgentRunner;
+    use crate::workflows::types::EventSource;
     use crate::workspaces::service::tests::temp_repo;
     use chrono::Utc;
 
@@ -1216,7 +1375,7 @@ mod tests {
         // Any other failure still counts.
         *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
         let failed = svc.run(&ci, DueReason::Manual, &[]).unwrap();
-        assert_eq!((failed.rate_limited, state().consecutive_failures), (false, 1));
+        assert_eq!((failed.failure, state().consecutive_failures), (Some(FailureKind::Step), 1));
         assert_eq!(SessionService::new(&db).get(failed.session_id.as_deref().unwrap()).unwrap().unwrap().stop.unwrap().cause, StopCause::TurnFailed);
     }
 
@@ -1545,6 +1704,174 @@ mod tests {
         assert!(svc.tick(&at("2026-06-01T10:16:30Z")).unwrap().runs.is_empty());
     }
 
+    /// (source key, outcome, reason) of an automation's events, newest first.
+    fn events_of(svc: &WorkflowService, name: &str) -> Vec<(String, EventOutcome, Option<EventReason>)> {
+        svc.events(name, 50).unwrap().into_iter().map(|e| (e.source_key, e.outcome, e.reason)).collect()
+    }
+
+    #[test]
+    fn the_events_log_records_every_event_and_what_became_of_it() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "ci", "trigger: { github: ci_failed }\ncheckin: never\npause_after: 2\nprompt: Fix {{pr.url}}\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir.clone(), Config::default(), &runner).with_cockpit_bin(None);
+        let now = Utc::now();
+        svc.due(&now).unwrap();
+        item(&db, "pr1", 1);
+        let key = |id: i64| format!("github:{id}");
+
+        // Fired, with what the run cost and its session.
+        *runner.outcomes.lock().unwrap() = vec![costing(FakeAgentRunner::said("done", "Fixed"), 0.3)];
+        let e1 = event(&db, "pr1", 1, GithubEventKind::CiFailed);
+        let run = svc.tick(&now).unwrap().runs.remove(0);
+        let fired = svc.events("ci", 10).unwrap().remove(0);
+        assert_eq!((fired.source_key, fired.outcome, fired.reason, fired.run_id.as_deref(), fired.session_id.clone(), fired.cost_usd), (key(e1), EventOutcome::Fired, None, Some(run.id.as_str()), run.session_id.clone(), 0.3));
+        assert_eq!((fired.source, fired.title.as_str()), (EventSource::Github, "ci_failed on o/n#1: Add CI"));
+
+        // A run going on the pull request: the next event waits, and one after it replaces it.
+        assert!(SchedulerService::new(&db).try_lock("ci", "pr1", "busy", true).unwrap());
+        let (e2, e3) = (event(&db, "pr1", 1, GithubEventKind::CiFailed), event(&db, "pr1", 1, GithubEventKind::CiFailed));
+        assert!(svc.tick(&now).unwrap().runs.is_empty());
+        assert_eq!(events_of(&svc, "ci")[..2], [(key(e3), EventOutcome::Queued, Some(EventReason::AlreadyRunning)), (key(e2), EventOutcome::Dropped, Some(EventReason::Superseded))]);
+        // Once the lock is free the queued event fires; the same row says so. Two failures pause it.
+        SchedulerService::new(&db).unlock("ci", "busy").unwrap();
+        *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
+        assert_eq!(svc.tick(&now).unwrap().runs[0].status, RunStatus::Failed);
+        assert_eq!(events_of(&svc, "ci")[0], (key(e3), EventOutcome::Failed, Some(EventReason::Step)));
+        *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
+        let e4 = event(&db, "pr1", 1, GithubEventKind::CiFailed);
+        svc.tick(&now).unwrap();
+        assert!(SchedulerService::new(&db).state("ci").unwrap().unwrap().paused_reason.is_some());
+
+        // Paused: the event is not silently consumed, it is skipped and says why.
+        let e5 = event(&db, "pr1", 1, GithubEventKind::CiFailed);
+        assert!(svc.tick(&now).unwrap().runs.is_empty());
+        let skipped = svc.events("ci", 1).unwrap().remove(0);
+        assert_eq!((skipped.source_key, skipped.outcome, skipped.reason, skipped.detail.as_deref()), (key(e5), EventOutcome::Skipped, Some(EventReason::Paused), Some("Paused after 2 failures in a row")));
+        assert_eq!(events_of(&svc, "ci").iter().map(|e| e.0.clone()).collect::<Vec<_>>(), [key(e5), key(e4), key(e3), key(e2), key(e1)], "newest first, one row per event");
+
+        // A run by hand is its own event; one parked on a question nobody answers expires.
+        write(&wf_dir, "ask", "trigger: manual\nprompt: go\n");
+        *runner.outcomes.lock().unwrap() = vec![FakeAgentRunner::said("needs_decision", "Which branch?")];
+        let parked = svc.run(&svc.load("ask").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!(parked.status, RunStatus::Waiting);
+        assert_eq!(events_of(&svc, "ask"), [(format!("manual:{}", parked.id), EventOutcome::Fired, None)]);
+        db.conn().unwrap().execute("UPDATE workflow_runs SET started_at = '2000-01-01T00:00:00Z' WHERE id = ?1", [&parked.id]).unwrap();
+        svc.due(&now).unwrap();
+        assert_eq!(events_of(&svc, "ask"), [(format!("manual:{}", parked.id), EventOutcome::Expired, Some(EventReason::Unanswered))]);
+
+        // An event whose item already has a run going is dropped, and the start fails saying so.
+        assert!(SchedulerService::new(&db).try_lock("ask", "", "other", false).unwrap());
+        assert!(svc.run(&svc.load("ask").unwrap(), DueReason::Scheduled { at: "2026-06-01T09:00:00Z".into() }, &[]).unwrap_err().to_string().contains("already running"));
+        assert_eq!(events_of(&svc, "ask")[0], ("schedule:2026-06-01T09:00:00Z".to_owned(), EventOutcome::Dropped, Some(EventReason::AlreadyRunning)));
+    }
+
+    #[test]
+    fn cost_per_automation_is_summed_per_day_over_thirty_days() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "spender", "trigger: manual\ncheckin: never\nprompt: go\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        let wf = svc.load("spender").unwrap();
+        *runner.outcomes.lock().unwrap() = vec![costing(FakeAgentRunner::said("done", "a"), 0.25), costing(FakeAgentRunner::said("done", "b"), 0.5), costing(FakeAgentRunner::said("done", "c"), 2.0)];
+        let ids: Vec<String> = (0..3).map(|_| svc.run(&wf, DueReason::Manual, &[]).unwrap().id).collect();
+        // One run five days ago, one 40 days ago (outside the window).
+        let ago = |days: i64| (chrono::Local::now() - chrono::Duration::days(days)).with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        db.conn().unwrap().execute("UPDATE workflow_runs SET started_at = ?2 WHERE id = ?1", rusqlite::params![ids[1], ago(5)]).unwrap();
+        db.conn().unwrap().execute("UPDATE workflow_runs SET started_at = ?2 WHERE id = ?1", rusqlite::params![ids[2], ago(40)]).unwrap();
+        let cost = svc.cost_series("spender").unwrap();
+        assert_eq!(cost.days.len(), 30);
+        assert_eq!((cost.days[29], cost.days[24], cost.total_usd), (0.25, 0.5, 0.75), "{cost:?}");
+        assert_eq!(svc.automations().unwrap().into_iter().find(|a| a.name == "spender").unwrap().cost, cost);
+    }
+
+    #[test]
+    fn a_failed_preflight_skips_and_setup_failures_do_not_pause() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        write(&wf_dir, "pf", &format!("trigger: manual\ncheckin: never\npause_after: 1\nworkspace: folder\nfolder: {}\npreflight: test -f ready\nprompt: go\n", folder.display()));
+        write(&wf_dir, "cloned", &format!("trigger: manual\ncheckin: never\npause_after: 1\nworkspace: folder\nfolder: {}\npreflight: {{ check: clone }}\nprompt: go\n", folder.display()));
+        write(&wf_dir, "gone", &format!("trigger: manual\ncheckin: never\npause_after: 1\nworkspace: folder\nfolder: {}\nprompt: go\n", dir.path().join("nowhere").display()));
+        write(&wf_dir, "costly", "trigger: manual\ncheckin: never\npause_after: 1\nprompt: go\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        let state = |name: &str| SchedulerService::new(&db).state(name).unwrap().unwrap();
+
+        // The shell preflight fails: skipped, no agent, nothing counted, and the event says why.
+        let skipped = svc.run(&svc.load("pf").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!(skipped.status, RunStatus::Skipped);
+        assert!(skipped.error.as_deref().unwrap().starts_with("Preflight failed: `test -f ready` exited with code 1"), "{:?}", skipped.error);
+        assert!(runner.requests.lock().unwrap().is_empty() && skipped.session_id.is_none());
+        assert_eq!((state("pf").consecutive_failures, state("pf").paused_reason), (0, None));
+        assert_eq!((events_of(&svc, "pf")[0].1, events_of(&svc, "pf")[0].2), (EventOutcome::Skipped, Some(EventReason::Preflight)));
+        std::fs::write(folder.join("ready"), "").unwrap();
+        *runner.outcomes.lock().unwrap() = vec![FakeAgentRunner::said("done", "ok")];
+        assert_eq!(svc.run(&svc.load("pf").unwrap(), DueReason::Manual, &[]).unwrap().status, RunStatus::Succeeded);
+
+        // The built-in clone check: a folder that is no git checkout skips the event.
+        let not_git = svc.run(&svc.load("cloned").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert!(not_git.status == RunStatus::Skipped && not_git.error.as_deref().unwrap().contains("is not a git checkout"), "{not_git:?}");
+
+        // A folder that is gone, or a stop at the budget, fails the run without pausing the automation.
+        let gone = svc.run(&svc.load("gone").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!((gone.status, gone.failure), (RunStatus::Failed, Some(FailureKind::Workspace)));
+        assert_eq!((state("gone").consecutive_failures, state("gone").paused_reason), (0, None));
+        assert_eq!(events_of(&svc, "gone")[0].2, Some(EventReason::Workspace));
+        *runner.outcomes.lock().unwrap() = vec![Ok(AgentOutcome { success: false, budget_exceeded: true, ..Default::default() })];
+        let capped = svc.run(&svc.load("costly").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!((capped.status, capped.failure, state("costly").paused_reason), (RunStatus::Failed, Some(FailureKind::Budget), None));
+        assert_eq!(svc.store().get(&capped.id).unwrap().unwrap().failure, Some(FailureKind::Budget), "the kind is kept on the run");
+        // The automation's own failure still counts.
+        *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
+        svc.run(&svc.load("costly").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert!(state("costly").paused_reason.is_some());
+    }
+
+    #[test]
+    fn an_automation_can_message_an_existing_session() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "nudge", "trigger: manual\naction: { session: s1 }\nprompt: Check the deploy\n");
+        write(&wf_dir, "lost", "trigger: manual\naction: { session: nope }\nprompt: Check the deploy\n");
+        write(&wf_dir, "fb", "trigger: { github: pr_review_comment }\naction: project_session\nprompt: Address the review on {{pr.url}}\n");
+        let sessions = SessionService::new(&db);
+        sessions.seen(&SessionSeen { id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        sessions.rename("s1", Some("Ship it")).unwrap();
+        let runner = FakeAgentRunner::default();
+        let messenger = crate::work_items::service::tests::FakeMessenger::default();
+        let svc = WorkflowService::new(&db, wf_dir.clone(), Config::default(), &runner).with_cockpit_bin(None);
+        let hosted = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None).with_messenger(&messenger);
+
+        let sent = hosted.run(&hosted.load("nudge").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!((sent.status, sent.summary.as_deref(), sent.session_id.as_deref()), (RunStatus::Succeeded, Some("Sent to session \"Ship it\""), None));
+        let delivered = messenger.0.borrow().clone();
+        assert!(delivered.len() == 1 && delivered[0].0 == "s1" && delivered[0].1.contains("`nudge`") && delivered[0].1.ends_with("Check the deploy"), "{delivered:?}");
+        assert!(runner.requests.lock().unwrap().is_empty(), "no agent of its own");
+        assert_eq!(sessions.get("s1").unwrap().unwrap().state, SessionState::Idle, "the run does not close the user's session");
+        let event = hosted.events("nudge", 1).unwrap().remove(0);
+        assert_eq!((event.outcome, event.session_id.as_deref()), (EventOutcome::Fired, Some("s1")), "the event links the session it reached");
+        // No way to reach sessions from here: skipped, saying so. A session that does not exist is a mistake in the file.
+        let unreachable = svc.run(&svc.load("nudge").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert_eq!((unreachable.status, events_of(&svc, "nudge")[0].2), (RunStatus::Skipped, Some(EventReason::NoMessenger)));
+        let lost = hosted.run(&hosted.load("lost").unwrap(), DueReason::Manual, &[]).unwrap();
+        assert!(lost.status == RunStatus::Failed && lost.error.as_deref().unwrap().contains("session nope does not exist"));
+
+        // The project's live session: none yet, so the event is skipped; then it goes to the user's session.
+        let event_id = pr_event(&db, "o/n");
+        let fb = hosted.load("fb").unwrap();
+        let none = hosted.run(&fb, DueReason::Github { event_id }, &[]).unwrap();
+        assert_eq!((none.status, events_of(&hosted, "fb")[0].2), (RunStatus::Skipped, Some(EventReason::NoSession)));
+        sessions.seen(&SessionSeen { id: "mine", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: None, transcript_path: None }).unwrap();
+        sessions.set_field("mine", "work_item_id", Some("wi1")).unwrap();
+        let to_project = hosted.run(&fb, DueReason::Github { event_id }, &[]).unwrap();
+        assert_eq!((to_project.status, to_project.work_item_id.as_deref()), (RunStatus::Succeeded, Some("wi1")));
+        assert!(messenger.0.borrow().last().unwrap().0 == "mine" && messenger.0.borrow().last().unwrap().1.ends_with("Address the review on https://github.com/o/n/pull/5"));
+    }
+
     #[test]
     fn item_worktree_opens_the_prs_branch() {
         let (dir, db) = test_db();
@@ -1562,6 +1889,7 @@ mod tests {
 
         let unconfigured = svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
         let unconfigured_id = unconfigured.id.clone();
+        assert_eq!(unconfigured.failure, Some(FailureKind::MissingClone), "an unlinked repo is the machine's setup, not the automation failing");
         assert!(unconfigured.error.unwrap().contains("has no local folder yet"), "an unlinked repo says how to link it");
 
         config.workspaces.root = Some(dir.path().join("wt").to_string_lossy().into_owned());
@@ -1612,3 +1940,4 @@ mod tests {
 
 /// Connector triggers: scheduled checks of a connector (`trigger_check`).
 pub mod connector;
+pub mod events;

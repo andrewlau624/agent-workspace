@@ -18,6 +18,8 @@ import type {
   WorkItem,
   Workflow,
   WorkflowEntry,
+  AutomationEvent,
+  CostSeries,
   WorkflowRun,
   Workspace,
 } from "../types";
@@ -216,7 +218,7 @@ const run = (id: string, workflow: string, status: WorkflowRun["status"], starte
   id, workflow, reason: { type: "scheduled", at: ago(startedMin) }, status, pid: null, session_id, event_id: null, cwd: null,
   output_tail: status === "failed" ? "" : output, error: status === "failed" || status === "skipped" ? output : null,
   started_at: ago(startedMin), finished_at: lengthMin === null ? null : ago(startedMin - lengthMin),
-  scope_key: "", work_item_id: null, outcome: status === "succeeded" ? "done" : status === "waiting" ? "needs_decision" : status === "failed" ? "blocked" : null, summary: output, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null,
+  scope_key: "", work_item_id: null, outcome: status === "succeeded" ? "done" : status === "waiting" ? "needs_decision" : status === "failed" ? "blocked" : null, summary: output, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null, failure: status === "failed" ? "step" : null,
   ...more,
 });
 
@@ -230,7 +232,7 @@ export const workflowRuns: WorkflowRun[] = [
   run("r-090", "morning-brief", "succeeded", 7 * H, 2, "Review Priya's ledger change first; 3 more for today", null, { cost_usd: 0.09 }),
   run("r-080", "pr-feedback", "succeeded", 26 * H, 6, "Renamed the token as Tomás asked; left Priya's comment open", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.52, published: { branch: "88-dark-tokens", commit: "9e1c2aa", pr_url: "https://github.com/acme/console/pull/88", draft: false } }),
   run("r-060", "dependency-bumps", "succeeded", 4 * D, 12, "Raised 9 packages; tests pass", "ses-deps", { cost_usd: 0.41, published: { branch: "cockpit/dependency-bumps-1202", commit: "77aa01c", pr_url: "https://github.com/acme/console/pull/91", draft: false } }),
-  run("r-050", "ci-fix", "failed", 5 * D, 7, "Stopped at its budget: $2.03 of $2.00 spent", null, { cost_usd: 2.03 }),
+  run("r-050", "ci-fix", "failed", 5 * D, 7, "Stopped at its budget: $2.03 of $2.00 spent", null, { cost_usd: 2.03, failure: "budget" }),
   run("r-040", "learn-prune", "succeeded", 2 * D, 3, "2 duplicate rules merged, 1 flagged"),
   run("r-030", "brag-digest", "succeeded", 20 * H, 2, "5 entries this week, 1 of them delegated"),
 ];
@@ -238,7 +240,20 @@ export const workflowRuns: WorkflowRun[] = [
 const lastRun = (name: string) => workflowRuns.find((r) => r.workflow === name && r.status !== "skipped") ?? null;
 const WF: Omit<Workflow, "name" | "description" | "trigger"> = {
   missed: "run_once", agent: "claude_code", model: "sonnet", workspace: "item_worktree", folder: null, step: { type: "agent", prompt: "(mock)" }, checkin: "before_push", permission_mode: "accept_edits", timeout_seconds: 1800, enabled: true,
-  edits: true, publish: true, verify: null, max_cost: 2, max_runs_per_hour: 6, pause_after: 3, allow: [], projects: [],
+  edits: true, publish: true, verify: null, max_cost: 2, max_runs_per_hour: 6, pause_after: 3, allow: [], projects: [], schedule: null, preflight: null, action: { type: "new_session" },
+};
+/** What the runs cost per local day over the last 30 days, oldest first (WorkflowService::cost_series). */
+const costSeries = (runs: WorkflowRun[]): CostSeries => {
+  const days = Array.from({ length: 30 }, () => 0);
+  const today = new Date(NOW);
+  today.setHours(0, 0, 0, 0);
+  for (const r of runs) {
+    const started = new Date(r.started_at);
+    started.setHours(0, 0, 0, 0);
+    const index = 29 - Math.round((today.getTime() - started.getTime()) / 86_400_000);
+    if (index >= 0 && index < 30) days[index] = (days[index] ?? 0) + r.cost_usd;
+  }
+  return { total_usd: days.reduce((a, b) => a + b, 0), days };
 };
 const READS: Partial<Workflow> = { edits: false, publish: false, permission_mode: "dont_ask", checkin: "never", workspace: "none", model: "haiku" };
 const SHELL: Partial<Workflow> = { ...READS, step: { type: "shell", run: "cockpit (mock)" }, model: null };
@@ -253,7 +268,7 @@ const auto = (name: string, description: string, trigger: Workflow["trigger"], o
     name, description, library: true, installed: on, enabled: on, error: null, workflow,
     autonomy: workflow.step.type === "shell" ? "shell" : workflow.publish ? "publishes" : workflow.edits ? "edits" : "reads",
     state: on ? { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null, consecutive_failures: 0, paused_reason: null } : null,
-    last_run, week: { runs: runs.length, ok: runs.filter((r) => r.status === "succeeded").length, cost_usd: runs.reduce((sum, r) => sum + r.cost_usd, 0) }, path: `~/.cockpit/workflows/${name}.yaml`,
+    last_run, week: { runs: runs.length, ok: runs.filter((r) => r.status === "succeeded").length, cost_usd: runs.reduce((sum, r) => sum + r.cost_usd, 0) }, cost: costSeries(runs), path: `~/.cockpit/workflows/${name}.yaml`,
     ...more,
   };
 };
@@ -274,6 +289,22 @@ export const automations: Automation[] = [
 const paused = automations.find((a) => a.name === "ci-fix");
 if (paused?.state) Object.assign(paused.state, { consecutive_failures: 3, paused_reason: "3 failures in a row" });
 
+/** The Events tab: each run's event, plus what did not start a run (cockpit_ops::workflows::AutomationEvent). */
+const event = (workflow: string, source_key: string, title: string, outcome: AutomationEvent["outcome"], minutes: number, more: Partial<AutomationEvent> = {}): AutomationEvent => ({
+  id: `ev-${workflow}-${source_key}`, workflow, source: source_key.startsWith("github:") ? "github" : source_key.startsWith("schedule:") ? "schedule" : "manual", source_key, title, outcome,
+  reason: null, detail: null, run_id: null, session_id: null, cost_usd: 0, occurred_at: ago(minutes), updated_at: ago(minutes), ...more,
+});
+export const automationEvents: AutomationEvent[] = [
+  event("ci-fix", "github:931", "ci_failed on acme/ledger-api#417: Retry queue", "skipped", 40, { reason: "paused", detail: "Paused after 3 failures in a row" }),
+  event("pr-feedback", "github:930", "pr_review_comment on acme/console#88: Dark tokens", "dropped", 50, { reason: "superseded", detail: "A newer event on the same item replaced it; that one runs instead" }),
+  event("pr-feedback", "github:929", "pr_review on acme/console#90: Settings layout", "queued", 49, { reason: "already_running", detail: "Waits for the run already going on this item, or for a free agent slot" }),
+  event("morning-brief", "schedule:missed", "Scheduled", "dropped", 20 * H, { reason: "missed", detail: "3 occurrences came due while the Mac slept; `missed` does not replay them" }),
+  ...workflowRuns.map((r) =>
+    event(r.workflow, `schedule:${r.started_at}`, `Scheduled for ${r.started_at}`, r.status === "failed" ? "failed" : r.status === "skipped" ? "skipped" : "fired", Math.round((NOW - Date.parse(r.started_at)) / 60_000), {
+      run_id: r.id, session_id: r.session_id, cost_usd: r.cost_usd, reason: r.status === "failed" ? r.failure : r.status === "skipped" ? "hourly_cap" : null, detail: r.status === "failed" || r.status === "skipped" ? r.error : null,
+    }),
+  ),
+].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
 export const workflows: WorkflowEntry[] = automations.filter((a) => a.installed).map((a) => ({ path: a.path, workflow: a.workflow, error: null, state: a.state, last_run: a.last_run }));
 
 export const artifacts: Artifact[] = [

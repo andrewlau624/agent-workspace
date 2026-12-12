@@ -31,6 +31,8 @@ Commands are thin (parse → service → shape) and live in one module per backe
 | | `terminalRun` → `terminal_run`; `terminalCommands` → `terminal_commands` | "Run…" (`views/session/RunInPlaces.tsx`): `TerminalService::run` opens the login shell in the place and types the command into it (output stays in that terminal, the shell stays); `TerminalCommandService` remembers the last command per repo (`terminal_commands`, ops migration 008; key `place.repo`, else the folder's path) and suggests the folder's `package.json` scripts (run by its `packageManager`, else npm) and the targets `make -pRrq` lists. A broken `package.json` or failing `make` is an `errors` row; the rest is still offered. |
 | | `sessionTerminalPlaces` → `session_terminal_places` | `PlaceService::for_terminal`: the chat's own places only. Its folders (own, project's worktrees, folders and repos, child sessions') and their repos' main checkouts, plus the clone of each of its pull requests' repos and the worktree on each PR's head branch (`git worktree list`, so the user's own), carrying `pull_request`; no other worktree git lists for those repos, and no other linked repo. Own folder first, then its PRs'. The Terminal tab's "+" and the session menu's "Open terminal in" list them in sets (this chat, pull requests, folders); tabs are titled by place; two terminals can be shown side by side. |
 | | `workflowsList`, `workflowsValidate`, `workflowRun`, `workflowRuns` | `WorkflowService`, `SchedulerService` |
+| | `automationEvents(name, limit?)` → `automation_events` | `WorkflowService::events` (`service/events.rs`, `automation_events`, ops migration 010): the automation page's Events tab (`views/WorkflowsView.tsx`, a `Segmented` Runs / Events), newest first. One row per (automation, event): a GitHub event, a clock occurrence, a connector item, a run by hand, a failed connector check. `outcome` fired / skipped / queued / dropped / failed / expired with a typed `reason` (`EventReason`) and `detail`; session and cost come from the event's run (or the session a message went to). Written by `due` (paused, not in its projects, hourly cap, daily budget; queued and superseded from `SchedulerService::tick`; missed occurrences as one row), `launch` (fired, or dropped when the item's lock is held), `finish` (the run's end), `answered` (expired / dismissed), `resume_automation` (events that waited through a pause: dropped). |
+| | `automationsList` → `Automation.cost` | `WorkflowService::cost_series`: spend per local day over 30 days from `workflow_runs.cost_usd`; the list pane draws it as a sparkline next to the state word, the page says "$x in 30 days". |
 | | `githubSync` → `github_sync` | `GithubService::sync` |
 | | `workspacesList`, `workspaceCreate`, `workspaceRemove` | `WorkspaceService` |
 | | `workItemsList`, `sessionPromote`, `workItemCreateWorktree`, `workItemChecks` → `work_item_checks` | `cockpit_ops::work_items::WorkItemService` (`checks`: a pull request's CI checks, latest conclusion per check, from `github_events`) |
@@ -758,6 +760,22 @@ only if no level switches it off; off means not started (`deniedMcpServers`).
   (`triggerSources`) and "Check now" (`triggerCheck(name, 0, true)`: one model run that lists and starts nothing) in
   `views/WorkflowsView.tsx`. There is no trigger builder: automations are files (or `automationPropose`).
 - Not used by the UI: `connectorUsers` and per-tool switches (`tools_off`).
+
+### Automation files: schedule, preflight, action (`cockpit_ops::workflows::types`)
+
+No new commands; the page shows them from `Workflow` (`automationsList`).
+- `schedule:` an RFC 5545 rule (`"FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;BYHOUR=9"`, or `{ rrule, start }`), apart from
+  `trigger:`: alone (the trigger defaults to `manual`) or next to a `github` trigger. Parsed into `Recurrence`
+  (`scheduler/types.rs`); `SchedulerService::tick` runs its clock (`Clock::Rule`) beside the GitHub part. `every` / `at`
+  triggers are unchanged and still their own clock; no file on disk changes.
+- `preflight:` a shell command (in the run's folder) or `{ check: clone | worktree }`. A failure is a `skipped` run and
+  event (`EventReason::Preflight`): no session, not counted toward the pause, a connector item stays new.
+- `action:` `new_session` (default), `project_session` (the user's live session on the event's project) or
+  `{ session: <id> }`: the prompt goes to that session through the host's `SessionMessenger`, as the item_worktree
+  hand-off does. The run links no session of its own; its event links the one reached.
+- Run failures carry `FailureKind` (`workflow_runs.failure`): only `step` counts toward the auto-pause; `rate_limit`,
+  `budget`, `missing_clone`, `workspace` (raised as `EnvironmentError` where the place is prepared) do not. A run row
+  shows "…, not counted toward pausing".
 
 ### Child sessions (`children.rs`)
 

@@ -62,13 +62,15 @@ impl SchedulerStore<'_> {
         Ok(self.db.conn()?.query_row("SELECT COUNT(*) FROM workflow_locks WHERE agent = 1", [], |r| r.get(0))?)
     }
 
-    /// Keeps the newest waiting event per (workflow, scope).
-    pub fn set_pending(&self, name: &str, scope: &str, event_id: i64) -> Result<()> {
-        self.db.conn()?.execute(
+    /// Keeps the newest waiting event per (workflow, scope). Returns the event it replaced, if any.
+    pub fn set_pending(&self, name: &str, scope: &str, event_id: i64) -> Result<Option<i64>> {
+        let conn = self.db.conn()?;
+        let replaced: Option<i64> = conn.query_row("SELECT event_id FROM workflow_pending WHERE workflow = ?1 AND scope_key = ?2", params![name, scope], |r| r.get(0)).optional()?;
+        conn.execute(
             "INSERT INTO workflow_pending (workflow, scope_key, event_id, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(workflow, scope_key) DO UPDATE SET event_id = excluded.event_id",
             params![name, scope, event_id, cockpit_core::now()],
         )?;
-        Ok(())
+        Ok(replaced.filter(|old| *old != event_id))
     }
 
     /// (scope, event id), oldest first.
