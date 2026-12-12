@@ -63,6 +63,8 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
       { keys: "⌘W", label: "Close what is open, back to Home" },
       { keys: "⌘[ / ⌘]", label: "Back, forward" },
       { keys: "⌘B", label: "Show or hide the list" },
+      { keys: "⌘⇧I", label: "Go to what needs you" },
+      { keys: "⌥⌘↓ / ⌥⌘↑", label: "Next, previous place that needs you" },
       ...RAIL.map((item, n) => ({ keys: `⌘${n + 1}`, label: RAIL_META[item].label })),
       { keys: "↑ / ↓", label: "Move through the list (with the list focused)" },
       { keys: "⌘,", label: "Settings" },
@@ -122,6 +124,9 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       { id: "new", label: "New session", hint: "⌘N", icon: "chat", run: () => app.newChat() },
       { id: "open", label: "New session in a folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
       { id: "new-project", label: "New project", hint: "⌘⇧N", icon: "layout", run: app.newProject },
+      { id: "needs-you", label: "Go to what needs you", hint: "⌘⇧I", icon: "bell", run: () => app.goNeedsYou("top") },
+      { id: "needs-you-next", label: "Next place that needs you", hint: "⌥⌘↓", icon: "arrow-down", run: () => app.goNeedsYou("next") },
+      { id: "needs-you-previous", label: "Previous place that needs you", hint: "⌥⌘↑", icon: "arrow-up", run: () => app.goNeedsYou("previous") },
       ...here,
       { id: "keys", label: "Keyboard shortcuts", hint: "?", icon: "help", stay: true, run: () => (setKeys(true), setQuery(""), setIndex(0)) },
       // No "g h" legends on these rows: sequences are listed under Keyboard shortcuts only.

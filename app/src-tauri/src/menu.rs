@@ -44,6 +44,10 @@ pub fn init(app: &App) -> tauri::Result<()> {
         .item(&item("back", "Back", "CmdOrCtrl+[")?)
         .item(&item("forward", "Forward", "CmdOrCtrl+]")?)
         .separator()
+        .item(&item("needs-you", "Go to What Needs You", "CmdOrCtrl+Shift+I")?)
+        .item(&item("needs-you-next", "Next Place That Needs You", "Alt+CmdOrCtrl+Down")?)
+        .item(&item("needs-you-previous", "Previous Place That Needs You", "Alt+CmdOrCtrl+Up")?)
+        .separator()
         .fullscreen()
         .build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().build()?;

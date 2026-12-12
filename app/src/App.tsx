@@ -15,7 +15,8 @@ import { blocksSession } from "./components/AnswerCard";
 import { useHeld } from "./lib/held";
 import { optimistic } from "./lib/cache";
 import { sidecarNotReady } from "./lib/errors";
-import { shownSubject, subjectKey, unseenAt } from "./lib/remedy";
+import { shownSubject, subjectKey, subjectRoute, unseenAt } from "./lib/remedy";
+import { needsYouPlaces, stepPlace, type NeedsYouStep } from "./lib/needsYou";
 import { GHOST, isGhost, seed } from "./lib/starting";
 import { KeptSessions } from "./components/shell/Kept";
 import { tokenPx } from "./lib/tokens";
@@ -74,6 +75,8 @@ export interface AppState extends Toaster {
    *  prompt goes to the session on the PR's branch, else a new one with its worktree; lands on the session. */
   startWork: (itemId: string, intent?: WorkIntent | null) => Promise<void>;
   openPalette: (mode?: "keys") => void;
+  /** Opens the place of what needs the user: the feed's first (`top`), or the one after or before the place on screen. */
+  goNeedsYou: (step: NeedsYouStep) => void;
   /** Shows or hides the list pane (the rail stays). */
   toggleSidebar: () => void;
   paneOpen: boolean;
@@ -297,6 +300,17 @@ export function App() {
   const workRows = useQuery(() => api.workRows(), [places], "work-rows", PR_PLACE_TOPICS);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS, workRows.data), [sessions.data, items.data, waiting, prompts.data, workRows.data]);
   const recent = useMemo(() => entries.filter((e) => !e.done), [entries]);
+  const goNeedsYou = useCallback(
+    (step: NeedsYouStep) => {
+      const place = stepPlace(needsYouPlaces(needsYou), shownSubject(parseRoute(location.hash)), step);
+      if (!place) {
+        notify("Nothing needs you");
+        return;
+      }
+      go(subjectRoute(place, (id) => sessions.data?.find((s) => s.id === id)?.work_item_id ?? null) ?? { view: "home" });
+    },
+    [needsYou, sessions.data, go, notify],
+  );
   promptsRef.current = prompts.data ?? NO_PROMPTS;
   const rail: RailItem | "settings" = railOf(route);
 
@@ -379,6 +393,9 @@ export function App() {
         "open-folder": openFolder,
         settings: () => go({ view: "settings" }),
         "toggle-sidebar": toggleSidebar,
+        "needs-you": () => goNeedsYou("top"),
+        "needs-you-next": () => goNeedsYou("next"),
+        "needs-you-previous": () => goNeedsYou("previous"),
         back: () => history.back(),
         forward: () => history.forward(),
         // ⌘⇧T was "reopen the closed tab": with no tabs it steps back to what was open before.
@@ -393,7 +410,7 @@ export function App() {
       // Anything else belongs to the view on screen (close-tab, terminals).
       (run[id] ?? (() => viewCommand(id)))();
     },
-    [go, newChat, newProject, openFolder, toggleSidebar, sessions.data, railTo],
+    [go, newChat, newProject, openFolder, toggleSidebar, goNeedsYou, sessions.data, railTo],
   );
   const commandRef = useRef(command);
   commandRef.current = command;
@@ -412,11 +429,14 @@ export function App() {
       // One of ⌘ / Ctrl, not both: ⌃⌘F is the system's full screen, not Find.
       const mod = e.metaKey !== e.ctrlKey;
       const key = e.key.toLowerCase();
+      // ⌥⌘↓ / ⌥⌘↑: the next or previous place that needs the user.
+      if (mod && e.altKey && !e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) return (e.preventDefault(), command(e.key === "ArrowDown" ? "needs-you-next" : "needs-you-previous"));
       if (mod && !e.altKey) {
         const chord: Record<string, string | undefined> = {
           k: "search",
           f: e.shiftKey ? undefined : "search",
           b: "toggle-sidebar",
+          i: e.shiftKey ? "needs-you" : undefined,
           n: e.shiftKey ? "new-project" : "new-chat",
           t: e.shiftKey ? "reopen-tab" : "new-session",
           o: e.shiftKey ? undefined : "open-folder",
@@ -467,6 +487,7 @@ export function App() {
     moveSession,
     startWork,
     openPalette: (mode) => setPalette(mode ?? "search"),
+    goNeedsYou,
     toggleSidebar,
     paneOpen: narrow ? peek : sideOpen,
     rail,
