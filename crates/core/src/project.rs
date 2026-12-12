@@ -46,6 +46,9 @@ pub trait ProjectContext: Send + Sync {
     fn workspace(&self, workspace_id: &str) -> Result<SessionPlace>;
     /// What a session of the project running at `place` is told about it, and its environment.
     fn brief(&self, project_id: &str, place: &SessionPlace) -> Result<SessionBrief>;
+    /// What a session outside any project, working in `cwd` (at `place`), is told about its repo: the repo's setup
+    /// notes. `None` when `cwd` is in no repo, or the repo has no recipe.
+    fn repo_notes(&self, cwd: &Path, place: &SessionPlace) -> Result<Option<String>>;
 }
 
 /// Worktrees for child sessions. Implemented by ops (`work_items::ProjectHost`).

@@ -227,6 +227,10 @@ mod tests {
         fn brief(&self, project_id: &str, _place: &cockpit_core::project::SessionPlace) -> Result<cockpit_core::project::SessionBrief> {
             anyhow::bail!("no project {project_id} in this test")
         }
+
+        fn repo_notes(&self, _cwd: &std::path::Path, _place: &cockpit_core::project::SessionPlace) -> Result<Option<String>> {
+            Ok(None)
+        }
     }
 
     fn repo(dir: &Path) -> PathBuf {

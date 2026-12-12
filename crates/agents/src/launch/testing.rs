@@ -26,6 +26,10 @@ impl ProjectContext for FixedProjects {
         let text = format!("Project {project_id}. You are in {}. Also: {}.", place.cwd.as_deref().unwrap_or("a scratch folder"), place.additional_dirs.join(", "));
         Ok(SessionBrief { text, env: BTreeMap::from([("COCKPIT_WORK_ITEM_ID".to_owned(), project_id.to_owned())]) })
     }
+
+    fn repo_notes(&self, _cwd: &Path, place: &SessionPlace) -> Result<Option<String>> {
+        Ok(place.repo.as_ref().map(|repo| format!("Notes for {repo}.")))
+    }
 }
 
 /// No worktrees: a test that reaches them fails saying so.

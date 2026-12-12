@@ -12,6 +12,8 @@ pub enum Remedy {
     /// Turn the connector `name` off everywhere (`cockpit_agents::connectors::policy::set_paused`): a server that cannot
     /// connect is then left out of new and reopened sessions, and is no longer news.
     PauseConnector { name: String },
+    /// Run the setup recipe of the worktree `workspace_id` again (`cockpit_ops::repo_setup::RepoSetupService::retry`).
+    RetrySetup { workspace_id: String },
 }
 
 /// An error that says what to do about it.
