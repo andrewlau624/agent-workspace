@@ -38,13 +38,16 @@ impl AgentService {
     /// The harness closed a session's process: what it held is kept (`held`: its queue and running
     /// tasks as it reported them; `None` when it said nothing, and what was mirrored from its events
     /// stays), its open requests can no longer be answered by reply (an answer now reaches it on
-    /// resume), and when work was going on the stop is recorded.
+    /// resume), and when work was going on the stop is recorded. A hibernation (idle or over the cap) leaves it asleep.
     pub(super) fn record_close(&self, session_id: &str, reason: CloseReason, state: Option<SessionState>, error: Option<&str>, held: Option<(&[QueuedMessage], &[RunningTask])>) -> Result<Option<StopRecord>> {
         self.pending.lock().unwrap().retain(|_, p| p.session_id != session_id);
         let Some(row) = SessionService::new(&self.db).get(session_id)? else { return Ok(None) };
         if let Some((queue, tasks)) = held {
             self.mirror_queue(session_id, queue)?;
             SessionLifecycle::new(&self.db).set_tasks(session_id, tasks)?;
+        }
+        if let Some(cause) = reason.sleep() {
+            SessionLifecycle::new(&self.db).sleep(session_id, cause)?;
         }
         let Some(stop) = close_stop(reason, state.or(Some(row.state)), error) else { return Ok(None) };
         SessionLifecycle::new(&self.db).stop(session_id, &stop)
@@ -267,7 +270,7 @@ mod tests {
     use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
     use cockpit_core::inbox::{InboxService, NewInboxItem};
     use cockpit_core::sessions::SessionSeen;
-    use cockpit_core::types::{InboxKind, InboxState, StopCause};
+    use cockpit_core::types::{InboxKind, InboxState, StartedBy, StopCause};
     use serde_json::{json, Value};
     use std::path::Path;
     use std::time::Duration;
@@ -306,10 +309,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hibernated_session_sleeps_without_a_stop_and_a_message_wakes_it() {
+        let (service, mut peer, dir, db) = service();
+        let _bridge = service.spawn_bridge();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "look around") };
+        let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
+        transcript(dir.path(), &id);
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "idle"}));
+        wait_for(|| (row(&db, &id).state == SessionState::Idle).then_some(())).await;
+
+        // Over the cap of live sessions: its process closes, and it reads as asleep, not stopped.
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "cap", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        let asleep = wait_for(|| Some(row(&db, &id)).filter(|s| s.sleep.is_some())).await;
+        assert_eq!((asleep.state, asleep.sleep.unwrap().cause, asleep.stop), (SessionState::Idle, cockpit_core::types::SleepCause::Cap, None));
+
+        // The user's next message goes to the sidecar, which reopens it in place; once it works it is awake.
+        service.send(&id, "carry on").await.unwrap();
+        assert_eq!(next(&mut peer, "send").await["text"].as_str(), Some("carry on"));
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
+        wait_for(|| row(&db, &id).sleep.is_none().then_some(())).await;
+
+        // A close for any other reason is no sleep.
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "rewind", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "idle", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        assert_eq!(wait_for(|| row(&db, &id).sleep).await.cause, cockpit_core::types::SleepCause::Idle);
+    }
+
+    #[tokio::test]
     async fn every_stop_the_sidecar_reports_is_recorded_with_its_cause_and_told_on_the_next_turn() {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
-        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, "run the checks") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "run the checks") };
         let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         transcript(dir.path(), &id);
         let cause = |db: &cockpit_core::Db| row(db, &id).stop.map(|s| s.cause);

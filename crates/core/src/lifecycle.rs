@@ -7,7 +7,7 @@
 //! the user is shown (attention), what the scheduler retries (`due`), and what the agent is told on its
 //! next turn (`next_turn`).
 use crate::sessions::Session;
-use crate::types::{SessionState, StopCause};
+use crate::types::{SessionState, SleepCause, StopCause};
 use crate::Db;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -24,6 +24,14 @@ pub struct StopRecord {
     pub retry_at: Option<String>,
     /// When the agent was told about the stop (its next turn carried the note).
     pub acknowledged_at: Option<String>,
+}
+
+/// The app closed the session's resting process to save memory. Nothing was lost: the next send reopens it in place.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SleepRecord {
+    pub cause: SleepCause,
+    /// When the process was closed.
+    pub since: String,
 }
 
 /// A subagent or background task a session started that has not ended.
@@ -171,11 +179,21 @@ impl<'a> SessionLifecycle<'a> {
         let ended = (new_state == SessionState::Failed).then(|| stopped_at.clone());
         tx.execute(
             "UPDATE sessions SET state = ?2, updated_at = ?3, ended_at = COALESCE(?4, ended_at), stop_cause = ?5, stop_detail = ?6, stopped_at = ?3,
-               retry_at = ?7, stop_acknowledged_at = NULL, stop_attempts = ?8, stop_context = ?9, background_tasks = ?10, running_call = NULL WHERE id = ?1",
+               retry_at = ?7, stop_acknowledged_at = NULL, stop_attempts = ?8, stop_context = ?9, background_tasks = ?10, running_call = NULL,
+               sleep_cause = NULL, slept_at = NULL WHERE id = ?1",
             params![id, new_state, stopped_at, ended, stop.cause, stop.detail, retry_at, attempts, context, left_tasks],
         )?;
         tx.commit()?;
         Ok(Some(StopRecord { cause: stop.cause, detail: stop.detail.clone(), stopped_at, retry_at, acknowledged_at: None }))
+    }
+
+    /// The app closed the session's resting process to save memory (`cause`); it is asleep until it works again
+    /// (`SessionService::seen` clears it) or stops. Not a stop: nothing was cut short, and nobody is told.
+    pub fn sleep(&self, id: &str, cause: SleepCause) -> Result<SleepRecord> {
+        let since = crate::now();
+        let n = self.db.conn()?.execute("UPDATE sessions SET sleep_cause = ?2, slept_at = ?3 WHERE id = ?1", params![id, cause, since])?;
+        anyhow::ensure!(n == 1, "no session {id}");
+        Ok(SleepRecord { cause, since })
     }
 
     /// A turn went through: the backoff starts over and no retry is pending.
@@ -271,6 +289,25 @@ mod tests {
 
     fn put(db: &Db, id: &str, state: SessionState) {
         SessionService::new(db).seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state, cwd: None, transcript_path: None }).unwrap();
+    }
+
+    #[test]
+    fn a_session_sleeps_until_it_works_again_or_stops() {
+        let (_dir, db) = db();
+        let (sessions, lifecycle) = (SessionService::new(&db), SessionLifecycle::new(&db));
+        put(&db, "s1", SessionState::Idle);
+        let slept = lifecycle.sleep("s1", SleepCause::Cap).unwrap();
+        assert_eq!(sessions.get("s1").unwrap().unwrap().sleep, Some(slept.clone()));
+        // Another sighting at rest keeps it asleep; work wakes it.
+        put(&db, "s1", SessionState::Idle);
+        assert_eq!(sessions.get("s1").unwrap().unwrap().sleep.map(|s| s.cause), Some(SleepCause::Cap));
+        put(&db, "s1", SessionState::Working);
+        assert_eq!(sessions.get("s1").unwrap().unwrap().sleep, None);
+        // A stop is newer news than a sleep.
+        lifecycle.sleep("s1", SleepCause::Idle).unwrap();
+        lifecycle.stop("s1", &Stop { cause: StopCause::TurnFailed, detail: None, retry: Retry::Never }).unwrap();
+        assert_eq!(sessions.get("s1").unwrap().unwrap().sleep, None);
+        assert!(lifecycle.sleep("nope", SleepCause::Idle).is_err());
     }
 
     fn at(s: &str) -> DateTime<Utc> {

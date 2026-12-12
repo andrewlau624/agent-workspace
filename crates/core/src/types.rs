@@ -42,6 +42,31 @@ text_enum!(
     SessionOrigin { App, Terminal, Workflow }
 );
 text_enum!(
+    /// What started a session, for the user to read and filter by (`sessions.started_by`). Unlike `SessionOrigin`
+    /// (who hosts its process), it names the source: `User` the composer, `Project` a project's Start or intent,
+    /// `Cli` `cockpit sessions start`, `Child` another session's `spawn_session` (the parent is `parent_session_id`),
+    /// `Fork` the user's fork, `Automation` a workflow run, `Terminal` a session the user ran in a terminal, adopted
+    /// from its hooks. Sessions recorded before it was kept have none.
+    StartedBy { User, Project, Cli, Child, Fork, Automation, Terminal }
+);
+text_enum!(
+    /// Why the app closed a resting session's process to save memory (`sessions.sleep_cause`): it rested past the
+    /// idle-close setting (`Idle`), or more sessions were live than the cap allows (`Cap`). It reopens on the next send.
+    SleepCause { Idle, Cap }
+);
+
+impl SessionOrigin {
+    /// What a session first seen from this origin (a hook, a workflow run, the app's events) was started by.
+    /// `None` for `App`: the launcher writes what started the sessions the app hosts.
+    pub fn started_by(self) -> Option<StartedBy> {
+        match self {
+            SessionOrigin::App => None,
+            SessionOrigin::Terminal => Some(StartedBy::Terminal),
+            SessionOrigin::Workflow => Some(StartedBy::Automation),
+        }
+    }
+}
+text_enum!(
     /// `Background`: the turn ended but subagents or background tasks it started still run (`sessions.background_tasks`).
     SessionState { Working, Waiting, Background, Idle, Done, Failed }
 );

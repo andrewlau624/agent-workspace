@@ -10,7 +10,7 @@ use crate::service::AgentService;
 use anyhow::{Context, Result};
 use cockpit_core::project::Worktrees;
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::{Harness, SessionState};
+use cockpit_core::types::{Harness, SessionState, StartedBy};
 use cockpit_core::Db;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,7 +63,7 @@ async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
         profile_id: child.profile_id.clone(),
         parent_session_id: Some(parent.id.clone()),
         model: child.model.clone(),
-        ..LaunchSpec::new(harness, child_prompt(&child.task, &worktree.branch))
+        ..LaunchSpec::new(harness, StartedBy::Child, child_prompt(&child.task, &worktree.branch))
     };
     let session_id = match SessionLauncher::new(agents).launch(spec).await {
         Ok(launched) => launched.session.id,

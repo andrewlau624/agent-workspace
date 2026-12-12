@@ -4,7 +4,7 @@ use crate::inspect::types::Effort;
 use crate::types::{Attachment, PermissionMode};
 use cockpit_core::remedy::Problem;
 use cockpit_core::sessions::Session;
-use cockpit_core::types::{Harness, SessionOrigin};
+use cockpit_core::types::{Harness, SessionOrigin, StartedBy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -39,6 +39,8 @@ pub struct LaunchSpec {
     /// The session that started this one (a child).
     pub parent_session_id: Option<String>,
     pub origin: SessionOrigin,
+    /// What asked for it (the composer, a project's Start, the CLI, a parent session), kept on the row.
+    pub started_by: StartedBy,
     /// The row's title; `None` leaves it to the harness's own name for the session.
     pub title: Option<String>,
     /// Chosen explicitly for this session; `None`: the profile's, else the user's default.
@@ -58,7 +60,8 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
-    pub fn new(harness: Harness, prompt: impl Into<String>) -> Self {
+    /// Every caller names what started the session: there is no default to fall back on.
+    pub fn new(harness: Harness, started_by: StartedBy, prompt: impl Into<String>) -> Self {
         LaunchSpec {
             harness,
             prompt: prompt.into(),
@@ -69,6 +72,7 @@ impl LaunchSpec {
             profile_id: None,
             parent_session_id: None,
             origin: SessionOrigin::App,
+            started_by,
             title: None,
             model: None,
             permission_mode: None,
@@ -96,6 +100,9 @@ pub struct LaunchProfile {
 pub struct LaunchRecord {
     pub harness: Harness,
     pub origin: SessionOrigin,
+    /// `None` in records saved before it was kept.
+    #[serde(default)]
+    pub started_by: Option<StartedBy>,
     pub cwd: String,
     #[serde(default)]
     pub project_id: Option<String>,

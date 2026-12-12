@@ -869,7 +869,7 @@ pub(crate) mod tests {
         fn start(&self, request: &StartRequest) -> Result<String> {
             self.0.borrow_mut().push(request.clone());
             let id = format!("sess-{}", self.0.borrow().len());
-            let row = cockpit_core::sessions::LaunchedRow { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: "/tmp", model: None, title: Some(&request.title), work_item_id: Some(&request.work_item_id), workspace_id: None, repo: None, branch: None, parent_session_id: None };
+            let row = cockpit_core::sessions::LaunchedRow { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: "/tmp", model: None, title: Some(&request.title), work_item_id: Some(&request.work_item_id), workspace_id: None, repo: None, branch: None, parent_session_id: None, started_by: cockpit_core::types::StartedBy::Project };
             SessionService::write_launched(&*self.1.conn()?, &row)?;
             Ok(id)
         }

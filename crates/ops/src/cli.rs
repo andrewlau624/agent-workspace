@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::repos::RepoService;
 use crate::work_items::{NewProject, ProjectPatch, SessionMessenger, WorkIntent, WorkItemService};
 use cockpit_core::project::{SessionStarter, StartRequest};
+use cockpit_core::types::StartedBy;
 use crate::github::{GhCli, GithubEventKind, GithubService};
 use crate::notify::{NotifyService, OsascriptNotifier};
 use crate::scheduler::types::DueReason;
@@ -404,7 +405,7 @@ impl SessionStarter for CliSessionStarter {
         let log_path = logs.join(format!("start-{}.log", request.work_item_id));
         let log = std::fs::File::create(&log_path)?;
         let mut child = std::process::Command::new(cockpit)
-            .args(["sessions", "start", "--handshake", "--project", &request.work_item_id, "--title", &request.title, "--", &request.prompt])
+            .args(["sessions", "start", "--handshake", "--started-by", &StartedBy::Project.to_string(), "--project", &request.work_item_id, "--title", &request.title, "--", &request.prompt])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(log)

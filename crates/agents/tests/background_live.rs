@@ -10,7 +10,7 @@ use cockpit_agents::launch::testing::FixedProjects;
 use cockpit_agents::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
 use cockpit_agents::types::{AgentEvent, Block, PermissionMode, Reply};
 use cockpit_agents::AgentService;
-use cockpit_core::types::Harness;
+use cockpit_core::types::{Harness, StartedBy};
 use cockpit_core::Db;
 use futures::StreamExt;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ async fn run(tool: &str, prompt: &str, background: bool, read_output: bool) -> O
     let work = tempfile::tempdir().unwrap();
     let mut events = service.subscribe();
     let t0 = Instant::now();
-    let spec = LaunchSpec { folder: LaunchFolder::Path(work.path().to_owned()), model: Some("haiku".into()), permission_mode: Some(PermissionMode::BypassPermissions), ..LaunchSpec::new(Harness::ClaudeCode, prompt) };
+    let spec = LaunchSpec { folder: LaunchFolder::Path(work.path().to_owned()), model: Some("haiku".into()), permission_mode: Some(PermissionMode::BypassPermissions), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, prompt) };
     let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
     println!("[{tool}] session {id}");
 

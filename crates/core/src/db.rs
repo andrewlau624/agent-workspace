@@ -35,6 +35,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { version: 11, sql: include_str!("../migrations/011_session_links.sql") },
     Migration { version: 12, sql: include_str!("../migrations/012_attention_dismissed.sql") },
     Migration { version: 13, sql: include_str!("../migrations/013_drop_canvas.sql") },
+    Migration { version: 14, sql: include_str!("../migrations/014_session_states.sql") },
 ];
 
 /// Idle connections kept per `Db` for reuse; more can be open at once, the extra ones close when dropped.

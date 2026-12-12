@@ -68,6 +68,7 @@ pub fn backfill(db: &Db) -> Result<usize> {
         let record = LaunchRecord {
             harness: row.harness,
             origin: row.origin,
+            started_by: row.started_by,
             cwd: row.cwd.clone().context("checked above")?,
             project_id: row.work_item_id.clone(),
             workspace_id: row.workspace_id.clone(),
