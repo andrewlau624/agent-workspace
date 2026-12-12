@@ -4,7 +4,8 @@
 //! The ids it returns are compared with `trigger_seen`; new ones start the automation's real run.
 use super::WorkflowService;
 use crate::scheduler::types::{DueReason, Trigger, MIN_CONNECTOR_EVERY_SECONDS};
-use crate::workflows::types::{RunStatus, Workflow, WorkflowRun};
+use crate::workflows::store::EventNote;
+use crate::workflows::types::{EventOutcome, EventReason, EventSource, RunStatus, Workflow, WorkflowRun};
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::types::InboxKind;
@@ -260,6 +261,12 @@ impl<'a> WorkflowService<'a> {
                         })?;
                     }
                 }
+                if !dry_run {
+                    self.event_store().note(&workflow.name, &EventNote {
+                        source: EventSource::Connector, source_key: format!("check:{checked_at}"), title: format!("Check of {}", parts.connector), outcome: EventOutcome::Failed, reason: Some(EventReason::CheckFailed),
+                        detail: Some(error.clone()), run_id: None, session_id: None,
+                    })?;
+                }
                 return Ok(TriggerCheck { checked_at, items: vec![], new_ids: vec![], error: Some(error), tokens: None, started_run_ids: vec![] });
             }
         };
@@ -307,15 +314,16 @@ impl<'a> WorkflowService<'a> {
 
     /// The automation's real run, about one item. The step's prompt may use `{{item.id}}`,
     /// `{{item.title}}`, `{{item.url}}` and `{{connector}}`. One run per item at a time.
+    /// A run whose preflight skipped it leaves its item unseen, so the next check finds it again.
     fn run_for_item(&self, workflow: &Workflow, connector: &str, item: &CheckItem) -> Result<WorkflowRun> {
         let scope = format!("{connector}:{}", item.id);
         let reason = DueReason::Connector { connector: connector.to_owned(), item_id: item.id.clone(), title: item.title.clone(), url: item.url.clone() };
-        let mut run = WorkflowRun::new(&workflow.name, reason, &scope);
-        ensure!(self.scheduler().try_lock(&workflow.name, &scope, &run.id, workflow.is_agent())?, "{} is already running on {}", workflow.name, item.id);
-        self.db.conn()?.execute("INSERT OR REPLACE INTO run_sources (run_id, connector, item_id, title, url) VALUES (?1, ?2, ?3, ?4, ?5)", params![run.id, connector, item.id, item.title, item.url])?;
         let vars = [("item.id".to_owned(), item.id.clone()), ("item.title".to_owned(), item.title.clone()), ("item.url".to_owned(), item.url.clone().unwrap_or_default()), ("connector".to_owned(), connector.to_owned())];
-        let outcome = self.store().insert(&run).and_then(|_| self.execute(workflow, &mut run, &vars, None));
-        self.finish(workflow, run, outcome)
+        let run = self.launch(workflow, WorkflowRun::new(&workflow.name, reason, &scope), &vars, None)?;
+        if run.skipped_because == Some(EventReason::Preflight) {
+            self.db.conn()?.execute("DELETE FROM trigger_seen WHERE workflow = ?1 AND trigger_index = 0 AND item_id = ?2", params![workflow.name, item.id])?;
+        }
+        Ok(run)
     }
 
     /// The scheduler's occurrence of a connector trigger: a check, not a run of the step. Returns
@@ -425,6 +433,37 @@ mod tests {
         }
         assert_eq!(svc.scheduler().state("triage").unwrap().unwrap().paused_reason.as_deref(), Some("3 failed linear checks in a row"));
         assert_eq!(runner.0.lock().unwrap().len(), 3, "a failed check starts nothing");
+        let failed: Vec<(EventOutcome, Option<EventReason>)> = svc.events("triage", 20).unwrap().into_iter().filter(|e| e.source_key.starts_with("check:")).map(|e| (e.outcome, e.reason)).collect();
+        assert!(!failed.is_empty() && failed.iter().all(|f| *f == (EventOutcome::Failed, Some(EventReason::CheckFailed))), "a failed check is an event: {failed:?}");
+        assert!(svc.events("triage", 20).unwrap().iter().any(|e| e.source_key == "connector:linear:A-5" && e.outcome == EventOutcome::Fired && e.title == "New in linear: Issue A-5"));
+        set_test_checker(None);
+    }
+
+    #[test]
+    fn an_item_whose_preflight_fails_stays_new_for_the_next_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let ready = dir.path().join("ready");
+        std::fs::write(dir.path().join("triage.yaml"), format!("{}preflight: test -f {}\n", FILE.replace("max_new: 2 }", "max_new: 2, include_existing: true }"), ready.display())).unwrap();
+        db.conn().unwrap().execute_batch("CREATE TABLE connector_tools (name TEXT PRIMARY KEY, tools TEXT NOT NULL); INSERT INTO connector_tools VALUES ('linear', '[{\"name\":\"list_issues\",\"read_only\":true}]');").unwrap();
+        let runner = Runner(Mutex::default());
+        let svc = WorkflowService::new(&db, dir.path().to_owned(), Config::default(), &runner);
+        let fake = Arc::new(Fake(Mutex::new(vec![Ok(vec!["A-1"]), Ok(vec!["A-1"])]), Mutex::default()));
+        set_test_checker(Some(fake.clone()));
+
+        let first = svc.trigger_check("triage", 0, false).unwrap();
+        let run = svc.store().get(&first.started_run_ids[0]).unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Skipped);
+        assert_eq!(svc.events("triage", 5).unwrap()[0].reason, Some(EventReason::Preflight));
+        assert!(runner.0.lock().unwrap().is_empty());
+        // The check's state is not advanced past the item: it is new again, and runs once the preflight passes.
+        std::fs::write(&ready, "").unwrap();
+        make_old(&db);
+        let second = svc.trigger_check("triage", 0, false).unwrap();
+        assert_eq!(second.new_ids, ["A-1"]);
+        assert_eq!(svc.store().get(&second.started_run_ids[0]).unwrap().unwrap().status, RunStatus::Succeeded);
+        assert_eq!(svc.events("triage", 5).unwrap()[0].outcome, EventOutcome::Fired, "the same event, now fired");
         set_test_checker(None);
     }
 

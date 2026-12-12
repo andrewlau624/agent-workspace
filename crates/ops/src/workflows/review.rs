@@ -181,9 +181,11 @@ impl WorkflowService<'_> {
 
     /// Ends the review when a pass failed or ran out of budget.
     fn review_stopped(&self, workflow: &Workflow, run: &mut WorkflowRun, outcome: &super::types::AgentOutcome) -> Option<Result<()>> {
-        run.rate_limited = outcome.rate_limited;
+        if outcome.rate_limited {
+            run.failure = Some(super::types::FailureKind::RateLimit);
+        }
         if outcome.budget_exceeded {
-            (run.status, run.outcome) = (RunStatus::Failed, Some(RunOutcome::Blocked));
+            (run.status, run.outcome, run.failure) = (RunStatus::Failed, Some(RunOutcome::Blocked), Some(super::types::FailureKind::Budget));
             run.error = Some(format!("Stopped at its budget: ${:.2} of ${:.2} spent", run.cost_usd, workflow.max_cost));
             return Some(Ok(()));
         }

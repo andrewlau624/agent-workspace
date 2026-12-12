@@ -2,7 +2,7 @@
 //! the binary; switching one on writes its file to the workflows directory, and everything the
 //! switch or the scope chooser does is an edit to that one file, so YAML stays the source of truth.
 use super::service::WorkflowService;
-use super::types::{AgentRequest, Autonomy, PermissionMode, RunStatus, Step, Workflow, WorkflowRun};
+use super::types::{AgentRequest, Autonomy, CostSeries, PermissionMode, RunStatus, Step, Workflow, WorkflowRun, COST_DAYS};
 use crate::scheduler::types::{Day, Trigger, WorkflowState};
 use crate::scheduler::SchedulerService;
 use anyhow::{bail, ensure, Context, Result};
@@ -58,6 +58,8 @@ pub struct Automation {
     pub state: Option<WorkflowState>,
     pub last_run: Option<WorkflowRun>,
     pub week: WeekStats,
+    /// What it spent per day over the last 30 days (the list's sparkline).
+    pub cost: CostSeries,
     pub path: String,
 }
 
@@ -146,7 +148,12 @@ pub fn describe(workflow: &Workflow) -> String {
         Step::Agent { prompt } => prompt.lines().next().unwrap_or_default().to_owned(),
         Step::Review { .. } => "Two-pass review".to_owned(),
     };
-    format!("{does}\n\nStarts: {}\nWhere: {scope}\nMay: {autonomy}\nBudget: {budget}", trigger_words(&workflow.trigger))
+    let starts = match (&workflow.trigger, &workflow.schedule) {
+        (_, None) => trigger_words(&workflow.trigger),
+        (Trigger::Manual, Some(rule)) => rule.summary.clone(),
+        (trigger, Some(rule)) => format!("{}; and {}", trigger_words(trigger), rule.summary.to_lowercase()),
+    };
+    format!("{does}\n\nStarts: {starts}\nWhere: {scope}\nMay: {autonomy}\nBudget: {budget}")
 }
 
 /// Replaces the top-level `key: ...` line (written on one line) or appends it. `None` removes it.
@@ -174,6 +181,22 @@ impl WorkflowService<'_> {
         )?)
     }
 
+    /// What `name` spent per local day over the last `COST_DAYS` days, oldest first.
+    pub fn cost_series(&self, name: &str) -> Result<CostSeries> {
+        let today = chrono::Local::now().date_naive();
+        let first = today - chrono::Duration::days(COST_DAYS as i64 - 1);
+        let since = first.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(chrono::Local).earliest()).context("local midnight")?;
+        let mut days = vec![0.0; COST_DAYS];
+        for (started_at, cost) in self.store().costs_since(name, &since.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))? {
+            let day = chrono::DateTime::parse_from_rfc3339(&started_at).with_context(|| format!("run started at `{started_at}`"))?.with_timezone(&chrono::Local).date_naive();
+            // The window ends today: a run stamped later (a clock set back since) is not in it.
+            if let Some(slot) = usize::try_from((day - first).num_days()).ok().and_then(|i| days.get_mut(i)) {
+                *slot += cost;
+            }
+        }
+        Ok(CostSeries { total_usd: days.iter().sum(), days })
+    }
+
     /// The library in its own order, each entry as installed (or as it would be), then the
     /// user's own files by name.
     pub fn automations(&self) -> Result<Vec<Automation>> {
@@ -196,6 +219,7 @@ impl WorkflowService<'_> {
                 state: states.get(name).cloned(),
                 last_run: self.runs(Some(name), 20)?.into_iter().find(|r| r.status != RunStatus::Skipped),
                 week: self.week(name)?,
+                cost: self.cost_series(name)?,
                 workflow,
                 path,
             })
@@ -357,6 +381,7 @@ The file is YAML with these top-level keys. Unknown keys are errors.
     { every: 30m }                          (units s, m, h, d; at least 30s)
     { at: "08:00", days: weekdays }         (24-hour local time; days: daily, weekdays, weekends, or a list like [mon, thu])
     { github: [ci_failed], repos: [owner/name] }   (events: pr_opened, pr_review_comment, pr_review, bot_review, issue_comment, ci_completed, ci_failed, review_requested, issue_assigned, label_added; `repos` optional; `label: name` only with label_added)
+- schedule: only for calendars `every`/`at` cannot say (every other week, the first Monday of the month), instead of a trigger: an iCalendar rule in quotes, e.g. "FREQ=MONTHLY;BYDAY=1MO;BYHOUR=9" or "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR;BYHOUR=16" (FREQ DAILY, WEEKLY or MONTHLY; BYHOUR required; BYMINUTE, BYDAY, BYMONTHDAY, INTERVAL, UNTIL allowed).
 - Exactly one step:
     prompt: |      an agent run; the instructions for the agent, written as plain steps
     run: <shell>   a shell command, no model. With `run`, do not give model, edits, publish, verify, max_cost, checkin or permission_mode.

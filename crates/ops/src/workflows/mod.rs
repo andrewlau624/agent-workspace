@@ -15,4 +15,4 @@ pub use library::{Automation, EnableOptions, Proposal};
 pub use publish::{FakePrHost, GhPrHost, PrHost};
 pub use runner::{CliAgentRunner, FakeAgentRunner};
 pub use service::{load_dir, Job, WorkflowService};
-pub use types::{AgentOutcome, AgentRequest, AgentRunner, Autonomy, Checkin, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode};
+pub use types::{Action, AgentOutcome, AgentRequest, AgentRunner, AutomationEvent, Autonomy, Checkin, CostSeries, EventOutcome, EventReason, EventSource, FailureKind, Preflight, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode};

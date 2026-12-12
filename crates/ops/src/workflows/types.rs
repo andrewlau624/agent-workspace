@@ -1,4 +1,4 @@
-use crate::scheduler::types::{parse_duration, DueReason, Missed, Schedule, Trigger};
+use crate::scheduler::types::{parse_duration, DueReason, Missed, Recurrence, Schedule, Trigger};
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::tools::{self, Capability, READ_ONLY};
 use cockpit_core::types::Harness;
@@ -35,6 +35,136 @@ cockpit_core::text_enum!(
     /// How tool permissions are handled in a headless run (Claude Code `--permission-mode`).
     PermissionMode { Auto, AcceptEdits, DontAsk, Plan, BypassPermissions }
 );
+cockpit_core::text_enum!(
+    /// Why a run failed. Only `Step` (the automation's own work went wrong) counts toward its
+    /// auto-pause: the others are the account, the budget cap, or the machine's setup.
+    /// `MissingClone`: the repository has no local clone. `Workspace`: its worktree or folder could
+    /// not be made ready (worktree add, git fetch, a folder that is gone).
+    FailureKind { Step, RateLimit, Budget, MissingClone, Workspace }
+);
+
+impl FailureKind {
+    pub fn counts_toward_pause(self) -> bool {
+        match self {
+            FailureKind::Step => true,
+            FailureKind::RateLimit | FailureKind::Budget | FailureKind::MissingClone | FailureKind::Workspace => false,
+        }
+    }
+}
+
+/// A failure of the machine's setup rather than of the automation, raised where the code prepares
+/// a run's place (`WorkflowService::place`) and found again in the error chain by its type.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{message}")]
+pub struct EnvironmentError {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+impl EnvironmentError {
+    pub fn wrap(kind: FailureKind, error: &anyhow::Error) -> anyhow::Error {
+        EnvironmentError { kind, message: format!("{error:#}") }.into()
+    }
+
+    /// The kind of the first `EnvironmentError` in the chain, if any.
+    pub fn kind_of(error: &anyhow::Error) -> Option<FailureKind> {
+        error.chain().find_map(|cause| cause.downcast_ref::<EnvironmentError>()).map(|e| e.kind)
+    }
+}
+
+cockpit_core::text_enum!(
+    /// A preflight check the app knows how to do. `Clone`: the run's repository has a local clone
+    /// (or its folder is a git checkout). `Worktree`: the run's worktree can be created.
+    BuiltinCheck { Clone, Worktree }
+);
+
+/// A cheap check before a run. When it fails the event is `skipped` with the reason: it does not
+/// count toward the auto-pause, starts no session, and a connector item stays new for the next check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Preflight {
+    /// `sh -c` in the run's working directory; a non-zero exit skips the event.
+    Shell { run: String },
+    Check { check: BuiltinCheck },
+}
+
+/// How long a shell preflight may take.
+pub const PREFLIGHT_TIMEOUT_SECONDS: u64 = 120;
+
+/// What an agent step does with its prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    /// A headless session of its own (the default).
+    NewSession,
+    /// A message to the user's live session on the project the event is about.
+    ProjectSession,
+    /// A message to one existing session.
+    Session { id: String },
+}
+
+cockpit_core::text_enum!(
+    /// Where an event an automation saw came from.
+    EventSource { Github, Schedule, Connector, Manual }
+);
+cockpit_core::text_enum!(
+    /// What became of an event. `Fired`: it started a run (or reached a session). `Queued`: it waits
+    /// for its item's lock or an agent slot. `Dropped`: it will never run. `Expired`: its run waited
+    /// on a question nobody answered.
+    EventOutcome { Fired, Skipped, Queued, Dropped, Failed, Expired }
+);
+cockpit_core::text_enum!(
+    /// Why an event did not simply fire. The failure kinds mirror `FailureKind`.
+    EventReason {
+        Paused, NotInProjects, HourlyCap, DailyBudget, Preflight, AlreadyRunning, Superseded, Missed, SessionBusy, NoSession, NoMessenger, CheckFailed, Unanswered, Dismissed,
+        Step, RateLimit, Budget, MissingClone, Workspace
+    }
+);
+
+impl From<FailureKind> for EventReason {
+    fn from(kind: FailureKind) -> Self {
+        match kind {
+            FailureKind::Step => EventReason::Step,
+            FailureKind::RateLimit => EventReason::RateLimit,
+            FailureKind::Budget => EventReason::Budget,
+            FailureKind::MissingClone => EventReason::MissingClone,
+            FailureKind::Workspace => EventReason::Workspace,
+        }
+    }
+}
+
+/// One event an automation saw, and what became of it (the automation's Events tab).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationEvent {
+    pub id: String,
+    pub workflow: String,
+    pub source: EventSource,
+    /// The event's identity within its source (`github:42`, `schedule:<time>`, `connector:linear:ENG-1`, `manual:<run>`).
+    pub source_key: String,
+    /// One line: what the event was.
+    pub title: String,
+    pub outcome: EventOutcome,
+    pub reason: Option<EventReason>,
+    /// The reason in words.
+    pub detail: Option<String>,
+    pub run_id: Option<String>,
+    /// The session it started or was delivered to.
+    pub session_id: Option<String>,
+    /// What its run cost (0 without a run).
+    pub cost_usd: f64,
+    pub occurred_at: String,
+    pub updated_at: String,
+}
+
+/// What an automation spent per local day over the last `COST_DAYS` days, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CostSeries {
+    pub total_usd: f64,
+    pub days: Vec<f64>,
+}
+
+/// Days the cost series of an automation covers.
+pub const COST_DAYS: usize = 30;
 
 impl PermissionMode {
     pub fn claude_flag(self) -> &'static str {
@@ -126,6 +256,10 @@ pub struct Workflow {
     pub allow: Vec<String>,
     /// Only fire for these projects (work item ids); empty means any.
     pub projects: Vec<String>,
+    /// A calendar rule it also runs on, apart from its trigger.
+    pub schedule: Option<Recurrence>,
+    pub preflight: Option<Preflight>,
+    pub action: Action,
 }
 
 /// The file as written. Unknown keys are errors, so a typo cannot silently change behaviour.
@@ -135,7 +269,10 @@ struct RawWorkflow {
     name: String,
     #[serde(default)]
     description: String,
-    trigger: serde_yaml_ng::Value,
+    trigger: Option<serde_yaml_ng::Value>,
+    schedule: Option<serde_yaml_ng::Value>,
+    preflight: Option<serde_yaml_ng::Value>,
+    action: Option<serde_yaml_ng::Value>,
     missed: Option<Missed>,
     agent: Option<Harness>,
     model: Option<String>,
@@ -172,8 +309,49 @@ impl Workflow {
         let raw: RawWorkflow = serde_yaml_ng::from_str(yaml)?;
         ensure!(!raw.name.is_empty() && raw.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'), "name `{}` may only contain a-z, 0-9, - and _", raw.name);
         ensure!(raw.name == file_stem, "name `{}` must match the file name `{file_stem}.yaml`", raw.name);
-        let trigger = Trigger::from_yaml(&raw.trigger)?;
-        let has_event = matches!(trigger, Trigger::Github { .. } | Trigger::Manual | Trigger::Connector { .. });
+        let schedule = raw.schedule.as_ref().map(Recurrence::from_yaml).transpose()?;
+        let trigger = match (&raw.trigger, &schedule) {
+            (Some(t), _) => Trigger::from_yaml(t)?,
+            // A schedule alone is enough; by hand it runs too.
+            (None, Some(_)) => Trigger::Manual,
+            (None, None) => bail!("missing field `trigger`: say what starts it (a trigger, or a `schedule:` rule)"),
+        };
+        ensure!(schedule.is_none() || matches!(trigger, Trigger::Manual | Trigger::Github { .. }), "`schedule` goes with a `github` or `manual` trigger; an `every` or `at` trigger or a connector check already has its own clock");
+        let has_event = matches!(trigger, Trigger::Github { .. } | Trigger::Manual | Trigger::Connector { .. }) && schedule.is_none();
+        let preflight = match &raw.preflight {
+            None => None,
+            Some(serde_yaml_ng::Value::String(run)) => {
+                ensure!(!run.trim().is_empty() && placeholders(run).is_empty(), "preflight must be a shell command without {{{{variables}}}}, or {{ check: clone }} / {{ check: worktree }}");
+                Some(Preflight::Shell { run: run.clone() })
+            }
+            Some(value) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct RawCheck {
+                    check: BuiltinCheck,
+                }
+                let raw: RawCheck = serde_yaml_ng::from_value(value.clone()).context("preflight: use a shell command, { check: clone } or { check: worktree }")?;
+                Some(Preflight::Check { check: raw.check })
+            }
+        };
+        let action = match &raw.action {
+            None => Action::NewSession,
+            Some(serde_yaml_ng::Value::String(word)) => match word.as_str() {
+                "new_session" => Action::NewSession,
+                "project_session" => Action::ProjectSession,
+                other => bail!("action `{other}` is not known; use new_session, project_session or {{ session: <session id> }}"),
+            },
+            Some(value) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct RawSession {
+                    session: String,
+                }
+                let raw: RawSession = serde_yaml_ng::from_value(value.clone()).context("action: use new_session, project_session or { session: <session id> }")?;
+                ensure!(!raw.session.trim().is_empty(), "action: the session id is empty");
+                Action::Session { id: raw.session.trim().to_owned() }
+            }
+        };
         ensure!(raw.review.is_none() || (raw.prompt.is_none() && raw.run.is_none()), "give one of `prompt` (agent step), `run` (shell step) or `review` (two-pass review), not several");
         let (edits, publish) = (raw.edits.unwrap_or(false), raw.publish.unwrap_or(false));
         let step = match (raw.prompt, raw.run) {
@@ -191,7 +369,7 @@ impl Workflow {
                 for var in placeholders(&prompt) {
                     let event_var = EVENT_VARS.contains(&var.as_str());
                     ensure!(event_var || GLOBAL_VARS.contains(&var.as_str()), "prompt uses unknown variable {{{{{var}}}}}; known: {}, {}", GLOBAL_VARS.join(", "), EVENT_VARS.join(", "));
-                    ensure!(!event_var || has_event, "prompt uses {{{{{var}}}}}, which only a github trigger (or a manual run with --event/--var) can fill");
+                    ensure!(!event_var || has_event, "prompt uses {{{{{var}}}}}, which only a github trigger (or a manual run with --event/--var) can fill{}", if schedule.is_some() { "; a scheduled run has no event to fill it" } else { "" });
                 }
                 Step::Agent { prompt }
             }
@@ -202,12 +380,18 @@ impl Workflow {
                     ensure!(!set, "`{key}` only applies to a `prompt` step, not a `run` step");
                 }
                 ensure!(raw.allow.is_empty(), "`allow` only applies to a `prompt` step, not a `run` step");
+                ensure!(raw.action.is_none(), "`action` only applies to a `prompt` step, not a `run` step");
                 Step::Shell { run }
             }
             (Some(_), Some(_)) => bail!("give either `prompt` (agent step) or `run` (shell step), not both"),
             (None, None) => bail!("a workflow needs `prompt` (agent step) or `run` (shell step)"),
         };
+        ensure!(action == Action::NewSession || matches!(step, Step::Agent { .. }), "`action` only applies to a `prompt` step");
+        ensure!(action != Action::ProjectSession || (matches!(trigger, Trigger::Github { .. }) && schedule.is_none()), "action: project_session needs a github trigger (and no schedule), which names the project");
+        ensure!(action == Action::NewSession || !(raw.edits.is_some() || raw.publish.is_some() || raw.verify.is_some() || preflight.is_some()), "`edits`, `publish`, `verify` and `preflight` apply to a run's own session; a message to an existing session runs under that session's rules");
         let workspace = raw.workspace.unwrap_or(WorkspaceMode::None);
+        ensure!(!matches!(preflight, Some(Preflight::Check { .. })) || workspace != WorkspaceMode::None, "a built-in preflight check needs a repository: `workspace: item_worktree` or `workspace: folder`");
+        ensure!(!matches!(preflight, Some(Preflight::Check { check: BuiltinCheck::Worktree })) || workspace == WorkspaceMode::ItemWorktree, "preflight check `worktree` needs `workspace: item_worktree`");
         match (workspace, &raw.folder) {
             (WorkspaceMode::Folder, None) => bail!("workspace: folder needs `folder: <path>`"),
             (WorkspaceMode::Folder, Some(_)) => {}
@@ -264,6 +448,9 @@ impl Workflow {
             pause_after,
             allow: raw.allow,
             projects: raw.projects,
+            schedule,
+            preflight,
+            action,
         })
     }
 
@@ -274,7 +461,11 @@ impl Workflow {
     }
 
     pub fn schedule(&self) -> Schedule {
-        Schedule { name: self.name.clone(), trigger: self.trigger.clone(), missed: self.missed, agent: self.is_agent() }
+        let clock = match &self.schedule {
+            Some(rule) => Some(crate::scheduler::types::Clock::Rule { rule: rule.clone() }),
+            None => self.trigger.clock(),
+        };
+        Schedule { name: self.name.clone(), trigger: self.trigger.clone(), clock, missed: self.missed, agent: self.is_agent() }
     }
 
     /// The run starts a headless agent session (and so costs money and RAM).
@@ -341,11 +532,13 @@ pub struct WorkflowRun {
     pub inbox_item_id: Option<String>,
     pub stage: Option<RunStage>,
     pub published: Option<Published>,
-    /// The agent call that failed the run hit the account's rate limit. Not stored: it decides how
-    /// the run's session stops (`StopCause::RateLimited`, kept on the session) and that the failure
-    /// does not count toward the automation's pause.
+    /// Why a failed run failed; decides whether it counts toward the auto-pause, and how its
+    /// session stops (`RateLimit` → `StopCause::RateLimited`).
+    pub failure: Option<FailureKind>,
+    /// Why a run that came back `skipped` from its step was skipped. Not stored: it goes to the
+    /// run's event (`automation_events.reason`); the run keeps the words in `error`.
     #[serde(skip)]
-    pub rate_limited: bool,
+    pub skipped_because: Option<EventReason>,
 }
 
 /// What the app's publish step pushed.
@@ -362,7 +555,7 @@ impl WorkflowRun {
         WorkflowRun {
             id: cockpit_core::new_id(), workflow: workflow.to_owned(), reason, status: RunStatus::Running, pid: Some(std::process::id()), session_id: None, event_id: None, cwd: None,
             output_tail: String::new(), error: None, started_at: cockpit_core::now(), finished_at: None, scope_key: scope_key.to_owned(), work_item_id: None, outcome: None, summary: None,
-            cost_usd: 0.0, turns: 0, inbox_item_id: None, stage: None, published: None, rate_limited: false,
+            cost_usd: 0.0, turns: 0, inbox_item_id: None, stage: None, published: None, failure: None, skipped_because: None,
         }
     }
 }
@@ -470,6 +663,48 @@ mod tests {
         assert!(bad("name: r\ntrigger: manual\nreview: { model: opus, validator: opus }\n").contains("different model"));
         assert!(bad("name: r\ntrigger: manual\nreview: {}\nprompt: hi\n").contains("not several"));
         assert!(bad("name: r\ntrigger: manual\nreview: {}\nedits: true\n").contains("does not apply"));
+    }
+
+    #[test]
+    fn reads_schedules_preflights_and_actions_and_old_files_unchanged() {
+        let parse = |yaml: &str| Workflow::parse(&format!("name: w\n{yaml}"), "w");
+        let err = |yaml: &str| format!("{:#}", parse(yaml).unwrap_err());
+        // Files written before schedules existed read as they did: an `every`/`at` trigger is its own clock.
+        for (name, text) in crate::workflows::library::LIBRARY {
+            let wf = Workflow::parse(text, name).unwrap();
+            assert_eq!((wf.schedule.clone(), wf.preflight.clone(), wf.action.clone()), (None, None, Action::NewSession), "{name}");
+            assert_eq!(wf.schedule().clock, wf.trigger.clock(), "{name}");
+        }
+        let old = parse("trigger: { at: \"09:00\", days: weekdays }\nrun: echo hi\n").unwrap();
+        assert_eq!(old.schedule().clock, Some(crate::scheduler::types::Clock::At { hour: 9, minute: 0, days: crate::scheduler::types::Day::ALL[..5].to_vec() }));
+
+        // A schedule alone is enough; next to a GitHub trigger it is a second way in.
+        let alone = parse("schedule: \"FREQ=MONTHLY;BYDAY=1MO;BYHOUR=9\"\nprompt: Plan the month\n").unwrap();
+        assert_eq!((alone.trigger.clone(), alone.schedule.as_ref().unwrap().summary.as_str()), (Trigger::Manual, "Monthly on the first Mon at 09:00"));
+        assert!(matches!(alone.schedule().clock, Some(crate::scheduler::types::Clock::Rule { .. })));
+        let both = parse("trigger: { github: ci_failed }\nschedule: { rrule: \"FREQ=DAILY;BYHOUR=8\", start: 2026-01-05 }\nrun: echo hi\n").unwrap();
+        assert!(matches!(both.trigger, Trigger::Github { .. }) && both.schedule.is_some());
+        assert!(err("prompt: hi\n").contains("missing field `trigger`"));
+        assert!(err("trigger: { every: 5m }\nschedule: \"FREQ=DAILY;BYHOUR=8\"\nprompt: hi\n").contains("its own clock"));
+        assert!(err("trigger: { github: ci_failed }\nschedule: \"FREQ=DAILY;BYHOUR=8\"\nprompt: Fix {{pr.url}}\n").contains("a scheduled run has no event"));
+        assert!(err("schedule: { rrule: \"FREQ=DAILY;BYHOUR=8\", when: soon }\nprompt: hi\n").contains("unknown field `when`"));
+
+        // Preflight: a shell command, or a typed built-in check that needs a repository.
+        assert_eq!(parse("trigger: manual\npreflight: test -f ok\nprompt: hi\n").unwrap().preflight, Some(Preflight::Shell { run: "test -f ok".into() }));
+        assert_eq!(parse("trigger: { github: ci_failed }\nworkspace: item_worktree\npreflight: { check: worktree }\nprompt: Fix {{pr.url}}\n").unwrap().preflight, Some(Preflight::Check { check: BuiltinCheck::Worktree }));
+        assert!(err("trigger: manual\npreflight: { check: clone }\nprompt: hi\n").contains("needs a repository"));
+        assert!(err("trigger: manual\nworkspace: folder\nfolder: /tmp\npreflight: { check: worktree }\nprompt: hi\n").contains("needs `workspace: item_worktree`"));
+        assert!(err("trigger: manual\npreflight: { check: network }\nprompt: hi\n").contains("preflight"));
+        assert!(err("trigger: manual\npreflight: \"echo {{pr.url}}\"\nprompt: hi\n").contains("without {{variables}}"));
+
+        // Action: a message to an existing session, typed.
+        assert_eq!(parse("trigger: manual\naction: { session: abc }\nprompt: hi\n").unwrap().action, Action::Session { id: "abc".into() });
+        assert_eq!(parse("trigger: { github: pr_review }\naction: project_session\nprompt: hi\n").unwrap().action, Action::ProjectSession);
+        assert!(err("trigger: manual\naction: project_session\nprompt: hi\n").contains("needs a github trigger"));
+        assert!(err("trigger: manual\naction: email\nprompt: hi\n").contains("not known"));
+        assert!(err("trigger: manual\naction: { session: abc }\nrun: ls\n").contains("only applies to a `prompt` step"));
+        assert!(err("trigger: manual\naction: { session: abc }\nedits: true\nprompt: hi\n").contains("that session's rules"));
+        assert!(err("trigger: manual\naction: { session: abc }\npreflight: test -f x\nprompt: hi\n").contains("that session's rules"));
     }
 
     #[test]

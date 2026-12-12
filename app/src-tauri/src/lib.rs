@@ -159,6 +159,7 @@ pub fn run() {
             ops::automations_list,
             ops::automation_enable,
             ops::automation_resume,
+            ops::automation_events,
             ops::automation_propose,
             ops::github_sync,
             ops::workspaces_list,

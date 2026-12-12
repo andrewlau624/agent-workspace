@@ -201,15 +201,352 @@ impl Trigger {
     }
 }
 
+cockpit_core::text_enum!(
+    /// How often a recurrence rule repeats (RFC 5545 `FREQ`). Shorter periods are an `every` trigger.
+    Freq { Daily, Weekly, Monthly }
+);
+
+/// A `BYDAY` entry: a weekday, and in a monthly rule optionally which one of the month (`1MO`: the
+/// first Monday, `-1FR`: the last Friday).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeekdayRule {
+    pub nth: Option<i8>,
+    pub day: Day,
+}
+
+/// A local wall-clock time of day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TimeOfDay {
+    pub hour: u32,
+    pub minute: u32,
+}
+
+/// An automation's `schedule:`: an iCalendar recurrence rule (RFC 5545 `RRULE`, the subset that
+/// makes sense for a local automation), read in the Mac's local time. Kept apart from `trigger:`,
+/// so an automation can both react to events and run on a calendar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recurrence {
+    /// The rule as normalised text (`FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;BYHOUR=9;BYMINUTE=0`).
+    pub rrule: String,
+    pub freq: Freq,
+    pub interval: u32,
+    pub by_day: Vec<WeekdayRule>,
+    /// Days of the month; negative counts from the end (`-1`: the last day).
+    pub by_month_day: Vec<i8>,
+    /// Every time of day it runs, sorted (`BYHOUR` × `BYMINUTE`).
+    pub times: Vec<TimeOfDay>,
+    /// The first day it may run, and what `INTERVAL` counts from (the rule's `DTSTART`).
+    pub start: chrono::NaiveDate,
+    /// The last day it may run (`UNTIL`).
+    pub until: Option<chrono::NaiveDate>,
+    /// The rule in words: "Every 2 weeks on Mon at 09:00".
+    pub summary: String,
+}
+
+/// What `INTERVAL` counts from when the schedule names no `start`: a Monday, so weekly rules line up.
+pub const DEFAULT_RULE_START: (i32, u32, u32) = (2024, 1, 1);
+const MAX_INTERVAL: u32 = 99;
+
+/// The YAML mapping form of a schedule: `{ rrule: "FREQ=...", start: 2026-01-05 }`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSchedule {
+    rrule: String,
+    start: Option<serde_yaml_ng::Value>,
+}
+
+fn rule_day(code: &str) -> Result<Day> {
+    Ok(match code {
+        "MO" => Day::Mon,
+        "TU" => Day::Tue,
+        "WE" => Day::Wed,
+        "TH" => Day::Thu,
+        "FR" => Day::Fri,
+        "SA" => Day::Sat,
+        "SU" => Day::Sun,
+        _ => bail!("`{code}` is not a weekday; use MO, TU, WE, TH, FR, SA or SU"),
+    })
+}
+
+fn rule_numbers<T: std::str::FromStr + PartialOrd + Copy + std::fmt::Display>(key: &str, value: &str, range: std::ops::RangeInclusive<T>) -> Result<Vec<T>> {
+    let mut out: Vec<T> = vec![];
+    for part in value.split(',') {
+        let n: T = part.trim().parse().map_err(|_| anyhow::anyhow!("{key}: `{part}` is not a number"))?;
+        ensure!(range.contains(&n), "{key}: {n} is out of range ({}..{})", range.start(), range.end());
+        if !out.iter().any(|o| *o == n) {
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
+fn rule_date(key: &str, text: &str) -> Result<chrono::NaiveDate> {
+    let text = text.trim();
+    // `UNTIL` may carry a time (`20261231T235959Z`); a schedule only needs the day.
+    let digits: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '-').filter(char::is_ascii_digit).collect();
+    ensure!(digits.len() == 8, "{key}: `{text}` is not a date; use 2026-01-05 or 20260105");
+    chrono::NaiveDate::parse_from_str(&digits, "%Y%m%d").map_err(|_| anyhow::anyhow!("{key}: `{text}` is not a date"))
+}
+
+fn day_word(day: Day) -> String {
+    let s = day.to_string();
+    s[..1].to_uppercase() + &s[1..]
+}
+
+impl Recurrence {
+    /// Parses `schedule:`: the rule text (`"FREQ=DAILY;BYHOUR=9"`, an `RRULE:` prefix is allowed),
+    /// or `{ rrule: ..., start: 2026-01-05 }`.
+    pub fn from_yaml(value: &serde_yaml_ng::Value) -> Result<Recurrence> {
+        if let Some(text) = value.as_str() {
+            return Recurrence::parse(text, None);
+        }
+        ensure!(value.is_mapping(), "schedule must be a rule like \"FREQ=WEEKLY;BYDAY=MO;BYHOUR=9\" or a mapping with `rrule` and `start`");
+        let raw: RawSchedule = serde_yaml_ng::from_value(value.clone()).context("schedule")?;
+        let start = raw.start.map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| serde_yaml_ng::to_string(&v).unwrap_or_default().trim().to_owned()));
+        Recurrence::parse(&raw.rrule, start.as_deref())
+    }
+
+    /// Parses an RFC 5545 rule. Supported: `FREQ` (DAILY, WEEKLY, MONTHLY), `INTERVAL`, `BYDAY`
+    /// (with an ordinal in monthly rules), `BYMONTHDAY`, `BYHOUR` (required: a schedule says when),
+    /// `BYMINUTE`, `UNTIL`, `WKST=MO`. Anything else is an error rather than silently ignored.
+    pub fn parse(rule: &str, start: Option<&str>) -> Result<Recurrence> {
+        let text = rule.trim();
+        let text = text.strip_prefix("RRULE:").or_else(|| text.strip_prefix("rrule:")).unwrap_or(text).trim().to_ascii_uppercase();
+        ensure!(!text.is_empty(), "schedule: the rule is empty");
+        let (mut freq, mut interval, mut by_day, mut by_month_day, mut hours, mut minutes, mut until) = (None, 1, vec![], vec![], vec![], vec![0u32], None);
+        let mut seen: Vec<String> = vec![];
+        for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+            let (key, value) = part.split_once('=').with_context(|| format!("schedule: `{part}` is not KEY=VALUE"))?;
+            ensure!(!seen.iter().any(|s| s == key), "schedule: {key} is given twice");
+            seen.push(key.to_owned());
+            match key {
+                "FREQ" => {
+                    freq = Some(match value {
+                        "DAILY" => Freq::Daily,
+                        "WEEKLY" => Freq::Weekly,
+                        "MONTHLY" => Freq::Monthly,
+                        "HOURLY" | "MINUTELY" | "SECONDLY" => bail!("schedule: FREQ={value} is an interval; use `trigger: {{ every: 2h }}`"),
+                        _ => bail!("schedule: FREQ={value} is not supported; use DAILY, WEEKLY or MONTHLY"),
+                    })
+                }
+                "INTERVAL" => {
+                    interval = value.parse().map_err(|_| anyhow::anyhow!("schedule: INTERVAL `{value}` is not a number"))?;
+                    ensure!((1..=MAX_INTERVAL).contains(&interval), "schedule: INTERVAL must be between 1 and {MAX_INTERVAL}");
+                }
+                "BYDAY" => {
+                    for entry in value.split(',').map(str::trim) {
+                        ensure!(entry.len() >= 2, "schedule: BYDAY `{entry}` is not a weekday");
+                        let (nth, code) = entry.split_at(entry.len() - 2);
+                        let nth = match nth {
+                            "" => None,
+                            n => {
+                                let n: i8 = n.trim_start_matches('+').parse().map_err(|_| anyhow::anyhow!("schedule: BYDAY `{entry}` has no valid ordinal"))?;
+                                ensure!(n != 0 && (-5..=5).contains(&n), "schedule: BYDAY `{entry}`: the ordinal must be 1..5 or -5..-1");
+                                Some(n)
+                            }
+                        };
+                        by_day.push(WeekdayRule { nth, day: rule_day(code)? });
+                    }
+                }
+                "BYMONTHDAY" => {
+                    by_month_day = rule_numbers::<i8>("BYMONTHDAY", value, -31..=31)?;
+                    ensure!(!by_month_day.contains(&0), "schedule: BYMONTHDAY 0 is not a day");
+                }
+                "BYHOUR" => hours = rule_numbers::<u32>("BYHOUR", value, 0..=23)?,
+                "BYMINUTE" => minutes = rule_numbers::<u32>("BYMINUTE", value, 0..=59)?,
+                "UNTIL" => until = Some(rule_date("UNTIL", value)?),
+                "WKST" => ensure!(value == "MO", "schedule: only WKST=MO is supported"),
+                "COUNT" => bail!("schedule: COUNT is not supported; end the schedule with UNTIL"),
+                _ => bail!("schedule: {key} is not supported; use FREQ, INTERVAL, BYDAY, BYMONTHDAY, BYHOUR, BYMINUTE, UNTIL"),
+            }
+        }
+        let freq = freq.context("schedule: the rule needs FREQ (DAILY, WEEKLY or MONTHLY)")?;
+        ensure!(!hours.is_empty(), "schedule: the rule needs BYHOUR, the hour (0-23) it runs at");
+        ensure!(by_month_day.is_empty() || freq == Freq::Monthly, "schedule: BYMONTHDAY only applies to FREQ=MONTHLY");
+        ensure!(freq == Freq::Monthly || by_day.iter().all(|d| d.nth.is_none()), "schedule: an ordinal BYDAY (like 1MO) only applies to FREQ=MONTHLY");
+        let start = match start {
+            Some(s) => rule_date("start", s)?,
+            None => chrono::NaiveDate::from_ymd_opt(DEFAULT_RULE_START.0, DEFAULT_RULE_START.1, DEFAULT_RULE_START.2).expect("valid date"),
+        };
+        ensure!(until.is_none_or(|u| u >= start), "schedule: UNTIL is before the start");
+        let mut times: Vec<TimeOfDay> = hours.iter().flat_map(|h| minutes.iter().map(|m| TimeOfDay { hour: *h, minute: *m })).collect();
+        times.sort();
+        hours.sort();
+        minutes.sort();
+        let mut parts = vec![format!("FREQ={}", freq.to_string().to_uppercase())];
+        if interval > 1 {
+            parts.push(format!("INTERVAL={interval}"));
+        }
+        if !by_day.is_empty() {
+            let code = |d: &WeekdayRule| format!("{}{}", d.nth.map(|n| n.to_string()).unwrap_or_default(), &d.day.to_string().to_uppercase()[..2]);
+            parts.push(format!("BYDAY={}", by_day.iter().map(code).collect::<Vec<_>>().join(",")));
+        }
+        if !by_month_day.is_empty() {
+            parts.push(format!("BYMONTHDAY={}", by_month_day.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")));
+        }
+        parts.push(format!("BYHOUR={}", hours.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")));
+        parts.push(format!("BYMINUTE={}", minutes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")));
+        if let Some(u) = until {
+            parts.push(format!("UNTIL={}", u.format("%Y%m%d")));
+        }
+        let mut rule = Recurrence { rrule: parts.join(";"), freq, interval, by_day, by_month_day, times, start, until, summary: String::new() };
+        rule.summary = rule.words();
+        Ok(rule)
+    }
+
+    fn words(&self) -> String {
+        let unit = match self.freq {
+            Freq::Daily => "day",
+            Freq::Weekly => "week",
+            Freq::Monthly => "month",
+        };
+        let mut out = match self.interval {
+            1 => match self.freq {
+                Freq::Daily => "Daily".to_owned(),
+                Freq::Weekly => "Weekly".to_owned(),
+                Freq::Monthly => "Monthly".to_owned(),
+            },
+            n => format!("Every {n} {unit}s"),
+        };
+        let ordinal = |n: i8| match n {
+            1 => "first".to_owned(),
+            2 => "second".to_owned(),
+            3 => "third".to_owned(),
+            4 => "fourth".to_owned(),
+            5 => "fifth".to_owned(),
+            -1 => "last".to_owned(),
+            n => format!("{} from last", -n),
+        };
+        if !self.by_day.is_empty() {
+            let days: Vec<String> = self.by_day.iter().map(|d| match d.nth {
+                Some(n) => format!("the {} {}", ordinal(n), day_word(d.day)),
+                None => day_word(d.day),
+            }).collect();
+            out.push_str(&format!(" on {}", days.join(", ")));
+        }
+        if !self.by_month_day.is_empty() {
+            let days: Vec<String> = self.by_month_day.iter().map(|d| if *d == -1 { "the last day".to_owned() } else if *d < 0 { format!("{} days before the end", -d - 1) } else { format!("day {d}") }).collect();
+            out.push_str(&format!(" on {}", days.join(", ")));
+        }
+        out.push_str(&format!(" at {}", self.times.iter().map(|t| format!("{:02}:{:02}", t.hour, t.minute)).collect::<Vec<_>>().join(", ")));
+        if let Some(until) = self.until {
+            out.push_str(&format!(", until {until}"));
+        }
+        out
+    }
+
+    /// Whether the rule runs on this local date (the times aside).
+    pub fn on(&self, date: chrono::NaiveDate) -> bool {
+        use chrono::Datelike;
+        if date < self.start || self.until.is_some_and(|u| date > u) {
+            return false;
+        }
+        let interval = i64::from(self.interval);
+        let weekday = Day::of(date.weekday());
+        let plain_day = |d: &WeekdayRule| d.nth.is_none() && d.day == weekday;
+        match self.freq {
+            Freq::Daily => (date - self.start).num_days() % interval == 0 && (self.by_day.is_empty() || self.by_day.iter().any(plain_day)),
+            Freq::Weekly => {
+                let monday = |d: chrono::NaiveDate| d - chrono::Duration::days(i64::from(d.weekday().num_days_from_monday()));
+                let weeks = (monday(date) - monday(self.start)).num_days() / 7;
+                weeks % interval == 0 && if self.by_day.is_empty() { weekday == Day::of(self.start.weekday()) } else { self.by_day.iter().any(plain_day) }
+            }
+            Freq::Monthly => {
+                let months = i64::from(date.year() * 12 + date.month() as i32 - (self.start.year() * 12 + self.start.month() as i32));
+                if months % interval != 0 {
+                    return false;
+                }
+                let last = chrono::NaiveDate::from_ymd_opt(date.year() + i32::from(date.month() == 12), date.month() % 12 + 1, 1).expect("first of next month").pred_opt().expect("a day before").day();
+                let day = date.day();
+                let month_day = |d: &i8| if *d > 0 { day == *d as u32 } else { i64::from(last) + i64::from(*d) + 1 == i64::from(day) };
+                let week_day = |d: &WeekdayRule| {
+                    d.day == weekday
+                        && match d.nth {
+                            None => true,
+                            Some(n) if n > 0 => (day - 1) / 7 + 1 == n as u32,
+                            Some(n) => (last - day) / 7 + 1 == n.unsigned_abs() as u32,
+                        }
+                };
+                match (self.by_month_day.is_empty(), self.by_day.is_empty()) {
+                    (true, true) => day == self.start.day(),
+                    (false, true) => self.by_month_day.iter().any(month_day),
+                    (true, false) => self.by_day.iter().any(week_day),
+                    // Both given: RFC 5545 keeps the days that match both.
+                    (false, false) => self.by_month_day.iter().any(month_day) && self.by_day.iter().any(week_day),
+                }
+            }
+        }
+    }
+
+    /// How many days ahead an occurrence can be at most: beyond it the rule never runs again.
+    pub fn horizon_days(&self) -> i64 {
+        let period = match self.freq {
+            Freq::Daily => 1,
+            Freq::Weekly => 7,
+            Freq::Monthly => 31 * 12,
+        };
+        period * i64::from(self.interval) + 400
+    }
+}
+
+/// When a clock-driven automation comes due: an `every` or `at` trigger, a scheduled connector
+/// check, or a `schedule:` rule. Serialised as the persisted signature that tells an edit apart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Clock {
+    Every { seconds: u32 },
+    /// Local wall-clock time on the given days.
+    At { hour: u32, minute: u32, days: Vec<Day> },
+    Rule { rule: Recurrence },
+}
+
+impl Trigger {
+    /// The clock this trigger runs on, if any. A connector trigger's clock is its check interval,
+    /// only when it is switched on.
+    pub fn clock(&self) -> Option<Clock> {
+        match self {
+            Trigger::Every { seconds } => Some(Clock::Every { seconds: *seconds }),
+            Trigger::At { hour, minute, days } => Some(Clock::At { hour: *hour, minute: *minute, days: days.clone() }),
+            Trigger::Connector { scheduled: true, every_seconds, .. } => Some(Clock::Every { seconds: *every_seconds }),
+            Trigger::Connector { .. } | Trigger::Github { .. } | Trigger::Manual => None,
+        }
+    }
+}
+
 /// What the scheduler needs to know about a workflow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {
     pub name: String,
     pub trigger: Trigger,
+    /// When it comes due on the clock: its trigger's clock or its `schedule:` rule.
+    pub clock: Option<Clock>,
     pub missed: Missed,
     /// The run is a headless agent session, so it counts against the concurrent cap.
     pub agent: bool,
 }
+
+impl Schedule {
+    /// A workflow scheduled by its trigger alone (no `schedule:` rule).
+    pub fn of_trigger(name: &str, trigger: Trigger, missed: Missed, agent: bool) -> Schedule {
+        Schedule { name: name.to_owned(), clock: trigger.clock(), trigger, missed, agent }
+    }
+}
+
+/// What one scheduler pass decided: the runs to start, and the events it saw that did not start one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SchedulerTick {
+    pub due: Vec<Due>,
+    /// GitHub events that arrived and wait for their item's lock or an agent slot.
+    pub queued: Vec<Due>,
+    /// Events that will never run: a newer event on the same item replaced them (`Superseded`),
+    /// or occurrences missed while the Mac slept that the `missed` policy does not replay (`Missed`).
+    pub dropped: Vec<(Due, DropCause)>,
+}
+
+cockpit_core::text_enum!(
+    /// Why the scheduler dropped an event.
+    DropCause { Superseded, Missed }
+);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -285,5 +622,52 @@ mod tests {
         assert!(err("{ evry: 5m }").contains("evry"));
         assert!(err("hourly").contains("not known"));
         assert!(Trigger::matches_repo(&["acme/*".into()], "acme/web") && !Trigger::matches_repo(&["acme/*".into()], "other/web") && Trigger::matches_repo(&[], "x/y"));
+    }
+
+    fn date(s: &str) -> chrono::NaiveDate {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn parses_recurrence_rules_into_a_normal_form() {
+        let weekly = Recurrence::parse("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,MO;BYHOUR=14,9;BYMINUTE=30", Some("2026-01-05")).unwrap();
+        assert_eq!(weekly.rrule, "FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,MO;BYHOUR=9,14;BYMINUTE=30");
+        assert_eq!(weekly.times, [TimeOfDay { hour: 9, minute: 30 }, TimeOfDay { hour: 14, minute: 30 }]);
+        assert_eq!(weekly.summary, "Every 2 weeks on Wed, Mon at 09:30, 14:30");
+        let monthly = Recurrence::from_yaml(&serde_yaml_ng::from_str("\"freq=monthly;byday=1MO,-1FR;byhour=8;until=20261231T000000Z\"").unwrap()).unwrap();
+        assert_eq!((monthly.freq, monthly.until, monthly.summary.as_str()), (Freq::Monthly, Some(date("2026-12-31")), "Monthly on the first Mon, the last Fri at 08:00, until 2026-12-31"));
+        let mapped = Recurrence::from_yaml(&serde_yaml_ng::from_str("{ rrule: \"FREQ=MONTHLY;BYMONTHDAY=1,-1;BYHOUR=7\", start: 2026-03-01 }").unwrap()).unwrap();
+        assert_eq!((mapped.start, mapped.by_month_day.clone()), (date("2026-03-01"), vec![1, -1]));
+        // What is written back reads the same.
+        assert_eq!(Recurrence::parse(&weekly.rrule, Some("2026-01-05")).unwrap(), weekly);
+
+        let err = |rule: &str| format!("{:#}", Recurrence::parse(rule, None).unwrap_err());
+        assert!(err("BYHOUR=9").contains("needs FREQ"));
+        assert!(err("FREQ=DAILY").contains("needs BYHOUR"));
+        assert!(err("FREQ=HOURLY;BYHOUR=9").contains("every"));
+        assert!(err("FREQ=DAILY;COUNT=3;BYHOUR=9").contains("UNTIL"));
+        assert!(err("FREQ=DAILY;BYSETPOS=1;BYHOUR=9").contains("not supported"));
+        assert!(err("FREQ=WEEKLY;BYDAY=1MO;BYHOUR=9").contains("only applies to FREQ=MONTHLY"));
+        assert!(err("FREQ=DAILY;BYMONTHDAY=3;BYHOUR=9").contains("only applies to FREQ=MONTHLY"));
+        assert!(err("FREQ=DAILY;BYHOUR=24").contains("out of range"));
+        assert!(err("FREQ=DAILY;BYDAY=XX;BYHOUR=9").contains("not a weekday"));
+        assert!(err("FREQ=DAILY;FREQ=WEEKLY;BYHOUR=9").contains("twice"));
+    }
+
+    #[test]
+    fn recurrence_rules_pick_their_days() {
+        let rule = |text: &str, start: Option<&str>| Recurrence::parse(text, start).unwrap();
+        let fortnightly = rule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;BYHOUR=9", Some("2026-01-05"));
+        assert!(fortnightly.on(date("2026-01-05")) && !fortnightly.on(date("2026-01-12")) && fortnightly.on(date("2026-01-19")) && !fortnightly.on(date("2025-12-22")), "every other Monday from the start");
+        let first_monday = rule("FREQ=MONTHLY;BYDAY=1MO;BYHOUR=9", None);
+        assert!(first_monday.on(date("2026-06-01")) && !first_monday.on(date("2026-06-08")) && first_monday.on(date("2026-07-06")));
+        let last_friday = rule("FREQ=MONTHLY;BYDAY=-1FR;BYHOUR=9", None);
+        assert!(last_friday.on(date("2026-02-27")) && !last_friday.on(date("2026-02-20")));
+        let month_end = rule("FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=9", None);
+        assert!(month_end.on(date("2026-02-28")) && month_end.on(date("2028-02-29")) && !month_end.on(date("2028-02-28")));
+        let quarterly = rule("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=15;BYHOUR=9;UNTIL=20260801", Some("2026-01-01"));
+        assert!(quarterly.on(date("2026-04-15")) && !quarterly.on(date("2026-05-15")) && !quarterly.on(date("2026-10-15")), "quarterly, and nothing after UNTIL");
+        let weekdays = rule("FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9", None);
+        assert!(weekdays.on(date("2026-06-05")) && !weekdays.on(date("2026-06-06")));
     }
 }

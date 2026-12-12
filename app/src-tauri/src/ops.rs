@@ -13,7 +13,7 @@ use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources,
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
 use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
-use cockpit_ops::workflows::{Automation, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
+use cockpit_ops::workflows::{Automation, AutomationEvent, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -403,6 +403,12 @@ pub async fn automation_resume(db: State<'_, Db>, name: String) -> CmdResult<Vec
         svc.resume_automation(&name)?;
         svc.automations()
     }))
+}
+
+/// The automation's Events tab: every event it saw and what became of it, newest first.
+#[tauri::command]
+pub async fn automation_events(db: State<'_, Db>, name: String, limit: Option<u32>) -> CmdResult<Vec<AutomationEvent>> {
+    shape(with_workflows(&db, |svc| svc.events(&name, limit.unwrap_or(DEFAULT_RUNS))))
 }
 
 /// Plain-words setup: a cheap model call turns the sentence into a definition; the answer is a
