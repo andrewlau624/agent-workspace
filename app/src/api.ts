@@ -88,6 +88,7 @@ import type {
   WorkflowEntry,
   WorkflowRun,
   Automation,
+  AutomationEvent,
   AutomationOptions,
   AutomationProposal,
   Workspace,
@@ -322,6 +323,8 @@ export interface Backend {
   automationEnable(name: string, on: boolean, options?: AutomationOptions): Promise<Automation[]>;
   /** Un-pauses an automation that paused itself after failing. */
   automationResume(name: string): Promise<Automation[]>;
+  /** The automation's Events tab: every event it saw and what became of it, newest first. */
+  automationEvents(name: string, limit?: number): Promise<AutomationEvent[]>;
   /** Plain words in, a decision card in the inbox out. Created only when that card is answered "Add". */
   automationPropose(description: string): Promise<AutomationProposal>;
 
@@ -551,6 +554,7 @@ const real: Backend = {
   automationsList: () => invoke("automations_list"),
   automationEnable: (name, on, options) => invoke("automation_enable", { name, on, options: options ?? null }),
   automationResume: (name) => invoke("automation_resume", { name }),
+  automationEvents: (name, limit) => invoke("automation_events", { name, limit: limit ?? null }),
   automationPropose: (description) => invoke("automation_propose", { description }),
 
   // ── learn (src-tauri/src/learn.rs) ──

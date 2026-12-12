@@ -648,6 +648,28 @@ export type WorkspaceMode = "item_worktree" | "folder" | "none";
 export type WorkflowCheckin = "never" | "on_decision" | "before_push" | "always";
 export type WorkflowPermissionMode = "auto" | "accept_edits" | "dont_ask" | "plan" | "bypass_permissions";
 export type WorkflowStep = { type: "agent"; prompt: string } | { type: "shell"; run: string } | { type: "review"; model: string; validator: string; comment: boolean };
+/** How often a schedule rule repeats (RFC 5545 FREQ). */
+export type Freq = "daily" | "weekly" | "monthly";
+/** An automation's `schedule:` (cockpit_ops::scheduler::Recurrence): an iCalendar RRULE in local time, apart from its trigger. */
+export interface Recurrence {
+  rrule: string; // normalised: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;BYHOUR=9;BYMINUTE=0"
+  freq: Freq;
+  interval: number;
+  by_day: { nth: number | null; day: Day }[]; // nth: 1 = first, -1 = last (monthly rules only)
+  by_month_day: number[]; // negative counts from the end
+  times: { hour: number; minute: number }[];
+  start: string; // YYYY-MM-DD: the first day, and what INTERVAL counts from
+  until: string | null; // YYYY-MM-DD
+  summary: string; // "Every 2 weeks on Mon at 09:00"
+}
+/** A built-in preflight: the repo has a local clone, or the run's worktree can be created. */
+export type BuiltinCheck = "clone" | "worktree";
+/** A cheap check before a run; its failure skips the event without counting toward the auto-pause. */
+export type Preflight = { type: "shell"; run: string } | { type: "check"; check: BuiltinCheck };
+/** What an agent step does with its prompt: a session of its own, or a message to an existing one. */
+export type WorkflowAction = { type: "new_session" } | { type: "project_session" } | { type: "session"; id: string };
+/** Why a failed run failed. Only `step` counts toward the auto-pause. */
+export type FailureKind = "step" | "rate_limit" | "budget" | "missing_clone" | "workspace";
 /** `waiting`: parked on a decision (no process, no lock). `skipped`: a guard stopped it from starting; `error` says why. */
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "skipped";
 /** What the run says happened; an exit code of 0 is not one of these. */
@@ -683,6 +705,7 @@ export interface WorkflowRun {
   inbox_item_id: string | null; // the decision a waiting run is parked on
   stage: "agent" | "publish" | null;
   published: Published | null;
+  failure: FailureKind | null; // why a failed run failed
 }
 export interface Workflow {
   name: string;
@@ -706,6 +729,9 @@ export interface Workflow {
   pause_after: number; // failures in a row that pause it
   allow: string[];
   projects: string[]; // only these projects (work item ids); empty = any
+  schedule: Recurrence | null; // a calendar rule it also runs on
+  preflight: Preflight | null;
+  action: WorkflowAction;
 }
 export interface WorkflowState {
   name: string;
@@ -729,7 +755,48 @@ export interface Automation {
   state: WorkflowState | null;
   last_run: WorkflowRun | null;
   week: { runs: number; ok: number; cost_usd: number };
+  cost: CostSeries; // the last 30 days (the list's sparkline)
   path: string;
+}
+/** What an automation spent per local day, oldest first (cockpit_ops::workflows::CostSeries). */
+export interface CostSeries {
+  total_usd: number;
+  days: number[]; // 30 entries
+}
+export type EventSource = "github" | "schedule" | "connector" | "manual";
+/** What became of an event: `queued` waits for its item's lock or an agent slot; `dropped` will never run; `expired`: its question went unanswered. */
+export type EventOutcome = "fired" | "skipped" | "queued" | "dropped" | "failed" | "expired";
+export type EventReason =
+  | "paused"
+  | "not_in_projects"
+  | "hourly_cap"
+  | "daily_budget"
+  | "preflight"
+  | "already_running"
+  | "superseded"
+  | "missed"
+  | "session_busy"
+  | "no_session"
+  | "no_messenger"
+  | "check_failed"
+  | "unanswered"
+  | "dismissed"
+  | FailureKind;
+/** One row of an automation's Events tab (cockpit_ops::workflows::AutomationEvent). */
+export interface AutomationEvent {
+  id: string;
+  workflow: string;
+  source: EventSource;
+  source_key: string; // github:<id>, schedule:<time>, connector:<name>:<item>, manual:<run id>
+  title: string;
+  outcome: EventOutcome;
+  reason: EventReason | null;
+  detail: string | null;
+  run_id: string | null;
+  session_id: string | null; // the session it started or was delivered to
+  cost_usd: number;
+  occurred_at: string;
+  updated_at: string;
 }
 /** What the switch and the scope chooser may change in the file. Absent or null leaves a key as it is. */
 export interface AutomationOptions {

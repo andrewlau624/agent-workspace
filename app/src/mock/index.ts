@@ -891,13 +891,14 @@ export const mock: Backend = {
     changed();
     return delay(state.automations);
   },
+  automationEvents: (name, limit) => delay(data.automationEvents.filter((e) => e.workflow === name).slice(0, limit ?? 50)),
   automationPropose: (description) => delay({ inbox_item_id: id("in"), name: "new-automation", yaml: "", summary: description, cost_usd: 0.02 }),
   workflowsList: () => delay(state.workflows),
   workflowsValidate: () => delay(state.workflows.map((e) => ({ ...e, last_run: null }))),
   workflowRuns: (name) => delay(state.runs.filter((r) => r.workflow === name)),
   workflowRun: (name, _workItemId) => {
     const entry = need(state.automations.find((e) => e.name === name), `workflow ${name}`);
-    const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null, scope_key: "", work_item_id: null, outcome: null, summary: null, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null };
+    const r: WorkflowRun = { id: id("r"), workflow: name, reason: { type: "manual" }, status: "running", pid: null, session_id: null, event_id: null, cwd: null, output_tail: "", error: null, started_at: nowIso(), finished_at: null, scope_key: "", work_item_id: null, outcome: null, summary: null, cost_usd: 0, turns: 0, inbox_item_id: null, stage: null, published: null, failure: null };
     state.runs.unshift(r);
     entry.last_run = r;
     if (entry.state) entry.state.running_run_id = r.id;
