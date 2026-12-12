@@ -4,7 +4,7 @@
 //! (see `linear.rs`), both read only. Model calls are single, cheap and budgeted.
 use super::linear::Linear;
 use super::store;
-use super::types::{CyclePhase, LinksReport, LinearIssue, ProjectIdentity, SessionTicket, SourceCandidate};
+use super::types::{CyclePhase, LinearConnector, LinksReport, LinearIssue, ProjectIdentity, SessionTicket, SourceCandidate};
 
 /// Nothing changed on an item for this long: Home folds it under "Older" (about two Linear cycles, so it missed
 /// both the current and the previous one). A ticket in the current cycle is never stale.
@@ -58,12 +58,14 @@ pub struct ProjectSources<'a> {
     db: &'a Db,
     runner: &'a dyn AgentRunner,
     gh: Gh,
+    /// The Linear connector's last checked state: a read that cannot succeed is not run.
+    linear: &'a dyn LinearConnector,
     home: PathBuf,
 }
 
 impl<'a> ProjectSources<'a> {
-    pub fn new(db: &'a Db, runner: &'a dyn AgentRunner, gh: Gh) -> Self {
-        Self { db, runner, gh, home: cockpit_core::paths::home() }
+    pub fn new(db: &'a Db, runner: &'a dyn AgentRunner, gh: Gh, linear: &'a dyn LinearConnector) -> Self {
+        Self { db, runner, gh, linear, home: cockpit_core::paths::home() }
     }
 
     /// Tests: artifacts and scratch folders go under `home`.
@@ -77,7 +79,7 @@ impl<'a> ProjectSources<'a> {
     }
 
     fn linear(&self) -> Linear<'_> {
-        Linear { db: self.db, runner: self.runner }
+        Linear { db: self.db, runner: self.runner, connector: self.linear }
     }
 
     /// Runs `f` in an empty folder of its own (a model run needs a working folder), removed afterwards.

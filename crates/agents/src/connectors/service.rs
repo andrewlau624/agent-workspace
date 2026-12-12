@@ -314,6 +314,18 @@ pub fn save_cache(path: &Path, list: &ConnectorList) -> Result<()> {
     Ok(())
 }
 
+/// The server that is catalogue entry `id` in `list`, in its best state (connected, then needs sign-in, then failed, then
+/// any other), when the list has one. Several servers can be one entry (a claude.ai connector and a local one).
+pub fn catalog_connector<'l>(list: &'l ConnectorList, id: &str) -> Option<&'l Connector> {
+    let rank = |h: ConnectorHealth| match h {
+        ConnectorHealth::Connected => 0,
+        ConnectorHealth::NeedsAuth => 1,
+        ConnectorHealth::Failed => 2,
+        ConnectorHealth::Pending | ConnectorHealth::NotChecked | ConnectorHealth::Disabled | ConnectorHealth::Unknown => 3,
+    };
+    list.connectors.iter().filter(|c| c.catalog_id.as_deref() == Some(id)).min_by_key(|c| rank(c.health))
+}
+
 /// The list `save_cache` kept; `None` when there is none or it no longer reads.
 pub fn load_cache(path: &Path) -> Option<ConnectorList> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()

@@ -6,6 +6,8 @@
 //! it by hand; and finding the Linear tickets of chats outside projects.
 use cockpit_agents::claude::transcript::default_projects_root;
 use cockpit_agents::session_pr::SessionPrService;
+use cockpit_core::attention::record_problem;
+use cockpit_core::remedy::Problem;
 use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
@@ -32,12 +34,18 @@ pub fn refresh(db: &Db) -> anyhow::Result<()> {
 }
 
 /// The Linear tickets of the recent chats outside projects (`ProjectSources::chat_tickets`), on the background thread
-/// every few minutes (`background.rs`): each new identifier costs one connector read. A chat that fails is logged.
+/// every few minutes (`background.rs`): each new identifier costs one connector read. A chat that fails is logged. A
+/// failure with a remedy is Linear itself not answering (sign-in, a failing or missing connector): that is news, recorded
+/// once, and the pass stops, since every other chat would fail the same way.
 pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
     let runner = CliAgentRunner;
-    let sources = ProjectSources::new(db, &runner, Gh::default());
+    let sources = ProjectSources::new(db, &runner, Gh::default(), &crate::connectors::CachedLinear);
     for session in SessionService::new(db).list(None, TICKET_SESSIONS)?.into_iter().filter(|s| s.work_item_id.is_none()) {
         if let Err(e) = sources.chat_tickets(&session.id) {
+            let problem = Problem::from_error(&e);
+            if problem.remedy.is_some() {
+                return record_problem(db, "app.chat_links.tickets", &problem, None, None);
+            }
             db.log_error("app.chat_links.tickets", &format!("{}: {e:#}", session.id));
         }
     }
@@ -48,7 +56,7 @@ pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
 #[tauri::command]
 pub async fn sessions_tickets(db: State<'_, Db>, session_ids: Vec<String>) -> Result<Vec<SessionTicket>, CmdError> {
     let db = db.inner().clone();
-    crate::ops::blocking(move || ProjectSources::new(&db, &CliAgentRunner, Gh::default()).tickets_of(&session_ids)).await
+    crate::ops::blocking(move || ProjectSources::new(&db, &CliAgentRunner, Gh::default(), &crate::connectors::CachedLinear).tickets_of(&session_ids)).await
 }
 
 /// Follows the repo of every linked pull request (`RepoService::follow`: one the user unlinked stays unlinked). A repo

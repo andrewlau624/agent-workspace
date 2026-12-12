@@ -3,10 +3,11 @@
 //! or writes a config file; add and remove run only when their command is called.
 use crate::agents::session_dir;
 use crate::commands::{shape, CmdResult};
-use cockpit_agents::connectors::types::{AddConnector, CatalogStatus, ConnectorChange, ConnectorDetail, ConnectorList, ConnectorScope, GithubConnector};
-use cockpit_agents::connectors::service::{load_cache, save_cache};
+use cockpit_agents::connectors::types::{AddConnector, CatalogStatus, ConnectorChange, ConnectorDetail, ConnectorHealth, ConnectorList, ConnectorScope, GithubConnector};
+use cockpit_agents::connectors::service::{catalog_connector, load_cache, save_cache};
 use cockpit_agents::connectors::{ConnectorService, SystemCli};
 use cockpit_core::Db;
+use cockpit_ops::project_sources::{LinearConnector, LinearConnectorState, LinearReadiness};
 use std::path::PathBuf;
 use tauri::State;
 
@@ -89,4 +90,22 @@ pub async fn connector_remove(db: State<'_, Db>, name: String, scope: Option<Con
 #[tauri::command]
 pub async fn connector_github(db: State<'_, Db>) -> CmdResult<GithubConnector> {
     blocking(db, None, |svc, _| Ok(svc.github())).await
+}
+
+/// The Linear connector as the last `connectors_list` found it (the cache file, no CLI call), for the Linear reads of
+/// `cockpit_ops::project_sources`.
+pub(crate) struct CachedLinear;
+
+impl LinearConnector for CachedLinear {
+    fn readiness(&self) -> LinearReadiness {
+        let Some(list) = load_cache(&cache_path()) else { return LinearReadiness { state: LinearConnectorState::Unchecked, connector: None } };
+        let Some(found) = catalog_connector(&list, "linear") else { return LinearReadiness { state: LinearConnectorState::Missing, connector: None } };
+        let state = match found.health {
+            ConnectorHealth::Connected => LinearConnectorState::Ready,
+            ConnectorHealth::NeedsAuth => LinearConnectorState::NeedsAuth,
+            ConnectorHealth::Failed => LinearConnectorState::Failed,
+            ConnectorHealth::Pending | ConnectorHealth::NotChecked | ConnectorHealth::Disabled | ConnectorHealth::Unknown => LinearConnectorState::Unchecked,
+        };
+        LinearReadiness { state, connector: Some(found.name.clone()) }
+    }
 }

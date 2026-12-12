@@ -12,6 +12,10 @@ pub enum Remedy {
     /// Turn the connector `name` off everywhere (`cockpit_agents::connectors::policy::set_paused`): a server that cannot
     /// connect is then left out of new and reopened sessions, and is no longer news.
     PauseConnector { name: String },
+    /// Sign the connector `name` in from the app (`claude mcp login`, then the live sessions that have it reconnect).
+    SignInConnector { name: String },
+    /// Open Settings → Connectors: the connector a read needs is missing or not working, and nothing narrower fixes it.
+    OpenConnectors,
 }
 
 /// An error that says what to do about it.
