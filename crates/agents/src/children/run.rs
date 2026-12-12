@@ -9,6 +9,7 @@ use crate::routing::types::ModelSource;
 use crate::service::AgentService;
 use anyhow::{Context, Result};
 use cockpit_core::project::Worktrees;
+use cockpit_core::remedy::Problem;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::types::{Harness, SessionState, StartedBy};
 use cockpit_core::Db;
@@ -96,16 +97,20 @@ fn remove_saved_images(home: &Path, child: &ChildSession) {
     }
 }
 
-async fn start_or_fail(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, child: ChildSession) -> ChildSession {
+/// Starts a claimed child. One that cannot be started is marked failed with the reason, the reason is recorded as
+/// a problem of its parent session and the parent is told (`AgentService::child_not_started`); the failed child is
+/// returned. `Err` only when recording that failure did not work.
+async fn start_or_fail(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, child: ChildSession) -> Result<ChildSession> {
     let result = start_claimed(agents, db, worktrees, &child).await;
     // Started or failed, the images are done with: they were read into the start options before
     // anything else, and a failed child is never started again.
     remove_saved_images(&cockpit_core::paths::home(), &child);
     match result {
-        Ok(started) => started,
+        Ok(started) => Ok(started),
         Err(e) => {
-            let message = format!("{e:#}");
-            ChildService::new(db).failed(&child.id, &message).unwrap_or(ChildSession { state: ChildState::Failed, error: Some(message), ..child })
+            let failed = ChildService::new(db).failed(&child.id, &format!("{e:#}"))?;
+            agents.child_not_started(&failed, &Problem::from_error(&e)).await?;
+            Ok(failed)
         }
     }
 }
@@ -115,7 +120,7 @@ async fn start_or_fail(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
 pub async fn drain(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>) -> Result<Vec<ChildSession>> {
     let mut done = Vec::new();
     while let Some(child) = ChildService::new(db).claim(None)? {
-        done.push(start_or_fail(agents, db, worktrees.clone(), child).await);
+        done.push(start_or_fail(agents, db, worktrees.clone(), child).await?);
     }
     Ok(done)
 }
@@ -125,7 +130,7 @@ pub async fn spawn_now(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
     let children = ChildService::new(db);
     let requested = children.request(new, None, ModelSource::User)?;
     let claimed = children.claim(Some(&requested.id))?.with_context(|| format!("child session {} was started by someone else", requested.id))?;
-    let child = start_or_fail(agents, db, worktrees, claimed).await;
+    let child = start_or_fail(agents, db, worktrees, claimed).await?;
     match (&child.state, &child.error) {
         (ChildState::Failed, Some(error)) => anyhow::bail!("{error}"),
         _ => Ok(child),
@@ -336,6 +341,13 @@ mod tests {
         let listed = ChildService::new(&db).list("loose").unwrap();
         assert_eq!((listed[0].state, listed[0].error.is_some()), (ChildState::Failed, true));
         assert_eq!(ChildService::new(&db).running("loose").unwrap(), 0, "a failed start frees its slot");
+        // The parent's problem (attention feed, its banner) and its news, not only the child's row.
+        let problem: (String, String) = db.conn().unwrap().query_row("SELECT origin, message FROM errors WHERE session_id = 'loose'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(problem.0, super::super::service::CHILD_START_PROBLEM);
+        assert!(problem.1.starts_with("Child session for \"x\" could not be started: ") && problem.1.contains("is not in a git repository"), "{}", problem.1);
+        let notes = cockpit_core::next_turn::NextTurnService::new(&db).pending("loose").unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].1 == cockpit_core::next_turn::NoteKind::Child && notes[0].2.contains("is not in a git repository"), "{notes:?}");
 
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
         let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
