@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -18,7 +18,7 @@ const id = (prefix: string) => `${prefix}-${Date.now().toString(36)}${(seq++).to
 
 const listeners = new Set<(change: DbChanged) => void>();
 /** The mock does not track which table a write touched: every change names every topic. */
-const ALL: Topic[] = ["sessions", "work_items", "inbox_items", "github_events", "pr_checks", "workspaces", "project_resources", "session_pr_links", "session_tickets", "github_repos"];
+const ALL: Topic[] = ["sessions", "work_items", "inbox_items", "github_events", "pr_checks", "workspaces", "project_resources", "session_pr_links", "session_tickets", "github_repos", "worktree_setups"];
 const changed = () => listeners.forEach((l) => l({ topics: ALL }));
 
 const state = {
@@ -41,6 +41,10 @@ const state = {
   termLines: new Map<string, string>(),
   termLogs: new Map<string, string>(), // what the backend would keep as scrollback
   termCommands: new Map<string, string>(), // "Run…": the last command per repo
+  setupRecipes: new Map<string, SetupStep[]>([["acme/ledger-api", [{ kind: "run", text: "bun install" }, { kind: "tell", text: "Test with `bun test src`." }]]]), // each repo's setup recipe
+  worktreeSetups: [
+    { workspace_id: "ws-412", repo: "acme/ledger-api", path: "~/code/ledger-api.wt/412-retry-queue", work_item_id: "wi-412", state: "failed", output: "$ bun install\nerror: lockfile had changes, but lockfile is frozen\n[`bun install` exited with 1]\n", queued_at: data.ago(3 * 1440), started_at: data.ago(3 * 1440), finished_at: data.ago(3 * 1440) },
+  ] as WorktreeSetup[],
 };
 
 function transcript(sessionId: string): Message[] {
@@ -827,6 +831,24 @@ export const mock: Backend = {
     changed();
   },
   githubStatus: () => delay({ repos, login: "mock-user", last_synced_at: repos.length ? data.ago(1) : null, last_error: null }),
+  repoSetupGet: (repo) => delay({ repo, steps: state.setupRecipes.get(repo) ?? [] }),
+  repoSetupSet: async (repo, steps) => {
+    const trimmed = steps.map((s) => ({ ...s, text: s.text.trim() }));
+    const empty = trimmed.findIndex((s) => !s.text);
+    if (empty >= 0) throw new Error(`step ${empty + 1} of the setup recipe of ${repo} is empty`);
+    state.setupRecipes.set(repo, trimmed);
+    changed();
+    return { repo, steps: structuredClone(trimmed) };
+  },
+  worktreeSetups: (wid) => delay(state.worktreeSetups.filter((s) => s.work_item_id === wid)),
+  worktreeSetupRetry: async (workspaceId) => {
+    const setup = state.worktreeSetups.find((s) => s.workspace_id === workspaceId);
+    if (!setup) throw new Error(`worktree ${workspaceId} has no setup to run again`);
+    if (setup.state === "pending" || setup.state === "running") throw new Error(`the setup of ${setup.path} is already ${setup.state}`);
+    Object.assign(setup, { state: "ok", output: "$ bun install\n[ok]\n", queued_at: nowIso(), started_at: nowIso(), finished_at: nowIso() });
+    changed();
+    return structuredClone(setup);
+  },
   archivedWorkItems: () => delay(state.workItems.filter((w) => !live("item", w.id))),
   archivedSessions: () => delay(state.sessions.filter((x) => !live("session", x.id))),
   archiveSet: async (kind, id, on) => {

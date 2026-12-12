@@ -45,3 +45,10 @@ test("Link repository opens Settings → Repositories with the repository named"
   expect(parseRoute(loc.hash)).toEqual({ view: "settings", section: "repositories", repo: "acme/web" });
   expect(routeHash({ view: "settings", section: "repositories" })).toBe("#/settings/repositories");
 });
+
+test("A failed worktree setup offers to run it again", () => {
+  const action = remedyAction({ action: "retry_setup", workspace_id: "ws1" }, (e) => {
+    throw e;
+  });
+  expect(action.label).toBe("Retry setup");
+});

@@ -10,6 +10,7 @@ use cockpit_agents::launch::BlockingLauncher;
 use cockpit_core::project::SessionPlace;
 use cockpit_ops::places::{Place, PlaceService, SessionPullRequests};
 use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources, SourceCandidate};
+use cockpit_ops::repo_setup::{RepoSetup, RepoSetupService, SetupStep, WorktreeSetup};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
 use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
@@ -228,6 +229,17 @@ pub fn github_poll(db: &Db) -> anyhow::Result<()> {
     GithubService::new(db, &GhCli, &Config::load()?).sync(Utc::now()).map(|_| ())
 }
 
+/// Runs the worktree setups queued since the last pass (`RepoSetupService::run_pending`). `first`: the app just
+/// started, so a setup still marked running was cut off when it quit, and is failed first.
+pub fn setup_pass(db: &Db, first: bool) -> anyhow::Result<()> {
+    let workspaces = WorkspaceService::new(db, Config::load()?.worktree_root());
+    let setups = RepoSetupService::new(db);
+    if first {
+        setups.fail_interrupted(&workspaces)?;
+    }
+    setups.run_pending(&workspaces).map(drop)
+}
+
 // ───────── terminals ─────────
 
 /// Where a terminal starts: the given folder, or the home directory for a session without one.
@@ -434,6 +446,29 @@ pub async fn github_sync(db: State<'_, Db>) -> CmdResult<SyncReport> {
 pub async fn repo_add(db: State<'_, Db>, folder: String) -> CmdResult<LinkedRepo> {
     let db = db.inner().clone();
     blocking(move || RepoService::new(&db).add(&expand_tilde(&folder))).await
+}
+
+/// The repo's setup recipe (Settings → Repositories).
+#[tauri::command]
+pub async fn repo_setup_get(db: State<'_, Db>, repo: String) -> CmdResult<RepoSetup> {
+    shape(RepoSetupService::new(&db).get(&repo))
+}
+
+#[tauri::command]
+pub async fn repo_setup_set(db: State<'_, Db>, repo: String, steps: Vec<SetupStep>) -> CmdResult<RepoSetup> {
+    shape(RepoSetupService::new(&db).set(&repo, &steps))
+}
+
+/// How the setup went in each worktree of a project.
+#[tauri::command]
+pub async fn worktree_setups(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<WorktreeSetup>> {
+    shape(RepoSetupService::new(&db).of_work_item(&work_item_id))
+}
+
+/// Queues a worktree's setup again; the background loop runs it within seconds.
+#[tauri::command]
+pub async fn worktree_setup_retry(db: State<'_, Db>, workspace_id: String) -> CmdResult<WorktreeSetup> {
+    shape(RepoSetupService::new(&db).retry(&workspace_id))
 }
 
 #[tauri::command]

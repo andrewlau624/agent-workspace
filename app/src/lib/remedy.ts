@@ -19,6 +19,10 @@ export function remedyAction(remedy: Remedy, fail: (error: unknown) => void): Re
       const name = remedy.name;
       return { label: `Turn off ${name}`, run: () => void api.connectorPause(name, true).catch(fail) };
     }
+    case "retry_setup": {
+      const id = remedy.workspace_id;
+      return { label: "Retry setup", run: () => void api.worktreeSetupRetry(id).catch(fail) };
+    }
     default: {
       const unknown: never = remedy;
       throw new Error(`no action for remedy ${String(unknown)}`);

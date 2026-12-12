@@ -58,3 +58,11 @@
 .model-facts-head, .model-facts-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--measure-xs) var(--measure-sm) var(--measure-2xs); }
 .model-facts-head { color: var(--ink-3); font-size: var(--text-sm); }
 .model-facts-head > :not(:first-child) { text-align: right; }
+/* Settings → Repositories: a repo's setup recipe, opened under its row. */
+.row:has(> .repo-setup) { flex-wrap: wrap; }
+.repo-setup { display: grid; flex-basis: 100%; gap: var(--space-2); padding-block: var(--space-2); }
+.repo-setup .set-note { padding: 0; }
+.repo-setup-step { display: flex; align-items: center; gap: var(--space-2); }
+.repo-setup-step .seg { flex: none; }
+.repo-setup-actions { display: flex; align-items: center; gap: var(--space-2); }
+.repo-setup-end { display: flex; gap: var(--space-2); margin-left: auto; }

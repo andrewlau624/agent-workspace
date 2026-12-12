@@ -15,6 +15,7 @@ import { Wiki } from "./Wiki";
 import { Generate } from "./Generate";
 import { PullRequest } from "../session/panel/PullRequest";
 import { Issue } from "./Issue";
+import { WorktreeSetups } from "./WorktreeSetups";
 import { isGhost } from "../../lib/starting";
 
 export const PROJECT_SHORTCUTS = [
@@ -246,6 +247,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         ) : (
           <Dashboard item={item} sessions={sessions} artifacts={artifacts.data ?? []} onOpen={go} onCleanup={cleanup} onDelete={() => setDeleting(true)}>
             <QueryError error={artifacts.error ?? workspaces.error} retry={() => (artifacts.reload(), workspaces.reload())} />
+            <WorktreeSetups itemId={item.id} fail={app.fail} />
             <div className="project-composer" data-project-composer>
               <HomeStart project={item.id} embedded />
             </div>
