@@ -47,6 +47,7 @@ pub fn run() {
         .plugin(external_links::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(db.clone())
+        .manage(std::sync::Arc::new(cockpit_agents::connectors::signin::SignInService::default()))
         .setup(move |app| {
             menu::init(app)?;
             agents::init(app, &db)?;
@@ -256,6 +257,8 @@ pub fn run() {
             connectors::connector_add_known,
             connectors::connector_remove,
             connectors::connector_github,
+            connectors::connector_sign_in,
+            connectors::connector_sign_in_status,
             connector_controls::connector_tools,
             connector_controls::connector_pause,
             connector_controls::connector_policy_get,

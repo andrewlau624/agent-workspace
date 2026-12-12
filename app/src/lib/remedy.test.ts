@@ -45,3 +45,14 @@ test("Link repository opens Settings → Repositories with the repository named"
   expect(parseRoute(loc.hash)).toEqual({ view: "settings", section: "repositories", repo: "acme/web" });
   expect(routeHash({ view: "settings", section: "repositories" })).toBe("#/settings/repositories");
 });
+
+test("Open connectors opens Settings → Connectors", () => {
+  const loc = { hash: "" };
+  (globalThis as unknown as { location: typeof loc }).location = loc;
+  const action = remedyAction({ action: "open_connectors" }, (e) => {
+    throw e;
+  });
+  action.run();
+  expect(action.label).toBe("Open connectors");
+  expect(parseRoute(loc.hash)).toEqual({ view: "settings", section: "connectors" });
+});

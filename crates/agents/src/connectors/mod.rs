@@ -6,6 +6,7 @@ pub mod memory;
 pub mod policy;
 pub mod preflight;
 pub mod service;
+pub mod signin;
 pub mod types;
 pub mod usage;
 

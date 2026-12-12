@@ -11,6 +11,7 @@ import { BrandMark } from "../../components/BrandMark";
 import { brandFor, connectorName, connectorPurpose, fromClaudeAi, isOwnServer } from "../../components/brandMarks";
 import { Button, Dialog, Empty, Menu, QueryError, Segmented, type MenuItem } from "../../components/ui";
 import { cached, optimistic, store } from "../../lib/cache";
+import { signedInText, signInConnector } from "../../lib/connectorSignIn";
 import { useQuery } from "../../lib/hooks";
 
 const LIST = "connectors";
@@ -38,7 +39,7 @@ function loadConnectors(): Promise<ConnectorList> {
 const expire = () => void (last = null);
 
 type Group = "services" | "tools";
-type State = { word: string; bad?: boolean } | { button: string; run: () => void };
+type State = { word: string; bad?: boolean } | { button: string; run: () => void; busy?: boolean };
 interface Row {
   key: string;
   /** What the mark is looked up by. */
@@ -116,6 +117,8 @@ export function ConnectorsSection() {
   const [details, setDetails] = useState<Row | null>(null);
   const [removing, setRemoving] = useState<Row | null>(null);
   const [adding, setAdding] = useState(false);
+  /** Connectors whose sign-in (`claude mcp login`, in the browser) is under way. */
+  const [signingIn, setSigningIn] = useState<string[]>([]);
 
   useEffect(() => {
     // The last list the backend kept draws the first frame on a fresh start; the real one replaces it when it lands.
@@ -143,8 +146,18 @@ export function ConnectorsSection() {
   const connect = (entry: CatalogEntry) => {
     if (entry.kind === "cli") return copy(entry.add_command);
     expire();
-    const standIn: Connector = { name: entry.id, target: entry.target ?? "", transport: entry.transport ?? "http", health: entry.transport === "stdio" ? "not_checked" : "needs_auth", status_text: "", scope: "user", scope_text: null, catalog_id: entry.id };
+    const standIn: Connector = { name: entry.id, target: entry.target ?? "", transport: entry.transport ?? "http", health: entry.transport === "stdio" ? "not_checked" : "needs_auth", status_text: "", scope: "user", scope_text: null, catalog_id: entry.id, superseded_by: null };
     void optimistic<ConnectorList, unknown>(LIST, (l) => ({ ...l, connectors: [...l.connectors, standIn], catalog: l.catalog.map((e) => (e.id === entry.id ? { ...e, installed: true } : e)) }), api.connectorAddKnown(entry.id, "user", null)).catch(app.fail);
+  };
+  const signIn = (c: Connector) => {
+    const name = connectorName(c.name);
+    setSigningIn((now) => [...now, c.name]);
+    app.notify(`Finish signing in to ${name} in your browser`);
+    const done = () => setSigningIn((now) => now.filter((n) => n !== c.name));
+    signInConnector(api, c.name).then(
+      (job) => (done(), expire(), list.reload(), app.notify(signedInText(name, job))),
+      (e) => (done(), app.fail(e)),
+    );
   };
   const remove = (row: Row) => {
     const c = row.connector!;
@@ -173,11 +186,10 @@ export function ConnectorsSection() {
       const known = brandFor(c.name) !== null || connectorPurpose(c.name) !== "";
       const name = connectorName(c.name);
       const isPaused = off.has(c.name);
-      const signIn = () => (claudeAi ? window.open("https://claude.ai/settings/connectors", "_blank", "noreferrer") : copy(`claude mcp login ${c.name}`));
       const state: State = isPaused
         ? { word: "Paused" }
         : c.health === "needs_auth"
-          ? { button: "Sign in", run: signIn }
+          ? { button: "Sign in", run: () => signIn(c), busy: signingIn.includes(c.name) }
           : c.health === "failed"
             ? { word: "Not working", bad: true }
             : c.health === "disabled"
@@ -190,7 +202,8 @@ export function ConnectorsSection() {
         purpose: connectorPurpose(c.name),
         group: local || (!claudeAi && !known) ? "tools" : "services",
         state,
-        reason: !isPaused && c.health === "failed" ? plainReason(c.status_text) : undefined,
+        // A failing copy of a service whose claude.ai connector is also added points to that one.
+        reason: !isPaused && c.health === "failed" ? plainReason(c.status_text) + (c.superseded_by ? `. ${connectorName(c.superseded_by)} is also added through claude.ai; this one can be removed` : "") : undefined,
         rank: isPaused ? 1 : c.health === "needs_auth" || c.health === "failed" ? 2 : 0,
         menu: [],
         connector: c,
@@ -275,7 +288,9 @@ function ConnectorRow({ row, onDetails }: { row: Row; onDetails: () => void }) {
             {row.state.word}
           </span>
         ) : (
-          <Button onClick={row.state.run}>{row.state.button}</Button>
+          <Button busy={row.state.busy} onClick={row.state.run}>
+            {row.state.button}
+          </Button>
         )}
         <span className="conn-more">{row.menu.length > 0 && <Menu label={`More for ${row.name}`} items={row.menu} />}</span>
         {row.reason && (
@@ -344,7 +359,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     expire();
     const work = api.connectorAdd(kind === "stdio" ? { name: name.trim(), transport: "stdio", target: words[0] ?? "", args: words.slice(1), scope: "user" } : { name: name.trim(), transport: "http", target: target.trim(), scope: "user" }, null);
-    const standIn: Connector = { name: name.trim(), target: target.trim(), transport: kind, health: kind === "stdio" ? "not_checked" : "needs_auth", status_text: "", scope: "user", scope_text: null, catalog_id: null };
+    const standIn: Connector = { name: name.trim(), target: target.trim(), transport: kind, health: kind === "stdio" ? "not_checked" : "needs_auth", status_text: "", scope: "user", scope_text: null, catalog_id: null, superseded_by: null };
     void optimistic<ConnectorList, unknown>(LIST, (l) => ({ ...l, connectors: [...l.connectors, standIn] }), work).then(onClose, (e) => (setBusy(false), app.fail(e)));
   };
   return (

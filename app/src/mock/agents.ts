@@ -9,6 +9,7 @@ import type {
   Connector,
   ConnectorChange,
   ConnectorList,
+  ConnectorSignIn,
   GithubConnector,
   ModelFacts,
   Profile,
@@ -75,14 +76,14 @@ const STARTERS = [
 const PORTER = { ...starter("porter", "Porter", "🚚", "teal", "Ports code on OpenCode's cheaper models.", "", { harness: "opencode", model: "opencode-go/qwen3-coder" }), builtin_key: null };
 
 const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
-  { id: "github", name: "GitHub", kind: "cli", description: "Pull requests, issues, checks and reviews through the gh CLI.", unlocks: ["Open and update pull requests", "Read issues, reviews and CI results"], transport: null, target: null, args: [], add_command: "gh auth login", needs: "The gh CLI, signed in.", docs_url: "https://cli.github.com/manual/gh_auth_login", verified: true },
-  { id: "linear", name: "Linear", kind: "mcp", description: "Issues, projects and cycles in Linear.", unlocks: ["Read and search issues", "Create and update issues"], transport: "http", target: "https://mcp.linear.app/mcp", args: [], add_command: "claude mcp add --scope project --transport http linear https://mcp.linear.app/mcp", needs: "Sign in once after adding.", docs_url: "https://linear.app/docs/mcp", verified: false },
-  { id: "sentry", name: "Sentry", kind: "mcp", description: "Errors, issues and traces from Sentry.", unlocks: ["Look up an error and its stack trace"], transport: "http", target: "https://mcp.sentry.dev/mcp", args: [], add_command: "claude mcp add --scope project --transport http sentry https://mcp.sentry.dev/mcp", needs: "Sign in once after adding.", docs_url: "https://docs.sentry.io/product/sentry-mcp/", verified: true },
-  { id: "playwright", name: "Playwright", kind: "mcp", description: "Drives a real browser: open pages, click, type, take screenshots.", unlocks: ["Test a web app end to end", "Take screenshots of a page"], transport: "stdio", target: "npx", args: ["-y", "@playwright/mcp@latest"], add_command: "claude mcp add --scope project playwright -- npx -y @playwright/mcp@latest", needs: "Node.js 18 or later.", docs_url: "https://github.com/microsoft/playwright-mcp", verified: true },
-  { id: "notion", name: "Notion", kind: "mcp", description: "Pages and databases in Notion.", unlocks: ["Read and write pages"], transport: "http", target: "https://mcp.notion.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http notion https://mcp.notion.com/mcp", needs: "Sign in once after adding.", docs_url: "https://developers.notion.com/docs/mcp", verified: false },
-  { id: "figma", name: "Figma", kind: "mcp", description: "Designs and assets in Figma.", unlocks: ["Read designs and export assets"], transport: "http", target: "https://mcp.figma.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http figma https://mcp.figma.com/mcp", needs: "Sign in once after adding.", docs_url: "https://help.figma.com/", verified: false },
-  { id: "slack", name: "Slack", kind: "mcp", description: "Channels and messages in Slack.", unlocks: ["Read and send messages"], transport: "http", target: "https://mcp.slack.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http slack https://mcp.slack.com/mcp", needs: "Sign in once after adding.", docs_url: "https://api.slack.com/", verified: false },
-  { id: "context7", name: "Context7", kind: "mcp", description: "Current documentation and examples for libraries.", unlocks: ["Look up a library's current API"], transport: "stdio", target: "npx", args: ["-y", "@upstash/context7-mcp"], add_command: "claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp", needs: "Node.js.", docs_url: "https://github.com/upstash/context7", verified: true },
+  { id: "github", name: "GitHub", kind: "cli", description: "Pull requests, issues, checks and reviews through the gh CLI.", unlocks: ["Open and update pull requests", "Read issues, reviews and CI results"], transport: null, target: null, args: [], add_command: "gh auth login", needs: "The gh CLI, signed in.", docs_url: "https://cli.github.com/manual/gh_auth_login", verified: true, claude_ai_name: null },
+  { id: "linear", name: "Linear", kind: "mcp", description: "Issues, projects and cycles in Linear.", unlocks: ["Read and search issues", "Create and update issues"], transport: "http", target: "https://mcp.linear.app/mcp", args: [], add_command: "claude mcp add --scope project --transport http linear https://mcp.linear.app/mcp", needs: "Sign in once after adding.", docs_url: "https://linear.app/docs/mcp", verified: false, claude_ai_name: "claude.ai Linear" },
+  { id: "sentry", name: "Sentry", kind: "mcp", description: "Errors, issues and traces from Sentry.", unlocks: ["Look up an error and its stack trace"], transport: "http", target: "https://mcp.sentry.dev/mcp", args: [], add_command: "claude mcp add --scope project --transport http sentry https://mcp.sentry.dev/mcp", needs: "Sign in once after adding.", docs_url: "https://docs.sentry.io/product/sentry-mcp/", verified: true, claude_ai_name: null },
+  { id: "playwright", name: "Playwright", kind: "mcp", description: "Drives a real browser: open pages, click, type, take screenshots.", unlocks: ["Test a web app end to end", "Take screenshots of a page"], transport: "stdio", target: "npx", args: ["-y", "@playwright/mcp@latest"], add_command: "claude mcp add --scope project playwright -- npx -y @playwright/mcp@latest", needs: "Node.js 18 or later.", docs_url: "https://github.com/microsoft/playwright-mcp", verified: true, claude_ai_name: null },
+  { id: "notion", name: "Notion", kind: "mcp", description: "Pages and databases in Notion.", unlocks: ["Read and write pages"], transport: "http", target: "https://mcp.notion.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http notion https://mcp.notion.com/mcp", needs: "Sign in once after adding.", docs_url: "https://developers.notion.com/docs/mcp", verified: false, claude_ai_name: "claude.ai Notion" },
+  { id: "figma", name: "Figma", kind: "mcp", description: "Designs and assets in Figma.", unlocks: ["Read designs and export assets"], transport: "http", target: "https://mcp.figma.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http figma https://mcp.figma.com/mcp", needs: "Sign in once after adding.", docs_url: "https://help.figma.com/", verified: false, claude_ai_name: null },
+  { id: "slack", name: "Slack", kind: "mcp", description: "Channels and messages in Slack.", unlocks: ["Read and send messages"], transport: "http", target: "https://mcp.slack.com/mcp", args: [], add_command: "claude mcp add --scope project --transport http slack https://mcp.slack.com/mcp", needs: "Sign in once after adding.", docs_url: "https://api.slack.com/", verified: false, claude_ai_name: "claude.ai Slack" },
+  { id: "context7", name: "Context7", kind: "mcp", description: "Current documentation and examples for libraries.", unlocks: ["Look up a library's current API"], transport: "stdio", target: "npx", args: ["-y", "@upstash/context7-mcp"], add_command: "claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp", needs: "Node.js.", docs_url: "https://github.com/upstash/context7", verified: true, claude_ai_name: null },
 ];
 
 export function createAgentsMock(host: Host): AgentsBackend & { noteStart(session: Session, request: StartSessionRequest): void } {
@@ -92,15 +93,17 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
   let connectors: Connector[] = [
     // As the real CLI lists them from the cockpit home: claude.ai's connectors first, local servers "Not checked" (the
     // folder is not trusted), one custom server that fails. Playwright is paused (see ./connectorControls.ts).
-    { name: "claude.ai Linear", target: "https://mcp.linear.app/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "linear" },
-    { name: "claude.ai Gmail", target: "https://gmailmcp.googleapis.com/mcp/v1", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: null },
-    { name: "claude.ai Notion", target: "https://mcp.notion.com/mcp", transport: "http", health: "needs_auth", status_text: "Needs authentication", scope: null, scope_text: null, catalog_id: "notion" },
-    { name: "claude.ai Slack", target: "https://mcp.slack.com/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "slack" },
-    { name: "context7", target: "npx -y @upstash/context7-mcp", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "context7" },
-    { name: "playwright", target: "npx -y @playwright/mcp@latest", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "playwright" },
-    { name: "my-db-server", target: "my-db-server --port 5432", transport: "stdio", health: "failed", status_text: "Failed to connect — spawn my-db-server ENOENT", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
-    { name: "cockpit", target: "cockpit mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null },
+    { name: "claude.ai Linear", target: "https://mcp.linear.app/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "linear", superseded_by: null },
+    { name: "claude.ai Gmail", target: "https://gmailmcp.googleapis.com/mcp/v1", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: null, superseded_by: null },
+    { name: "claude.ai Notion", target: "https://mcp.notion.com/mcp", transport: "http", health: "needs_auth", status_text: "Needs authentication", scope: null, scope_text: null, catalog_id: "notion", superseded_by: null },
+    { name: "claude.ai Slack", target: "https://mcp.slack.com/mcp", transport: "http", health: "connected", status_text: "Connected", scope: null, scope_text: null, catalog_id: "slack", superseded_by: null },
+    { name: "slack", target: "https://mcp.slack.com/mcp", transport: "http", health: "failed", status_text: "Failed to connect — HTTP 401", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "slack", superseded_by: "claude.ai Slack" },
+    { name: "context7", target: "npx -y @upstash/context7-mcp", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "context7", superseded_by: null },
+    { name: "playwright", target: "npx -y @playwright/mcp@latest", transport: "stdio", health: "not_checked", status_text: "Not checked (folder not trusted; run `claude` here)", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: "playwright", superseded_by: null },
+    { name: "my-db-server", target: "my-db-server --port 5432", transport: "stdio", health: "failed", status_text: "Failed to connect — spawn my-db-server ENOENT", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null, superseded_by: null },
+    { name: "cockpit", target: "cockpit mcp", transport: "stdio", health: "connected", status_text: "Connected", scope: "user", scope_text: "User config (available in all your projects)", catalog_id: null, superseded_by: null },
   ];
+  const signIns = new Map<string, ConnectorSignIn>();
   const github: GithubConnector = { installed: true, authenticated: true, account: "you", host: "github.com", scopes: ["repo", "read:org", "workflow"], accounts: ["you"], message: "Signed in to github.com as you" };
   // Two children of ses-retry: one the app routed to DeepSeek near the 5-hour limit, one whose model the agent named.
   const kid = (id: string, task: string, more: Partial<ChildSession>): ChildSession => ({
@@ -232,7 +235,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       if (scope !== "user" && !cwd) throw new Error("adding a connector to a project needs the project's folder; choose a project, or ask for it everywhere (user scope)");
       if (connectors.some((c) => c.name === request.name)) throw new Error(`MCP server ${request.name} already exists in ${scope} config`);
       const target = [request.target, ...(request.args ?? [])].join(" ");
-      connectors.push({ name: request.name, target, transport: request.transport, health: request.transport === "stdio" ? "connected" : "needs_auth", status_text: request.transport === "stdio" ? "Connected" : "Needs authentication", scope, scope_text: `${scope} config`, catalog_id: CATALOG.find((e) => e.id === request.name)?.id ?? null });
+      connectors.push({ name: request.name, target, transport: request.transport, health: request.transport === "stdio" ? "connected" : "needs_auth", status_text: request.transport === "stdio" ? "Connected" : "Needs authentication", scope, scope_text: `${scope} config`, catalog_id: CATALOG.find((e) => e.id === request.name)?.id ?? null, superseded_by: null });
       host.changed();
       return later(change(request.name, scope, `claude mcp add --scope ${scope} --transport ${request.transport} ${request.name} ${request.transport === "stdio" ? "-- " : ""}${target}`, `Added ${request.transport} MCP server ${request.name} to ${scope} config`));
     },
@@ -249,6 +252,22 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       return later(change(name, scope ?? null, `claude mcp remove ${name}${scope ? ` --scope ${scope}` : ""}`, `Removed MCP server ${name}`));
     },
     connectorGithub: () => later(github),
+    // Sign-in: running for 2 s, then signed in; the connector turns connected.
+    connectorSignIn: async (name) => {
+      const c = connectors.find((x) => x.name === name);
+      if (!c) throw new Error(`No MCP server named "${name}"`);
+      if (signIns.get(name)?.state === "running") throw new Error(`signing in to ${name} is already under way: finish it in the browser`);
+      const job: ConnectorSignIn = { name, state: "running", message: null, started_at: host.now(), finished_at: null, reconnected: [], reconnect_failed: [] };
+      signIns.set(name, job);
+      setTimeout(() => {
+        signIns.set(name, { ...job, state: "signed_in", finished_at: host.now() });
+        c.health = "connected";
+        c.status_text = "Connected";
+        host.changed();
+      }, 2000);
+      return later(job);
+    },
+    connectorSignInStatus: (name) => later(signIns.get(name) ?? null),
 
     childSpawn: async (request) => {
       const parent = sessionOf(request.parent_session_id);

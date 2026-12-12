@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     fn connector(name: &str, health: ConnectorHealth, catalog_id: Option<&str>) -> Connector {
-        Connector { name: name.into(), target: String::new(), transport: ConnectorTransport::Http, health, status_text: String::new(), scope: None, scope_text: None, catalog_id: catalog_id.map(str::to_owned) }
+        Connector { name: name.into(), target: String::new(), transport: ConnectorTransport::Http, health, status_text: String::new(), scope: None, scope_text: None, catalog_id: catalog_id.map(str::to_owned), superseded_by: None }
     }
 
     #[test]

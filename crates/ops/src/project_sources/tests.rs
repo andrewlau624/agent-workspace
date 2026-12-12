@@ -1,8 +1,12 @@
 use super::*;
 use crate::config::Config;
+use crate::project_sources::types::{KnownLinear, LinearConnectorState, LinearReadiness};
 use crate::workflows::{AgentOutcome, FakeAgentRunner};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
+
+/// A Linear connector the last check found connected.
+static READY: KnownLinear = KnownLinear(LinearReadiness { state: LinearConnectorState::Ready, connector: None });
 
 fn structured(v: serde_json::Value) -> Result<AgentOutcome, String> {
     Ok(AgentOutcome { success: true, structured: Some(v), cost_usd: 0.01, ..Default::default() })
@@ -66,7 +70,7 @@ fn identifiers_come_from_capitals_in_prose_and_any_case_in_branches() {
 fn a_pasted_link_becomes_the_right_kind_of_source() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Login").unwrap();
 
     let pr = svc.add(&project.id, "https://github.com/acme/web/pull/7/files", None, None).unwrap();
@@ -89,9 +93,9 @@ fn a_pasted_link_becomes_the_right_kind_of_source() {
 fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Login").unwrap();
-    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [
         { "identifier": "ENG-12", "title": " Fix login ", "url": "https://linear.app/acme/issue/ENG-12/fix-login", "state": "In Progress" },
         { "identifier": "ENG-13", "title": "Spoofed", "url": "https://evil.example.com/issue/ENG-13" },
         { "identifier": "ENG-14", "title": "Finished", "url": "https://linear.app/acme/issue/ENG-14", "state": "Duplicate" },
@@ -111,7 +115,7 @@ fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue(
     // Cached: a second look makes no call; refresh does.
     svc.candidates("linear", false).unwrap();
     assert_eq!(runner.requests.lock().unwrap().len(), 1);
-    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [] })));
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [] })));
     assert!(svc.candidates("linear", true).unwrap().is_empty());
     assert_eq!(runner.requests.lock().unwrap().len(), 2);
 
@@ -123,7 +127,7 @@ fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue(
     assert_eq!(pasted.label, None);
     runner.outcomes.lock().unwrap().push(Err("claude not found".into()));
     assert!(svc.resolve(&project.id, &pasted.id).is_err());
-    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [{ "identifier": "ENG-40", "title": "Session expiry", "url": "https://linear.app/acme/issue/ENG-40", "state": "Todo" }] })));
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [{ "identifier": "ENG-40", "title": "Session expiry", "url": "https://linear.app/acme/issue/ENG-40", "state": "Todo" }] })));
     let resolved = svc.resolve(&project.id, &pasted.id).unwrap();
     assert_eq!((resolved.label.as_deref(), resolved.state.as_deref()), (Some("Session expiry"), Some("Todo")));
     assert!(runner.requests.lock().unwrap().last().unwrap().prompt.contains("ENG-40"));
@@ -134,13 +138,13 @@ fn linear_is_read_only_through_the_connector_cached_and_resolves_a_pasted_issue(
 fn linear_issues_carry_their_cycle_phase_and_list_the_current_cycle_first() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let day = chrono::Duration::days(1);
     let now = chrono::Utc::now();
     let at = |d: chrono::DateTime<chrono::Utc>| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let cycle = |n: i64, from: i64, to: i64| json!({ "number": n, "name": null, "starts_at": at(now + day * from as i32), "ends_at": at(now + day * to as i32) });
     let issue = |id: &str, updated: i64, cycle: serde_json::Value| json!({ "identifier": id, "title": id, "url": format!("https://linear.app/acme/issue/{id}"), "updated_at": at(now - day * updated as i32), "cycle": cycle });
-    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [
         issue("ENG-1", 1, cycle(13, -20, -6)),
         issue("ENG-2", 2, serde_json::Value::Null),
         issue("ENG-3", 90, cycle(14, -6, 8)),
@@ -171,7 +175,7 @@ fn linear_issues_carry_their_cycle_phase_and_list_the_current_cycle_first() {
 fn github_candidates_come_from_gh_search() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let found = svc.candidates("github", false).unwrap();
     assert_eq!(found.iter().map(|c| (c.kind.as_str(), c.identifier.as_str(), c.repo.as_deref(), c.is_draft)).collect::<Vec<_>>(), [("pr", "#7", Some("acme/web"), true), ("issue", "#3", Some("acme/web"), false)]);
     let calls = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
@@ -182,7 +186,7 @@ fn github_candidates_come_from_gh_search() {
 fn name_and_description_come_from_one_call_without_tools() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let items = WorkItemService::new(&db);
     let empty = items.create("Untitled").unwrap();
     assert!(svc.generate_identity(&empty.id).is_err(), "nothing to name it from");
@@ -208,14 +212,14 @@ fn links_and_artifacts_attach_what_the_project_is_missing() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
     let gh = fake_gh(tmp.path());
-    let svc = ProjectSources::new(&db, &runner, gh.clone()).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, gh.clone(), &READY).with_home(tmp.path().into());
     let reviews = ReviewService::new(&db, &runner, gh, Config::default()).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Login").unwrap();
     // The session's folder is a checkout on the branch; the row itself has no repo or branch.
     session_in(&db, "s1", &project.id, &checkout(tmp.path(), "andrew/eng-12-login"), "Fix ENG-12, see also UTF-8 handling");
     runner.outcomes.lock().unwrap().extend([
         // Linear: ENG-12 exists.
-        structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })),
+        structured(json!({ "available": true, "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })),
         // The pull request's summary.
         structured(json!({ "summary": "Adds a login form.", "risk": "low", "risk_reason": "One new file.", "what_to_check": ["a.rs: the form posts once"] })),
     ]);
@@ -245,7 +249,7 @@ fn links_and_artifacts_attach_what_the_project_is_missing() {
 fn links_skip_what_linear_cannot_read_and_what_belongs_elsewhere() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let items = WorkItemService::new(&db);
     let other = items.create("Other").unwrap();
     items.add_resource(&other.id, ResourceKind::Github, "https://github.com/acme/web/pull/7", None, false).unwrap();
@@ -263,7 +267,7 @@ fn links_skip_what_linear_cannot_read_and_what_belongs_elsewhere() {
 fn live_linear_open_issues() {
     let (tmp, db) = crate::test_db();
     let runner = crate::workflows::runner::CliAgentRunner;
-    let svc = ProjectSources::new(&db, &runner, Gh::default()).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, Gh::default(), &READY).with_home(tmp.path().into());
     let found = svc.candidates("linear", true);
     println!("{found:#?}");
     found.unwrap();
@@ -274,7 +278,7 @@ fn live_linear_open_issues() {
 fn live_identity() {
     let (tmp, db) = crate::test_db();
     let runner = crate::workflows::runner::CliAgentRunner;
-    let svc = ProjectSources::new(&db, &runner, Gh::default()).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, Gh::default(), &READY).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Untitled").unwrap();
     session(&db, "s1", &project.id, "andrew/keyset", "Switch invoice listing to keyset pagination");
     session(&db, "s2", &project.id, "andrew/keyset", "Fix cursor skipping rows with equal created_at");
@@ -287,7 +291,7 @@ fn live_identity() {
 fn a_session_joining_a_project_links_its_github_repo_and_ignores_other_checkouts() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Login").unwrap();
     let repos = crate::repos::service::RepoService::new(&db);
 
@@ -317,7 +321,7 @@ fn a_session_joining_a_project_links_its_github_repo_and_ignores_other_checkouts
 fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let now = cockpit_core::now();
     // A chat in a scratch folder (no project) that opened acme/web#7 from the branch naming ENG-12; its title names OPS-7.
     let scratch = tmp.path().join("scratch-chat");
@@ -325,7 +329,7 @@ fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
     db.conn().unwrap().execute("INSERT INTO sessions (id, harness, origin, state, cwd, title, started_at, updated_at) VALUES ('chat', 'claude_code', 'app', 'idle', ?1, 'Also OPS-7', ?2, ?2)", params![scratch.to_string_lossy(), now]).unwrap();
     db.conn().unwrap().execute("INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, head_ref, created_at, updated_at) VALUES ('pr7', 'github', 'pr', 'Add login', 'https://github.com/acme/web/pull/7', 'acme/web', 7, 'open', 'open', 'andrew/eng-12-login', ?1, ?1)", [&now]).unwrap();
     cockpit_core::session_links::SessionLinkService::new(&db).record("chat", "https://github.com/acme/web/pull/7", cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
-    runner.outcomes.lock().unwrap().push(structured(json!({ "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })));
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [{ "identifier": "ENG-12", "title": "Fix login", "url": "https://linear.app/acme/issue/ENG-12", "state": "In Progress" }] })));
 
     let tickets = svc.chat_tickets("chat").unwrap();
     assert_eq!(tickets, [SessionTicket { session_id: "chat".into(), identifier: "ENG-12".into(), url: "https://linear.app/acme/issue/ENG-12".into(), title: "Fix login".into(), state: Some("In Progress".into()) }]);
@@ -348,7 +352,7 @@ fn a_chat_outside_projects_gets_the_linear_tickets_of_its_pull_requests() {
 fn a_project_attaches_the_pull_requests_its_chats_acted_on() {
     let (tmp, db) = crate::test_db();
     let runner = FakeAgentRunner::default();
-    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path())).with_home(tmp.path().into());
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
     let project = WorkItemService::new(&db).create("Review fixes").unwrap();
     let other = WorkItemService::new(&db).create("Elsewhere").unwrap();
     // A chat in a scratch folder: no branch to ask GitHub about, only its transcript's pr-links (real case: 0 resources
@@ -367,4 +371,59 @@ fn a_project_attaches_the_pull_requests_its_chats_acted_on() {
     assert_eq!(report.added.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["https://github.com/acme/server/pull/7149"]);
     assert!(runner.requests.lock().unwrap().is_empty(), "no Linear identifiers: no model call");
     assert!(svc.generate_links(&project.id, None).unwrap().added.is_empty());
+}
+
+#[test]
+fn a_linear_outage_is_an_error_and_never_not_found() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &READY).with_home(tmp.path().into());
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    let pasted = svc.add(&project.id, "https://linear.app/acme/issue/ENG-40/x", None, None).unwrap();
+    let down = || structured(json!({ "available": false, "error": "the Linear tools asked to sign in", "issues": [] }));
+    let unknown_markers = || -> i64 { db.conn().unwrap().query_row("SELECT COUNT(*) FROM kv WHERE k LIKE 'linear.%'", [], |r| r.get(0)).unwrap() };
+
+    // The run could not reach Linear: the caller gets an error with a place to go, and nothing is remembered.
+    runner.outcomes.lock().unwrap().push(down());
+    let err = svc.resolve(&project.id, &pasted.id).unwrap_err();
+    assert_eq!(cockpit_core::remedy::remedy_of(&err), Some(cockpit_core::remedy::Remedy::OpenConnectors), "{err:#}");
+    assert!(format!("{err:#}").contains("asked to sign in"), "{err:#}");
+    runner.outcomes.lock().unwrap().push(down());
+    assert!(svc.candidates("linear", false).is_err());
+    assert_eq!(unknown_markers(), 0, "no unknown marker and no cached empty list");
+
+    // So the next read asks again, and finds it.
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [{ "identifier": "ENG-40", "title": "Session expiry", "url": "https://linear.app/acme/issue/ENG-40" }] })));
+    assert_eq!(svc.resolve(&project.id, &pasted.id).unwrap().label.as_deref(), Some("Session expiry"));
+    // In a project's Generate, an outage is reported as skipped, not as "nothing found".
+    session(&db, "s1", &project.id, "andrew/eng-77-x", "ENG-77");
+    runner.outcomes.lock().unwrap().push(down());
+    let report = svc.generate_links(&project.id, None).unwrap();
+    assert!(report.skipped.iter().any(|s| s.contains("could not be reached")), "{:?}", report.skipped);
+    assert_eq!(db.conn().unwrap().query_row("SELECT COUNT(*) FROM kv WHERE k = 'linear.unknown:ENG-77'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_linear_connector_that_cannot_answer_costs_no_run() {
+    let (tmp, db) = crate::test_db();
+    let runner = FakeAgentRunner::default();
+    let project = WorkItemService::new(&db).create("Login").unwrap();
+    let cases = [
+        (LinearConnectorState::NeedsAuth, Some("claude.ai Linear"), cockpit_core::remedy::Remedy::SignInConnector { name: "claude.ai Linear".into() }),
+        (LinearConnectorState::Failed, Some("linear"), cockpit_core::remedy::Remedy::OpenConnectors),
+        (LinearConnectorState::Missing, None, cockpit_core::remedy::Remedy::OpenConnectors),
+    ];
+    for (state, connector, remedy) in cases {
+        let linear = KnownLinear(LinearReadiness { state, connector: connector.map(str::to_owned) });
+        let svc = ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &linear).with_home(tmp.path().into());
+        let pasted = svc.add(&project.id, "https://linear.app/acme/issue/ENG-41", None, None).unwrap();
+        let err = svc.resolve(&project.id, &pasted.id).unwrap_err();
+        assert_eq!(cockpit_core::remedy::remedy_of(&err), Some(remedy), "{state}: {err:#}");
+        assert!(svc.candidates("linear", true).is_err());
+    }
+    assert!(runner.requests.lock().unwrap().is_empty(), "no run was spent");
+    // Not checked yet: the read runs, and its answer decides.
+    let unchecked = KnownLinear(LinearReadiness { state: LinearConnectorState::Unchecked, connector: None });
+    runner.outcomes.lock().unwrap().push(structured(json!({ "available": true, "issues": [] })));
+    assert!(ProjectSources::new(&db, &runner, fake_gh(tmp.path()), &unchecked).with_home(tmp.path().into()).candidates("linear", true).unwrap().is_empty());
 }

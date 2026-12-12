@@ -23,8 +23,10 @@ export interface PickerRow {
   /** What one session's copy costs; null unless local. */
   mb: number | null;
   estimated: boolean;
-  /** A live session's connector that a reconnect could bring back. */
+  /** A live session's connector that failed: a reconnect could bring it back. */
   reconnect: boolean;
+  /** It needs sign-in: Sign in runs the login from the app (`connectorSignIn`), then the live sessions reconnect it. */
+  signIn: boolean;
 }
 
 /** The rows for a level from `connectorsResolve` asked with that level's ids (and nothing narrower). */
@@ -47,6 +49,7 @@ export function resolvedRows(resolved: ResolvedConnectors, level: OffBy): Picker
         mb: c.per_session_mb,
         estimated: c.estimated,
         reconnect: false,
+        signIn: c.health === "needs_auth",
       };
     });
 }
@@ -83,7 +86,8 @@ export function sessionRows(list: SessionConnector[]): PickerRow[] {
       problem: c.state === "needs_auth" ? "Needs sign-in" : c.state === "failed" ? "Not working" : null,
       mb: c.rss_mb,
       estimated: false,
-      reconnect: c.state === "needs_auth" || c.state === "failed",
+      reconnect: c.state === "failed",
+      signIn: c.state === "needs_auth",
     }));
 }
 

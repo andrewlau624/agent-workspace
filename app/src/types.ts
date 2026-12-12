@@ -27,7 +27,7 @@ export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" 
 
 // cockpit_core::remedy
 /** What the user can do about a failure (`Remedy`); `lib/remedy.ts` turns it into a button. */
-export type Remedy = { action: "link_repository"; repo: string } | { action: "pause_connector"; name: string };
+export type Remedy = { action: "link_repository"; repo: string } | { action: "pause_connector"; name: string } | { action: "sign_in_connector"; name: string } | { action: "open_connectors" };
 /** A failure that did not stop the work it happened in, with its remedy. */
 export interface Problem {
   message: string;

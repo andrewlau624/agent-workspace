@@ -93,3 +93,34 @@ cockpit_core::text_enum!(
     /// Where a cycle stands at a moment: `Current` while `starts_at <= now < ends_at`.
     CyclePhase { Current, Upcoming, Past }
 );
+
+cockpit_core::text_enum!(
+    /// The user's Linear connector as the last connector check found it (`cockpit_agents::connectors`, read by the app).
+    /// `Ready`: one is connected. `NeedsAuth` / `Failed`: every Linear connector is in that state (`connector` names one).
+    /// `Missing`: the check found no Linear connector. `Unchecked`: no check yet, or one that could not tell (not
+    /// checked, pending): the read runs and its own answer says whether Linear was there.
+    LinearConnectorState { Ready, NeedsAuth, Failed, Missing, Unchecked }
+);
+
+/// What a Linear read checks before it spends a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearReadiness {
+    pub state: LinearConnectorState,
+    /// The connector's name as the Claude CLI knows it, when there is one.
+    pub connector: Option<String>,
+}
+
+/// Where the connector check comes from: the app's cached `claude mcp list` (the ops crate does not read the agents
+/// crate's cache itself). Tests give a fixed one.
+pub trait LinearConnector: Send + Sync {
+    fn readiness(&self) -> LinearReadiness;
+}
+
+/// A fixed answer (tests, and callers that never read Linear).
+pub struct KnownLinear(pub LinearReadiness);
+
+impl LinearConnector for KnownLinear {
+    fn readiness(&self) -> LinearReadiness {
+        self.0.clone()
+    }
+}

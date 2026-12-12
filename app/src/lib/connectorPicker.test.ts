@@ -23,6 +23,12 @@ describe("resolvedRows", () => {
       ["context7", true, true, null],
     ]);
     expect(rows.find((r) => r.name === "context7")?.problem).toBe("Not working");
+    expect(rows.some((r) => r.signIn || r.reconnect)).toBe(false);
+  });
+
+  test("a connector that needs sign-in offers Sign in at every level", () => {
+    const rows = resolvedRows(resolved([item("sentry", { health: "needs_auth" })]), "global");
+    expect(rows.map((r) => [r.problem, r.signIn, r.reconnect])).toEqual([["Needs sign-in", true, false]]);
   });
 
   test("the composer (session level) cannot switch on what the project switched off", () => {
@@ -72,13 +78,13 @@ describe("a session's connectors", () => {
   const live = (name: string, over: Partial<SessionConnector> = {}): SessionConnector => ({ name, kind: "remote", state: "available", calls: 0, last_tool: null, last_used_at: null, rss_mb: null, ...over });
   const list = [live("cockpit", { state: "failed" }), live("claude.ai Linear", { state: "failed" }), live("context7", { kind: "local", state: "used", calls: 3, last_tool: "query_docs", rss_mb: 87.6 }), live("sentry", { state: "needs_auth" }), live("playwright", { kind: "local", state: "off" })];
 
-  test("rows say use, offer a reconnect for a broken one, and count only what runs", () => {
+  test("rows say use, offer Reconnect only for a failed one and Sign in for one signed out, and count only what runs", () => {
     const rows = sessionRows(list);
-    expect(rows.map((r) => [r.name, r.on, r.reconnect, r.note])).toEqual([
-      ["claude.ai Linear", true, true, "Not used yet"],
-      ["context7", true, false, "Used 3 times · last: query docs"],
-      ["sentry", true, true, "Not used yet"],
-      ["playwright", false, false, null],
+    expect(rows.map((r) => [r.name, r.on, r.reconnect, r.signIn, r.note])).toEqual([
+      ["claude.ai Linear", true, true, false, "Not used yet"],
+      ["context7", true, false, false, "Used 3 times · last: query docs"],
+      ["sentry", true, false, true, "Not used yet"],
+      ["playwright", false, false, false, null],
     ]);
     expect(totalText(rows, true)).toBe("1 local connector running: 88 MB now");
   });

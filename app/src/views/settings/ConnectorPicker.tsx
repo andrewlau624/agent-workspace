@@ -1,5 +1,6 @@
 // One picker for every level a connector can be switched at: everywhere (a pause), a project, an agent's "only these"
-// list, the composer's "not this time" list, and a live session (switched now, with Reconnect for a broken one). Rows
+// list, the composer's "not this time" list, and a live session (switched now, with Reconnect for a failed one). A
+// connector that needs sign-in has Sign in at every level (lib/connectorSignIn.ts). Rows
 // and switches are lib/connectorPicker.ts; this file asks the backend and writes. See WIRING.md "Connector controls".
 import { useEffect, useState } from "react";
 import type { Session } from "../../types";
@@ -10,6 +11,7 @@ import { connectorName, isOwnServer } from "../../components/brandMarks";
 import { Button, Chip, Dialog, Empty, QueryError } from "../../components/ui";
 import type { ConnectorUsage, PolicyTarget, ResolvedConnectors, ResolveRequest, SessionConnector } from "../../connectorControlsApi";
 import { costText, profileRows, resolvedRows, sessionProblems, sessionRows, totalText, withOff, withOnly, type PickerRow } from "../../lib/connectorPicker";
+import { signedInText, signInConnector } from "../../lib/connectorSignIn";
 import { useQuery } from "../../lib/hooks";
 import "../../styles/settings.css";
 
@@ -93,6 +95,13 @@ export function ConnectorPicker({ target }: { target: PickerTarget }) {
       (e) => (setBusy(null), app.fail(e)),
     );
   };
+  const signIn = (row: PickerRow) => {
+    setBusy(row.name);
+    signInConnector(api, row.name, target.kind === "project" || target.kind === "draft" ? target.cwd : null).then(
+      (job) => (setBusy(null), app.notify(signedInText(row.label, job)), query.reload()),
+      (e) => (setBusy(null), app.fail(e)),
+    );
+  };
   const reconnect = (row: PickerRow) => {
     if (target.kind !== "session") return;
     setBusy(row.name);
@@ -127,6 +136,11 @@ export function ConnectorPicker({ target }: { target: PickerTarget }) {
             </span>
           </span>
           <span className="set-actions">
+            {r.signIn && (
+              <Button busy={busy === r.name} onClick={() => signIn(r)}>
+                Sign in
+              </Button>
+            )}
             {r.reconnect && (
               <Button busy={busy === r.name} onClick={() => reconnect(r)}>
                 Reconnect

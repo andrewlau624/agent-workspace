@@ -34,6 +34,14 @@ pub trait CliRunner: Send + Sync {
     fn run(&self, program: &str, args: &[String], cwd: Option<&Path>) -> Result<CliOutput>;
 }
 
+/// A command `SystemCli` stopped because it ran past its time limit (typed, so a caller can tell waiting too long from failing).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{command} did not finish in {seconds}s")]
+pub struct CliTimedOut {
+    pub command: String,
+    pub seconds: u64,
+}
+
 /// The real `claude` and `gh` on PATH (`$COCKPIT_CLAUDE_PATH` names another `claude`), with a time limit:
 /// `claude mcp list` waits on every server's health check.
 pub struct SystemCli {
@@ -77,7 +85,7 @@ impl CliRunner for SystemCli {
             if started.elapsed() > self.timeout {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("{} {} did not finish in {}s", program.display(), args.join(" "), self.timeout.as_secs());
+                return Err(CliTimedOut { command: format!("{} {}", program.display(), args.join(" ")), seconds: self.timeout.as_secs() }.into());
             }
             std::thread::sleep(Duration::from_millis(40));
         };
@@ -100,6 +108,11 @@ pub fn mask_secrets(text: &str) -> String {
     re(&NAMED, r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*[=:]\s*)\S+").replace_all(&text, "$1•••").into_owned()
 }
 
+/// Known limit: health is read from the words of `claude mcp list` / `get`, which the no-heuristics rule would forbid
+/// if a typed source existed. None does for the user's whole list: neither command has a JSON output (Claude Code
+/// 2.1.332), and the SDK's typed `McpServerStatus.status` exists only inside a running session (`live.rs` uses it there).
+/// Likewise there is no typed signal for "this server cannot register an OAuth client on its own" (no dynamic client
+/// registration): `McpServerStatus` carries only an `error` string, so the app does not offer "add with a client ID".
 fn health_of(status: &str) -> ConnectorHealth {
     let s = status.to_lowercase();
     if s.contains("pending") {
@@ -141,7 +154,7 @@ pub fn parse_list(stdout: &str) -> Vec<Connector> {
     // The status starts at the first " - <mark> " whose mark is one the CLI uses; a target may itself contain " - ".
     let line_re = re(&LINE, r"^(?P<name>[^:]+): (?P<target>.*?) - (?P<status>[✓✔✗✘!⏸⚠\-] .+)$");
     let known = catalog();
-    stdout
+    let mut list = stdout
         .lines()
         .filter_map(|line| {
             let line = line.trim_end();
@@ -157,10 +170,21 @@ pub fn parse_list(stdout: &str) -> Vec<Connector> {
                 return None;
             }
             let (target, transport) = transport_of(target.trim());
-            let catalog_id = known.iter().find(|e| e.kind == CatalogKind::Mcp && (e.id == name.to_lowercase() || e.target.as_deref().is_some_and(|t| t.starts_with("http") && target.starts_with(t)) || e.args.last().is_some_and(|pkg| pkg.contains('/') && target.contains(pkg.trim_end_matches("@latest"))))).map(|e| e.id.clone());
-            Some(Connector { name: name.trim().to_owned(), target: mask_secrets(&target), transport, health: health_of(&status), status_text: status_words(&status), scope: None, scope_text: None, catalog_id })
+            let catalog_id = known.iter().find(|e| e.kind == CatalogKind::Mcp && (e.claude_ai_name.as_deref() == Some(name.trim()) || e.id == name.to_lowercase() || e.target.as_deref().is_some_and(|t| t.starts_with("http") && target.starts_with(t)) || e.args.last().is_some_and(|pkg| pkg.contains('/') && target.contains(pkg.trim_end_matches("@latest"))))).map(|e| e.id.clone());
+            Some(Connector { name: name.trim().to_owned(), target: mask_secrets(&target), transport, health: health_of(&status), status_text: status_words(&status), scope: None, scope_text: None, catalog_id, superseded_by: None })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    mark_superseded(&mut list, &known);
+    list
+}
+
+/// Marks each server that is a catalogue entry whose claude.ai connector is listed too (by the entry's `claude_ai_name`),
+/// other than that connector itself.
+fn mark_superseded(list: &mut [Connector], known: &[CatalogEntry]) {
+    let natives: Vec<(String, String)> = known.iter().filter_map(|e| Some((e.id.clone(), e.claude_ai_name.clone()?))).filter(|(_, native)| list.iter().any(|c| &c.name == native)).collect();
+    for c in list.iter_mut() {
+        c.superseded_by = natives.iter().find(|(id, native)| c.catalog_id.as_deref() == Some(id.as_str()) && &c.name != native).map(|(_, native)| native.clone());
+    }
 }
 
 fn scope_of(text: &str) -> ConnectorScope {
@@ -314,6 +338,18 @@ pub fn save_cache(path: &Path, list: &ConnectorList) -> Result<()> {
     Ok(())
 }
 
+/// The server that is catalogue entry `id` in `list`, in its best state (connected, then needs sign-in, then failed, then
+/// any other), when the list has one. Several servers can be one entry (a claude.ai connector and a local one).
+pub fn catalog_connector<'l>(list: &'l ConnectorList, id: &str) -> Option<&'l Connector> {
+    let rank = |h: ConnectorHealth| match h {
+        ConnectorHealth::Connected => 0,
+        ConnectorHealth::NeedsAuth => 1,
+        ConnectorHealth::Failed => 2,
+        ConnectorHealth::Pending | ConnectorHealth::NotChecked | ConnectorHealth::Disabled | ConnectorHealth::Unknown => 3,
+    };
+    list.connectors.iter().filter(|c| c.catalog_id.as_deref() == Some(id)).min_by_key(|c| rank(c.health))
+}
+
 /// The list `save_cache` kept; `None` when there is none or it no longer reads.
 pub fn load_cache(path: &Path) -> Option<ConnectorList> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
@@ -408,7 +444,7 @@ impl<'a> ConnectorService<'a> {
         let dir = self.dir(cwd)?;
         let out = self.claude(&args, &dir)?;
         anyhow::ensure!(out.ok, "{}", out.message());
-        self.remember(&[Connector { name: req.name.trim().to_owned(), target: String::new(), transport: req.transport, health: ConnectorHealth::Unknown, status_text: String::new(), scope: None, scope_text: None, catalog_id: None }])?;
+        self.remember(&[Connector { name: req.name.trim().to_owned(), target: String::new(), transport: req.transport, health: ConnectorHealth::Unknown, status_text: String::new(), scope: None, scope_text: None, catalog_id: None, superseded_by: None }])?;
         Ok(ConnectorChange { name: req.name.trim().to_owned(), scope: Some(scope), command: shown("claude", &args), message: mask_secrets(out.stdout.trim()) })
     }
 
@@ -419,6 +455,17 @@ impl<'a> ConnectorService<'a> {
             (CatalogKind::Mcp, Some(transport), Some(target)) => self.add(&AddConnector { name: entry.id, transport, target, args: entry.args, env: Default::default(), headers: Default::default(), scope }, cwd),
             _ => bail!("{} is connected through its own CLI: run `{}` in a terminal", entry.name, entry.add_command),
         }
+    }
+
+    /// Runs `claude mcp login <name>`: the CLI opens the browser for the server's OAuth sign-in and returns when it is
+    /// done (it has no other flags but `--no-browser`, which asks for a pasted URL and so is not for the app). The caller
+    /// gives a `cli` with a time limit long enough for a person to sign in.
+    pub fn login(&self, name: &str, cwd: Option<&Path>) -> Result<ConnectorChange> {
+        let args: Vec<String> = vec!["mcp".into(), "login".into(), name.to_owned()];
+        let dir = self.dir(cwd)?;
+        let out = self.claude(&args, &dir)?;
+        anyhow::ensure!(out.ok, "{}", out.message());
+        Ok(ConnectorChange { name: name.to_owned(), scope: None, command: shown("claude", &args), message: mask_secrets(out.stdout.trim()) })
     }
 
     /// Runs `claude mcp remove`. Without a scope the CLI removes it from whichever scope has it.
@@ -527,6 +574,26 @@ mod tests {
         assert_eq!(list[7].target, "npx -y mcp-remote@latest https://mcp.unframer.co/mcp?id=•••&secret=•••");
         // claude.ai's own connectors are matched to the catalogue by their URL.
         assert_eq!((list[3].catalog_id.as_deref(), list[4].catalog_id.as_deref()), (Some("linear"), Some("notion")));
+    }
+
+    #[test]
+    fn a_claude_ai_connector_replaces_the_suggestion_and_marks_a_local_copy() {
+        let (_dir, db) = db();
+        let cli = FakeCli::default();
+        // claude.ai's Slack is listed under its own URL; it is the catalogue's Slack by the entry's `claude_ai_name`.
+        let list = parse_list("claude.ai Slack: https://slack.example/mcp - ✔ Connected\nslack: https://mcp.slack.com/mcp (HTTP) - ✘ Failed to connect\nclaude.ai Notion: https://mcp.notion.com/mcp - ! Needs authentication\nsentry: https://mcp.sentry.dev/mcp (HTTP) - ✘ Failed to connect\n");
+        let of = |name: &str| list.iter().find(|c| c.name == name).unwrap();
+        assert_eq!((of("claude.ai Slack").catalog_id.as_deref(), of("claude.ai Slack").superseded_by.as_deref()), (Some("slack"), None));
+        assert_eq!((of("slack").catalog_id.as_deref(), of("slack").superseded_by.as_deref()), (Some("slack"), Some("claude.ai Slack")));
+        assert_eq!(of("sentry").superseded_by, None, "Sentry has no claude.ai connector in the catalogue");
+        let catalog = ConnectorService::new(&db, &cli).catalog(&list, &GithubConnector::default());
+        let slack = catalog.iter().find(|c| c.entry.id == "slack").unwrap();
+        assert_eq!((slack.installed, slack.installed_as.as_deref()), (true, Some("claude.ai Slack")), "not suggested again");
+        // The best of several servers of one entry decides what a read through it can expect.
+        let cached = ConnectorList { connectors: list.clone(), github: GithubConnector::default(), catalog: vec![], cwd: None, checked_at: "t".into() };
+        assert_eq!(catalog_connector(&cached, "slack").map(|c| c.name.as_str()), Some("claude.ai Slack"));
+        assert_eq!(catalog_connector(&cached, "notion").map(|c| c.health), Some(ConnectorHealth::NeedsAuth));
+        assert!(catalog_connector(&cached, "linear").is_none());
     }
 
     #[test]

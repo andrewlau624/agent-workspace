@@ -19,7 +19,7 @@ use strum::{Display, EnumString};
 text_enum!(SessionConnectorState { Available, Used, Off, NeedsAuth, Failed });
 
 /// The SDK's `McpServerStatus.status` (`connected | failed | needs-auth | pending | disabled`) as a state.
-fn state_of(status: &str) -> SessionConnectorState {
+pub(super) fn state_of(status: &str) -> SessionConnectorState {
     match status {
         "disabled" => SessionConnectorState::Off,
         "needs-auth" => SessionConnectorState::NeedsAuth,
