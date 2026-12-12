@@ -184,7 +184,7 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
     };
     let session = shape(SessionLauncher::new(&agents).launch(spec).await.map(|launched| launched.session))?;
     if let Some(project) = &session.work_item_id {
-        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone());
+        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone(), crate::ops::Joined::AtStart);
     }
     Ok(session)
 }
