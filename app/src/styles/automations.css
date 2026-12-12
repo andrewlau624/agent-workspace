@@ -16,6 +16,10 @@
 .auto-new .input { flex: 1; }
 
 .run-row { cursor: pointer; }
+
+/* The list's 30-day spend: a quiet line next to the state word. */
+.auto-end { display: inline-flex; align-items: center; gap: var(--space-2); }
+.auto-spark { width: var(--space-7); height: var(--icon-sm); color: var(--ink-3); }
 .run-cost { font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
