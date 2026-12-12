@@ -41,6 +41,9 @@ import type {
   SessionInspection,
   SettingChange,
   LinkedRepo,
+  RepoSetup,
+  SetupStep,
+  WorktreeSetup,
   NewNote,
   PermissionMode,
   NewProject,
@@ -298,6 +301,14 @@ export interface Backend {
   repoRemove(repo: string): Promise<void>;
   /** Linked repos with their last sync and its error, and the state of the last sync as a whole. */
   githubStatus(): Promise<GithubStatus>;
+  /** The repo's setup recipe; no steps when it has none. */
+  repoSetupGet(repo: string): Promise<RepoSetup>;
+  /** Replaces the repo's recipe. An empty step is refused. */
+  repoSetupSet(repo: string, steps: SetupStep[]): Promise<RepoSetup>;
+  /** How the setup went in each worktree of the project. */
+  worktreeSetups(workItemId: string): Promise<WorktreeSetup[]>;
+  /** Queues a worktree's setup again (refused while it is pending or running). */
+  worktreeSetupRetry(workspaceId: string): Promise<WorktreeSetup>;
   /** Creates the item's worktree, or returns the one it already has. */
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
   /** The current check runs of the project's pull requests, running ones included. */
@@ -541,6 +552,10 @@ const real: Backend = {
   repoList: () => invoke("repo_list"),
   repoRemove: (repo) => invoke("repo_remove", { repo }),
   githubStatus: () => invoke("github_status"),
+  repoSetupGet: (repo) => invoke("repo_setup_get", { repo }),
+  repoSetupSet: (repo, steps) => invoke("repo_setup_set", { repo, steps }),
+  worktreeSetups: (workItemId) => invoke("worktree_setups", { workItemId }),
+  worktreeSetupRetry: (workspaceId) => invoke("worktree_setup_retry", { workspaceId }),
   workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
   workItemPullRequests: (workItemId) => invoke("work_item_pull_requests", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),

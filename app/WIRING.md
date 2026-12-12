@@ -120,6 +120,7 @@ and failures go to the `errors` table.
 | github | 30 s | first pass only: `work_graph::warm` (reads Home's grouping once so each chat's own branch is cached, below); `chat_links::refresh`; `ops::github_poll`: `GithubService::sync` (no repos configured: nothing); then `check_watches::settle` (below) |
 | drain | 5 min (first after 1 min) | `learn::process`, then `insight::process` (`skills ingest`, `brag process`). These call a model. |
 | collect | 30 min (first after 3 min) | `insight::collect` (`brag collect`, `skills outcomes`; `gh`, read-only) |
+| setup | 5 s | `ops::setup_pass`: `RepoSetupService::run_pending` runs the queued worktree setups one after another (first pass: `fail_interrupted` fails the ones left running when the app quit) |
 
 ### Waiting on CI (`check_watches.rs`, `cockpit_agents::check_watch`)
 
@@ -203,6 +204,11 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `repoList(): Promise<LinkedRepo[]>` → `repo_list`.
 - `repoRemove(repo: string): Promise<void>` → `repo_remove`: stops polling `owner/name`; projects and worktrees stay.
 - `githubStatus(): Promise<GithubStatus>` → `github_status`: per-repo last sync, last error and open-item count, the gh login, and the error that stopped the last sync as a whole.
+- Setup recipe (`cockpit_ops::repo_setup`, ops migration 009; stored in the app's DB keyed by repo as `Workspace::repo` names it, never in the repo): steps in order, each `run` (the app runs it in each new worktree of the repo) or `tell` (a session in the repo is told it at start).
+  - `repoSetupGet(repo)` → `repo_setup_get`, `repoSetupSet(repo, steps)` → `repo_setup_set` (empty step refused). Settings → Repositories, a repo's "…" → "Setup recipe" (`views/settings/RepoSetup.tsx`). "Suggest from repo" adds `terminalCommands` (the "Run…" suggestions: package.json scripts, Makefile targets) as `tell` steps; the user switches the ones to run.
+  - `WorkspaceService::create` queues the `run` steps for a worktree it cuts (never the user's own worktree); `remove` forgets the setup. The background `setup` job runs them with `$SHELL -c` in the worktree (login-shell env captured at boot), 15 min per step, every step whatever the last did: `ok`, `partial` or `failed`, with a 16 KB output tail. A failed or partial setup is a problem (`record_problem`, origin `worktree.setup`) on the project and the newest live session in the worktree, with remedy `retry_setup` ("Retry setup" → `worktreeSetupRetry`).
+  - `worktreeSetups(workItemId)` → `worktree_setups`; `worktreeSetupRetry(workspaceId)` → `worktree_setup_retry` (refused while pending or running). The project overview's "Worktree setup" section (`views/project/WorktreeSetups.tsx`) shows each worktree's state, its log and "Run again"; it reloads on the `worktree_setups` topic.
+  - At session start, `tell` steps and how the `run` steps went in that worktree go into the start context: a project session through `WorkItemService::session_brief`, for its repo and its project's other worktrees; a session outside a project through `ProjectContext::repo_notes` (`ProjectHost`: the place's repo, else the repo `cwd` is in).
 - `githubSync(): Promise<SyncReport>` (changed): only open issues / pull requests (authored, assigned, review-requested) are tracked; tracked ones that close or merge turn done; `errors` lists repos that failed.
 - `workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>` (changed): "Run now" for a GitHub-triggered workflow, on the chosen project.
 - `GithubEventKind` gains `merged | closed | reopened`. Inline review comments that arrive together start one workflow run per pull request, not one per comment.

@@ -27,6 +27,10 @@ export function remedyAction(remedy: Remedy, fail: (error: unknown) => void): Re
     }
     case "open_connectors":
       return { label: "Open connectors", run: open({ view: "settings", section: "connectors" }) };
+    case "retry_setup": {
+      const id = remedy.workspace_id;
+      return { label: "Retry setup", run: () => void api.worktreeSetupRetry(id).catch(fail) };
+    }
     default: {
       const unknown: never = remedy;
       throw new Error(`no action for remedy ${String(unknown)}`);

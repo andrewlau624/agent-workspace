@@ -16,6 +16,8 @@ pub enum Remedy {
     SignInConnector { name: String },
     /// Open Settings → Connectors: the connector a read needs is missing or not working, and nothing narrower fixes it.
     OpenConnectors,
+    /// Run the setup recipe of the worktree `workspace_id` again (`cockpit_ops::repo_setup::RepoSetupService::retry`).
+    RetrySetup { workspace_id: String },
 }
 
 /// An error that says what to do about it.

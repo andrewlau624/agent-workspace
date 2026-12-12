@@ -3,11 +3,14 @@
 //! hand a `ProjectHost` to it.
 use super::service::WorkItemService;
 use crate::config::Config;
+use crate::exec;
+use crate::repo_setup::RepoSetupService;
 use crate::workspaces::{CreateWorktree, WorkspaceService};
 use anyhow::{Context, Result};
 use cockpit_core::project::{ProjectContext, SessionBrief, SessionPlace, Worktree, Worktrees};
 use cockpit_core::Db;
 use std::path::Path;
+use std::process::Command;
 
 pub struct ProjectHost {
     db: Db,
@@ -45,6 +48,22 @@ impl ProjectContext for ProjectHost {
 
     fn brief(&self, project_id: &str, place: &SessionPlace) -> Result<SessionBrief> {
         WorkItemService::new(&self.db).session_brief(project_id, place)
+    }
+
+    fn repo_notes(&self, cwd: &Path, place: &SessionPlace) -> Result<Option<String>> {
+        let repo = match &place.repo {
+            Some(repo) => repo.clone(),
+            None => {
+                // A folder outside git has no repo, so no recipe: not a failure.
+                let top = exec::run(Command::new("git").arg("-C").arg(cwd).args(["rev-parse", "--show-toplevel"]), None)?;
+                if !top.success() {
+                    return Ok(None);
+                }
+                WorkspaceService::repo_label(Path::new(top.stdout.trim()))
+            }
+        };
+        let lines = RepoSetupService::new(&self.db).brief_lines(&[(repo, place.workspace_id.clone())])?;
+        Ok((!lines.is_empty()).then(|| lines.join("\n")))
     }
 }
 

@@ -1,8 +1,10 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
 use super::types::{ActivityItem, Check, ChecksOutcome, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
+use crate::repo_setup::RepoSetupService;
 use crate::repos::RepoService;
 use crate::workspaces::service::{branch_for, slug};
+use crate::workspaces::store::WorkspaceStore;
 use crate::workspaces::types::WorkItemRef;
 use crate::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use anyhow::{bail, ensure, Context, Result};
@@ -633,6 +635,14 @@ impl<'a> WorkItemService<'a> {
             let warning = place.warnings.iter().map(|w| w.message.as_str()).collect::<Vec<_>>().join("; ");
             lines.push(format!("Setting up the project's worktrees failed: {warning}. Tell me before working around it."));
         }
+        // Each repo's setup recipe: the session's own repo first, then the project's other worktrees.
+        let mut repos: Vec<(String, Option<String>)> = place.repo.iter().map(|r| (r.clone(), place.workspace_id.clone())).collect();
+        for workspace in (WorkspaceStore { db: self.db }).list(Some(&project.id))? {
+            if let Some(repo) = workspace.repo.filter(|r| !repos.iter().any(|(seen, _)| seen == r)) {
+                repos.push((repo, Some(workspace.id)));
+            }
+        }
+        lines.extend(RepoSetupService::new(self.db).brief_lines(&repos)?);
         lines.push("When you create or find something that belongs to this project (a pull request, an issue or ticket, a document, a link, including ones my messages point to), add it with the cockpit `link_to_project` tool.".to_owned());
         for member in self.store.members(&project.id)?.iter().filter(|m| m.body.as_deref().is_some_and(|b| !b.trim().is_empty())) {
             let body: String = member.body.as_deref().unwrap_or_default().chars().take(TICKET_CHARS).collect();
@@ -811,6 +821,7 @@ fn work_item_env(project: &WorkItem) -> BTreeMap<String, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::repo_setup::{SetupStep, SetupStepKind};
     use crate::test_db;
     use crate::work_items::types::{ActivityKind, WorkItemStatus};
     use crate::workspaces::service::tests::temp_repo;
@@ -1321,10 +1332,14 @@ pub(crate) mod tests {
 
         // Once the clone is linked the session runs in the pull request's worktree, and is told where it is.
         RepoService::new(&db).add(&github_clone(dir.path(), "acme/web", &["feat/keyset"])).unwrap();
+        // The repo's setup recipe: its notes are told, and the worktree made now has its setup queued.
+        let recipe = [SetupStep { kind: SetupStepKind::Run, text: "bun install".into() }, SetupStep { kind: SetupStepKind::Tell, text: "Test with `bun test src`.".into() }];
+        RepoSetupService::new(&db).set("acme/web", &recipe).unwrap();
         let place = svc.place(&config_in(dir.path()), &project.id, true).unwrap();
         let worktree = place.cwd.clone().unwrap();
         let text = svc.session_brief(&project.id, &place).unwrap().text;
         assert!(text.contains(&format!("You are in {worktree}, a worktree on branch `feat/keyset`.")) && !text.contains("scratch") && !text.contains("failed"), "{text}");
+        assert!(text.contains("My setup notes for acme/web:\n- Test with `bun test src`.\n- The app runs `bun install` in each new worktree of acme/web: in ") && text.contains("still running"), "{text}");
         // What a session of the project links joins it; one already in another project stays there; a session outside any project cannot link.
         session(&db, "s-in");
         SessionService::new(&db).set_work_item("s-in", Some(&project.id)).unwrap();

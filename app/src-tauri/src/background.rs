@@ -1,6 +1,6 @@
 //! The loop the app runs while it is open (there is no daemon): attention banners and the dock badge every couple of
 //! seconds, the workflow scheduler and the GitHub poll (then the sessions waiting on checks) about every 30 s, the model-backed
-//! learn/brag drains every few minutes, due session retries every 15 s, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
+//! learn/brag drains every few minutes, due session retries every 15 s, queued worktree setups every 5 s, and the GitHub-backed brag/skills collection every half hour. Deadlines are wall-clock times, so after the Mac wakes
 //! everything that came due during sleep runs on the next pass. The first GitHub pass also reads Home's grouping once, so
 //! the git it needs is cached before Home asks.
 use cockpit_core::Db;
@@ -15,6 +15,8 @@ const PASS: Duration = Duration::from_secs(2);
 /// Stopped sessions whose retry is due are resumed this soon after (a rate limit's reset, a backoff).
 const RETRY_EVERY: Duration = Duration::from_secs(15);
 const TICK_EVERY: Duration = Duration::from_secs(30);
+/// Queued worktree setups are picked up this soon after the worktree is made.
+const SETUP_EVERY: Duration = Duration::from_secs(5);
 /// The drains call a model: not more often than this, and never two at once.
 const DRAIN_EVERY: Duration = Duration::from_secs(5 * 60);
 const FIRST_DRAIN_AFTER: Duration = Duration::from_secs(60);
@@ -82,6 +84,7 @@ pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
         let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db, retry_app, github_app) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone(), app.clone(), app.clone());
         let warmed = AtomicBool::new(false);
+        let (setup_db, setup_started) = (db.clone(), AtomicBool::new(false));
         [
             Job::new("retry", RETRY_EVERY, Duration::ZERO, move || crate::agents::retry_due(&retry_app)),
             Job::new("tick", TICK_EVERY, Duration::ZERO, move || crate::ops::tick(&tick_app, &tick_db)),
@@ -107,6 +110,8 @@ pub fn spawn(app: AppHandle, db: Db) {
                 learn.and(insight).and(tickets)
             }),
             Job::new("collect", COLLECT_EVERY, FIRST_COLLECT_AFTER, move || crate::insight::collect(&collect_db)),
+            // A worktree's setup recipe (install dependencies) runs soon after the worktree is made; one at a time.
+            Job::new("setup", SETUP_EVERY, Duration::ZERO, move || crate::ops::setup_pass(&setup_db, !setup_started.swap(true, Ordering::SeqCst))),
             Job::new("prune", PRUNE_EVERY, FIRST_PRUNE_AFTER, move || crate::maintenance::prune(&prune_db).map(|_| ())),
         ]
     };

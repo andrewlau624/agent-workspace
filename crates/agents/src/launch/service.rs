@@ -13,7 +13,7 @@ use crate::service::{cockpit_mcp_servers, AgentService, COCKPIT_MCP_ORIGIN};
 use crate::types::StartOpts;
 use anyhow::{Context, Result};
 use cockpit_core::attention::record_problem;
-use cockpit_core::project::{ProjectContext, SessionPlace, SessionStarter, StartRequest};
+use cockpit_core::project::{ProjectContext, SessionBrief, SessionPlace, SessionStarter, StartRequest};
 use cockpit_core::sessions::{LaunchedRow, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use cockpit_core::remedy::Problem;
@@ -159,6 +159,8 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
             let here = SessionPlace { cwd: (!scratch).then(|| cwd.to_string_lossy().into_owned()), additional_dirs: unique(&[&project_dirs, &extra_dirs]), warnings: warnings.clone(), ..place.clone() };
             Some(project.brief(project_id, &here)?)
         }
+        // A session outside any project that works in a repo is told the repo's setup notes.
+        None if !scratch => project.repo_notes(&cwd, &place)?.map(|text| SessionBrief { text, env: Default::default() }),
         None => None,
     };
     let mut env = brief.as_ref().map(|b| b.env.clone()).unwrap_or_default();
@@ -479,7 +481,7 @@ mod tests {
         std::fs::create_dir_all(&main).unwrap();
         std::fs::create_dir_all(&docs).unwrap();
         let place = SessionPlace { cwd: Some(main.to_string_lossy().into()), repo: Some("acme/web".into()), branch: Some("feat/x".into()), workspace_id: Some("ws1".into()), additional_dirs: vec![docs.to_string_lossy().into()], warnings: vec![] };
-        let project: Arc<dyn ProjectContext> = Arc::new(FixedProjects { places: HashMap::from([("p1".to_owned(), place)]), workspaces: HashMap::new() });
+        let project: Arc<dyn ProjectContext> = Arc::new(FixedProjects { places: HashMap::from([("p1".to_owned(), place.clone())]), workspaces: HashMap::from([("ws1".to_owned(), place)]) });
         let reopen = (db.clone(), project.clone());
         let claude = ClaudeAdapter::new(dir.path().join("projects"), sidecar).with_reopen_params(Arc::new(move |id| reopen_params(&reopen.0, reopen.1.as_ref(), id)));
         let service = Arc::new(AgentService::new(db.clone(), project, Some(Arc::new(claude)), vec![]));
@@ -519,6 +521,15 @@ mod tests {
         assert_eq!((row.work_item_id.as_deref(), row.workspace_id.as_deref(), row.repo.as_deref(), row.branch.as_deref(), row.state), (Some("p1"), Some("ws1"), Some("acme/web"), Some("feat/x"), SessionState::Working));
         let record = store::get(&rig.db, &row.id).unwrap().unwrap();
         assert_eq!((record.env.get("MINE").map(String::as_str), record.project_dirs.len(), record.extra_dirs.len()), (Some("1"), 1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_session_outside_a_project_is_told_its_repos_setup_notes() {
+        let mut rig = rig();
+        let spec = LaunchSpec { workspace_id: Some("ws1".into()), ..LaunchSpec::new(Harness::ClaudeCode, "go") };
+        SessionLauncher::new(&rig.service).launch(spec).await.unwrap();
+        let start = next(&mut rig.peer, "start").await;
+        assert_eq!(start["context"], json!("Notes for acme/web."));
     }
 
     #[tokio::test]

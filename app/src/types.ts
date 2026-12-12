@@ -23,11 +23,11 @@ export interface DbChanged {
   topics: string[];
 }
 /** The tables views declare they read (useQuery), so a change to any other table does not reload them. */
-export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources" | "session_pr_links" | "session_tickets" | "github_repos";
+export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources" | "session_pr_links" | "session_tickets" | "github_repos" | "worktree_setups";
 
 // cockpit_core::remedy
 /** What the user can do about a failure (`Remedy`); `lib/remedy.ts` turns it into a button. */
-export type Remedy = { action: "link_repository"; repo: string } | { action: "pause_connector"; name: string } | { action: "sign_in_connector"; name: string } | { action: "open_connectors" };
+export type Remedy = { action: "link_repository"; repo: string } | { action: "pause_connector"; name: string } | { action: "sign_in_connector"; name: string } | { action: "open_connectors" } | { action: "retry_setup"; workspace_id: string };
 /** A failure that did not stop the work it happened in, with its remedy. */
 export interface Problem {
   message: string;
@@ -494,6 +494,31 @@ export interface GithubStatus {
   login: string | null;
   last_synced_at: string | null;
   last_error: string | null; // a failure that stopped the whole sync (gh missing, not logged in, bad config.toml)
+}
+
+// cockpit_ops::repo_setup
+/** `run`: the app runs it in each new worktree of the repo. `tell`: a session in the repo is told it at start. */
+export type SetupStepKind = "run" | "tell";
+export type SetupState = "pending" | "running" | "ok" | "failed" | "partial";
+export interface SetupStep {
+  kind: SetupStepKind;
+  text: string; // run: a shell command; tell: a line for the agent
+}
+export interface RepoSetup {
+  repo: string; // as Workspace.repo names it: owner/name, else the clone's folder name
+  steps: SetupStep[];
+}
+/** The run of a recipe's `run` steps in one worktree the app made. */
+export interface WorktreeSetup {
+  workspace_id: string;
+  repo: string;
+  path: string;
+  work_item_id: string | null;
+  state: SetupState;
+  output: string; // the tail of what the steps printed
+  queued_at: string;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 // cockpit_core::nav::NavTarget: where the UI goes for a search hit or a catch-up entry

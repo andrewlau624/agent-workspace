@@ -15,6 +15,7 @@ import type { LinkedRepo, MemoryUsage, NotificationLevel, PermissionMode } from 
 import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
+import { RepoSetupEditor } from "./settings/RepoSetup";
 import { UsageSection } from "./settings/Usage";
 
 /** How often the memory line is read while Settings is open. One syscall per process: cheap. */
@@ -246,6 +247,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
   const status = useQuery(() => api.githubStatus(), []);
   const [syncing, setSyncing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  const [recipe, setRecipe] = useState<string | null>(null);
   const [act, adding] = useAction(app.fail);
 
   const sync = async (key: string) => {
@@ -375,11 +377,13 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
                 <span className="row-end">
                   <Menu
                     items={[
+                      { label: "Setup recipe", icon: "sliders", onSelect: () => setRecipe(r.repo) },
                       { label: "Sync now", icon: "refresh", disabled: syncing !== null, onSelect: () => void sync(r.repo) },
                       { label: "Remove", icon: "trash", danger: true, onSelect: () => remove(r) },
                     ]}
                   />
                 </span>
+                {recipe === r.repo && <RepoSetupEditor repo={r} fail={app.fail} onClose={() => setRecipe(null)} />}
               </li>
             );
           })}

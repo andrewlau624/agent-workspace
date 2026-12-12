@@ -1,6 +1,7 @@
 use super::store::WorkspaceStore;
 use super::types::{CreateWorktree, WorkItemRef, Workspace};
 use crate::exec;
+use crate::repo_setup::RepoSetupService;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::sessions::{Session, SessionService};
 use cockpit_core::types::{SessionOrigin, SessionState, WorkspaceKind};
@@ -254,6 +255,8 @@ impl<'a> WorkspaceService<'a> {
             created_at: cockpit_core::now(),
         };
         self.store.insert(&workspace)?;
+        // The repo's setup recipe runs in the background (`RepoSetupService::run_pending`): a session can start now.
+        RepoSetupService::new(self.store.db).queue(&workspace)?;
         Ok(workspace)
     }
 
@@ -307,6 +310,7 @@ impl<'a> WorkspaceService<'a> {
                 remove_if_empty(parent)?;
             }
         }
+        RepoSetupService::new(self.store.db).forget(&workspace.id)?;
         self.store.delete(&workspace.id)?;
         Ok(workspace)
     }
