@@ -83,6 +83,8 @@ pub fn run() {
             attention::attention_list,
             attention::attention_mark_seen,
             attention::attention_dismiss,
+            attention::notification_level,
+            attention::notification_level_set,
             commands::session_set_project,
             commands::search,
             commands::artifacts_list,

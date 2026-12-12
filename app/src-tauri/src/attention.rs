@@ -3,7 +3,7 @@ use crate::ops::blocking;
 use crate::types::CmdError;
 use cockpit_agents::connectors::ConnectorHealthSource;
 use cockpit_agents::timing::HeldCallSource;
-use cockpit_core::attention::{AttentionItem, AttentionSource, Subject};
+use cockpit_core::attention::{AttentionItem, AttentionSource, NotificationLevel, Subject};
 use cockpit_core::Db;
 use cockpit_ops::attention::FeedService;
 use tauri::State;
@@ -31,6 +31,20 @@ pub async fn attention_list(db: State<'_, Db>) -> Result<Vec<AttentionItem>, Cmd
 pub async fn attention_dismiss(db: State<'_, Db>, keys: Vec<String>) -> Result<(), CmdError> {
     let db = db.inner().clone();
     blocking(move || with_app_sources(|extra| FeedService::new(&db, extra).dismiss(&keys))).await
+}
+
+/// Which news gets a macOS banner (Settings → Notifications).
+#[tauri::command]
+pub async fn notification_level(db: State<'_, Db>) -> Result<NotificationLevel, CmdError> {
+    let db = db.inner().clone();
+    blocking(move || FeedService::new(&db, &[]).notification_level()).await
+}
+
+/// Sets it; the notify loop reads it on its next pass.
+#[tauri::command]
+pub async fn notification_level_set(db: State<'_, Db>, level: NotificationLevel) -> Result<NotificationLevel, CmdError> {
+    let db = db.inner().clone();
+    blocking(move || FeedService::new(&db, &[]).set_notification_level(level).map(|()| level)).await
 }
 
 /// The user has `subject` open (a session, a project's overview, an automation, a settings section, Home).

@@ -1,7 +1,7 @@
 use super::sources::OPS_SOURCES;
 use crate::work_items::WorkItemService;
 use anyhow::Result;
-use cockpit_core::attention::{AttentionItem, AttentionService, AttentionSource, Subject, CORE_SOURCES};
+use cockpit_core::attention::{AttentionItem, AttentionService, AttentionSource, NotificationLevel, Subject, CORE_SOURCES};
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 
@@ -47,6 +47,14 @@ impl<'a> FeedService<'a> {
 
     pub fn mark_notified(&self, key: &str) -> Result<()> {
         self.with(|feed| feed.mark_notified(key))
+    }
+
+    pub fn notification_level(&self) -> Result<NotificationLevel> {
+        self.with(|feed| feed.notification_level())
+    }
+
+    pub fn set_notification_level(&self, level: NotificationLevel) -> Result<()> {
+        self.with(|feed| feed.set_notification_level(level))
     }
 }
 

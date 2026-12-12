@@ -20,6 +20,7 @@ const SCREENS = [
   ["automations", "#/automations"],
   ["settings", "#/settings"],
   ["settings-appearance", "#/settings/appearance"],
+  ["settings-notifications", "#/settings/notifications"],
   ["settings-memory", "#/settings/memory"],
   ["settings-about", "#/settings/about"],
   ["settings-usage", "#/settings/usage"],
