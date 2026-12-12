@@ -1,7 +1,7 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
 import { toolLabel } from "./tools";
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, StopCause, WorkItem, WorkflowRun, WorkflowTrigger, WorkRows } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, SleepCause, StartedBy, StopCause, WorkItem, WorkflowRun, WorkflowTrigger, WorkRows } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
 export type RailItem = "home" | "work" | "automations" | "more";
@@ -131,11 +131,32 @@ export function runningCallLine(s: Session, now = Date.now()): string | null {
 }
 /** A running call's summary is cut to this: Home's row end does not shrink. */
 const CALL_SUMMARY_CHARS = 32;
-/** The one quiet line a session's row says about it when nothing live does: the call its turn waits on, what still runs in the background, or how it stopped. */
+/** The app closed its process to save memory and it reopens when the user sends. Only an idle session reads so: a failed or done one keeps saying that. */
+export const sleeping = (s: Session) => s.sleep != null && s.state === "idle";
+/** The one quiet line a session's row says about it when nothing live does: the call its turn waits on, what still runs in the background, how it stopped, or that it sleeps. */
 export const sessionNote = (s: Session, now = Date.now()): string | null => {
   const stop = openStop(s);
-  return runningCallLine(s, now) ?? backgroundLine(s, now) ?? (stop ? stopLine(stop) : null);
+  return runningCallLine(s, now) ?? backgroundLine(s, now) ?? (stop ? stopLine(stop) : null) ?? (sleeping(s) ? "Sleeping" : null);
 };
+
+/** Why it sleeps, for a tooltip. */
+export const SLEEP_CAUSE_LABEL: Record<SleepCause, string> = { idle: "Closed after resting past the idle-close setting", cap: "Closed because more sessions were live than the cap allows" };
+
+/** A session's origin as a filter sees it: what started it, or `unknown` for a session recorded before the app kept that. */
+export type Origin = StartedBy | "unknown";
+export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
+/** The filter menu's names, in its order. */
+export const ORIGIN_LABEL: Record<Origin, string> = { user: "You", project: "Projects", child: "Children", fork: "Forks", automation: "Automations", terminal: "Terminal", cli: "CLI", unknown: "Unknown" };
+export const ORIGINS = Object.keys(ORIGIN_LABEL) as Origin[];
+/** "Started by you": where a session came from, in the header. */
+export const ORIGIN_LINE: Record<Origin, string> = { user: "Started by you", project: "From a project", cli: "From the CLI", child: "Started by another session", fork: "Forked", automation: "From an automation", terminal: "From a terminal", unknown: "Unknown origin" };
+/** The header's origin line; a child or fork names the session it came from (`parent`: its title) when that is known. */
+export function originLine(s: Session, parent: string | null): string {
+  if (parent && s.started_by === "child") return `Child of ${parent}`;
+  if (parent && s.started_by === "fork") return `Forked from ${parent}`;
+  return ORIGIN_LINE[originOf(s)];
+}
+
 export const worstMark = (marks: Mark[]): Mark => MARK_ORDER.find((m) => marks.includes(m)) ?? "ready";
 
 export type Tone = "accent" | "run" | "ok" | "neutral" | "danger";

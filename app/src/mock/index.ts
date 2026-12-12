@@ -358,7 +358,8 @@ const liveMock = createLiveMock({
   push,
   setState: (sid, to) => {
     const ses = state.sessions.find((x) => x.id === sid);
-    if (ses) Object.assign(ses, { state: to, updated_at: nowIso() });
+    // A sleeping session reopens once it works again: the backend clears its sleep record then.
+    if (ses) Object.assign(ses, { state: to, updated_at: nowIso(), sleep: to === "working" ? null : ses.sleep });
     changed();
   },
   cwdOf: (sid) => state.sessions.find((x) => x.id === sid)?.cwd ?? null,
@@ -510,7 +511,7 @@ export const mock: Backend = {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
       title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null,
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
@@ -521,7 +522,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid, started_by: "fork", sleep: null,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, transcript(sid).map((m) => ({ ...m, session_id: ses.id })));
