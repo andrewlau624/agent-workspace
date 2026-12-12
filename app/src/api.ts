@@ -92,6 +92,7 @@ import type {
   AutomationProposal,
   Workspace,
   AttentionItem,
+  NotificationLevel,
   Remedy,
   Subject,
 } from "./types";
@@ -282,6 +283,9 @@ export interface Backend {
   attentionMarkSeen(subject: Subject): Promise<void>;
   /** Clears these items (`AttentionItem.key`) from the feed until they happen again. One that blocks an agent is answered, not dismissed: it fails. */
   attentionDismiss(keys: string[]): Promise<void>;
+  /** Which news gets a macOS banner (Settings → Notifications). */
+  notificationLevel(): Promise<NotificationLevel>;
+  notificationLevelSet(level: NotificationLevel): Promise<NotificationLevel>;
   /** Picks a project up: worktrees (a pull request's on its head branch), then a session whose first prompt explains the ticket. Idempotent. */
   /** `intent` null: the project's session as it is (a new one explains, or reviews a review request). With an intent its prompt goes to the session on the pull request's branch, else the project's latest one, else a new one. */
   workItemStart(workItemId: string, intent?: WorkIntent | null): Promise<StartedWork>;
@@ -529,6 +533,8 @@ const real: Backend = {
   attentionList: () => invoke("attention_list"),
   attentionMarkSeen: (subject) => invoke("attention_mark_seen", { subject }),
   attentionDismiss: (keys) => invoke("attention_dismiss", { keys }),
+  notificationLevel: () => invoke("notification_level"),
+  notificationLevelSet: (level) => invoke("notification_level_set", { level }),
   workItemStart: (workItemId, intent) => invoke("work_item_start", { workItemId, intent: intent ?? null }),
   workItemCleanup: (workItemId, force) => invoke("work_item_cleanup", { workItemId, force }),
   repoAdd: (folder) => invoke("repo_add", { folder }),

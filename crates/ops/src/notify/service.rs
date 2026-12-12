@@ -65,14 +65,19 @@ impl<'a> NotifyService<'a> {
     }
 
     /// One banner per item of the attention feed that is heavy enough and not announced yet
-    /// (`AttentionService::unannounced`): blockers, failures, warnings; never plain information.
+    /// (`AttentionService::unannounced`), as far as the user's `NotificationLevel` lets it: blockers,
+    /// failures, warnings at most; never plain information. An item the level holds back is marked
+    /// announced all the same, so raising the level later does not replay old news.
     /// Returns how many were sent.
     pub fn drain(&self) -> Result<usize> {
+        let level = self.feed.notification_level()?;
         let mut sent = 0;
         for item in self.feed.unannounced()? {
-            self.send(&item.title, &item.reason, item.inbox_item_id.as_deref())?;
+            if level.banners(item.severity) {
+                self.send(&item.title, &item.reason, item.inbox_item_id.as_deref())?;
+                sent += 1;
+            }
             self.feed.mark_notified(&item.key)?;
-            sent += 1;
         }
         Ok(sent)
     }
@@ -82,6 +87,7 @@ impl<'a> NotifyService<'a> {
 mod tests {
     use super::*;
     use crate::test_db;
+    use cockpit_core::attention::NotificationLevel;
     use cockpit_core::inbox::NewInboxItem;
     use cockpit_core::types::InboxKind;
 
@@ -123,12 +129,9 @@ mod tests {
         assert_eq!(FeedService::new(&db, &[]).unannounced().unwrap().len(), 1);
     }
 
-    #[test]
-    fn every_kind_of_news_that_warrants_it_gets_a_banner() {
-        let (_dir, db) = test_db();
-        let fake = FakeNotifier::default();
-        let svc = started(&db, &fake);
-        let inbox = InboxService::new(&db);
+    /// One of each kind of news: three that block an agent, three other warnings or failures, and what never banners.
+    fn every_kind_of_news(db: &Db) {
+        let inbox = InboxService::new(db);
         let new = |kind, session: Option<&str>, title: &str, payload| {
             inbox.create(NewInboxItem { kind, session_id: session.map(str::to_owned), work_item_id: None, title: title.into(), body: String::new(), payload }).unwrap()
         };
@@ -140,13 +143,63 @@ mod tests {
         new(InboxKind::Learning, None, "A rule to review", serde_json::json!({}));
         new(InboxKind::Digest, None, "Brag digest", serde_json::json!({}));
         db.conn().unwrap().execute("INSERT INTO workflow_runs (id, workflow, reason, status, error, started_at, scope_key) VALUES ('r1', 'nightly', 'schedule', 'failed', 'tests failed', ?1, '')", [cockpit_core::now()]).unwrap();
-        cockpit_core::attention::record_problem(&db, "session.place", &cockpit_core::remedy::Problem::plain("acme/web has no clone"), Some("s1"), None).unwrap();
+        cockpit_core::attention::record_problem(db, "session.place", &cockpit_core::remedy::Problem::plain("acme/web has no clone"), Some("s1"), None).unwrap();
         // A background job's fault is a diagnostic, never a banner.
         db.log_error("daemon.run", "the scheduler crashed");
-        assert_eq!(svc.drain().unwrap(), 6);
-        assert_eq!(svc.drain().unwrap(), 0);
+    }
+
+    fn titles(fake: &FakeNotifier) -> Vec<String> {
         let mut titles: Vec<String> = fake.sent.lock().unwrap().iter().map(|n| n.title.clone()).collect();
         titles.sort();
-        assert_eq!(titles, vec!["Automation failed: nightly", "Deploy broke", "Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app", "acme/web has no clone"]);
+        titles
+    }
+
+    #[test]
+    fn every_kind_of_news_that_warrants_it_gets_a_banner() {
+        let (_dir, db) = test_db();
+        let fake = FakeNotifier::default();
+        let svc = started(&db, &fake);
+        assert_eq!(FeedService::new(&db, &[]).notification_level().unwrap(), NotificationLevel::Everything, "the default keeps every banner");
+        every_kind_of_news(&db);
+        assert_eq!(svc.drain().unwrap(), 6);
+        assert_eq!(svc.drain().unwrap(), 0);
+        assert_eq!(titles(&fake), vec!["Automation failed: nightly", "Deploy broke", "Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app", "acme/web has no clone"]);
+    }
+
+    #[test]
+    fn needs_me_banners_only_what_an_agent_waits_on() {
+        let (_dir, db) = test_db();
+        let fake = FakeNotifier::default();
+        let svc = started(&db, &fake);
+        FeedService::new(&db, &[]).set_notification_level(NotificationLevel::NeedsMe).unwrap();
+        every_kind_of_news(&db);
+        assert_eq!(svc.drain().unwrap(), 3);
+        assert_eq!(titles(&fake), vec!["Permission needed: Bash in app", "Question: Which one?", "Waiting for you in app"]);
+        // What was held back is not replayed once the level goes up.
+        FeedService::new(&db, &[]).set_notification_level(NotificationLevel::Everything).unwrap();
+        assert_eq!(svc.drain().unwrap(), 0);
+    }
+
+    #[test]
+    fn off_shows_no_banner_but_the_badge_still_counts() {
+        let (_dir, db) = test_db();
+        let fake = FakeNotifier::default();
+        let svc = started(&db, &fake);
+        let feed = FeedService::new(&db, &[]);
+        feed.set_notification_level(NotificationLevel::Off).unwrap();
+        assert_eq!(feed.notification_level().unwrap(), NotificationLevel::Off);
+        every_kind_of_news(&db);
+        assert_eq!(svc.drain().unwrap(), 0);
+        assert!(fake.sent.lock().unwrap().is_empty());
+        assert!(feed.unannounced().unwrap().is_empty(), "held back items count as announced");
+        assert_eq!(feed.list().unwrap().iter().filter(|i| i.needs_you).count(), 7, "the Dock badge counts them all the same");
+    }
+
+    #[test]
+    fn a_stored_level_the_app_does_not_know_fails() {
+        let (_dir, db) = test_db();
+        db.conn().unwrap().execute("INSERT INTO kv (k, v) VALUES ('attention.notification_level', 'loud')", []).unwrap();
+        assert!(FeedService::new(&db, &[]).notification_level().is_err());
+        assert!(NotifyService::new(&db, &FakeNotifier::default(), &[]).drain().is_err());
     }
 }

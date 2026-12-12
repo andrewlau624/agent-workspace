@@ -49,6 +49,26 @@ impl Severity {
     }
 }
 
+crate::text_enum!(
+    /// Which news gets a macOS banner (Settings → Notifications). The Dock badge counts `needs_you` at every level.
+    /// `NeedsMe`: only what blocks an agent until the user answers. `Everything`: all news heavy enough for one
+    /// (`Severity::banners`).
+    NotificationLevel { Off, NeedsMe, Everything }
+);
+
+impl NotificationLevel {
+    /// What a store that never had the setting means: banners for all news worth one, as before the setting existed.
+    pub const DEFAULT: NotificationLevel = NotificationLevel::Everything;
+
+    pub fn banners(self, severity: Severity) -> bool {
+        match self {
+            NotificationLevel::Off => false,
+            NotificationLevel::NeedsMe => severity == Severity::Blocking,
+            NotificationLevel::Everything => severity.banners(),
+        }
+    }
+}
+
 crate::text_enum!(SettingsSection { Repositories, Connectors });
 
 /// The place an item belongs to: opening it is what marks the item seen.
@@ -120,6 +140,8 @@ pub trait AttentionSource: Send + Sync {
 
 /// News older than the first banner pass is history: kv key of when banners started.
 const BANNERS_SINCE: &str = "attention.banners_since";
+/// kv key of the user's `NotificationLevel`.
+const NOTIFICATION_LEVEL: &str = "attention.notification_level";
 
 pub struct AttentionService<'a> {
     db: &'a Db,
@@ -204,6 +226,17 @@ impl<'a> AttentionService<'a> {
             "INSERT INTO attention_notified (key, notified_at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET notified_at = excluded.notified_at",
             params![key, crate::now()],
         )?;
+        Ok(())
+    }
+
+    /// Which news gets a banner; `NotificationLevel::DEFAULT` until the user picks one.
+    pub fn notification_level(&self) -> Result<NotificationLevel> {
+        let stored: Option<NotificationLevel> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [NOTIFICATION_LEVEL], |r| r.get(0)).optional()?;
+        Ok(stored.unwrap_or(NotificationLevel::DEFAULT))
+    }
+
+    pub fn set_notification_level(&self, level: NotificationLevel) -> Result<()> {
+        self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![NOTIFICATION_LEVEL, level])?;
         Ok(())
     }
 

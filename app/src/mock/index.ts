@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -380,6 +380,8 @@ const agentsMock = createAgentsMock({ id, now: nowIso, changed, sessions: () => 
 const attentionSeen = new Map<string, string>();
 /** Items the user cleared, and when (`attention_dismissed`): out of the feed until they happen again. */
 const attentionDismissed = new Map<string, string>();
+/** `kv` `attention.notification_level`; the mock shows no banners at any level. */
+let notificationLevel: NotificationLevel = "everything";
 
 export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
@@ -790,6 +792,8 @@ export const mock: Backend = {
     else if (subject.kind === "project") await mock.projectMarkSeen(subject.id);
     changed();
   },
+  notificationLevel: async () => notificationLevel,
+  notificationLevelSet: async (level) => (notificationLevel = level),
   workItemStart: async (wid, intent) => {
     // An attached pull request starts work in the project it belongs to, on its own branch.
     const given = itemOf(wid);

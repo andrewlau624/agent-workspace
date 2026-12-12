@@ -38,6 +38,8 @@ export interface Problem {
 export type AttentionKind = "question" | "permission" | "decision" | "waiting" | "agent_notice" | "session_stopped" | "checks_failed" | "changes_requested" | "open_threads" | "new_activity" | "automation_failed" | "sync_failed" | "connector_unhealthy" | "problem" | "command_held";
 /** `blocking`: an agent waits for the user, and keeps needing them until answered. Only `info` gets no banner. */
 export type Severity = "info" | "warning" | "error" | "blocking";
+/** Which news gets a macOS banner. `needs_me`: only `blocking` items. `everything` (the default): all but `info`. The Dock badge counts at every level. */
+export type NotificationLevel = "off" | "needs_me" | "everything";
 export type SettingsSection = "repositories" | "connectors";
 /** The place an item belongs to: opening it marks the item seen. `app`: the feed itself (Home). */
 export type Subject = { kind: "session"; id: string } | { kind: "project"; id: string } | { kind: "automation"; name: string } | { kind: "settings"; section: SettingsSection } | { kind: "app" };

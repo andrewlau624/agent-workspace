@@ -5,12 +5,13 @@ import { ListPane, PaneRow } from "../components/shell/ListPane";
 import { Button, Empty, Icon, Menu, QueryError, Segmented, StateMark } from "../components/ui";
 import { Page } from "../components/layout";
 import { humanError } from "../lib/errors";
+import { optimistic } from "../lib/cache";
 import { useAction, useQuery } from "../lib/hooks";
 import { ago, HARNESS_NAME, modelName } from "../lib/model";
 import { MODES, modeLabel } from "../lib/modes";
 import { appearance, setAppearance } from "../lib/theme";
 import { checkNow, install, putOff, restartNow, useUpdate } from "../lib/update";
-import type { LinkedRepo, MemoryUsage, PermissionMode } from "../types";
+import type { LinkedRepo, MemoryUsage, NotificationLevel, PermissionMode } from "../types";
 import type { ChildSettings } from "../agentsApi";
 import "../styles/settings.css";
 import { ConnectorMemoryRows, ConnectorsSection } from "./settings/Connectors";
@@ -115,12 +116,33 @@ function ChildSessionsGroup({ fail }: { fail: (e: unknown) => void }) {
   );
 }
 
+const LEVELS: { value: NotificationLevel; label: string; title: string }[] = [
+  { value: "off", label: "Off", title: "No banners. The Dock badge still counts what needs you." },
+  { value: "needs_me", label: "Needs me", title: "A banner only when an agent waits for your answer." },
+  { value: "everything", label: "Everything", title: "A banner for anything that needs you: answers, failures, warnings." },
+];
+
+/** Which news gets a macOS banner (`notificationLevel`); the notify loop reads it on its next pass. */
+function NotificationsSection({ fail }: { fail: (e: unknown) => void }) {
+  const level = useQuery(() => api.notificationLevel(), [], "notification-level");
+  const put = (next: NotificationLevel) => void optimistic<NotificationLevel, NotificationLevel>("notification-level", () => next, api.notificationLevelSet(next)).catch(fail);
+  return (
+    <section className="set-section set-group" aria-label="Notifications">
+      <div className="set-row">
+        <span title={LEVELS.find((l) => l.value === level.data)?.title}>Banners</span>
+        {level.data && <Segmented label="Banners" value={level.data} onChange={put} options={LEVELS} />}
+      </div>
+    </section>
+  );
+}
+
 /** Which sync is in flight: one row's, or the retry at the top. */
 const ALL = "*";
 
 export const SECTIONS: [string, string][] = [
   ["new", "New sessions"],
   ["appearance", "Appearance"],
+  ["notifications", "Notifications"],
   ["repositories", "Repositories"],
   ["connectors", "Connectors"],
   ["usage", "Usage"],
@@ -304,6 +326,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
         </div>
       </section>
       )}
+      {section === "notifications" && <NotificationsSection fail={app.fail} />}
       {section === "memory" && <MemorySection fail={app.fail} />}
       {section === "usage" && <UsageSection popup={popup} fail={app.fail} />}
       {section === "about" && <AboutSection />}
