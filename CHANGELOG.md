@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.4.6 (2026-12-16)
+## 0.4.7 (2026-12-16)
+
+Everything below was built for 0.4.6, which was tagged but never published: its release stopped at a layout check that hovered a row scrolled out of view (fixed here).
 
 ### Added
 
