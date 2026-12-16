@@ -12,7 +12,7 @@ use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, TodoIt
 use cockpit_agents::changes::SessionChanges;
 use cockpit_agents::AgentService;
 use cockpit_core::sessions::{Session, SessionService};
-use cockpit_core::types::Harness;
+use cockpit_core::types::{Harness, StartedBy};
 use cockpit_core::Db;
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -180,11 +180,11 @@ pub async fn session_start(db: State<'_, Db>, agents: State<'_, Agents>, request
         permission_mode: request.permission_mode,
         connectors_off: request.connectors_off,
         extra_dirs: request.additional_dirs,
-        ..LaunchSpec::new(request.harness, request.prompt)
+        ..LaunchSpec::new(request.harness, StartedBy::User, request.prompt)
     };
     let session = shape(SessionLauncher::new(&agents).launch(spec).await.map(|launched| launched.session))?;
     if let Some(project) = &session.work_item_id {
-        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone());
+        crate::ops::session_joined_in_background(&db, project.clone(), session.id.clone(), crate::ops::Joined::AtStart);
     }
     Ok(session)
 }

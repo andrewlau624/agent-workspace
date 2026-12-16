@@ -4,7 +4,7 @@
 /* ───────── glyphs: the only colour on a row ───────── */
 .glyph { flex: none; display: block; }
 .glyph-slot { display: inline-block; flex: none; width: var(--icon-md); height: var(--icon-md); }
-.glyph-idle { color: color-mix(in srgb, var(--ink-3) 60%, transparent); }
+.glyph-idle, .glyph-sleeping { color: color-mix(in srgb, var(--ink-3) 60%, transparent); }
 .glyph-unread { color: var(--run); }
 .glyph-needs { color: var(--needs); }
 .glyph-failed { color: var(--danger); }

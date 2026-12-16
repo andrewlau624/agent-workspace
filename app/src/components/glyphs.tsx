@@ -1,14 +1,15 @@
 // The glyph vocabulary: every state and pull-request mark in the app, drawn here once (16 × 16, 1.5 stroke) so the
 // list pane, the breadcrumb, cards and the panel share them. Colour lives in app.css (`.glyph-*`); it is the only
-// colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, idle.
+// colour on a row. One row shows at most one leading glyph: needs, failed, working, PR, branch, unread, sleeping, idle.
 import type { ReactNode } from "react";
 import type { IconSize } from "./ui";
-import { atWork, type Mark, type PrTone } from "../lib/model";
+import { atWork, sleeping, type Mark, type PrTone } from "../lib/model";
 import { prsTone } from "../lib/sessionPrs";
 import type { Session, WorkItem } from "../types";
 
 export type GlyphKind =
   | "idle"
+  | "sleeping"
   | "unread"
   | "working"
   | "needs"
@@ -28,6 +29,8 @@ export type GlyphKind =
 const dot = (r: number) => <circle cx="8" cy="8" r={r} fill="currentColor" stroke="none" />;
 const SHAPES: Record<GlyphKind, ReactNode> = {
   idle: dot(2),
+  // An idle session whose process the app closed: the idle dot, hollow.
+  sleeping: <circle cx="8" cy="8" r="2.25" />,
   unread: dot(3),
   needs: dot(3),
   failed: dot(3),
@@ -80,7 +83,7 @@ const SHAPES: Record<GlyphKind, ReactNode> = {
     </>
   ),
 };
-const LABEL: Partial<Record<GlyphKind, string>> = { needs: "Needs you", failed: "Failed", working: "Working", unread: "New since you last looked", branch: "On a branch" };
+const LABEL: Partial<Record<GlyphKind, string>> = { needs: "Needs you", failed: "Failed", working: "Working", unread: "New since you last looked", branch: "On a branch", sleeping: "Sleeping: reopens when you send" };
 const PR_LABEL: Record<PrTone, string> = { open: "Pull request open", attention: "Pull request needs you", failed: "Pull request closed", merged: "Pull request merged", draft: "Draft pull request" };
 
 /** One glyph. `tone` colours a pull request by its state. With no `label` (and no built-in one) it is decoration. */
@@ -98,7 +101,7 @@ export interface RowGlyph {
   kind: GlyphKind;
   tone?: PrTone;
 }
-/** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, idle.
+/** The one glyph of a session row. Precedence: needs, failed, working, PR, branch, unread, sleeping, idle.
  *  `prs`: its pull requests (`session_pull_requests`); several are marked with the one that wants the user most.
  *  On a branch with none of them: the "branch" mark. */
 /** `featureBranch`: the session's branch when git says it is not the repo's default (`SessionPullRequests.feature_branch`). */
@@ -109,7 +112,7 @@ export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkIte
   const tone = prsTone(prs);
   if (tone) return { kind: "pr", tone };
   if (featureBranch) return { kind: "branch" };
-  return { kind: s.changed_since_seen ? "unread" : "idle" };
+  return { kind: s.changed_since_seen ? "unread" : sleeping(s) ? "sleeping" : "idle" };
 }
 /** The glyph of a rolled-up mark (a project, a rail icon). */
 export const markGlyph = (mark: Mark): GlyphKind => (mark === "needs" ? "needs" : mark === "failed" ? "failed" : mark === "running" ? "working" : mark === "unseen" ? "unread" : "idle");

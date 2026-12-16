@@ -569,7 +569,7 @@ pub async fn work_items_list(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
 #[tauri::command]
 pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdResult<WorkItem> {
     let project = shape(WorkItemService::new(&db).promote(&request.session_id, &request.title, request.work_item_id.as_deref()))?;
-    session_joined_in_background(&db, project.id.clone(), request.session_id.clone());
+    session_joined_in_background(&db, project.id.clone(), request.session_id.clone(), Joined::Later);
     Ok(project)
 }
 
@@ -662,14 +662,31 @@ fn with_sources<T>(db: &Db, f: impl FnOnce(&ProjectSources) -> anyhow::Result<T>
     f(&ProjectSources::new(db, &runner, Gh::default(), &crate::connectors::CachedLinear))
 }
 
+/// When a session came into its project.
+pub(crate) enum Joined {
+    /// It started there: its first message carried the project brief.
+    AtStart,
+    /// It was moved or promoted into the project while it ran: the brief goes with its next turn.
+    Later,
+}
+
 /// After a session joins a project: links its GitHub repos and attaches the project's missing pull requests and Linear
-/// issues (`ProjectSources::session_joined`, no model-written summaries, so it stays cheap). Not awaited; the project's
-/// resources list picks the rows up from the `changes` table.
-pub(crate) fn session_joined_in_background(db: &Db, project_id: String, session_id: String) {
+/// issues (`ProjectSources::session_joined`, no model-written summaries, so it stays cheap), then, for a session that
+/// joined `Later`, queues the project brief as its next-turn note (`WorkItemService::brief_joined_session`), so it
+/// names what was just attached. Not awaited; the project's resources list picks the rows up from the `changes` table.
+pub(crate) fn session_joined_in_background(db: &Db, project_id: String, session_id: String, joined: Joined) {
     let db = db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = with_sources(&db, |s| s.session_joined(&project_id, &session_id)) {
             db.log_error("project_generate_links", &format!("linking project {project_id} after session {session_id} joined it: {e:#}"));
+        }
+        match joined {
+            Joined::AtStart => {}
+            Joined::Later => {
+                if let Err(e) = WorkItemService::new(&db).brief_joined_session(&project_id, &session_id) {
+                    db.log_error("project_brief", &format!("telling session {session_id} about project {project_id} it joined: {e:#}"));
+                }
+            }
         }
     });
 }

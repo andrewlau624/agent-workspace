@@ -121,6 +121,26 @@ export interface Session {
   running_call: RunningCall | null;
   /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
   parent_session_id?: string | null;
+  /** What started it; null: unknown (a session recorded before the app kept it). */
+  started_by: StartedBy | null;
+  /** The app closed its process to save memory; non-null only while it is closed, cleared once it works again. */
+  sleep: SessionSleep | null;
+}
+
+/**
+ * What started a session (cockpit_core::types::StartedBy). user: the user's composer in the app; project: a project's
+ * Start / intent (WorkItemService::start); cli: `cockpit sessions start`; child: another session's spawn_session (the
+ * parent is `parent_session_id`); fork: the user forked a session; automation: a workflow run; terminal: a Claude Code
+ * session the user started in a terminal, adopted from its hooks.
+ */
+export type StartedBy = "user" | "project" | "cli" | "child" | "fork" | "automation" | "terminal";
+/** Why the app closed a session's process. idle: it rested past the idle-close setting; cap: more sessions were live than the cap allows. */
+export type SleepCause = "idle" | "cap";
+/** The app closed the session's process to save memory (cockpit_core::lifecycle::SleepRecord). It reopens when the user sends. */
+export interface SessionSleep {
+  cause: SleepCause;
+  /** RFC3339. */
+  since: string;
 }
 
 // cockpit_core::inbox::InboxItem

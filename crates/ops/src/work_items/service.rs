@@ -11,6 +11,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::archive::{Archivable, ArchiveService};
 use cockpit_core::artifacts::ArtifactService;
 use cockpit_core::inbox::{InboxService, NewInboxItem};
+use cockpit_core::next_turn::{NextTurnService, NoteKind};
 use cockpit_core::project::{SessionBrief, SessionPlace, SessionStarter, StartRequest};
 use cockpit_core::refs::{self, Ref};
 use cockpit_core::remedy::Problem;
@@ -594,6 +595,20 @@ impl<'a> WorkItemService<'a> {
         Ok(SessionBrief { text: lines.join("\n"), env: work_item_env(&project) })
     }
 
+    /// A session that joined the project after it started (moved or promoted into it) is told what a session started
+    /// in it is told with its first message (`session_brief`, for where it runs now), as its next-turn note. `false`:
+    /// it left the project again before this ran, and the move that took it elsewhere tells it about that.
+    pub fn brief_joined_session(&self, project_id: &str, session_id: &str) -> Result<bool> {
+        let session = SessionService::new(self.db).get(session_id)?.with_context(|| format!("no session {session_id}"))?;
+        if session.work_item_id.as_deref() != Some(project_id) {
+            return Ok(false);
+        }
+        let place = SessionPlace { cwd: session.cwd, workspace_id: session.workspace_id, repo: session.repo, branch: session.branch, ..Default::default() };
+        let brief = self.session_brief(project_id, &place)?;
+        NextTurnService::new(self.db).add(session_id, NoteKind::Notice, &brief.text)?;
+        Ok(true)
+    }
+
     /// What every session of the project is told about it: the user's note, the project's issues
     /// and pull requests and other sources, its artifacts, where the session runs and what could
     /// not be set up, then the text of each ticket (as data).
@@ -880,7 +895,7 @@ pub(crate) mod tests {
         fn start(&self, request: &StartRequest) -> Result<String> {
             self.0.borrow_mut().push(request.clone());
             let id = format!("sess-{}", self.0.borrow().len());
-            let row = cockpit_core::sessions::LaunchedRow { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: "/tmp", model: None, title: Some(&request.title), work_item_id: Some(&request.work_item_id), workspace_id: None, repo: None, branch: None, parent_session_id: None };
+            let row = cockpit_core::sessions::LaunchedRow { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: "/tmp", model: None, title: Some(&request.title), work_item_id: Some(&request.work_item_id), workspace_id: None, repo: None, branch: None, parent_session_id: None, started_by: cockpit_core::types::StartedBy::Project };
             SessionService::write_launched(&*self.1.conn()?, &row)?;
             Ok(id)
         }
@@ -1361,6 +1376,17 @@ pub(crate) mod tests {
 
         // Asked through the pull request, the brief is the project's.
         assert!(svc.session_brief("pr-web", &place).unwrap().text.starts_with("This session belongs to my project \"PR 7 review fixes\""));
+
+        // A chat moved into the project later gets the same brief, for where it runs, as its next-turn note.
+        session(&db, "s-late");
+        assert!(!svc.brief_joined_session(&project.id, "s-late").unwrap(), "not in the project (it left again): nothing to tell");
+        SessionService::new(&db).set_work_item("s-late", Some(&project.id)).unwrap();
+        assert!(svc.brief_joined_session(&project.id, "s-late").unwrap());
+        let notes = NextTurnService::new(&db).pending("s-late").unwrap();
+        assert_eq!(notes.len(), 1);
+        for expected in ["This session belongs to my project \"PR 7 review fixes\".", "My note on it: Address Ann's comments", "cockpit `link_to_project` tool"] {
+            assert!(notes[0].2.contains(expected), "missing {expected:?} in:\n{}", notes[0].2);
+        }
     }
 
     #[test]

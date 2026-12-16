@@ -5,13 +5,18 @@
 use super::AgentService;
 use crate::check_watch::types::CheckWatch;
 use crate::check_watch::CheckWatchService;
-use crate::children::service::ChildService;
+use crate::children::service::{ChildService, CHILD_START_PROBLEM};
+use crate::children::types::ChildSession;
+use crate::session_pr::SessionPrService;
 use crate::lifecycle::{close_stop, turn_stop, CloseReason, TurnFailure};
 use crate::live::QueuedMessage;
 use crate::types::{Attachment, Block, SendOutcome};
 use anyhow::{Context, Result};
 use cockpit_core::lifecycle::{RunningTask, SessionLifecycle, Stop, StopRecord};
+use cockpit_core::attention::record_problem;
 use cockpit_core::next_turn::{NextTurnService, NoteKind, QueuedText, TurnFacts};
+use cockpit_core::remedy::Problem;
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::sessions::{Session, SessionService};
 use cockpit_core::types::{Harness, SessionOrigin, SessionState};
 use std::collections::VecDeque;
@@ -38,13 +43,16 @@ impl AgentService {
     /// The harness closed a session's process: what it held is kept (`held`: its queue and running
     /// tasks as it reported them; `None` when it said nothing, and what was mirrored from its events
     /// stays), its open requests can no longer be answered by reply (an answer now reaches it on
-    /// resume), and when work was going on the stop is recorded.
+    /// resume), and when work was going on the stop is recorded. A hibernation (idle or over the cap) leaves it asleep.
     pub(super) fn record_close(&self, session_id: &str, reason: CloseReason, state: Option<SessionState>, error: Option<&str>, held: Option<(&[QueuedMessage], &[RunningTask])>) -> Result<Option<StopRecord>> {
         self.pending.lock().unwrap().retain(|_, p| p.session_id != session_id);
         let Some(row) = SessionService::new(&self.db).get(session_id)? else { return Ok(None) };
         if let Some((queue, tasks)) = held {
             self.mirror_queue(session_id, queue)?;
             SessionLifecycle::new(&self.db).set_tasks(session_id, tasks)?;
+        }
+        if let Some(cause) = reason.sleep() {
+            SessionLifecycle::new(&self.db).sleep(session_id, cause)?;
         }
         let Some(stop) = close_stop(reason, state.or(Some(row.state)), error) else { return Ok(None) };
         SessionLifecycle::new(&self.db).stop(session_id, &stop)
@@ -184,8 +192,23 @@ impl AgentService {
     async fn reclaim_stale_children(&self) -> Result<()> {
         let cutoff = cockpit_core::lifecycle::rfc3339(chrono::Utc::now() - chrono::Duration::minutes(STALE_START_MINUTES));
         for child in ChildService::new(&self.db).reclaim_stale(&cutoff)? {
-            let line = format!("Child session for the task \"{}\" could not be started: {}.", first_line(&child.task), child.error.as_deref().unwrap_or("its start was abandoned"));
-            self.tell(&child.parent_session_id, NoteKind::Child, &line, CHILD_NEWS_TEXT).await?;
+            let problem = Problem::plain(child.error.clone().unwrap_or_else(|| "its start was abandoned".to_owned()));
+            self.child_not_started(&child, &problem).await?;
+        }
+        Ok(())
+    }
+
+    /// A child (already marked failed) could not be started: the problem is the parent session's (an `errors` row
+    /// with the parent as its place, so the attention feed and the parent's banner show it), and the parent is told
+    /// the way it hears every child's news.
+    pub(crate) async fn child_not_started(&self, child: &ChildSession, problem: &Problem) -> Result<()> {
+        let parent = SessionService::new(&self.db).get(&child.parent_session_id)?;
+        let project = parent.as_ref().and_then(|p| p.work_item_id.as_deref());
+        let problem = Problem { message: format!("Child session for \"{}\" could not be started: {}", first_line(&child.task), problem.message), remedy: problem.remedy.clone() };
+        record_problem(&self.db, CHILD_START_PROBLEM, &problem, Some(&child.parent_session_id), project)?;
+        // Fail-open: the problem is recorded and a note that could not be delivered now goes with the parent's next turn.
+        if let Err(e) = self.tell(&child.parent_session_id, NoteKind::Child, &format!("{}.", problem.message.trim_end_matches('.')), CHILD_NEWS_TEXT).await {
+            self.db.log_error(CHILD_START_PROBLEM, &format!("telling {} that a child did not start: {e:#}", child.parent_session_id));
         }
         Ok(())
     }
@@ -227,7 +250,24 @@ impl AgentService {
         let session_id = event.session_id();
         let Some(child) = ChildService::new(&self.db).of_session(session_id)? else { return Ok(()) };
         let title = child.title.clone().unwrap_or_else(|| first_line(&child.task));
-        self.tell(&child.parent_session_id, NoteKind::Child, &format!("Child session \"{title}\" ({session_id}) {line}"), CHILD_NEWS_TEXT).await
+        let prs = self.child_pull_requests(session_id)?;
+        self.tell(&child.parent_session_id, NoteKind::Child, &format!("Child session \"{title}\" ({session_id}) {line}{prs}"), CHILD_NEWS_TEXT).await
+    }
+
+    /// The pull requests a child (and its own children) acted on, as a line for its parent's note; empty when none.
+    /// Its transcript is read first, so a pull request opened in the turn that just ended is among them.
+    fn child_pull_requests(&self, session_id: &str) -> Result<String> {
+        if let (Some(claude), Harness::ClaudeCode) = (self.claude.as_ref(), self.harness_of(session_id)?) {
+            // Fail-open: the news still goes out with the links already known.
+            if let Err(e) = SessionPrService::new(&self.db).scan_session(claude.projects_root(), session_id) {
+                self.db.log_error("agents.children.prs", &format!("{session_id}: {e:#}"));
+            }
+        }
+        let links = SessionLinkService::new(&self.db).of_session(session_id)?;
+        Ok(match links.is_empty() {
+            true => String::new(),
+            false => format!("\nIts pull requests: {}", links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>().join(", ")),
+        })
     }
 
     /// A pull request's checks finished (`outcome` says how, read by the app from the ops crate): the session that
@@ -267,7 +307,7 @@ mod tests {
     use crate::launch::{LaunchFolder, LaunchSpec, SessionLauncher};
     use cockpit_core::inbox::{InboxService, NewInboxItem};
     use cockpit_core::sessions::SessionSeen;
-    use cockpit_core::types::{InboxKind, InboxState, StopCause};
+    use cockpit_core::types::{InboxKind, InboxState, StartedBy, StopCause};
     use serde_json::{json, Value};
     use std::path::Path;
     use std::time::Duration;
@@ -306,10 +346,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hibernated_session_sleeps_without_a_stop_and_a_message_wakes_it() {
+        let (service, mut peer, dir, db) = service();
+        let _bridge = service.spawn_bridge();
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "look around") };
+        let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
+        transcript(dir.path(), &id);
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "idle"}));
+        wait_for(|| (row(&db, &id).state == SessionState::Idle).then_some(())).await;
+
+        // Over the cap of live sessions: its process closes, and it reads as asleep, not stopped.
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "cap", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        let asleep = wait_for(|| Some(row(&db, &id)).filter(|s| s.sleep.is_some())).await;
+        assert_eq!((asleep.state, asleep.sleep.unwrap().cause, asleep.stop), (SessionState::Idle, cockpit_core::types::SleepCause::Cap, None));
+
+        // The user's next message goes to the sidecar, which reopens it in place; once it works it is awake.
+        service.send(&id, "carry on").await.unwrap();
+        assert_eq!(next(&mut peer, "send").await["text"].as_str(), Some("carry on"));
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
+        wait_for(|| row(&db, &id).sleep.is_none().then_some(())).await;
+
+        // A close for any other reason is no sleep.
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "rewind", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        peer.emit(json!({"type": "closed", "sessionId": id, "reason": "idle", "state": "idle", "queue": [], "tasks": [], "pending": []}));
+        assert_eq!(wait_for(|| row(&db, &id).sleep).await.cause, cockpit_core::types::SleepCause::Idle);
+    }
+
+    #[tokio::test]
     async fn every_stop_the_sidecar_reports_is_recorded_with_its_cause_and_told_on_the_next_turn() {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
-        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, "run the checks") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "run the checks") };
         let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         transcript(dir.path(), &id);
         let cause = |db: &cockpit_core::Db| row(db, &id).stop.map(|s| s.cause);
@@ -437,15 +504,22 @@ mod tests {
         children.claim(Some(&child.id)).unwrap().unwrap();
         children.started(&child.id, "child-1", &cockpit_core::project::Worktree { workspace_id: "ws".into(), path: "/wt".into(), branch: "child/x".into() }).unwrap();
 
+        // The pull request it opened in that turn is in its transcript, read when the news goes out.
+        transcript(dir.path(), "child-1");
+        let record = json!({"type": "pr-link", "sessionId": "child-1", "prNumber": 7, "prUrl": "https://github.com/acme/web/pull/7", "prRepository": "acme/web", "timestamp": "2026-12-11T10:00:00Z"});
+        let path = dir.path().join("projects").join("-work-app").join("child-1.jsonl");
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + &record.to_string() + "\n").unwrap();
+
         peer.emit(json!({"type": "finished", "sessionId": "child-1", "ok": true, "result": "Two issues found."}));
         let told = next(&mut peer, "send").await;
         assert_eq!((told["sessionId"].as_str(), told["queue"].as_bool()), (Some("parent"), Some(true)));
-        assert!(told["context"].as_str().unwrap().contains("Child session \"review the diff\" (child-1) finished its turn. Its last message:\nTwo issues found."), "{told}");
+        assert!(told["context"].as_str().unwrap().contains("Child session \"review the diff\" (child-1) finished its turn. Its last message:\nTwo issues found.\nIts pull requests: https://github.com/acme/web/pull/7"), "{told}");
 
         peer.emit(json!({"type": "state", "sessionId": "child-1", "state": "working"}));
         peer.emit(json!({"type": "closed", "sessionId": "child-1", "reason": "process_exit", "state": "working", "error": "exit 1", "queue": [], "tasks": [], "pending": []}));
         let told = next(&mut peer, "send").await;
-        assert!(told["context"].as_str().unwrap().contains("(child-1) stopped (process_lost): exit 1."), "{told}");
+        let context = told["context"].as_str().unwrap();
+        assert!(context.contains("(child-1) stopped (process_lost): exit 1.") && context.ends_with("\nIts pull requests: https://github.com/acme/web/pull/7"), "{told}");
         let listed = children.list("parent").unwrap();
         assert_eq!((listed[0].result.as_deref(), listed[0].stop.as_ref().map(|s| s.cause)), (None, Some(StopCause::ProcessLost)), "a failed child's result is its stop, not its last message");
 

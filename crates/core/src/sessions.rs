@@ -1,5 +1,5 @@
-use crate::lifecycle::{RunningCall, RunningTask, StopRecord};
-use crate::types::{Harness, SessionOrigin, SessionState};
+use crate::lifecycle::{RunningCall, RunningTask, SleepRecord, StopRecord};
+use crate::types::{Harness, SessionOrigin, SessionState, StartedBy};
 use crate::Db;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, Row};
@@ -35,6 +35,12 @@ pub struct Session {
     /// The tool call its turn waits on now (`lifecycle::SessionLifecycle::set_running_call`).
     #[serde(default)]
     pub running_call: Option<RunningCall>,
+    /// What started it; `None` on sessions recorded before this was kept (unknown, not guessed).
+    #[serde(default)]
+    pub started_by: Option<StartedBy>,
+    /// The app closed its resting process to save memory; it reopens on the next send (`lifecycle::SessionLifecycle::sleep`).
+    #[serde(default)]
+    pub sleep: Option<SleepRecord>,
 }
 
 /// Fields known when a session is first seen. Later sightings only fill gaps.
@@ -64,10 +70,11 @@ pub struct LaunchedRow<'a> {
     pub repo: Option<&'a str>,
     pub branch: Option<&'a str>,
     pub parent_session_id: Option<&'a str>,
+    pub started_by: StartedBy,
 }
 
 pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
-    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call";
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
@@ -78,11 +85,15 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let background_tasks = tasks.as_deref().map(serde_json::from_str).transpose().map_err(|e| rusqlite::Error::FromSqlConversionFailure(22, rusqlite::types::Type::Text, Box::new(e)))?.unwrap_or_default();
     let call: Option<String> = r.get(23)?;
     let running_call = call.as_deref().map(serde_json::from_str).transpose().map_err(|e| rusqlite::Error::FromSqlConversionFailure(23, rusqlite::types::Type::Text, Box::new(e)))?;
+    let sleep = match (r.get(25)?, r.get::<_, Option<String>>(26)?) {
+        (Some(cause), Some(since)) => Some(SleepRecord { cause, since }),
+        _ => None,
+    };
     Ok(Session {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?, stop, background_tasks, running_call,
+        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep,
     })
 }
 
@@ -96,6 +107,8 @@ impl<'a> SessionService<'a> {
     }
 
     /// Inserts the session or updates its state; never overwrites origin, and keeps known cwd/transcript.
+    /// A new row is started by what its origin implies (`SessionOrigin::started_by`); the launcher writes its own.
+    /// A session at work again is awake: its sleep record goes.
     /// A turn that ends (finished, blocked or failed) is a change the user has not seen yet. The database stamps it
     /// (trigger `sessions_turn_ended`, migration 005), so it holds whichever binary writes the state: the app or a hook's CLI.
     /// A session at work again has no retry pending (`lifecycle`).
@@ -103,12 +116,14 @@ impl<'a> SessionService<'a> {
         let now = crate::now();
         let ended = matches!(s.state, SessionState::Done | SessionState::Failed).then(|| now.clone());
         self.db.conn()?.execute(
-            "INSERT INTO sessions (id, harness, origin, state, cwd, transcript_path, started_at, updated_at, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
+            "INSERT INTO sessions (id, harness, origin, state, cwd, transcript_path, started_at, updated_at, ended_at, started_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
                cwd = COALESCE(excluded.cwd, cwd), transcript_path = COALESCE(excluded.transcript_path, transcript_path),
-               ended_at = excluded.ended_at, retry_at = CASE WHEN excluded.state = 'working' THEN NULL ELSE retry_at END",
-            params![s.id, s.harness, s.origin, s.state, s.cwd, s.transcript_path, now, ended],
+               ended_at = excluded.ended_at, retry_at = CASE WHEN excluded.state = 'working' THEN NULL ELSE retry_at END,
+               sleep_cause = CASE WHEN excluded.state IN ('working', 'waiting', 'background') THEN NULL ELSE sleep_cause END,
+               slept_at = CASE WHEN excluded.state IN ('working', 'waiting', 'background') THEN NULL ELSE slept_at END",
+            params![s.id, s.harness, s.origin, s.state, s.cwd, s.transcript_path, now, ended, s.origin.started_by()],
         )?;
         Ok(())
     }
@@ -119,12 +134,13 @@ impl<'a> SessionService<'a> {
     pub fn write_launched(conn: &rusqlite::Connection, row: &LaunchedRow) -> Result<()> {
         let now = crate::now();
         conn.execute(
-            "INSERT INTO sessions (id, harness, origin, state, cwd, model, title, work_item_id, workspace_id, repo, branch, parent_session_id, started_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+            "INSERT INTO sessions (id, harness, origin, state, cwd, model, title, work_item_id, workspace_id, repo, branch, parent_session_id, started_at, updated_at, started_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET harness = excluded.harness, origin = excluded.origin, cwd = excluded.cwd, model = excluded.model,
                title = COALESCE(excluded.title, title), work_item_id = excluded.work_item_id, workspace_id = excluded.workspace_id,
-               repo = excluded.repo, branch = excluded.branch, parent_session_id = excluded.parent_session_id, updated_at = excluded.updated_at",
-            params![row.id, row.harness, row.origin, row.state, row.cwd, row.model, row.title, row.work_item_id, row.workspace_id, row.repo, row.branch, row.parent_session_id, now],
+               repo = excluded.repo, branch = excluded.branch, parent_session_id = excluded.parent_session_id, updated_at = excluded.updated_at,
+               started_by = excluded.started_by",
+            params![row.id, row.harness, row.origin, row.state, row.cwd, row.model, row.title, row.work_item_id, row.workspace_id, row.repo, row.branch, row.parent_session_id, now, row.started_by],
         )?;
         Ok(())
     }
@@ -251,6 +267,7 @@ mod tests {
         svc.seen(&seen).unwrap();
         let s = svc.get("s1").unwrap().unwrap();
         assert_eq!((s.origin, s.state, s.cwd.as_deref()), (SessionOrigin::Terminal, SessionState::Done, Some("/tmp/a")));
+        assert_eq!(s.started_by, Some(StartedBy::Terminal), "a session adopted from its hooks was started in a terminal");
         assert!(s.ended_at.is_some());
         svc.set_field("s1", "title", Some("hi")).unwrap();
         assert!(svc.set_field("s1", "state", Some("x")).is_err());

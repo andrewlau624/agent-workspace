@@ -9,7 +9,7 @@ use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
 use cockpit_core::inbox::{InboxItem, InboxService};
 use cockpit_core::project::{ProjectContext, Worktrees};
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::{Harness, InboxState};
+use cockpit_core::types::{Harness, InboxState, StartedBy};
 use cockpit_core::Db;
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -168,6 +168,9 @@ pub enum SessionsCmd {
         /// stdout, then host it until its first turn ends (`cockpit work start` reads the line).
         #[arg(long, conflicts_with = "show_connectors")]
         handshake: bool,
+        /// What asked for the session (`project` when a project's Start runs it through this command).
+        #[arg(long, default_value = "cli", hide = true)]
+        started_by: StartedBy,
     },
     /// Agent profiles: named presets a session is started from.
     Profiles {
@@ -529,7 +532,7 @@ async fn sessions(db: &Db, cmd: SessionsCmd, host: &Host) -> Result<()> {
         SessionsCmd::Profiles { cmd } => extra::profiles(db, cmd),
         SessionsCmd::Connectors { cmd } => extra::connectors(db, cmd),
         SessionsCmd::Children { cmd } => extra::children(db, &service, host.worktrees.clone(), cmd).await,
-        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile, without, project, title, show_connectors, handshake } => {
+        SessionsCmd::Start { prompt, harness, dir, model, permission_mode, no_tools, mcp_config, add_dir, env, profile, without, project, title, show_connectors, handshake, started_by } => {
             let env = env.iter().map(|v| v.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("--env {v} must be NAME=VALUE"))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
             // A project's session starts where the project works; any other in the current folder.
             let folder = match (dir, &project) {
@@ -552,7 +555,7 @@ async fn sessions(db: &Db, cmd: SessionsCmd, host: &Host) -> Result<()> {
                 extra_dirs: add_dir.iter().map(|d| d.to_string_lossy().into_owned()).collect(),
                 mcp_servers,
                 tools: no_tools.then(Vec::new),
-                ..LaunchSpec::new(harness, prompt)
+                ..LaunchSpec::new(harness, started_by, prompt)
             };
             // Subscribe before starting so no event of the first turn is missed.
             let events = service.subscribe();
@@ -721,7 +724,7 @@ async fn drive(service: &Arc<AgentService>, d: Drive) -> Result<()> {
                 Some(dir) => dir.clone(),
                 None => std::env::current_dir()?,
             };
-            let spec = LaunchSpec { folder: LaunchFolder::Path(dir), model: d.model.clone(), permission_mode: d.permission_mode, attachments: d.attachments.clone(), ..LaunchSpec::new(Harness::ClaudeCode, d.prompt.clone()) };
+            let spec = LaunchSpec { folder: LaunchFolder::Path(dir), model: d.model.clone(), permission_mode: d.permission_mode, attachments: d.attachments.clone(), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::Cli, d.prompt.clone()) };
             SessionLauncher::new(service).launch(spec).await?.session.id
         }
     };

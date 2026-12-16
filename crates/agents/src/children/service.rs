@@ -14,6 +14,9 @@ use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension, Row};
 use std::collections::BTreeMap;
 
+/// `errors.origin` of a child session that could not be started (the row's place is its parent session).
+pub const CHILD_START_PROBLEM: &str = "children.start";
+
 const MAX_KEY: &str = "children.max";
 const APPROVAL_KEY: &str = "children.require_approval";
 const DEFAULT_PROFILE_KEY: &str = "children.default_profile";

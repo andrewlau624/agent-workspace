@@ -190,7 +190,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 
 - `sessionRename(sessionId: string, title: string | null): Promise<Session>` → `session_rename`: the user's name for a session; null goes back to the derived name.
 - `sessionPrompts(): Promise<Record<string, string>>` (changed): derived names: Claude Code's own title, else the first prompt. Display `session.title ?? prompts[id]`.
-- `sessionSetProject(sessionId: string, workItemId: string | null): Promise<Session>` → `session_set_project`: attach, move or detach; the session's artifacts follow. Joining a project (here, `session_promote`, and `session_start` with a project) runs `ProjectSources::session_joined` in the background: it links the GitHub repos of the session's places, then attaches the project's PRs and issues.
+- `sessionSetProject(sessionId: string, workItemId: string | null): Promise<Session>` → `session_set_project`: attach, move or detach; the session's artifacts follow. Joining a project (here, `session_promote`, and `session_start` with a project) runs `ProjectSources::session_joined` in the background: it links the GitHub repos of the session's places, then attaches the project's PRs and issues. A session that joins after it started (here and `session_promote`, not `session_start`) then gets the project brief (`WorkItemService::brief_joined_session`: the text a session started in the project gets, for where it runs now, with the `link_to_project` instruction) as its next-turn note; nothing wakes it, the note goes with its next message.
 - `sessionOwner(sessionId: string): Promise<SessionOwner>` → `session_owner`: `app`, `terminal` (with pid: "running in your terminal", sending is refused with that message) or `none`. Sending to a session nobody owns resumes it in place under the same id; nothing forks implicitly. `sessionFork` stays the only way to fork.
 - `inboxAnswer(id: string, answer: InboxAnswer, note?: string): Promise<Session | null>` (changed): answers from any screen and resolves to the unblocked session's state; `note` is sent to the agent with the answer; `{ type: "allow", session: true }` allows all similar calls for this session.
 - `search(query: string, limit?: number): Promise<SearchHit[]>` → `search`: projects, sessions, notes / artifacts (titles and bodies), resources; archived ones included and flagged; `target` is a `NavTarget`.
@@ -262,6 +262,18 @@ Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritte
 - Placeholders with no backend yet, each a typed module re-exported from `api.ts` / `types.ts`: `api/profiles.ts`
   (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/wiki.ts` (project → Wiki, keyed by project id), `api/reviews.ts` (findings under Pull request).
 - `Session.parent_session_id` nests child sessions; the session DTO does not send it yet.
+- `Session.started_by: StartedBy | null` (`cockpit_core::types::StartedBy`: `user | project | cli | child | fork | automation | terminal`;
+  null for a session recorded before the app kept it) and `Session.sleep: { cause: "idle" | "cap", since } | null`
+  (`cockpit_core::lifecycle::SleepRecord`: the app closed the process to save memory; cleared once it works again). In
+  every session list and get. `lib/model.ts` reads them: `sleeping(s)` (`sleep` set and `state` idle; a failed or done
+  session keeps saying that), `originOf` / `ORIGIN_LABEL` / `originLine`, `SLEEP_CAUSE_LABEL`.
+  - Header (`views/SessionView.tsx`): a quiet origin note ("Started by you", "From a project", "Child of <parent title>"
+    linking the parent, "Forked from …", "From an automation", "From a terminal", "From the CLI", "Unknown origin") and,
+    while sleeping, "Sleeping — reopens when you send" with the cause in its tooltip.
+  - Rows (`components/glyphs.tsx` `sessionGlyph`): a sleeping session's glyph is `sleeping` (the idle dot, hollow) in place
+    of idle; its row line (`sessionNote`) says "Sleeping" when nothing else does.
+  - The sidebar's Chats head (`Rail.tsx`) has a "Show chats from" menu: All, or one origin the chats have; kept in
+    `localStorage` (`cockpit.chats.origin`).
 - `src-tauri/src/menu.rs` still says "Close Tab" / "Reopen Closed Tab" and has no Work item.
 
 ## Window and menu bar
@@ -816,6 +828,12 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
   like any decision with `{"choice": "Start it"}`); the child shows as `awaiting_approval`, then `queued`. The app starts
   queued children within about 2 s (a loop in `children.rs`), and the tool answers with the child's session id, branch and
   worktree. The cap is checked before the user is asked. Denied or dismissed: `denied`, nothing starts.
+- News to the parent (`AgentService::follow_up`, `tell`): a child that finishes its turn or stops adds a `child` next-turn
+  note on the parent naming the outcome and the pull requests the child (and its children) acted on (`session_pr_links`,
+  its transcript read first). A resting parent is woken with a turn ("News about your child sessions (see the note)."),
+  as the check watch does; a working one gets it queued. A child that could not be started (`run::start_or_fail`, and
+  abandoned starts) is marked failed, recorded as an `errors` row (origin `children.start`) with the parent as its
+  session and project, and the parent is told the same way.
 - Cleanup: when a child session is archived (`archiveSet("session", id, true)`), the same loop removes its worktree and
   sets `worktree_removed`. A worktree with uncommitted work is kept and the reason is put in `error`; it is not retried
   until `childRemoveWorktree(id, true)`: the session's Agents panel offers "Remove worktree anyway" (after a confirm) on

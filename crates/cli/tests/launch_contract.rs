@@ -11,7 +11,7 @@ use cockpit_agents::children::run;
 use cockpit_agents::children::types::NewChild;
 use cockpit_agents::launch::{BlockingLauncher, LaunchSpec, SessionLauncher};
 use cockpit_agents::AgentService;
-use cockpit_core::types::Harness;
+use cockpit_core::types::{Harness, StartedBy};
 use cockpit_core::Db;
 use cockpit_ops::config::Config;
 use cockpit_ops::work_items::{NewProject, ProjectHost, ResourceKind, WorkItemService};
@@ -139,7 +139,7 @@ async fn every_way_of_starting_a_session_gives_the_agent_the_same_thing() {
     let _bridge = agents.spawn_bridge();
 
     // The composer, in a project, with no folder picked (`session_start`'s spec): where the project works.
-    let spec = LaunchSpec { project_id: Some(project.clone()), connectors_off: vec!["linear".into()], ..LaunchSpec::new(Harness::ClaudeCode, "tidy the importer") };
+    let spec = LaunchSpec { project_id: Some(project.clone()), connectors_off: vec!["linear".into()], ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "tidy the importer") };
     let composer = SessionLauncher::new(&agents).launch(spec).await.unwrap().session.id;
     until(&env, |l| l.iter().any(|e| e["event"] == "message" && e["sessionId"] == composer.as_str())).await;
     let (options, resumed) = opened(&env, &composer);

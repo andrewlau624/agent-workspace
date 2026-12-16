@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { buildEntries, groupWhere, keptWorktree, prGroups, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import { buildEntries, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -57,4 +57,27 @@ test("a chat's two pull requests and its ticket are one row; an unrelated pull r
   expect(touchedElsewhere(entries, "chat")).toEqual([]);
   // Without the grouping (not loaded yet) every pull request is its own card, as before.
   expect(buildEntries([chat], items, [], {}).map((e) => e.key).sort()).toEqual(["item:docs5", "item:server7164", "item:site1091", "session:chat"]);
+});
+
+test("a session sleeps only while idle with a sleep record; a failed or done one keeps saying so, and its row says it sleeps", () => {
+  const s = { state: "idle", sleep: { cause: "idle", since: "2026-12-08T09:00:00Z" }, running_call: null, background_tasks: [], stop: null } as unknown as Session;
+  expect(sleeping(s)).toBe(true);
+  expect(sessionNote(s)).toBe("Sleeping");
+  expect(sleeping({ ...s, sleep: null })).toBe(false);
+  expect(sessionNote({ ...s, sleep: null })).toBeNull();
+  expect(sleeping({ ...s, state: "failed" })).toBe(false);
+  expect(sleeping({ ...s, state: "done" })).toBe(false);
+  expect(sleeping({ ...s, state: "working" })).toBe(false);
+});
+
+test("a session's origin: what started it, unknown when the app did not keep it, and the parent's title for a child or fork", () => {
+  const s = (started_by: Session["started_by"]) => ({ started_by }) as Session;
+  expect(originOf(s(null))).toBe("unknown");
+  expect(originOf(s("automation"))).toBe("automation");
+  expect(originLine(s("user"), null)).toBe("Started by you");
+  expect(originLine(s(null), null)).toBe("Unknown origin");
+  expect(originLine(s("child"), "Fix retry queue")).toBe("Child of Fix retry queue");
+  expect(originLine(s("child"), null)).toBe("Started by another session");
+  expect(originLine(s("fork"), "Fix retry queue")).toBe("Forked from Fix retry queue");
+  expect(originLine(s("terminal"), "ignored")).toBe("From a terminal");
 });

@@ -17,6 +17,16 @@ impl CloseReason {
     pub fn reports_held(self) -> bool {
         !matches!(self, CloseReason::SidecarExit | CloseReason::Lost)
     }
+
+    /// The sleep a hibernation leaves the session in (it reopens on the next send); `None` for every other close.
+    pub fn sleep(self) -> Option<cockpit_core::types::SleepCause> {
+        use cockpit_core::types::SleepCause;
+        match self {
+            CloseReason::Idle => Some(SleepCause::Idle),
+            CloseReason::Cap => Some(SleepCause::Cap),
+            CloseReason::Shutdown | CloseReason::Rewind | CloseReason::Bypass | CloseReason::Close | CloseReason::ProcessExit | CloseReason::SidecarExit | CloseReason::Lost => None,
+        }
+    }
 }
 
 text_enum!(

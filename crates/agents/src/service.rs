@@ -1170,7 +1170,7 @@ mod tests {
         assert!(service.inspect("ses_abc").await.is_err());
 
         // Live: sent to the running session and stored; the answer's mode is the one recorded.
-        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), permission_mode: Some(PermissionMode::Plan), ..LaunchSpec::new(Harness::ClaudeCode, "hi") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), permission_mode: Some(PermissionMode::Plan), ..LaunchSpec::new(Harness::ClaudeCode, cockpit_core::types::StartedBy::User, "hi") };
         let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         assert_eq!(settings::get(&db, &id).unwrap().permission_mode, Some(PermissionMode::Plan));
         assert_eq!(service.set_model(&id, "sonnet").await.unwrap().applied, Applied::Live);
@@ -1236,7 +1236,7 @@ mod tests {
         let (service, mut peer, dir, db) = service();
         let _bridge = service.spawn_bridge();
         let inbox = InboxService::new(&db);
-        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), model: Some("haiku".into()), ..LaunchSpec::new(Harness::ClaudeCode, "hi") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(dir.path().into()), model: Some("haiku".into()), ..LaunchSpec::new(Harness::ClaudeCode, cockpit_core::types::StartedBy::User, "hi") };
         let id = SessionLauncher::new(&service).launch(spec).await.unwrap().session.id;
         let row = SessionService::new(&db).get(&id).unwrap().unwrap();
         assert_eq!((row.origin, row.state, row.model.as_deref()), (SessionOrigin::App, SessionState::Working, Some("haiku")));

@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use cockpit_core::attention::record_problem;
 use cockpit_core::project::{ProjectContext, SessionBrief, SessionPlace, SessionStarter, StartRequest};
 use cockpit_core::sessions::{LaunchedRow, SessionService};
-use cockpit_core::types::{Harness, SessionOrigin, SessionState};
+use cockpit_core::types::{Harness, SessionOrigin, SessionState, StartedBy};
 use cockpit_core::remedy::Problem;
 use cockpit_core::Db;
 use serde_json::json;
@@ -200,6 +200,7 @@ fn resolve(db: &Db, project: &dyn ProjectContext, caps: Capabilities, spec: &Lau
     let record = LaunchRecord {
         harness: spec.harness,
         origin: spec.origin,
+        started_by: Some(spec.started_by),
         cwd: cwd.to_string_lossy().into_owned(),
         project_id: spec.project_id.clone(),
         workspace_id: place.workspace_id.clone(),
@@ -250,6 +251,7 @@ fn with_waiting_guidance(caps: Capabilities, profile: Option<String>) -> Option<
 /// Writes the session's row, its launch record and what the rest of the app reads of it (the
 /// profile it came from, its connectors, its mode and effort) in one transaction.
 fn write(db: &Db, id: &str, record: &LaunchRecord, state: SessionState) -> Result<()> {
+    let started_by = record.started_by.with_context(|| format!("session {id} is launched without saying what started it"))?;
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
     let row = LaunchedRow {
@@ -265,6 +267,7 @@ fn write(db: &Db, id: &str, record: &LaunchRecord, state: SessionState) -> Resul
         repo: record.repo.as_deref(),
         branch: record.branch.as_deref(),
         parent_session_id: record.parent_session_id.as_deref(),
+        started_by,
     };
     SessionService::write_launched(&tx, &row)?;
     store::save(&tx, id, record)?;
@@ -290,6 +293,7 @@ fn current_record(db: &Db, id: &str) -> Result<Option<LaunchRecord>> {
         (None, Some(row)) => LaunchRecord {
             harness: row.harness,
             origin: row.origin,
+            started_by: row.started_by,
             cwd: row.cwd.clone().with_context(|| format!("session {id} has no folder"))?,
             project_id: row.work_item_id.clone(),
             workspace_id: row.workspace_id.clone(),
@@ -416,6 +420,7 @@ impl<'a> SessionLauncher<'a> {
         };
         record.parent_session_id = Some(source.to_owned());
         record.origin = SessionOrigin::App;
+        record.started_by = Some(StartedBy::Fork);
         record.title = SessionService::new(db).get(source)?.and_then(|s| s.title).map(|t| format!("{t} (fork)"));
         // The transcript it copies already holds what the source was told with its first message.
         record.context = None;
@@ -434,7 +439,7 @@ pub struct BlockingLauncher {
 
 impl SessionStarter for BlockingLauncher {
     fn start(&self, request: &StartRequest) -> Result<String> {
-        let spec = LaunchSpec { project_id: Some(request.work_item_id.clone()), title: Some(request.title.clone()), ..LaunchSpec::new(Harness::ClaudeCode, request.prompt.clone()) };
+        let spec = LaunchSpec { project_id: Some(request.work_item_id.clone()), title: Some(request.title.clone()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::Project, request.prompt.clone()) };
         let launched = self.runtime.block_on(SessionLauncher::new(&self.agents).launch(spec))?;
         Ok(launched.session.id)
     }
@@ -509,7 +514,7 @@ mod tests {
         let mut rig = rig();
         let extra = rig.dir.path().join("extra");
         std::fs::create_dir_all(&extra).unwrap();
-        let spec = LaunchSpec { project_id: Some("p1".into()), extra_dirs: vec![extra.to_string_lossy().into()], env: [("MINE".to_owned(), "1".to_owned())].into(), ..LaunchSpec::new(Harness::ClaudeCode, "fix it") };
+        let spec = LaunchSpec { project_id: Some("p1".into()), extra_dirs: vec![extra.to_string_lossy().into()], env: [("MINE".to_owned(), "1".to_owned())].into(), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "fix it") };
         let launched = SessionLauncher::new(&rig.service).launch(spec).await.unwrap();
         let start = next(&mut rig.peer, "start").await;
         assert_eq!(start["cwd"], json!(rig.main));
@@ -538,15 +543,15 @@ mod tests {
         store::set_defaults(&rig.db, Harness::ClaudeCode, &LaunchDefaults { model: Some("sonnet".into()), permission_mode: Some(PermissionMode::AcceptEdits) }).unwrap();
         let folder = LaunchFolder::Path(rig.main.clone());
         // Nothing chosen and no profile: the user's defaults.
-        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder: folder.clone(), ..LaunchSpec::new(Harness::ClaudeCode, "a") }).await.unwrap();
+        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder: folder.clone(), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "a") }).await.unwrap();
         let start = next(&mut rig.peer, "start").await;
         assert_eq!((start["model"].as_str(), start["permissionMode"].as_str()), (Some("sonnet"), Some("acceptEdits")));
         // A profile's model and mode beat the defaults; what the composer picked beats the profile.
         let profile = ProfileService::new(&rig.db).create(&ProfileInput { model: Some("haiku".into()), permission_mode: Some(PermissionMode::Plan), effort: Some(Effort::Low), ..ProfileService::new(&rig.db).find("General").unwrap().input }).unwrap();
-        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder: folder.clone(), profile_id: Some(profile.id.clone()), ..LaunchSpec::new(Harness::ClaudeCode, "b") }).await.unwrap();
+        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder: folder.clone(), profile_id: Some(profile.id.clone()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "b") }).await.unwrap();
         let start = next(&mut rig.peer, "start").await;
         assert_eq!((start["model"].as_str(), start["permissionMode"].as_str(), start["effort"].as_str()), (Some("haiku"), Some("plan"), Some("low")));
-        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder, profile_id: Some(profile.id), model: Some("opus".into()), effort: Some(Effort::Max), ..LaunchSpec::new(Harness::ClaudeCode, "c") }).await.unwrap();
+        SessionLauncher::new(&rig.service).launch(LaunchSpec { folder, profile_id: Some(profile.id), model: Some("opus".into()), effort: Some(Effort::Max), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "c") }).await.unwrap();
         let start = next(&mut rig.peer, "start").await;
         assert_eq!((start["model"].as_str(), start["permissionMode"].as_str(), start["effort"].as_str()), (Some("opus"), Some("plan"), Some("max")));
     }
@@ -555,7 +560,7 @@ mod tests {
     async fn a_reopen_and_a_fork_get_what_the_session_was_started_with_and_what_changed_since() {
         let mut rig = rig();
         let reviewer = ProfileService::new(&rig.db).find("Reviewer").unwrap();
-        let spec = LaunchSpec { project_id: Some("p1".into()), profile_id: Some(reviewer.id), connectors_off: vec!["sentry".into()], env: [("MINE".to_owned(), "1".to_owned())].into(), ..LaunchSpec::new(Harness::ClaudeCode, "review") };
+        let spec = LaunchSpec { project_id: Some("p1".into()), profile_id: Some(reviewer.id), connectors_off: vec!["sentry".into()], env: [("MINE".to_owned(), "1".to_owned())].into(), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "review") };
         let id = SessionLauncher::new(&rig.service).launch(spec).await.unwrap().session.id;
         next(&mut rig.peer, "start").await;
         transcript(&rig, &id, &rig.main);
@@ -576,6 +581,8 @@ mod tests {
         let fork = SessionLauncher::new(&rig.service).fork(&id, None).await.unwrap().session;
         let parent: Option<String> = rig.db.conn().unwrap().query_row("SELECT parent_session_id FROM sessions WHERE id = ?1", [&fork.id], |r| r.get(0)).unwrap();
         assert_eq!((parent, fork.work_item_id.as_deref(), fork.state), (Some(id.clone()), Some("p1"), SessionState::Idle));
+        let started_by = |id: &str| SessionService::new(&rig.db).get(id).unwrap().unwrap().started_by;
+        assert_eq!((started_by(&id), fork.started_by), (Some(StartedBy::User), Some(StartedBy::Fork)), "what started each is on its row");
         transcript(&rig, &fork.id, &rig.main);
         rig.service.send(&fork.id, "and you").await.unwrap();
         let send = next(&mut rig.peer, "send").await;
@@ -591,13 +598,13 @@ mod tests {
         let rig = rig();
         let caps = crate::codex::CodexAdapter::new(None).capabilities();
         let second = ProfileService::new(&rig.db).find("Second opinion").unwrap();
-        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(second.id), ..LaunchSpec::new(Harness::Codex, "check this") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(second.id), ..LaunchSpec::new(Harness::Codex, StartedBy::User, "check this") };
         let record = resolve(&rig.db, rig.service.project_handle().as_ref(), caps, &spec).unwrap().record;
         assert!(record.read_only && record.disallowed_tools.is_empty(), "{record:?}");
         assert!(caps.refuse(Harness::Codex, &record.start_opts()).is_ok());
         // A Claude Code read-only profile still has the edit tools taken away, and Codex is offered no subagents.
         let reviewer = ProfileService::new(&rig.db).find("Reviewer").unwrap();
-        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, "review") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "review") };
         assert!(!resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &spec).unwrap().record.disallowed_tools.is_empty());
         let agents = ProfileService::new(&rig.db).subagents(false).unwrap();
         assert!(caps.refuse(Harness::Codex, &StartOpts { agents: Some(agents), ..Default::default() }).unwrap_err().to_string().contains("subagents"));
@@ -609,14 +616,14 @@ mod tests {
         let profiles = ProfileService::new(&rig.db);
         let reviewer = profiles.find("Reviewer").unwrap();
         let own = profiles.apply(&reviewer, &mut StartOpts::default()).unwrap().append_system_prompt.unwrap_or_default();
-        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, "review") };
+        let spec = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), profile_id: Some(reviewer.id), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "review") };
         let append = resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &spec).unwrap().record.append_system_prompt.unwrap();
         assert!(append.starts_with(WAITING_GUIDANCE) && append.ends_with(own.as_str()), "{append}");
         // No profile: the guidance alone. A harness without background tasks is not told about them.
-        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::ClaudeCode, "go") };
+        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "go") };
         assert_eq!(resolve(&rig.db, rig.service.project_handle().as_ref(), Capabilities::ALL, &plain).unwrap().record.append_system_prompt.as_deref(), Some(WAITING_GUIDANCE));
         let codex = crate::codex::CodexAdapter::new(None).capabilities();
-        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::Codex, "go") };
+        let plain = LaunchSpec { folder: LaunchFolder::Path(rig.main.clone()), ..LaunchSpec::new(Harness::Codex, StartedBy::User, "go") };
         assert_eq!(resolve(&rig.db, rig.service.project_handle().as_ref(), codex, &plain).unwrap().record.append_system_prompt, None);
     }
 
@@ -636,7 +643,7 @@ mod tests {
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         crate::init(&db).unwrap();
         let conn = db.conn().unwrap();
-        SessionService::write_launched(&conn, &LaunchedRow { id: "old", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: "/work", model: Some("opus"), title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: None }).unwrap();
+        SessionService::write_launched(&conn, &LaunchedRow { id: "old", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: "/work", model: Some("opus"), title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: None, started_by: StartedBy::User }).unwrap();
         let applied = AppliedProfile { append_system_prompt: Some("be brief".into()), read_only: true, ..Default::default() };
         crate::profiles::store::record_session(&conn, "old", "pid", "Reviewer", &applied).unwrap();
         crate::connectors::policy::record_session(&conn, "old", &["sentry".into()], &[]).unwrap();

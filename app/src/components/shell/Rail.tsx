@@ -5,11 +5,12 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
-import { atWork, routeHash, type RailItem, type Route } from "../../lib/model";
+import { atWork, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type Origin, type RailItem, type Route } from "../../lib/model";
 import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
 import { SessionRow, useLivePhrases } from "./HomePane";
+import { PaneEmpty } from "./ListPane";
 import { ProjectRow } from "./ProjectsPane";
 
 export const RAIL_META: Record<RailItem, { label: string; icon: IconName }> = {
@@ -60,7 +61,11 @@ export function Rail() {
   }, [app.route.view, setLast]);
 
   const projects = app.recent.filter((e) => e.item && e.group !== "pickup");
-  const chats = app.recent.filter((e) => !e.item);
+  // Chats by what started them: the menu offers the origins the chats have (and the one chosen, so it can be undone).
+  const [origin, setOrigin] = useStored<Origin | "all">("cockpit.chats.origin", "all");
+  const allChatEntries = app.recent.filter((e) => !e.item);
+  const origins = ORIGINS.filter((o) => o === origin || allChatEntries.some((e) => originOf(e.sessions[0]!) === o));
+  const chats = origin === "all" ? allChatEntries : allChatEntries.filter((e) => originOf(e.sessions[0]!) === origin);
   const live = useLivePhrases(open ? app.sessions.filter(atWork).map((s) => s.id) : []);
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const waiting = (learnings.data?.waiting.length ?? 0) > 0;
@@ -120,11 +125,17 @@ export function Rail() {
           {projects.map((e) => (
             <ProjectRow key={e.key} entry={e} current={current} live={live} blocked={blocked} />
           ))}
-          {chats.length > 0 && (
+          {allChatEntries.length > 0 && (
             <>
               <div className="side-head">
-                <span className="side-title">Chats</span>
+                <span className="side-title">{origin === "all" ? "Chats" : `Chats · ${ORIGIN_LABEL[origin]}`}</span>
+                <Menu
+                  label="Show chats from"
+                  icon="sliders"
+                  items={[{ label: "All", checked: origin === "all", onSelect: () => setOrigin("all") }, ...origins.map((o, i) => ({ label: ORIGIN_LABEL[o], checked: origin === o, section: i === 0 ? "Started by" : undefined, onSelect: () => setOrigin(o) }))]}
+                />
               </div>
+              {origin !== "all" && chats.length === 0 && <PaneEmpty>No chats from {ORIGIN_LABEL[origin]}</PaneEmpty>}
               {(allChats ? chats : chats.slice(0, CHATS)).map((e) => (
                 <SessionRow key={e.key} session={e.sessions[0]!} child={false} current={current} blocked={blocked.has(e.sessions[0]!.id)} />
               ))}

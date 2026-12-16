@@ -5,7 +5,7 @@ import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
-import { backgroundLine, prTone, routeHash, sessionTitle, touchedElsewhere } from "../lib/model";
+import { backgroundLine, originLine, prTone, routeHash, sessionRoute, sessionTitle, SLEEP_CAUSE_LABEL, sleeping, touchedElsewhere } from "../lib/model";
 import { prChip, PR_PLACE_TOPICS } from "../lib/sessionPrs";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
@@ -155,11 +155,28 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const fuller = (contextUse(inspection)?.ratio ?? 0) >= 0.5;
 
   const background = backgroundLine(session);
+  // Where it came from; a child or fork links the session it was started from.
+  const parent = session.parent_session_id ? app.sessions.find((s) => s.id === session.parent_session_id) : undefined;
+  const origin = originLine(session, parent ? sessionTitle(parent, app.prompts) : null);
   const controls = (
     <>
+          {sleeping(session) && session.sleep && (
+            <span className="crumb-tag crumb-note" data-sleep={session.sleep.cause} title={SLEEP_CAUSE_LABEL[session.sleep.cause]}>
+              Sleeping — reopens when you send
+            </span>
+          )}
           {background && (
             <span className="crumb-tag crumb-note" title={session.background_tasks.map((t) => t.description || t.task_type || t.task_id).join("\n")}>
               {background}
+            </span>
+          )}
+          {parent ? (
+            <a className="crumb-tag crumb-note" href={routeHash(sessionRoute(parent))} title={origin} data-origin={session.started_by ?? "unknown"}>
+              {origin}
+            </a>
+          ) : (
+            <span className="crumb-tag crumb-note" title={origin} data-origin={session.started_by ?? "unknown"}>
+              {origin}
             </span>
           )}
           <span className="crumb-tags">
@@ -252,7 +269,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 </span>
               )}
               <Icon name="chevron-right" size="sm" />
-              {glyph.kind !== "idle" && glyph.kind !== "unread" && <Glyph {...glyph} />}
+              {glyph.kind !== "idle" && glyph.kind !== "unread" && glyph.kind !== "sleeping" && <Glyph {...glyph} />}
               <InlineEdit key={renaming} editing={renaming > 0} className="crumb-title" label="Rename" value={title} onSave={(next) => app.renameSession(session, next)} />
             </span>
             {controls}
