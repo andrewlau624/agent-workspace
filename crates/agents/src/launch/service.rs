@@ -531,7 +531,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_outside_a_project_is_told_its_repos_setup_notes() {
         let mut rig = rig();
-        let spec = LaunchSpec { workspace_id: Some("ws1".into()), ..LaunchSpec::new(Harness::ClaudeCode, "go") };
+        let spec = LaunchSpec { workspace_id: Some("ws1".into()), ..LaunchSpec::new(Harness::ClaudeCode, StartedBy::User, "go") };
         SessionLauncher::new(&rig.service).launch(spec).await.unwrap();
         let start = next(&mut rig.peer, "start").await;
         assert_eq!(start["context"], json!("Notes for acme/web."));
