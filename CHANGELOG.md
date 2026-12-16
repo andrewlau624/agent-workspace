@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.6 (2026-12-16)
+
+### Added
+
+- Automations: each automation has an Events tab listing every event it saw (fired, skipped, queued, dropped, failed or expired) with the reason, its session and cost, and the list shows 30 days of spend. A paused automation records the events it held instead of ignoring them.
+- Automations: an optional preflight check (a command, or "has a clone" / "worktree can be made") skips an event without counting as a failure. Setup problems (no clone, worktree, budget, rate limit) no longer pause an automation; only its own steps failing do.
+- Automations: an action can message an existing session instead of starting one, and a `schedule:` key takes a repeat rule (daily, weekly or monthly, by day, hour and minute, until). Existing `every` / `at` files work unchanged.
+- Repositories: a setup recipe per repo (Settings → Repositories → "…" → Setup recipe). "Run" steps run in each new worktree the app makes, in the background; "Tell" steps are given to sessions at start. "Suggest from repo" fills it from package.json scripts and Makefile targets. A project's overview shows each worktree's setup with its log and "Run again"; a failed setup is in "Needs you" with "Retry setup".
+- Connectors: Sign in from the app (Settings, the session's connector menu, or "Needs you"); after it, the sessions that use the connector reconnect. Reconnect is offered only for a connector that failed. With a claude.ai connector installed, the local server of the same service is no longer suggested, and a failing local copy points to it.
+- Sessions: the header says what started a session (you, a project, the CLI, another session, a fork, an automation, the terminal), and the sidebar can filter by it. A session the app closed to save memory shows as "Sleeping — reopens when you send".
+- Sessions: a parent hears when a child finishes or fails, with the child's pull requests, and is woken if idle; a child that fails to start is in "Needs you". A session moved into a project is told the project brief on its next turn.
+- Settings → Notifications: banners for everything (as before), only what needs you, or none.
+- Keyboard: ⌘⇧I goes to what needs you; ⌥⌘↓ / ⌥⌘↑ go to the next / previous place that does.
+
+### Fixed
+
+- Linear: an outage is reported as an outage, with what to do, instead of the tickets being treated as not found; the read is skipped when the Linear connector is not ready.
+
 ## 0.4.5 (2026-12-11)
 
 ### Fixed
