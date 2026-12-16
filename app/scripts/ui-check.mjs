@@ -296,7 +296,8 @@ async function main() {
             for (const v of await page.evaluate(inspect, phase)) found.push(v);
             if (side === "open" && theme === THEMES[0]) {
               for (let i = 0; i < 12; i++) {
-                const box = await page.evaluate((i) => { const rows = [...document.querySelectorAll(".side-lists .pane-row-wrap, .pane-row-wrap, .stage .row, .tab")].filter((r) => r.getBoundingClientRect().height > 0); const r = rows[i]?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; }, i);
+                // A row below the fold of a scrolled list is brought into view first: the mouse can only hover what is on screen.
+                const box = await page.evaluate((i) => { const rows = [...document.querySelectorAll(".side-lists .pane-row-wrap, .pane-row-wrap, .stage .row, .tab")].filter((r) => r.getBoundingClientRect().height > 0); rows[i]?.scrollIntoView({ block: "nearest" }); const r = rows[i]?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; }, i);
                 if (!box) break;
                 await page.mouse.move(box[0], box[1]);
                 await page.waitForTimeout(120);
