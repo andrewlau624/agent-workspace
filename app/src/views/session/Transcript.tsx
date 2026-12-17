@@ -140,9 +140,11 @@ function PrCard({ pr }: { pr: WorkItem }) {
         <Glyph kind="pr" tone={prTone(pr)} />
         {pr.repo} #{pr.number}
       </span>
-      <a className="btn btn-primary" href={pr.url ?? undefined} target="_blank" rel="noreferrer">
-        <span className="btn-label">View PR</span>
-      </a>
+      {pr.url && (
+        <a className="btn btn-primary" href={pr.url} target="_blank" rel="noreferrer">
+          <span className="btn-label">View PR</span>
+        </a>
+      )}
     </div>
   );
 }

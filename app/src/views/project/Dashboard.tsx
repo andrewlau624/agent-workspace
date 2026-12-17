@@ -7,7 +7,6 @@ import { NoteEditor } from "../../components/NoteEditor";
 import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
-import { parseRef } from "../../lib/refs";
 import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
 import type { ProjectPatch, ProjectResource, ResourceKind } from "../../types";
 import type { Artifact, Session, WorkItem } from "../../types";
@@ -57,13 +56,9 @@ function Field({ initial = "", label, placeholder, className, keep, onSubmit, on
 /** A one-line summary without its markdown marks. */
 const plain = (text: string) => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 
-const RESOURCE_ICON: Record<ResourceKind, IconName> = { folder: "folder", file: "file", url: "link", github: "issue", repo: "branch", linear: "issue" };
-function resourceLabel(r: ProjectResource): string {
-  if (r.label) return r.label;
-  const ref = r.kind === "github" ? parseRef(r.value) : null;
-  if (ref?.kind === "github_pr" || ref?.kind === "github_issue") return `${baseName(ref.repo)} #${ref.number}`;
-  return r.kind === "url" ? r.value.replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "") : baseName(r.value);
-}
+const PLACE_ICON: Partial<Record<ResourceKind, IconName>> = { folder: "folder", file: "file", repo: "branch" };
+/** A folder, repository or file: its label, else its last path part. */
+const placeLabel = (r: ProjectResource) => r.label ?? baseName(r.value);
 
 /** The project at a glance: what waits for you first, then plain lists where a click goes there. */
 export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDelete, actions, children }: { actions?: ReactNode; item: WorkItem; sessions: Session[]; artifacts: Artifact[]; onOpen: (tab: string) => void; /** Present when the project is finished and still has worktrees. */ onCleanup?: () => void; onDelete: () => void; children?: ReactNode }) {
@@ -112,8 +107,6 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
   // A note, an artifact or a link goes to another project: it leaves this list at once.
   const moveArtifact = (a: Artifact, to: WorkItem) =>
     void optimistic<Artifact[], unknown>(`artifacts:${item.id}`, (list) => list.filter((x) => x.id !== a.id), api.artifactSetProject(a.id, to.id)).then(() => app.notify(`Moved to ${to.title}`, { label: "Undo", run: () => void api.artifactSetProject(a.id, item.id).catch(app.fail) }), app.fail);
-  const moveResource = (r: ProjectResource, to: WorkItem) =>
-    void optimistic<ProjectResource[], unknown>(`resources:${item.id}`, (list) => list.filter((x) => x.id !== r.id), api.projectResourceAdd(to.id, r.kind, r.value).then(() => api.projectResourceRemove(r.id))).then(() => app.notify(`Moved to ${to.title}`), app.fail);
   const addFolder = (kind: "folder" | "repo" | "file") => act(async () => {
     const path = kind === "file" ? await api.pickFile() : await api.pickFolder();
     if (!path) return;
@@ -219,21 +212,18 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
           {places.length > 0 && (
             <ul className="list">
               {places.map((r) => {
-                const url = r.kind === "url" || r.kind === "github" ? r.value : null;
                 return (
-                  <li key={r.id} className={`row ${url ? "" : "row-static"}`} title={r.value} onClick={() => url && open(url)}>
+                  <li key={r.id} className="row row-static" title={r.value}>
                     <span className="row-icon">
-                      <Icon name={r.item?.kind === "pr" ? "pr" : RESOURCE_ICON[r.kind]} />
+                      <Icon name={PLACE_ICON[r.kind] ?? "file"} />
                     </span>
                     <span className="row-main">
-                      <span className="row-title">{resourceLabel(r)}</span>
+                      <span className="row-title">{placeLabel(r)}</span>
                     </span>
                     {(r.kind === "folder" || r.kind === "repo") && r.is_primary && <span className="row-end">Primary</span>}
                     <Menu
                       items={[
                         (r.kind === "folder" || r.kind === "repo") && !r.is_primary && { label: "Make primary", icon: "check", onSelect: () => act(async () => (await api.projectResourceSetPrimary(r.id), resources.reload())) },
-                        url && { label: "Open", icon: "external", onSelect: () => open(url) },
-                        ...(r.kind === "url" || r.kind === "github" ? others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveResource(r, p) })) : []),
                         { label: "Remove", icon: "trash", danger: true, onSelect: () => removeResource(r) },
                       ]}
                     />

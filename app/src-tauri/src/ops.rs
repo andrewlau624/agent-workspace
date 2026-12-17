@@ -13,7 +13,7 @@ use cockpit_ops::project_sources::{LinksReport, ProjectIdentity, ProjectSources,
 use cockpit_ops::repo_setup::{RepoSetup, RepoSetupService, SetupStep, WorktreeSetup};
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
-use cockpit_ops::work_items::{ActivityItem, Check, Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
+use cockpit_ops::work_items::{Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
 use cockpit_ops::workflows::{Automation, AutomationEvent, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
 use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
 use serde::{Deserialize, Serialize};
@@ -578,18 +578,6 @@ pub async fn archived_work_items(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> 
     shape(WorkItemService::new(&db).list_archived())
 }
 
-/// The item itself when it is a pull request, plus the pull requests on its sessions' and worktrees' branches.
-#[tauri::command]
-pub async fn work_item_pull_requests(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<WorkItem>> {
-    shape(WorkItemService::new(&db).pull_requests(&work_item_id))
-}
-
-/// A pull request's CI checks, each with its latest conclusion.
-#[tauri::command]
-pub async fn work_item_checks(db: State<'_, Db>, work_item_id: String) -> CmdResult<Vec<Check>> {
-    shape(WorkItemService::new(&db).checks(&work_item_id))
-}
-
 /// Creates the item's worktree, or returns the one it already has.
 #[tauri::command]
 pub async fn work_item_create_worktree(db: State<'_, Db>, request: ItemWorktreeRequest) -> CmdResult<Workspace> {
@@ -818,12 +806,6 @@ pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents:
         }
     })
     .await
-}
-
-/// Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first.
-#[tauri::command]
-pub async fn work_item_activity(db: State<'_, Db>, work_item_id: String, limit: Option<u32>) -> CmdResult<Vec<ActivityItem>> {
-    shape(WorkItemService::new(&db).activity(&work_item_id, limit.unwrap_or(DEFAULT_RUNS)))
 }
 
 /// The user looked at the project: what was said on it so far stops asking for attention.

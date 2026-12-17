@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, ActivityItem, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
+import type { ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -198,33 +198,6 @@ function resourcesOf(wid: string): ProjectResource[] {
     : [];
   return [...own, ...resources.filter((r) => r.work_item_id === wid)];
 }
-function activityOf(wid: string): ActivityItem[] {
-  const item = itemOf(wid);
-  if (item.kind === "issue") {
-    const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, state: null, name: null, url: item.url, needs_attention: false, intent: null } as const;
-    return [
-      { ...base, id: "event:i1", kind: "comment", author: "lee", body: "Seen this twice in production this week, both during the Redis failover window.", occurred_at: data.ago(2 * 1440), event_id: 11 },
-      { ...base, id: "event:i2", kind: "comment", author: "dana-ops", body: "The worker drops `inFlight` in `onReconnect`; we could re-queue it instead.", occurred_at: data.ago(1440), event_id: 12 },
-    ];
-  }
-  if (item.kind !== "pr") return [];
-  const base = { work_item_id: item.id, repo: item.repo, number: item.number, item_title: item.title, item_kind: item.kind, path: null, line: null, event_id: null };
-  const checks: ActivityItem[] = (data.checks[wid] ?? []).map((c) => ({ ...base, id: `check:${wid}:${c.name}`, kind: "check", author: null, body: "", state: c.conclusion || c.status, name: c.name, url: c.url, occurred_at: c.completed_at ?? nowIso(), needs_attention: c.failed && item.status === "open", intent: c.failed && item.status === "open" ? "fix_checks" : null }));
-  const talk = { ...base, state: null, name: null, url: item.url, needs_attention: false, intent: null };
-  const said: ActivityItem[] = item.id === "wi-431"
-    ? [
-        { ...talk, id: "event:431-1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", path: "src/invoices/cursor.ts", line: 41, occurred_at: data.ago(300), needs_attention: true, event_id: 31, intent: "address_review" },
-        { ...talk, id: "event:431-2", kind: "review_comment", author: "mona-acme", body: "Good catch: I'll compare on `(created_at, id)`.", path: "src/invoices/cursor.ts", line: 41, occurred_at: data.ago(240), event_id: 32 },
-        { ...talk, id: "event:431-3", kind: "review", author: "ann", body: "Two things before this can go in: the cursor tiebreaker, and a test for the last page.", state: "changes_requested", occurred_at: data.ago(299), event_id: 33 },
-        { ...talk, id: "event:431-4", kind: "review_comment", author: "ann", body: "`limit=0` returns every row here.", path: "src/invoices/routes.ts", line: 88, occurred_at: data.ago(298), needs_attention: true, event_id: 34, intent: "address_review" },
-        { ...talk, id: "event:431-5", kind: "comment", author: "lee", body: "The SDK pins `page` for one more release, so keep the offset path until 3.0.", occurred_at: data.ago(120), event_id: 35 },
-      ]
-    : item.needs_attention
-    ? [{ ...base, id: "event:1", kind: "review_comment", author: "ann", body: "This cursor is not stable when two invoices share a timestamp.", state: null, name: null, path: "src/invoices/cursor.ts", line: 41, url: item.url, occurred_at: data.ago(50), needs_attention: true, event_id: 1, intent: (item.unresolved_threads ?? 0) > 0 ? "address_review" : null }]
-    : [];
-  return [...said, ...checks].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-}
-
 const mockLive = (sid: string) => state.sessions.find((x) => x.id === sid)?.state === "working";
 
 function mockInspection(sid: string): SessionInspection {
@@ -741,7 +714,6 @@ export const mock: Backend = {
   sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   sessionsTickets: async (ids) => delay(data.sessionTickets.filter((t) => ids.includes(t.session_id))),
   workRows: async () => delay(mockWorkRows()),
-  projectActivity: (wid) => delay(activityOf(wid)),
   projectMarkSeen: async (wid) => {
     Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });
     changed();
@@ -867,8 +839,6 @@ export const mock: Backend = {
     hiddenRecents[key] = new Date().toISOString();
     changed();
   },
-  workItemPullRequests: (wid) => delay(state.workItems.filter((w) => w.kind === "pr" && (w.id === wid || data.prOf[w.id] === wid))),
-  workItemChecks: (wid) => delay(data.checks[wid] ?? []),
   workItemCreateWorktree: async (req) => {
     const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
     const existing = state.workspaces.find((w) => w.work_item_id === item.id && w.kind === "worktree");

@@ -390,28 +390,6 @@ export interface NewProject {
   github_url?: string | null;
   description?: string | null;
 }
-export type ActivityKind = "review_comment" | "review" | "bot_review" | "comment" | "check" | "review_requested" | "merged" | "closed" | "reopened";
-export interface ActivityItem {
-  id: string;
-  kind: ActivityKind;
-  work_item_id: string; // the pull request or issue it happened on
-  repo: string | null;
-  number: number | null;
-  item_title: string;
-  item_kind: WorkItemKind | null;
-  author: string | null;
-  body: string;
-  state: string | null; // a review's state, or a check's conclusion / status
-  name: string | null; // a check's name
-  path: string | null; // an inline comment's file
-  line: number | null;
-  url: string | null;
-  occurred_at: string;
-  needs_attention: boolean;
-  event_id: number | null; // the GitHub event behind it; null for checks
-  /** What addressing it asks the agent to do while it is unresolved (a failed check, an open thread, requested changes); null once resolved. */
-  intent: WorkIntent | null;
-}
 export interface SessionPlace {
   cwd: string | null; // the primary repo's worktree, else the primary folder; null = a scratch folder
   workspace_id: string | null;

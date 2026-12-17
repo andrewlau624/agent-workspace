@@ -28,7 +28,6 @@ import type {
   SessionChanges,
   SendOutcome,
   TodoItem,
-  ActivityItem,
   AppInfo,
   Artifact,
   ArtifactContent,
@@ -63,7 +62,6 @@ import type {
   BragAdd,
   BragEdit,
   BragEntry,
-  Check,
   BragPeriod,
   BragStatus,
   BragWeek,
@@ -276,7 +274,6 @@ export interface Backend {
   /** Each tracked pull request's and issue's one home row, the other chats that touched it, and the rows' tickets. */
   workRows(): Promise<WorkRows>;
   /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
-  projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>;
   /** The user looked at the project: what was said so far stops asking for attention. */
   projectMarkSeen(workItemId: string): Promise<void>;
   /** The user opened the session: its unseen dot clears. */
@@ -313,9 +310,7 @@ export interface Backend {
   /** Creates the item's worktree, or returns the one it already has. */
   workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
   /** The current check runs of the project's pull requests, running ones included. */
-  workItemChecks(workItemId: string): Promise<Check[]>;
   /** The project itself when it is a pull request, plus the pull requests on its sessions' branches. */
-  workItemPullRequests(workItemId: string): Promise<WorkItem[]>;
   githubSync(): Promise<SyncReport>;
   workspacesList(workItemId?: string): Promise<Workspace[]>;
   workspaceCreate(request: CreateWorktreeRequest): Promise<Workspace>;
@@ -541,7 +536,6 @@ const real: Backend = {
   sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
   sessionsTickets: (sessionIds) => invoke("sessions_tickets", { sessionIds }),
   workRows: () => invoke("work_rows"),
-  projectActivity: (workItemId, limit) => invoke("work_item_activity", { workItemId, limit: limit ?? null }),
   projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),
   attentionList: () => invoke("attention_list"),
@@ -559,8 +553,6 @@ const real: Backend = {
   repoSetupSet: (repo, steps) => invoke("repo_setup_set", { repo, steps }),
   worktreeSetups: (workItemId) => invoke("worktree_setups", { workItemId }),
   worktreeSetupRetry: (workspaceId) => invoke("worktree_setup_retry", { workspaceId }),
-  workItemChecks: (workItemId) => invoke("work_item_checks", { workItemId }),
-  workItemPullRequests: (workItemId) => invoke("work_item_pull_requests", { workItemId }),
   workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
   githubSync: () => invoke("github_sync"),
   workspacesList: (workItemId) => invoke("workspaces_list", { workItemId: workItemId ?? null }),

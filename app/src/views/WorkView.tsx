@@ -87,11 +87,16 @@ export function WorkView() {
     const p = pr(e);
     return (
       <>
-        {p && (
-          <a className="card-pr" href={p.url ?? undefined} target="_blank" rel="noreferrer" title={p.title} onClick={(ev) => ev.stopPropagation()}>
-            <Glyph kind="pr" tone={prTone(p)} />#{p.number}
-          </a>
-        )}
+        {p &&
+          (p.url ? (
+            <a className="card-pr" href={p.url} target="_blank" rel="noreferrer" title={p.title} onClick={(ev) => ev.stopPropagation()}>
+              <Glyph kind="pr" tone={prTone(p)} />#{p.number}
+            </a>
+          ) : (
+            <span className="card-pr" title={p.title}>
+              <Glyph kind="pr" tone={prTone(p)} />#{p.number}
+            </span>
+          ))}
         <span className="card-time">{e.done ? new Date(e.updated_at).toLocaleDateString([], { month: "short", day: "numeric" }) : ago(e.updated_at)}</span>
       </>
     );

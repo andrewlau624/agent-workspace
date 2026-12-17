@@ -578,7 +578,7 @@ Object.assign(steps, {
     await report("c started", { title, landed, hash: location.hash, explained, user: texts(".msg-user").map((t) => t.slice(0, 120)), assistant: texts(".msg-assistant").map((t) => t.slice(0, 300)), cwd: session?.cwd, branch: session?.branch, worktrees: spaces.map((w) => [w.kind, w.path, w.branch]), errors: texts(".send-error, .toast, .turn-failed") });
     click(".tabstrip [data-tab=dashboard]");
     await sleep(1500);
-    await report("c dashboard", { sections: texts(".dash-section .label"), rows: texts(".dash-section .row").map((t) => t.slice(0, 140)), resources: await api.projectResources(itemId), activity: (await api.projectActivity(itemId)).slice(0, 5).map((a) => [a.kind, a.author, a.occurred_at]) });
+    await report("c dashboard", { sections: texts(".dash-section .label"), rows: texts(".dash-section .row").map((t) => t.slice(0, 140)), resources: await api.projectResources(itemId) });
   },
   /** (c) after a restart: the started ticket's session shows what it was asked and what it waits for (nothing is answered here); the dashboard shows the pull request. */
   async walkc2() {

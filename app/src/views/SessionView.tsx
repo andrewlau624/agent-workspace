@@ -197,11 +197,16 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </span>
           <span className="crumb-chips">
             {claude && <SessionConnectorsChip session={session} />}
-            {chip?.kind === "one" && (
-              <a className="crumb-chip" href={chip.pr.url ?? undefined} target="_blank" rel="noreferrer" title={chip.pr.title} aria-label={`Pull request ${chip.pr.number}`} data-top="pr">
-                <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
-              </a>
-            )}
+            {chip?.kind === "one" &&
+              (chip.pr.url ? (
+                <a className="crumb-chip" href={chip.pr.url} target="_blank" rel="noreferrer" title={chip.pr.title} aria-label={`Pull request ${chip.pr.number}`} data-top="pr">
+                  <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
+                </a>
+              ) : (
+                <span className="crumb-chip" title={chip.pr.title} data-top="pr">
+                  <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
+                </span>
+              ))}
             {elsewhere.map(({ part, home }) => (
               <a key={part.item.id} className="crumb-chip" href={routeHash(home.route)} title={`Also touched ${part.item.title}: it lives in ${home.title}`} aria-label={`Also touched pull request ${part.item.number ?? part.item.title}, which lives in ${home.title}`}>
                 <Icon name="link" />#{part.item.number}
@@ -223,7 +228,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                     {chip.prs.length}
                   </span>
                 }
-                items={chip.prs.map((p) => ({ label: `#${p.number} ${p.title}`, title: p.repo ?? undefined, onSelect: () => window.open(p.url!, "_blank", "noreferrer") }))}
+                items={chip.prs.flatMap((p) => { const url = p.url; return url ? [{ label: `#${p.number} ${p.title}`, title: p.repo ?? undefined, onSelect: () => window.open(url, "_blank", "noreferrer") }] : []; })}
               />
             )}
           </span>
