@@ -1,8 +1,10 @@
 //! Tauri commands backed by `cockpit_learn`: parse → service → shape. No logic here.
 use cockpit_core::Db;
+use cockpit_ops::work_items::ProjectHost;
 use cockpit_ops::workflows::WorkflowHost;
 use cockpit_learn::config::Paths;
 use cockpit_learn::distill::ClaudeDistiller;
+use cockpit_learn::evaluate::CliEvaluator;
 use cockpit_learn::service::LearnService;
 use cockpit_agents::timing::TurnTimingService;
 use cockpit_learn::types::{HeldCall, Learnings};
@@ -26,9 +28,14 @@ fn automations(db: &Db) -> WorkflowHost {
     WorkflowHost::new(db.clone(), cockpit_core::paths::workflows_dir())
 }
 
+/// Runs the rule registry's `prove` when a registry rule is approved.
+fn evaluator() -> anyhow::Result<CliEvaluator> {
+    Ok(CliEvaluator { claude_bin: Paths::from_env()?.claude_bin })
+}
+
 /// The service as the CLI builds it: paths from the environment on every call, automations through ops.
-fn service<'a>(db: &'a Db, automations: &'a WorkflowHost) -> anyhow::Result<LearnService<'a>> {
-    Ok(LearnService::new(db, Paths::from_env()?).with_automations(automations))
+fn service<'a>(db: &'a Db, automations: &'a WorkflowHost, evaluator: &'a CliEvaluator) -> anyhow::Result<LearnService<'a>> {
+    Ok(LearnService::new(db, Paths::from_env()?).with_automations(automations).with_evaluator(evaluator))
 }
 
 /// What `cockpit learn process` does (calls a model, blocking, may take a minute): one-rule changes are
@@ -38,7 +45,8 @@ pub fn process(db: &Db) -> anyhow::Result<()> {
     queue_held_turns(db)?;
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
-    LearnService::new(db, paths).with_automations(&automations(db)).process(&distiller, PROCESS_LIMIT).map(|_| ())
+    let evaluator = CliEvaluator { claude_bin: paths.claude_bin.clone() };
+    LearnService::new(db, paths).with_automations(&automations(db)).with_projects(&ProjectHost::new(db.clone())).with_evaluator(&evaluator).process(&distiller, PROCESS_LIMIT).map(|_| ())
 }
 
 /// Hands /learn what the agents crate measured: per session, the foreground commands that held its turn.
@@ -46,7 +54,8 @@ pub fn process(db: &Db) -> anyhow::Result<()> {
 fn queue_held_turns(db: &Db) -> anyhow::Result<()> {
     let since = (chrono::Utc::now() - chrono::Duration::hours(HELD_LOOKBACK_HOURS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let host = automations(db);
-    let learn = service(db, &host)?;
+    let evaluator = evaluator()?;
+    let learn = service(db, &host, &evaluator)?;
     for held in TurnTimingService::new(db).held_calls(&since)? {
         let calls: Vec<HeldCall> = held.calls.into_iter().map(|c| HeldCall { tool: c.tool, summary: c.summary, ms: c.ms, finished: c.finished }).collect();
         learn.capture_held_turns(&held.session_id, held.cwd.as_deref(), &calls)?;
@@ -65,25 +74,25 @@ async fn blocking<T: Send + 'static>(db: State<'_, Db>, f: impl FnOnce(&Db) -> a
 /// The Learnings page: proposals that wait (oldest first) and applied changes (newest first).
 #[tauri::command]
 pub async fn learn_list(db: State<'_, Db>) -> CmdResult<Learnings> {
-    blocking(db, |db| service(db, &automations(db))?.learnings()).await
+    blocking(db, |db| service(db, &automations(db), &evaluator()?)?.learnings()).await
 }
 
 /// Applies a proposal that waits.
 #[tauri::command]
 pub async fn learn_apply(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    blocking(db, move |db| service(db, &automations(db))?.approve(&id, None).map(|_| ())).await
+    blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.approve(&id, None).map(|_| ())).await
 }
 
 /// Drops a proposal that waits; nothing was written for it.
 #[tauri::command]
 pub async fn learn_dismiss(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    blocking(db, move |db| service(db, &automations(db))?.reject(&id).map(|_| ())).await
+    blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.reject(&id).map(|_| ())).await
 }
 
 /// Takes an applied change back out of its target.
 #[tauri::command]
 pub async fn learn_undo(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    blocking(db, move |db| service(db, &automations(db))?.undo(&id).map(|_| ())).await
+    blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.undo(&id).map(|_| ())).await
 }
 
 #[cfg(test)]
@@ -104,7 +113,7 @@ mod tests {
 
         queue_held_turns(&db).unwrap();
         queue_held_turns(&db).unwrap();
-        let queued = service(&db, &automations(&db)).unwrap().store().candidates(None).unwrap();
+        let queued = service(&db, &automations(&db), &evaluator().unwrap()).unwrap().store().candidates(None).unwrap();
         assert_eq!(queued.len(), 1, "{queued:?}");
         assert_eq!((queued[0].source, queued[0].session_id.as_deref()), (CandidateSource::Measured, Some("s1")));
         assert!(queued[0].evidence.contains("sleep 300; gh run view 7"), "{}", queued[0].evidence);
@@ -113,12 +122,9 @@ mod tests {
     struct OneRule;
     impl cockpit_learn::distill::Distiller for OneRule {
         fn distill(&self, _: &cockpit_learn::types::Candidate, _: &[cockpit_learn::types::Rule]) -> anyhow::Result<cockpit_learn::types::Distilled> {
-            Ok(serde_json::from_value(serde_json::json!({ "verdict": "accept", "rule": "Rerun only the failing job first", "kind": "workflow", "scope": "global", "confidence": 0.6 }))?)
+            Ok(serde_json::from_value(serde_json::json!({ "verdict": "accept", "rule": "Rerun only the failing job first", "kind": "workflow", "scope": "global", "level": "prose", "confidence": 0.6 }))?)
         }
         fn rewrite_skill(&self, _: &str, _: &[String]) -> anyhow::Result<String> {
-            unreachable!("no structural review here")
-        }
-        fn draft_hook(&self, _: &str, _: &[String]) -> anyhow::Result<cockpit_learn::types::HookSpec> {
             unreachable!("no structural review here")
         }
     }
@@ -136,7 +142,7 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         db.conn().unwrap().execute("INSERT INTO workflow_runs (id, workflow, reason, status, session_id, started_at) VALUES ('r1', 'ci-fix', '{\"type\":\"manual\"}', 'succeeded', 's1', '2026-01-01T00:00:00Z')", []).unwrap();
         let claude = dir.path().join("claude");
-        let paths = Paths { profile_dir: dir.path().join("profile"), lessons_py: dir.path().join("lessons.py"), claude_dir: claude, claude_bin: "false".into(), model: "none".into(), auto_apply: cockpit_learn::config::AutoApply::Delta, owners: vec![] };
+        let paths = Paths { profile_dir: dir.path().join("profile"), lessons_py: dir.path().join("lessons.py"), rules_dir: dir.path().join("rules"), rules_py: dir.path().join("rules.py"), claude_dir: claude, claude_bin: "false".into(), model: "none".into(), auto_apply: cockpit_learn::config::AutoApply::Delta, owners: vec![] };
         let host = WorkflowHost::new(db.clone(), workflows);
         let learn = LearnService::new(&db, paths).with_automations(&host);
         learn.enqueue(cockpit_learn::service::NewCandidate { source: CandidateSource::Explicit, quote: "only rerun the failing job", evidence: "", session_id: Some("s1"), cwd: None, skill: None, source_ref: None }).unwrap();

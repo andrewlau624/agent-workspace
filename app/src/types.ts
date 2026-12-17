@@ -859,8 +859,8 @@ export type LearnOp = "add" | "edit" | "merge" | "delete";
 export type LearnTier = "delta" | "structural";
 export type RuleKind = "code_style" | "explanation_style" | "project_convention" | "workflow" | "never_do";
 export type LearnScope = "project" | "global";
-export type LearnTargetKind = "lessons" | "profile" | "agents_md" | "skill" | "new_skill" | "hook";
-export type StructuralKind = "rewrite_skill" | "merge_skills" | "split_skill" | "retire_skill" | "new_skill" | "rule_to_hook";
+export type LearnTargetKind = "lessons" | "profile" | "agents_md" | "skill" | "new_skill" | "hook" | "repo_lint" | "automation";
+export type StructuralKind = "rewrite_skill" | "merge_skills" | "split_skill" | "retire_skill" | "new_skill" | "rule_to_hook" | "tighten_check";
 export type ProposalState = "pending" | "approved" | "rejected" | "failed" | "undone";
 export type EvalStatus = "not_run" | "passed" | "failed" | "unavailable";
 export interface RuleDraft {

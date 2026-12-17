@@ -135,7 +135,7 @@ export const learnings: Learnings = {
       diff: "@@ -1,7 +1,10 @@\n ---\n name: review-pr\n-description: Review a pull request for correctness.\n+description: Review a pull request, or address its review comments.\n ---\n \n+## When the PR already has review comments\n+1. Read every unresolved thread before touching code.\n+2. Fix, reply on the thread, and never re-review the whole diff.\n+\n ## Reviewing\n 1. Read the description, then the diff.\n",
     }),
     change({
-      id: "lp-5", tier: "structural", title: "Hook: Never run yarn in console; the repo uses bun", target: "never-run-yarn-in-console", target_path: "~/code/console/.claude/hookify.never-run-yarn-in-console.local.md", at: ago(3 * D),
+      id: "lp-5", tier: "structural", title: "Hook: Never run yarn in console; the repo uses bun", target: "never-run-yarn-in-console", target_path: "~/.claude/agentmaxx/rules/never-run-yarn-in-console.json", at: ago(3 * D),
       quote: "bun, not yarn. again.",
       rationale: "the rule \"Never run yarn in console; the repo uses bun\" was repeated as a correction 4 times in 4 sessions after it was written; prose is not enforcing it",
       diff: "@@ -0,0 +1,9 @@\n+---\n+name: never-run-yarn-in-console\n+enabled: true\n+event: bash\n+pattern: \\byarn\\b\n+action: block\n+---\n+\n+**Never run yarn in console; the repo uses bun**\n",

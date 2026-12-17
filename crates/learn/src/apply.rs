@@ -35,6 +35,12 @@ pub fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     git(existing, &["rev-parse", "--show-toplevel"]).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
+/// lessons.py's repo key: the first 12 characters of the repo's root commit. `None` for a repo without commits.
+pub fn repo_key(repo: &Path) -> Option<String> {
+    let roots = git(repo, &["rev-list", "--max-parents=0", "HEAD"]).ok()?;
+    roots.split_whitespace().last().map(|root| root.chars().take(12).collect())
+}
+
 /// The user's identity, or a local fallback when git has none configured.
 fn identity(repo: &Path) -> Vec<&'static str> {
     if git(repo, &["config", "user.email"]).is_err() { vec!["-c", "user.name=cockpit learn", "-c", "user.email=cockpit-learn@localhost"] } else { vec![] }
@@ -100,7 +106,7 @@ fn after_text(p: &Proposal, before: &str, enforce_budget: bool) -> Result<String
         Some(StructuralKind::RewriteSkill) => Ok(format!("{}\n", p.delta.new.join("\n").trim_end())),
         Some(StructuralKind::RetireSkill) => Ok(before.to_owned()),
         _ => {
-            if matches!(p.target_kind, TargetKind::NewSkill | TargetKind::Hook) {
+            if p.target_kind == TargetKind::NewSkill {
                 ensure!(!Path::new(&p.target_path).exists(), "{} already exists", p.target_path);
             }
             let after = delta_on(p.target_kind, before, p.op, &p.delta)?;
@@ -120,6 +126,9 @@ fn is_lessons(p: &Proposal) -> bool {
 
 /// The unified diff a reviewer sees. Computed against the file as it is now.
 pub fn preview(p: &Proposal) -> Result<String> {
+    if p.target_kind.is_rule_file() {
+        return Ok(format!("rule file {}: authored in the agentmaxx rule registry, not written by cockpit; approval needs its `prove` command to pass\n", p.target_path));
+    }
     if is_lessons(p) {
         let mut diff = format!("--- a/{0}\n+++ b/{0}\n@@ lessons store @@\n", p.target_path);
         diff.extend(p.delta.old.iter().map(|l| format!("-- {l}\n")));
@@ -237,7 +246,7 @@ fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
     git(&repo, &["switch", "-q", "-c", &branch])?;
     let mut paths = vec![path.clone()];
     match kind {
-        StructuralKind::RewriteSkill | StructuralKind::NewSkill | StructuralKind::RuleToHook => write(&target, &after)?,
+        StructuralKind::RewriteSkill | StructuralKind::NewSkill => write(&target, &after)?,
         StructuralKind::RetireSkill => {
             let retired = format!("{path}.retired");
             std::fs::rename(&target, &retired).with_context(|| format!("rename {path}"))?;
@@ -246,17 +255,21 @@ fn structural(p: &Proposal, kind: StructuralKind) -> Result<Applied> {
             }
             paths.push(retired);
         }
+        StructuralKind::RuleToHook | StructuralKind::TightenCheck => bail!("{kind} changes a rule file, which the rule registry owns; cockpit never writes it"),
         StructuralKind::MergeSkills | StructuralKind::SplitSkill => bail!("applying {kind} is not implemented; do it by hand on a branch"),
     }
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    // -f: hookify rule files are `*.local.md`, which projects usually gitignore.
-    git(&repo, &[&["add", "-f", "-A", "--"], refs.as_slice()].concat())?;
+    git(&repo, &[&["add", "-A", "--"], refs.as_slice()].concat())?;
     let sha = commit(&repo, &message(p), &refs)?;
     Ok(Applied { commit: Some(sha), branch: Some(branch), base: Some(base), ..Default::default() })
 }
 
 /// Writes a proposal to its target. `automations` checks a changed workflow file before it is written.
 pub fn apply(paths: &Paths, p: &Proposal, lessons_ref: Option<&str>, automations: Option<&dyn Automations>) -> Result<Applied> {
+    // A registry rule file is authored with its fixtures elsewhere; approval only gates on its `prove`.
+    if p.target_kind.is_rule_file() {
+        return Ok(Applied::default());
+    }
     if is_lessons(p) {
         return lessons(paths, p, lessons_ref);
     }
@@ -325,7 +338,7 @@ fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo, automations: Option<&
     let restored = if written.as_deref() == Some(current.as_str()) {
         info.before.clone()
     } else {
-        ensure!(!matches!(p.target_kind, TargetKind::NewSkill | TargetKind::Hook), "{} was edited after it was written; remove it by hand", p.target_path);
+        ensure!(p.target_kind != TargetKind::NewSkill, "{} was edited after it was written; remove it by hand", p.target_path);
         let inverse = |op, old: &[String], new: &[String]| delta_on(p.target_kind, &current, op, &Delta { section: None, old: old.to_vec(), new: new.to_vec() });
         Some(match p.op {
             Op::Add => inverse(Op::Delete, &p.delta.new, &[])?,
@@ -360,6 +373,11 @@ fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo, automations: Option<&
 /// `lessons_ref` is the id the lessons store gave the rule this proposal added. Returns the revert
 /// commit, and the new id of a lesson that a delete had removed.
 pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&str>, automations: Option<&dyn Automations>) -> Result<Applied> {
+    // Cockpit never wrote a registry rule file, so it never deletes one. (A hookify rule applied before the
+    // registry existed has a branch to take back.)
+    if p.target_kind.is_rule_file() && p.branch.is_none() {
+        return Ok(Applied::default());
+    }
     if is_lessons(p) {
         let target_ref = match p.op {
             Op::Add => {
