@@ -14,9 +14,14 @@ cockpit_core::text_enum!(
     MergeState { Behind, Blocked, Clean, Dirty, Draft, HasHooks, Unknown, Unstable }
 );
 cockpit_core::text_enum!(
-    /// How one check run stands, decided once from GitHub's `status` and `conclusion` (`CheckOutcome::of`).
-    /// Only `Passed` is a pass: `Cancelled`, `Skipped`, `Neutral` and `Stale` ran no verdict that CI is green.
-    CheckOutcome { Passed, Failed, Cancelled, Skipped, Neutral, Stale, Running }
+    /// How one check run or commit status stands, decided once from GitHub's documented values (`CheckOutcome::of`).
+    /// Only `Passed` is a pass. `Unrecognized` is a status or conclusion this app does not know: reported, never a pass.
+    CheckOutcome { Passed, Failed, Cancelled, Skipped, Neutral, Stale, Running, Unrecognized }
+);
+cockpit_core::text_enum!(
+    /// Where a check came from: a check run (GitHub Actions and other apps) or a commit status (Vercel, Buildkite,
+    /// CircleCI, Jenkins ...). Their ids are separate sequences.
+    CheckSource { CheckRun, Status }
 );
 cockpit_core::text_enum!(
     /// The project's own state. `Open`, or done in one of three ways: `Done` (the user said so),
@@ -142,19 +147,34 @@ impl CheckOutcome {
             (other, _) => bail!("unknown check status {other:?}"),
         }
     }
+
+    /// A commit status: GitHub documents its `state` as `error`, `failure`, `pending` or `success`.
+    pub fn of_status_state(state: &str) -> Result<Self> {
+        match state {
+            "success" => Ok(CheckOutcome::Passed),
+            "failure" | "error" => Ok(CheckOutcome::Failed),
+            "pending" => Ok(CheckOutcome::Running),
+            other => bail!("unknown commit status state {other:?}"),
+        }
+    }
 }
 
-/// What a finished set of checks came to: every check completed, and how each ended.
+/// What a set of checks came to, and whether GitHub confirms the pull request can merge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChecksSummary {
     pub total: i64,
+    /// How many are `Passed`: counted, never derived from what is left over.
+    pub passed: i64,
     /// The names of the checks that did not pass, by how they ended.
     pub failed: Vec<String>,
     pub cancelled: Vec<String>,
     pub skipped: Vec<String>,
     pub neutral: Vec<String>,
     pub stale: Vec<String>,
-    /// GitHub's `mergeStateStatus` of the pull request; `None` when not known.
+    pub running: Vec<String>,
+    /// Checks whose status or conclusion this app does not know, with what GitHub said.
+    pub unrecognized: Vec<String>,
+    /// GitHub's `mergeStateStatus` of the pull request's head commit; `None` when not known for it.
     pub merge_state: Option<MergeState>,
 }
 
@@ -163,48 +183,63 @@ impl ChecksSummary {
         let named = |outcome: CheckOutcome| checks.iter().filter(|c| c.outcome == outcome).map(|c| c.name.clone()).collect();
         Self {
             total: checks.len() as i64,
+            passed: checks.iter().filter(|c| c.outcome == CheckOutcome::Passed).count() as i64,
             failed: named(CheckOutcome::Failed),
             cancelled: named(CheckOutcome::Cancelled),
             skipped: named(CheckOutcome::Skipped),
             neutral: named(CheckOutcome::Neutral),
             stale: named(CheckOutcome::Stale),
+            running: named(CheckOutcome::Running),
+            unrecognized: checks
+                .iter()
+                .filter(|c| c.outcome == CheckOutcome::Unrecognized)
+                .map(|c| format!("{} ({})", c.name, [c.status.as_str(), c.conclusion.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ")))
+                .collect(),
             merge_state,
         }
     }
 
-    fn passed(&self) -> i64 {
-        self.total - [&self.failed, &self.cancelled, &self.skipped, &self.neutral, &self.stale].iter().map(|names| names.len() as i64).sum::<i64>()
+    /// Positive evidence only: every check passed and GitHub says the head commit is mergeable (`Clean`, or
+    /// `HasHooks`, which only adds pre-receive hooks). Anything else, an unknown merge state included, is not a pass.
+    pub fn all_passed(&self) -> bool {
+        self.passed == self.total && self.running.is_empty() && self.merge_problem().is_none()
     }
 
-    /// Every check passed and GitHub does not say the pull request cannot merge. An unknown merge state is not known to block.
-    pub fn all_passed(&self) -> bool {
-        self.passed() == self.total && self.merge_blocker().is_none()
+    /// Every check passed and the only thing missing is GitHub's merge state, which it computes in the background:
+    /// worth waiting for, not worth reporting.
+    pub fn awaits_merge_state(&self) -> bool {
+        self.passed == self.total && matches!(self.merge_state, None | Some(MergeState::Unknown))
+    }
+
+    /// Why GitHub's merge state is not a pass, as the clause that ends the news; `None` for `Clean` and `HasHooks`.
+    fn merge_problem(&self) -> Option<&'static str> {
+        match self.merge_state {
+            Some(MergeState::Clean | MergeState::HasHooks) => None,
+            Some(MergeState::Blocked) => Some("GitHub says it can't merge yet (blocked: a required review or check is missing)"),
+            Some(MergeState::Dirty) => Some("GitHub says it can't merge yet (it has conflicts with its base branch)"),
+            Some(MergeState::Behind) => Some("GitHub says it can't merge yet (its base branch has moved on and must be merged in)"),
+            Some(MergeState::Unstable) => Some("GitHub says a check is failing that Agent Cockpit did not read (unstable)"),
+            Some(MergeState::Draft) => Some("it is a draft, so GitHub does not confirm that its required checks passed"),
+            Some(MergeState::Unknown) | None => Some("GitHub has not finished computing whether it can merge"),
+        }
     }
 
     /// Every group that did not pass with its names, then what GitHub says about merging: a partial result must
     /// never read as "N of N passed".
     fn describe(&self) -> String {
-        let groups = [("failed", &self.failed), ("cancelled", &self.cancelled), ("skipped", &self.skipped), ("neutral", &self.neutral), ("stale", &self.stale)];
+        let groups = [("failed", &self.failed), ("cancelled", &self.cancelled), ("skipped", &self.skipped), ("neutral", &self.neutral), ("stale", &self.stale), ("still running", &self.running), ("with a status Agent Cockpit does not recognise", &self.unrecognized)];
         let mut parts: Vec<String> = groups
             .iter()
             .filter(|(_, names)| !names.is_empty())
             .map(|(what, names)| if *what == "failed" { format!("{} of {} failed: {}", names.len(), self.total, names.join(", ")) } else { format!("{} {what}: {}", names.len(), names.join(", ")) })
             .collect();
-        parts.push(if parts.is_empty() { format!("all {} checks passed", self.total) } else { format!("{} passed", self.passed()) });
+        parts.push(if parts.is_empty() { format!("all {} checks passed", self.total) } else { format!("{} passed", self.passed) });
         let mut text = parts.join("; ");
-        if let Some(blocker) = self.merge_blocker() {
-            text.push_str(&format!(", but GitHub says it can't merge yet ({blocker})"));
+        // An unknown merge state is no news next to a check that already failed.
+        if let Some(problem) = self.merge_problem().filter(|_| !matches!(self.merge_state, None | Some(MergeState::Unknown))) {
+            text.push_str(&format!(", but {problem}"));
         }
         text
-    }
-
-    fn merge_blocker(&self) -> Option<&'static str> {
-        match self.merge_state? {
-            MergeState::Blocked => Some("blocked: a required review or check is missing"),
-            MergeState::Dirty => Some("it has conflicts with its base branch"),
-            MergeState::Behind => Some("its base branch has moved on and must be merged in"),
-            MergeState::Clean | MergeState::Draft | MergeState::HasHooks | MergeState::Unknown | MergeState::Unstable => None,
-        }
     }
 }
 
@@ -216,7 +251,8 @@ pub enum ChecksOutcome {
     NotReadYet,
     /// Nothing reads its checks: its repository is not linked, or a sync since the wait began did not track it.
     NotFollowed,
-    /// A check is queued or running, or none has been reported yet.
+    /// A check is queued or running, none has been reported yet, or every check passed and GitHub has not yet said
+    /// whether the head commit can merge.
     Running,
     /// Every check completed; the summary says how each ended and whether GitHub can merge.
     Finished(ChecksSummary),
@@ -255,6 +291,7 @@ pub struct LinkedItem {
     pub checks_failed: i64,
     pub checks_passed: i64,
     pub checks_running: i64,
+    /// GitHub's merge state of the pull request's current head commit; `None` when it was read for another one.
     pub merge_state: Option<MergeState>,
 }
 
@@ -304,7 +341,7 @@ cockpit_core::text_enum!(ActivityKind { ReviewComment, Review, BotReview, Commen
 /// One thing that happened on a project's pull requests and issues.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ActivityItem {
-    /// `event:<n>` or `check:<work item id>:<GitHub's check run id>`.
+    /// `event:<n>` or `check:<work item id>:<source>:<GitHub's id>`.
     pub id: String,
     pub kind: ActivityKind,
     /// The pull request or issue it happened on, and how to name it.
@@ -375,5 +412,26 @@ mod tests {
         assert_eq!(of("completed", ""), None, "completed with no conclusion");
         assert_eq!(of("completed", "surprise"), None);
         assert_eq!(of("exploded", ""), None);
+    }
+
+    #[test]
+    fn a_commit_status_follows_githubs_four_states() {
+        let of = |state| CheckOutcome::of_status_state(state).ok();
+        assert_eq!([of("success"), of("failure"), of("error"), of("pending"), of("flaky")], [Some(CheckOutcome::Passed), Some(CheckOutcome::Failed), Some(CheckOutcome::Failed), Some(CheckOutcome::Running), None]);
+    }
+
+    fn check(name: &str, outcome: CheckOutcome) -> Check {
+        Check { work_item_id: "pr".into(), number: Some(1), name: name.into(), status: "completed".into(), conclusion: String::new(), outcome, failed: outcome == CheckOutcome::Failed, url: None, completed_at: None }
+    }
+
+    #[test]
+    fn only_passed_checks_with_a_mergeable_head_are_a_pass() {
+        let green = [check("a", CheckOutcome::Passed), check("b", CheckOutcome::Passed)];
+        let summary = |state| ChecksSummary::new(&green, state);
+        for (state, passes) in [(Some(MergeState::Clean), true), (Some(MergeState::HasHooks), true), (Some(MergeState::Unstable), false), (Some(MergeState::Unknown), false), (None, false), (Some(MergeState::Draft), false), (Some(MergeState::Blocked), false), (Some(MergeState::Dirty), false), (Some(MergeState::Behind), false)] {
+            assert_eq!(summary(state).all_passed(), passes, "{state:?}");
+        }
+        let running = ChecksSummary::new(&[check("a", CheckOutcome::Passed), check("b", CheckOutcome::Running)], Some(MergeState::Clean));
+        assert_eq!((running.passed, running.total, running.all_passed()), (1, 2, false), "a running row is never a pass");
     }
 }

@@ -56,6 +56,39 @@ fn migration_versions_are_contiguous() {
 }
 
 #[cfg(test)]
+#[test]
+fn migration_11_keeps_the_check_rows_already_stored_and_judges_them_by_their_conclusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("cockpit.db")).unwrap();
+    db.migrate(NAMESPACE, &MIGRATIONS[..10]).unwrap();
+    let conn = db.conn().unwrap();
+    // Rows of a pull request that has since closed stay too; a pull request has no work item row needed to keep them.
+    conn.execute(
+        "INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, url) VALUES
+           ('open', 'test', 'completed', 'failure', 1, 'u1'), ('open', 'lint', 'completed', 'success', 0, NULL), ('open', 'e2e', 'completed', 'cancelled', 0, NULL),
+           ('open', 'deploy', 'in_progress', '', 0, NULL), ('closed', 'build', 'completed', 'skipped', 0, NULL), ('closed', 'odd', 'completed', 'surprise', 0, NULL)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    db.migrate(NAMESPACE, MIGRATIONS).unwrap();
+    let rows: Vec<(String, String, String, String, bool)> = db
+        .conn()
+        .unwrap()
+        .prepare("SELECT work_item_id, source, name, outcome, failed FROM pr_checks ORDER BY work_item_id, name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let row = |item: &str, name: &str, outcome: &str, failed: bool| (item.to_owned(), "check_run".to_owned(), name.to_owned(), outcome.to_owned(), failed);
+    assert_eq!(
+        rows,
+        [row("closed", "build", "skipped", false), row("closed", "odd", "unrecognized", false), row("open", "deploy", "running", false), row("open", "e2e", "cancelled", false), row("open", "lint", "passed", false), row("open", "test", "failed", true)]
+    );
+}
+
+#[cfg(test)]
 pub(crate) fn test_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("cockpit.db")).unwrap();

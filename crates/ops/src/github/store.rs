@@ -1,5 +1,5 @@
 use super::types::{GithubEvent, GithubEventKind, NewGithubEvent};
-use crate::work_items::types::{CheckOutcome, UpstreamState, WorkItemKind, WorkItemRole};
+use crate::work_items::types::{CheckOutcome, CheckSource, UpstreamState, WorkItemKind, WorkItemRole};
 use anyhow::Result;
 use cockpit_core::types::WorkItemSource;
 use cockpit_core::Db;
@@ -43,6 +43,7 @@ pub struct Upserted {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckRow {
     /// GitHub's id of the check run: a name is not unique on a commit.
+    pub source: CheckSource,
     pub check_id: i64,
     pub name: String,
     pub status: String,
@@ -176,18 +177,24 @@ impl GithubStore<'_> {
 
     pub(crate) fn set_merge(&self, id: &str, merge: &super::types::PrMerge) -> Result<()> {
         self.db.conn()?.prepare_cached(
-            "UPDATE work_items SET is_draft = ?2, mergeable = ?3, merge_state = ?4 WHERE id = ?1 AND (is_draft IS NOT ?2 OR mergeable IS NOT ?3 OR merge_state IS NOT ?4)",
+            "UPDATE work_items SET is_draft = ?2, mergeable = ?3, merge_state = ?4, merge_state_sha = ?5 WHERE id = ?1 AND (is_draft IS NOT ?2 OR mergeable IS NOT ?3 OR merge_state IS NOT ?4 OR merge_state_sha IS NOT ?5)",
         )?
-        .execute(params![id, merge.is_draft, merge.mergeable, merge.merge_state])?;
+        .execute(params![id, merge.is_draft, merge.mergeable, merge.merge_state, merge.head_sha])?;
+        Ok(())
+    }
+
+    /// GitHub could not be asked for the merge state, so the one stored is no longer known to hold.
+    pub(crate) fn forget_merge_state(&self, id: &str) -> Result<()> {
+        self.db.conn()?.prepare_cached("UPDATE work_items SET merge_state = NULL, merge_state_sha = NULL WHERE id = ?1 AND (merge_state IS NOT NULL OR merge_state_sha IS NOT NULL)")?.execute([id])?;
         Ok(())
     }
 
     /// The pull request's stored check runs, by name.
     pub fn checks(&self, id: &str) -> Result<Vec<CheckRow>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare_cached("SELECT check_id, name, status, conclusion, outcome, url, started_at, completed_at FROM pr_checks WHERE work_item_id = ?1 ORDER BY name, check_id")?;
+        let mut stmt = conn.prepare_cached("SELECT source, check_id, name, status, conclusion, outcome, url, started_at, completed_at FROM pr_checks WHERE work_item_id = ?1 ORDER BY name, source, check_id")?;
         let rows = stmt
-            .query_map([id], |r| Ok(CheckRow { check_id: r.get(0)?, name: r.get(1)?, status: r.get(2)?, conclusion: r.get(3)?, outcome: r.get(4)?, url: r.get(5)?, started_at: r.get(6)?, completed_at: r.get(7)? }))?
+            .query_map([id], |r| Ok(CheckRow { source: r.get(0)?, check_id: r.get(1)?, name: r.get(2)?, status: r.get(3)?, conclusion: r.get(4)?, outcome: r.get(5)?, url: r.get(6)?, started_at: r.get(7)?, completed_at: r.get(8)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -196,7 +203,7 @@ impl GithubStore<'_> {
     /// are the ones stored.
     pub fn replace_checks(&self, id: &str, checks: &[CheckRow]) -> Result<()> {
         let mut wanted = checks.to_vec();
-        wanted.sort_by(|a, b| a.name.cmp(&b.name).then(a.check_id.cmp(&b.check_id)));
+        wanted.sort_by(|a, b| a.name.cmp(&b.name).then(a.source.to_string().cmp(&b.source.to_string())).then(a.check_id.cmp(&b.check_id)));
         if self.checks(id)? == wanted {
             return Ok(());
         }
@@ -205,8 +212,8 @@ impl GithubStore<'_> {
         tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;
         for c in &wanted {
             tx.execute(
-                "INSERT OR REPLACE INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![id, c.check_id, c.name, c.status, c.conclusion, c.outcome, c.outcome == CheckOutcome::Failed, c.url, c.started_at, c.completed_at],
+                "INSERT OR REPLACE INTO pr_checks (work_item_id, source, check_id, name, status, conclusion, outcome, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![id, c.source, c.check_id, c.name, c.status, c.conclusion, c.outcome, c.outcome == CheckOutcome::Failed, c.url, c.started_at, c.completed_at],
             )?;
         }
         tx.commit()?;

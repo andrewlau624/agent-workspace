@@ -170,7 +170,12 @@ impl<'a> WorkItemService<'a> {
             return Ok(ChecksOutcome::Running);
         }
         let checks: Vec<Check> = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id).collect();
-        Ok(ChecksOutcome::Finished(ChecksSummary::new(&checks, pr.merge_state)))
+        let summary = ChecksSummary::new(&checks, pr.merge_state);
+        // GitHub computes the merge state in the background and the sync reads it again: wait rather than call it a pass.
+        if summary.awaits_merge_state() {
+            return Ok(ChecksOutcome::Running);
+        }
+        Ok(ChecksOutcome::Finished(summary))
     }
 
     /// What happened on the project's pull requests and issues, newest first.
@@ -931,7 +936,7 @@ pub(crate) mod tests {
 
         conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success', outcome = 'passed' WHERE name = 'deploy'", []).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
-        assert_eq!(outcome, ChecksOutcome::Finished(ChecksSummary { total: 3, failed: vec!["test".into()], cancelled: vec![], skipped: vec![], neutral: vec![], stale: vec![], merge_state: None }));
+        assert_eq!(outcome, ChecksOutcome::Finished(ChecksSummary { total: 3, passed: 2, failed: vec!["test".into()], cancelled: vec![], skipped: vec![], neutral: vec![], stale: vec![], running: vec![], unrecognized: vec![], merge_state: None }));
         assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 3 failed: test; 2 passed."));
 
         // Cancelled and skipped runs are not passes, and a hidden failure is not a pass either.
@@ -941,15 +946,46 @@ pub(crate) mod tests {
         assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 cancelled: test; 1 skipped: deploy; 1 passed."));
         conn.execute("UPDATE pr_checks SET conclusion = 'success', outcome = 'passed'", []).unwrap();
 
-        // Every check passed but GitHub says it cannot merge: not "passed".
-        conn.execute("UPDATE work_items SET merge_state = 'blocked' WHERE id = 'pr7'", []).unwrap();
-        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap().news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: all 3 checks passed, but GitHub says it can't merge yet (blocked: a required review or check is missing)."));
-        conn.execute("UPDATE work_items SET merge_state = 'unknown' WHERE id = 'pr7'", []).unwrap();
-        assert!(matches!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Finished(s) if s.all_passed()), "an unknown merge state does not block");
-        conn.execute("UPDATE work_items SET merge_state = NULL WHERE id = 'pr7'", []).unwrap();
+        // Every run passed: a pass needs GitHub to say the head commit is mergeable, for that commit.
+        let merge = |state: &str, sha: &str| conn.execute("UPDATE work_items SET head_sha = 'abc', merge_state = ?1, merge_state_sha = ?2 WHERE id = 'pr7'", [state, sha]).unwrap();
+        let news = || svc.checks_outcome("acme/web", 7, since).unwrap().news(url);
+        let finished = |clause: &str| Some(format!("The CI checks of https://github.com/acme/web/pull/7 finished: all 3 checks passed, but {clause}."));
+        merge("blocked", "abc");
+        assert_eq!(news(), finished("GitHub says it can't merge yet (blocked: a required review or check is missing)"), "a later workflow has not made its run yet");
+        merge("dirty", "abc");
+        assert_eq!(news(), finished("GitHub says it can't merge yet (it has conflicts with its base branch)"));
+        merge("behind", "abc");
+        assert_eq!(news(), finished("GitHub says it can't merge yet (its base branch has moved on and must be merged in)"));
+        merge("unstable", "abc");
+        assert_eq!(news(), finished("GitHub says a check is failing that Agent Cockpit did not read (unstable)"));
+        merge("draft", "abc");
+        assert_eq!(news(), finished("it is a draft, so GitHub does not confirm that its required checks passed"));
+        for waiting in [("unknown", "abc"), ("clean", "an-older-commit")] {
+            merge(waiting.0, waiting.1);
+            assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "{waiting:?}: the merge state of this commit is not known yet, so wait");
+        }
+        conn.execute("UPDATE work_items SET merge_state = NULL, merge_state_sha = NULL WHERE id = 'pr7'", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "never read, or forgotten after GitHub could not be asked");
 
-        conn.execute("UPDATE pr_checks SET conclusion = 'success', outcome = 'passed', failed = 0", []).unwrap();
-        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap().news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished and passed (3 of 3)."));
+        // A commit status that is red hides behind green runs no more.
+        conn.execute("INSERT INTO pr_checks (work_item_id, source, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 'status', 3, 'vercel', 'completed', 'failure', 'failed', 1)", []).unwrap();
+        merge("clean", "abc");
+        assert_eq!(news().as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 4 failed: vercel; 3 passed."));
+        conn.execute("DELETE FROM pr_checks WHERE source = 'status'", []).unwrap();
+
+        // A check this app cannot read is told, never a pass.
+        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'surprise', outcome = 'unrecognized' WHERE name = 'deploy'", []).unwrap();
+        assert_eq!(news().as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 with a status Agent Cockpit does not recognise: deploy (completed surprise); 2 passed."));
+        conn.execute("UPDATE pr_checks SET conclusion = 'success', outcome = 'passed'", []).unwrap();
+
+        // A running row is not a pass.
+        conn.execute("UPDATE pr_checks SET status = 'in_progress', conclusion = '', outcome = 'running' WHERE name = 'deploy'", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running);
+        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success', outcome = 'passed'", []).unwrap();
+
+        assert_eq!(news().as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished and passed (3 of 3)."));
+        merge("has_hooks", "abc");
+        assert_eq!(news().as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished and passed (3 of 3)."));
 
         conn.execute("DELETE FROM pr_checks", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "no check reported yet");

@@ -3,7 +3,7 @@ use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, PrMe
 use crate::config::{Config, GithubConfig};
 use crate::repos::RepoService;
 use crate::work_items::store::WorkItemStore;
-use crate::work_items::types::{CheckOutcome, MergeState, Mergeable, UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
+use crate::work_items::types::{CheckOutcome, CheckSource, MergeState, Mergeable, UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
 use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -21,7 +21,7 @@ const PER_PAGE: usize = 100;
 /// How far before the last successful sync comment pages are still followed, for clock skew between this
 /// machine and GitHub (the comments themselves are deduplicated by key).
 const COMMENT_OVERLAP_SECS: i64 = 600;
-const REVIEW_STATE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision isDraft mergeable mergeStateStatus reviewThreads(first:100){nodes{isResolved}}}}}";
+const REVIEW_STATE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewDecision isDraft mergeable mergeStateStatus reviewThreads(first:100){nodes{isResolved}}}}}";
 
 /// What GraphQL says about a pull request beyond REST: its review state and whether it can merge.
 struct ReviewState {
@@ -180,20 +180,19 @@ impl<'a> GithubService<'a> {
         Ok(all)
     }
 
-    /// Every check run of a commit: the endpoint wraps its list in `check_runs` and pages it like the others.
-    /// Its default `filter=latest` leaves out runs a re-run replaced.
-    fn check_runs(&self, repo: &str, sha: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
-        let path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
-        let mut runs: Vec<Value> = vec![];
+    /// Every item of a list GitHub wraps in an object (`check_runs` of a commit, `statuses` of its combined status),
+    /// followed page by page like the plain lists. `path` already has `per_page=100`.
+    fn pages(&self, path: &str, key: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
+        let mut all: Vec<Value> = vec![];
         for page in 1.. {
-            let body = self.fetch(&if page == 1 { path.clone() } else { format!("{path}&page={page}") }, now)?;
-            let batch = body["check_runs"].as_array().with_context(|| format!("GitHub body for {path} has no check_runs list"))?;
-            runs.extend(batch.iter().cloned());
-            if batch.len() < PER_PAGE || body["total_count"].as_u64().is_some_and(|total| runs.len() as u64 >= total) {
+            let body = self.fetch(&if page == 1 { path.to_owned() } else { format!("{path}&page={page}") }, now)?;
+            let batch = body[key].as_array().with_context(|| format!("GitHub body for {path} has no {key} list"))?;
+            all.extend(batch.iter().cloned());
+            if batch.len() < PER_PAGE || body["total_count"].as_u64().is_some_and(|total| all.len() as u64 >= total) {
                 break;
             }
         }
-        Ok(runs)
+        Ok(all)
     }
 
     pub fn login(&self, now: DateTime<Utc>) -> Result<String> {
@@ -433,13 +432,17 @@ impl<'a> GithubService<'a> {
             }
             // The current state of every check run, running ones included; completed ones are also events.
             let mut rows: Vec<CheckRow> = vec![];
-            for check in &self.check_runs(repo, &head_sha, now)? {
+            for check in &self.pages(&format!("repos/{repo}/commits/{head_sha}/check-runs?per_page=100"), "check_runs", now)? {
                 let (name, status, conclusion) = (text(check, &["name"]), text(check, &["status"]), text(check, &["conclusion"]));
-                let outcome = CheckOutcome::of(&status, &conclusion).with_context(|| format!("check {name:?} of {repo}#{number}"))?;
+                // A status or conclusion GitHub does not document is this pull request's check problem, told to whoever waits on it.
+                let outcome = CheckOutcome::of(&status, &conclusion).unwrap_or_else(|e| {
+                    self.report.borrow_mut().errors.push(format!("{repo}#{number}: check {name:?}: {e:#}"));
+                    CheckOutcome::Unrecognized
+                });
                 let check_id = check["id"].as_i64().with_context(|| format!("check {name:?} of {repo}#{number} has no id"))?;
                 let when = |field: &str| check[field].as_str().map(str::to_owned);
                 // Every run is kept: two workflows can run a job of the same name, and one passing must not hide the other failing.
-                rows.push(CheckRow { check_id, name: name.clone(), status: status.clone(), conclusion: conclusion.clone(), outcome, url: when("html_url"), started_at: when("started_at"), completed_at: when("completed_at") });
+                rows.push(CheckRow { source: CheckSource::CheckRun, check_id, name: name.clone(), status: status.clone(), conclusion: conclusion.clone(), outcome, url: when("html_url"), started_at: when("started_at"), completed_at: when("completed_at") });
                 if status != "completed" || !mine {
                     continue;
                 }
@@ -456,6 +459,28 @@ impl<'a> GithubService<'a> {
                     payload: extras(json!({ "check_name": name, "conclusion": conclusion })),
                     occurred_at: text(check, &["completed_at"]),
                 })?;
+            }
+            // CI that reports as a commit status (Vercel, Buildkite, CircleCI, Jenkins) is a check too.
+            for status in &self.pages(&format!("repos/{repo}/commits/{head_sha}/status?per_page=100"), "statuses", now)? {
+                let (name, state) = (text(status, &["context"]), text(status, &["state"]));
+                let outcome = CheckOutcome::of_status_state(&state).unwrap_or_else(|e| {
+                    self.report.borrow_mut().errors.push(format!("{repo}#{number}: status {name:?}: {e:#}"));
+                    CheckOutcome::Unrecognized
+                });
+                let check_id = status["id"].as_i64().with_context(|| format!("status {name:?} of {repo}#{number} has no id"))?;
+                let when = |field: &str| status[field].as_str().map(str::to_owned);
+                let pending = outcome == CheckOutcome::Running;
+                rows.push(CheckRow {
+                    source: CheckSource::Status,
+                    check_id,
+                    name,
+                    status: if pending { "pending" } else { "completed" }.to_owned(),
+                    conclusion: if pending { String::new() } else { state },
+                    outcome,
+                    url: when("target_url"),
+                    started_at: when("created_at"),
+                    completed_at: if pending { None } else { when("updated_at") },
+                });
             }
             self.store.replace_checks(&item.work_item_id, &rows)?;
             let fallback = match () {
@@ -512,8 +537,10 @@ impl<'a> GithubService<'a> {
                 None => (fallback, None, None),
             };
             self.store.set_review(&item.work_item_id, decision.as_deref(), unresolved)?;
-            if let Some(merge) = merge {
-                self.store.set_merge(&item.work_item_id, &merge)?;
+            match merge {
+                Some(merge) => self.store.set_merge(&item.work_item_id, &merge)?,
+                // Nothing fresh to say: the merge state stored may be of an older commit or an older moment.
+                None => self.store.forget_merge_state(&item.work_item_id)?,
             }
         }
         self.link_pull_requests(repo, &items, &pulls)
@@ -528,12 +555,14 @@ impl<'a> GithubService<'a> {
             serde_json::from_str::<Value>(body).ok().map(|v| ReviewState {
                 decision: v["decision"].as_str().map(str::to_owned),
                 unresolved: v["unresolved"].as_i64().unwrap_or(0),
-                merge: v.get("draft").map(|draft| PrMerge { is_draft: draft.as_bool().unwrap_or(false), mergeable: v["mergeable"].as_str().and_then(|m| m.parse().ok()), merge_state: v["merge_state"].as_str().and_then(|m| m.parse().ok()) }),
+                merge: v.get("draft").map(|draft| PrMerge { is_draft: draft.as_bool().unwrap_or(false), mergeable: v["mergeable"].as_str().and_then(|m| m.parse().ok()), merge_state: v["merge_state"].as_str().and_then(|m| m.parse().ok()), head_sha: v["head_sha"].as_str().map(str::to_owned) }),
             })
         };
         if let Some(row) = &cached {
             let fresh = row.fetched_at.parse::<DateTime<Utc>>().is_ok_and(|at| now < at + Duration::seconds(REVIEW_STATE_TTL_SECS));
-            if fresh && !self.touched.borrow().contains(&number) {
+            // An answer without the commit it was read for (an older cache), or GitHub's "not computed yet", is asked again.
+            let settled = serde_json::from_str::<Value>(&row.body).is_ok_and(|v| v.get("head_sha").is_some() && v["merge_state"].as_str() != Some("unknown"));
+            if fresh && settled && !self.touched.borrow().contains(&number) {
                 return parse(&row.body);
             }
         }
@@ -549,12 +578,14 @@ impl<'a> GithubService<'a> {
                 let mergeable = known("mergeable").and_then(|m| m.parse::<Mergeable>().inspect_err(|_| self.report.borrow_mut().errors.push(format!("{repo}#{number}: unknown mergeable {m}"))).ok());
                 let merge_state = known("mergeStateStatus").and_then(|m| m.parse::<MergeState>().inspect_err(|_| self.report.borrow_mut().errors.push(format!("{repo}#{number}: unknown mergeStateStatus {m}"))).ok());
                 let is_draft = pr["isDraft"].as_bool().unwrap_or(false);
-                let body = json!({ "decision": decision, "unresolved": unresolved, "draft": is_draft, "mergeable": mergeable, "merge_state": merge_state }).to_string();
+                let head_sha = pr["headRefOid"].as_str().map(str::to_owned);
+                let body = json!({ "decision": decision, "unresolved": unresolved, "draft": is_draft, "mergeable": mergeable, "merge_state": merge_state, "head_sha": head_sha }).to_string();
                 // The poll interval marks `fetched_at` as the freshness this row is trusted by, so it is kept current.
                 let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) });
-                Some(ReviewState { decision, unresolved, merge: Some(PrMerge { is_draft, mergeable, merge_state }) })
+                Some(ReviewState { decision, unresolved, merge: Some(PrMerge { is_draft, mergeable, merge_state, head_sha }) })
             }
-            Err(_) => cached.and_then(|row| parse(&row.body)),
+            // The review state may be old, the merge state is dropped: it is only worth something fresh.
+            Err(_) => cached.and_then(|row| parse(&row.body)).map(|state| ReviewState { merge: None, ..state }),
         }
     }
 
@@ -617,6 +648,7 @@ mod tests {
     use super::*;
     use crate::github::api::FakeGithub;
     use crate::test_db;
+    use crate::work_items::types::ChecksOutcome;
     use crate::work_items::WorkItemService;
 
     const ISSUES: &str = "repos/o/n/issues?state=open&creator=me&sort=updated&direction=desc&per_page=100";
@@ -645,10 +677,6 @@ mod tests {
 
     fn seed(api: &FakeGithub) {
         api.set(ISSUES, json!([pr5(), issue3()]));
-        // No check has run yet; GitHub answers with an object, never the fake's default empty array.
-        for sha in ["abc", "def"] {
-            api.set(&format!("repos/o/n/commits/{sha}/check-runs?per_page=100"), json!({ "total_count": 0, "check_runs": [] }));
-        }
         api.set(PULLS, json!([
             { "number": 5, "title": "Add CI", "state": "open", "html_url": "https://github.com/o/n/pull/5", "updated_at": "2026-01-02T00:00:00Z", "user": { "login": "me" }, "head": { "ref": "ci", "sha": "abc", "repo": { "full_name": "o/n" } }, "base": { "ref": "main" }, "requested_reviewers": [] },
             { "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "body": "", "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def", "repo": { "full_name": "ann/n" } }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "Me" }] }
@@ -1047,13 +1075,85 @@ mod tests {
     }
 
     #[test]
-    fn a_check_conclusion_github_does_not_document_fails_the_sync_of_that_repo_loudly() {
+    fn a_conclusion_github_does_not_document_is_that_pull_requests_problem_and_reaches_the_watcher() {
         let (_dir, db) = test_db();
         let api = FakeGithub::default();
         seed(&api);
-        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(1, "build", "completed", Some("surprise"))] }));
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 2, "check_runs": [check_run(1, "build", "completed", Some("surprise")), check_run(2, "lint", "completed", Some("success"))] }));
         let report = GithubService::new(&db, &api, &config()).sync(at("2026-03-01T00:00:00Z")).unwrap();
         assert!(report.errors.iter().any(|e| e.contains("surprise")), "{:?}", report.errors);
+        assert_eq!(report.work_items, 3, "the repo's sync goes on");
+        let items = WorkItemService::new(&db);
+        let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
+        assert_eq!(items.checks(&pr.id).unwrap().iter().map(|c| (c.name.as_str(), c.outcome)).collect::<Vec<_>>(), [("build", CheckOutcome::Unrecognized), ("lint", CheckOutcome::Passed)]);
+        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5").unwrap();
+        assert_eq!(news, "The CI checks of https://github.com/o/n/pull/5 finished: 1 with a status Agent Cockpit does not recognise: build (completed surprise); 1 passed.");
+    }
+
+    #[test]
+    fn a_red_commit_status_is_read_beside_green_check_runs() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(7, "build", "completed", Some("success"))] }));
+        // Statuses have ids of their own: id 7 is no check run.
+        let status = |id: i64, context: &str, state: &str| json!({ "id": id, "context": context, "state": state, "target_url": format!("t{id}"), "created_at": "2026-03-01T03:50:00Z", "updated_at": "2026-03-01T04:00:00Z" });
+        api.set("repos/o/n/commits/abc/status?per_page=100", json!({ "state": "failure", "total_count": 3, "statuses": [status(7, "vercel", "failure"), status(8, "buildkite", "pending"), status(9, "jenkins", "success")] }));
+        api.set_pull_request_graph("o/n", 5, json!({ "headRefOid": "abc", "mergeStateStatus": "CLEAN", "isDraft": false, "mergeable": "MERGEABLE", "reviewThreads": { "nodes": [] } }));
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T00:00:00Z")).unwrap();
+        let items = WorkItemService::new(&db);
+        let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
+        let rows = |items: &WorkItemService| items.checks(&pr.id).unwrap().iter().map(|c| (c.name.clone(), c.status.clone(), c.outcome)).collect::<Vec<_>>();
+        assert_eq!(rows(&items), [("build".into(), "completed".into(), CheckOutcome::Passed), ("buildkite".into(), "pending".into(), CheckOutcome::Running), ("jenkins".into(), "completed".into(), CheckOutcome::Passed), ("vercel".into(), "completed".into(), CheckOutcome::Failed)]);
+        assert_eq!(items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap(), ChecksOutcome::Running, "a pending status is a check still running");
+
+        api.set("repos/o/n/commits/abc/status?per_page=100", json!({ "state": "failure", "total_count": 3, "statuses": [status(7, "vercel", "failure"), status(8, "buildkite", "success"), status(9, "jenkins", "success")] }));
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T01:00:00Z")).unwrap();
+        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5");
+        assert_eq!(news.as_deref(), Some("The CI checks of https://github.com/o/n/pull/5 finished: 1 of 4 failed: vercel; 3 passed."));
+    }
+
+    fn all_green_pull_request(api: &FakeGithub, head: &str, merge_state: &str) {
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(1, "build", "completed", Some("success"))] }));
+        api.set_pull_request_graph("o/n", 5, json!({ "headRefOid": head, "mergeStateStatus": merge_state, "isDraft": false, "mergeable": "MERGEABLE", "reviewThreads": { "nodes": [] } }));
+    }
+
+    #[test]
+    fn a_merge_state_counts_only_for_the_commit_it_was_read_for_and_only_while_github_can_still_be_asked() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let items = WorkItemService::new(&db);
+        let outcome = || items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap();
+        let passed = || matches!(outcome(), ChecksOutcome::Finished(s) if s.all_passed());
+
+        all_green_pull_request(&api, "abc", "CLEAN");
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T00:00:00Z")).unwrap();
+        assert!(passed(), "clean for the head commit");
+
+        // The answer is for a commit that is no longer the head: it says nothing about this one.
+        all_green_pull_request(&api, "an-older-commit", "CLEAN");
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T01:00:00Z")).unwrap();
+        assert_eq!(outcome(), ChecksOutcome::Running);
+
+        all_green_pull_request(&api, "abc", "CLEAN");
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T02:00:00Z")).unwrap();
+        assert!(passed());
+
+        // GraphQL cannot be asked later: the merge state stored is not kept as if it still held.
+        let broken = FakeGithub::default();
+        seed(&broken);
+        broken.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(1, "build", "completed", Some("success"))] }));
+        GithubService::new(&db, &broken, &config()).sync(at("2026-03-01T03:00:00Z")).unwrap();
+        assert_eq!(outcome(), ChecksOutcome::Running);
+
+        // GitHub's "not computed yet" is asked again at the next pass, inside the trust window.
+        all_green_pull_request(&api, "abc", "UNKNOWN");
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T04:00:00Z")).unwrap();
+        assert_eq!(outcome(), ChecksOutcome::Running);
+        all_green_pull_request(&api, "abc", "CLEAN");
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T04:00:30Z")).unwrap();
+        assert!(passed());
     }
 
     #[test]

@@ -332,8 +332,8 @@ export interface WorkItem {
 /** `work_items::Project` in the UI's words. */
 export type Project = WorkItem;
 // cockpit_ops::work_items::CheckOutcome
-export type CheckOutcome = "passed" | "failed" | "cancelled" | "skipped" | "neutral" | "stale" | "running";
-// cockpit_ops::work_items::Check: one check run on a pull request's head commit (running ones included)
+export type CheckOutcome = "passed" | "failed" | "cancelled" | "skipped" | "neutral" | "stale" | "running" | "unrecognized";
+// cockpit_ops::work_items::Check (a check run or a commit status): one check run on a pull request's head commit (running ones included)
 export interface Check {
   work_item_id: string; // the pull request (a project can hold several)
   number: number | null;

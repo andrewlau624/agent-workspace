@@ -89,7 +89,11 @@ impl FakeGithub {
 impl GithubApi for FakeGithub {
     fn get(&self, path: &str, etag: Option<&str>) -> Result<ApiResponse> {
         self.calls.borrow_mut().push((path.to_owned(), etag.map(str::to_owned)));
-        let (body, poll_interval) = self.routes.borrow().get(path).cloned().unwrap_or_else(|| ("[]".to_owned(), None));
+        let (body, poll_interval) = self.routes.borrow().get(path).cloned().unwrap_or_else(|| {
+            // Unset: nothing there. The commit endpoints answer with an object around their list, the others with a list.
+            let empty = if path.contains("/check-runs?") { r#"{"total_count":0,"check_runs":[]}"# } else if path.contains("/status?") { r#"{"total_count":0,"statuses":[]}"# } else { "[]" };
+            (empty.to_owned(), None)
+        });
         let current = Self::etag_of(&body);
         if etag == Some(current.as_str()) {
             return Ok(ApiResponse { status: 304, etag: Some(current), poll_interval, body: String::new() });

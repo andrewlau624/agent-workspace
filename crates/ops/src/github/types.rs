@@ -90,4 +90,6 @@ pub struct PrMerge {
     pub is_draft: bool,
     pub mergeable: Option<crate::work_items::types::Mergeable>,
     pub merge_state: Option<crate::work_items::types::MergeState>,
+    /// The head commit `merge_state` was read for.
+    pub head_sha: Option<String>,
 }

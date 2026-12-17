@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- CI checks: a cancelled, skipped, neutral or stale check no longer counts as passed, a failing check is no longer hidden by a passing one of the same name, and every page of a commit's checks is read. An agent watching a pull request's checks is told exactly which checks failed, were cancelled or skipped, and that GitHub says the pull request cannot merge yet (blocked, conflicting or behind); only an all-passed, mergeable result reads "finished and passed (N of N)". Project pull request rows say "3 of 9 checks passed" instead of "Checks passed".
+- CI checks: a cancelled, skipped, neutral or stale check no longer counts as passed, a failing check is no longer hidden by a passing one of the same name, and every page of a commit's checks is read. An agent watching a pull request's checks is told exactly which checks failed, were cancelled or skipped, and that GitHub says the pull request cannot merge yet (blocked, conflicting or behind); only an all-passed, mergeable result reads "finished and passed (N of N)". A pass also needs GitHub to say the head commit is mergeable (clean), commit statuses from Vercel, Buildkite, CircleCI or Jenkins are read like check runs, and a check status this app does not know is reported on that pull request instead of failing the repository's sync. Project pull request rows say "3 of 9 checks passed" instead of "Checks passed".
 
 ## 0.4.7 (2026-12-16)
 
