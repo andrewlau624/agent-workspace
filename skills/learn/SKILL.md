@@ -68,7 +68,7 @@ cockpit learn show <id>          # one proposal with its diff
 
 Go through what waits with the user one at a time, then `approve` or `reject` each, and `undo` any
 applied change they do not want. For the weekly structural pass, also run
-`cockpit learn review-structure` (skill rewrites, rule→hook, retire unused skills). Those wait, and
+`cockpit learn review-structure` (skill rewrites, retire unused skills). Those wait, and
 apply onto a git branch; run `cockpit learn eval <id>` before approving and again after, and tell the
 user the branch name so they can merge it. `undo` switches back and deletes the branch.
 
@@ -93,7 +93,8 @@ with that reason until `prune` has made room.
 | how an automation should work, a convention or a "never do X" (no hook), said in a session an automation started | that automation's workflow file: one line in the `## Learned corrections` section at the end of its `prompt: \|` block, checked by the same validation as `cockpit workflow validate` before it is written. A `run:` automation has no prompt and is not a target; code and explanation preferences keep their own target |
 | short behavioural rule | the lessons store (`lessons.py add`) |
 | repeated procedure of 3+ steps | a new skill (waits) |
-| "never do X" that a regex can detect | a hookify rule file in the repo's `.claude/` (waits) |
+| a rule a machine can check (the distiller's ladder level above prose: architecture, types, check, test) | a rule in the agentmaxx registry, `rules/<id>.json` with fixtures (waits: write the file, then `cockpit learn eval <id>` runs its `prove` and approval needs it to pass; approving removes the prose line) |
+| a correction that repeats an existing rule | the rule escalates: a prose rule gets that registry proposal at the first repeat, an enforced rule gets a proposal to tighten its check |
 
 `cockpit learn rules` lists the rules in force. `cockpit learn undo <id>` takes a change back: a git
 revert of its commit in the profile repo, `rm` in the lessons store, the previous text for any other

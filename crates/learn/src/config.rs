@@ -59,7 +59,7 @@ pub fn load_owners(config: &Path) -> anyhow::Result<Vec<String>> {
     Ok(out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).filter(|s| !s.is_empty()).into_iter().collect())
 }
 
-/// Hard line budget for `profile.md` (spec §7: it is loaded into every session).
+/// Hard line budget for `profile.md` (spec §7; agentmaxx's lessons.py loads it at session start).
 pub const PROFILE_BUDGET: usize = 150;
 pub const PROFILE_FILE: &str = "profile.md";
 pub const PROFILE_TEMPLATE: &str = "# Agent profile\n\nPreferences learned from corrections. Managed by `cockpit learn`: one rule per line, hard budget 150 lines.\n\n## Code\n\n## Explanations\n";
@@ -70,6 +70,10 @@ pub struct Paths {
     pub profile_dir: PathBuf,
     /// `$COCKPIT_LESSONS_PY` or `~/.claude/agentmaxx/hooks/lessons.py`.
     pub lessons_py: PathBuf,
+    /// `$COCKPIT_RULES_DIR` or `~/.claude/agentmaxx/rules`: the rule registry, one `<id>.json` per enforced rule.
+    pub rules_dir: PathBuf,
+    /// `$COCKPIT_RULES_PY` or `~/.claude/agentmaxx/hooks/rules.py`: its `prove <id>` command gates approval.
+    pub rules_py: PathBuf,
     /// `$COCKPIT_CLAUDE_DIR` or `~/.claude` (user skills live in `<dir>/skills`).
     pub claude_dir: PathBuf,
     /// `$COCKPIT_CLAUDE_BIN` or `claude`.
@@ -90,6 +94,8 @@ impl Paths {
         Ok(Paths {
             profile_dir: path("COCKPIT_PROFILE_DIR", home.join(".agent-profile")),
             lessons_py: path("COCKPIT_LESSONS_PY", home.join(".claude/agentmaxx/hooks/lessons.py")),
+            rules_dir: path("COCKPIT_RULES_DIR", home.join(".claude/agentmaxx/rules")),
+            rules_py: path("COCKPIT_RULES_PY", home.join(".claude/agentmaxx/hooks/rules.py")),
             claude_dir: path("COCKPIT_CLAUDE_DIR", home.join(".claude")),
             claude_bin: text("COCKPIT_CLAUDE_BIN", "claude"),
             model: text("COCKPIT_LEARN_MODEL", "haiku"),

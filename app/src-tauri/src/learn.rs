@@ -1,5 +1,6 @@
 //! Tauri commands backed by `cockpit_learn`: parse → service → shape. No logic here.
 use cockpit_core::Db;
+use cockpit_ops::work_items::ProjectHost;
 use cockpit_ops::workflows::WorkflowHost;
 use cockpit_learn::config::Paths;
 use cockpit_learn::distill::ClaudeDistiller;
@@ -38,7 +39,7 @@ pub fn process(db: &Db) -> anyhow::Result<()> {
     queue_held_turns(db)?;
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
-    LearnService::new(db, paths).with_automations(&automations(db)).process(&distiller, PROCESS_LIMIT).map(|_| ())
+    LearnService::new(db, paths).with_automations(&automations(db)).with_projects(&ProjectHost::new(db.clone())).process(&distiller, PROCESS_LIMIT).map(|_| ())
 }
 
 /// Hands /learn what the agents crate measured: per session, the foreground commands that held its turn.
@@ -113,12 +114,9 @@ mod tests {
     struct OneRule;
     impl cockpit_learn::distill::Distiller for OneRule {
         fn distill(&self, _: &cockpit_learn::types::Candidate, _: &[cockpit_learn::types::Rule]) -> anyhow::Result<cockpit_learn::types::Distilled> {
-            Ok(serde_json::from_value(serde_json::json!({ "verdict": "accept", "rule": "Rerun only the failing job first", "kind": "workflow", "scope": "global", "confidence": 0.6 }))?)
+            Ok(serde_json::from_value(serde_json::json!({ "verdict": "accept", "rule": "Rerun only the failing job first", "kind": "workflow", "scope": "global", "level": "prose", "confidence": 0.6 }))?)
         }
         fn rewrite_skill(&self, _: &str, _: &[String]) -> anyhow::Result<String> {
-            unreachable!("no structural review here")
-        }
-        fn draft_hook(&self, _: &str, _: &[String]) -> anyhow::Result<cockpit_learn::types::HookSpec> {
             unreachable!("no structural review here")
         }
     }
@@ -136,7 +134,7 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         db.conn().unwrap().execute("INSERT INTO workflow_runs (id, workflow, reason, status, session_id, started_at) VALUES ('r1', 'ci-fix', '{\"type\":\"manual\"}', 'succeeded', 's1', '2026-01-01T00:00:00Z')", []).unwrap();
         let claude = dir.path().join("claude");
-        let paths = Paths { profile_dir: dir.path().join("profile"), lessons_py: dir.path().join("lessons.py"), claude_dir: claude, claude_bin: "false".into(), model: "none".into(), auto_apply: cockpit_learn::config::AutoApply::Delta, owners: vec![] };
+        let paths = Paths { profile_dir: dir.path().join("profile"), lessons_py: dir.path().join("lessons.py"), rules_dir: dir.path().join("rules"), rules_py: dir.path().join("rules.py"), claude_dir: claude, claude_bin: "false".into(), model: "none".into(), auto_apply: cockpit_learn::config::AutoApply::Delta, owners: vec![] };
         let host = WorkflowHost::new(db.clone(), workflows);
         let learn = LearnService::new(&db, paths).with_automations(&host);
         learn.enqueue(cockpit_learn::service::NewCandidate { source: CandidateSource::Explicit, quote: "only rerun the failing job", evidence: "", session_id: Some("s1"), cwd: None, skill: None, source_ref: None }).unwrap();

@@ -20,7 +20,16 @@ pub struct HeldCall {
     /// `false`: still running when the turn ended.
     pub finished: bool,
 }
-text_enum!(CandidateState { Queued, Proposed, Rejected, Duplicate });
+text_enum!(
+    /// `Escalated`: it repeats a rule that already exists, so prose did not hold it; `LearnService::escalate`
+    /// answered with an enforcement proposal (or found one already made).
+    CandidateState { Queued, Proposed, Rejected, Duplicate, Escalated }
+);
+text_enum!(
+    /// Lauren Tan's enforcement ladder, strongest first: the highest step that can hold a rule. Only `Prose`
+    /// is written down for the agent to read; every other step is enforced by a rule in the agentmaxx registry.
+    Level { Architecture, Types, Check, Test, Prose }
+);
 text_enum!(RuleKind { CodeStyle, ExplanationStyle, ProjectConvention, Workflow, NeverDo });
 text_enum!(
     /// Project/global scope, ported from the "instinct" model of affaan-m/everything-claude-code
@@ -39,13 +48,23 @@ text_enum!(
     Op { Add, Edit, Merge, Delete }
 );
 text_enum!(
+    /// `Hook` and `RepoLint`: a rule in the agentmaxx rule registry (`<rules dir>/<id>.json`, with its fixtures),
+    /// for the agent's behaviour and for a code convention in a repo. Cockpit does not write or match it; it
+    /// gates approval on the registry's `prove` command.
     /// `Automation`: the `prompt` of a workflow file (`<cockpit home>/workflows/<name>.yaml`) whose run started the
     /// session the correction came from; its rules live in the prompt's own `Learned corrections` section.
-    TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook, Automation }
+    TargetKind { Lessons, Profile, AgentsMd, Skill, NewSkill, Hook, RepoLint, Automation }
 );
 
+impl TargetKind {
+    /// The target is a registry rule file that cockpit never writes (`apply` is a no-op for it).
+    pub fn is_rule_file(self) -> bool {
+        matches!(self, TargetKind::Hook | TargetKind::RepoLint)
+    }
+}
+
 text_enum!(ProposalState { Pending, Approved, Rejected, Failed, Undone });
-text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, NewSkill, RuleToHook });
+text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, NewSkill, RuleToHook, TightenCheck });
 text_enum!(RuleState { Active, Deleted });
 text_enum!(Verdict { Accept, OneOff, AlreadyCovered });
 text_enum!(EvalStatus { NotRun, Passed, Failed, Unavailable });
@@ -81,16 +100,6 @@ pub struct Candidate {
     pub processed_at: Option<String>,
 }
 
-/// A hookify rule (https://github.com/anthropics/claude-plugins-official, plugins/hookify).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct HookSpec {
-    /// hookify event: bash | file | prompt | stop
-    pub event: String,
-    pub pattern: String,
-    /// warn | block
-    pub action: String,
-}
-
 /// What the distiller returns for one candidate.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Distilled {
@@ -110,8 +119,9 @@ pub struct Distilled {
     /// Set when the correction describes a multi-step procedure to repeat (→ new skill).
     #[serde(default)]
     pub steps: Vec<String>,
+    /// The highest ladder step that holds the rule (required when the verdict is accept).
     #[serde(default)]
-    pub hook: Option<HookSpec>,
+    pub level: Option<Level>,
     #[serde(default)]
     pub covered_by: Option<String>,
     #[serde(default)]
@@ -233,6 +243,9 @@ pub struct Proposal {
     pub error: Option<String>,
     pub created_at: String,
     pub decided_at: Option<String>,
+    /// The prose rule an enforcement proposal replaces: approving it removes that rule's line.
+    #[serde(default)]
+    pub prose_rule_id: Option<String>,
     /// Recorded when the proposal is applied.
     #[serde(default)]
     pub undo: Option<UndoInfo>,

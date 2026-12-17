@@ -8,6 +8,7 @@ use crate::types::{CandidateSource, CandidateState, ProposalState, RuleState};
 use anyhow::{ensure, Result};
 use clap::Subcommand;
 use cockpit_core::automation::Automations;
+use cockpit_core::project::ProjectContext;
 use cockpit_core::Db;
 
 #[derive(Subcommand, Debug)]
@@ -84,9 +85,10 @@ pub enum LearnCmd {
     /// Merge or delete duplicate, conflicting, contradicted and over-budget rules (applied or left
     /// waiting by the same `auto_apply` policy as `process`).
     Prune,
-    /// Structural tier: propose skill rewrites, rule→hook promotions and skill retirements.
+    /// Structural tier: propose skill rewrites and skill retirements.
     ReviewStructure,
-    /// Run the eval suite for a structural proposal (before it is applied, and after).
+    /// Run the eval suite for a structural proposal (before it is applied, and after); for an enforcement
+    /// proposal, the rule registry's `prove` (it must pass before the proposal can be approved).
     Eval { id: String },
     /// Print the settings.json hook entries and skill symlink /learn needs.
     Install {
@@ -149,12 +151,13 @@ fn install_text(paths: &Paths) -> Result<String> {
 }
 
 /// `automations` is ops' `WorkflowHost`: which automation started a session, and the check a changed workflow file must pass.
-pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations) -> Result<()> {
+/// `projects` is ops' `ProjectHost`: the repo of the project a session is linked to.
+pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations, projects: &dyn ProjectContext) -> Result<()> {
     let Cmd::Learn { cmd } = cmd;
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
     let evaluator = CliEvaluator { claude_bin: paths.claude_bin.clone() };
-    let svc = LearnService::new(db, paths).with_automations(automations);
+    let svc = LearnService::new(db, paths).with_automations(automations).with_projects(projects);
     match cmd {
         LearnCmd::Add { note, evidence, skill, session } => {
             let c = svc.enqueue(NewCandidate {
@@ -175,7 +178,7 @@ pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations) -> Result<()> {
         LearnCmd::PullReviews { repo, all } => println!("queued {} new review comment(s) from {repo}", svc.pull_reviews(&GhCli, &repo, all, cwd().as_deref())?),
         LearnCmd::Process { limit } => {
             let report = svc.process(&distiller, limit)?;
-            println!("{} proposed, {} rejected as one-off, {} already covered", report.proposed.len(), report.rejected, report.duplicate);
+            println!("{} proposed, {} rejected as one-off, {} already covered, {} repeats escalated", report.proposed.len(), report.rejected, report.duplicate, report.escalated);
             outcome(&svc, &report.proposed)?;
         }
         LearnCmd::Review => svc.review(&mut std::io::stdin().lock(), &mut std::io::stdout())?,

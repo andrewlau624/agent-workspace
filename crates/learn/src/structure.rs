@@ -1,12 +1,10 @@
 //! Structural tier: proposals that come from patterns across sessions (the correction queue plus
 //! skill telemetry), not from one critique. Each carries rationale, evidence and an eval field,
 //! and is applied onto a git branch of its target.
-use crate::apply::git_toplevel;
 use crate::distill::Distiller;
 use crate::evaluate::{plugin_dir_with_evals, Evaluator};
-use crate::route::hook_file;
+use crate::route;
 use crate::service::{blank_proposal, LearnService};
-use crate::text::slug;
 use crate::types::*;
 use anyhow::{ensure, Context, Result};
 use cockpit_core::now;
@@ -18,9 +16,9 @@ use std::path::{Path, PathBuf};
 pub const CORRECTIONS_MIN: usize = 3;
 /// … and they are at least this share of its invocations.
 pub const CORRECTION_RATE: f64 = 0.3;
-/// A rule becomes a hook when the same correction recurred this often after it was written.
-pub const RECURRENCE_MIN: usize = 3;
 pub const UNUSED_DAYS: i64 = 30;
+/// The same enforcement proposal for a rule is not made again within this many days.
+pub const ESCALATION_DAYS: i64 = 30;
 /// Retire proposals per run, so one review does not flood the Learnings page.
 pub const RETIRE_MAX: usize = 5;
 
@@ -89,6 +87,10 @@ pub fn telemetry(conn: &Connection) -> Result<Telemetry> {
     Ok(t)
 }
 
+fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 fn evidence(candidates: &[&Candidate]) -> Vec<EvidenceRef> {
     candidates.iter().map(|c| EvidenceRef { session_id: c.session_id.clone(), quote: c.quote.clone(), at: c.created_at.clone() }).collect()
 }
@@ -106,16 +108,51 @@ impl LearnService<'_> {
     }
 
     /// True when the same structural change was already proposed recently (any outcome).
-    fn recently_proposed(&self, kind: StructuralKind, target: &str, since: &str) -> Result<bool> {
+    pub(crate) fn recently_proposed(&self, kind: StructuralKind, target: &str, since: &str) -> Result<bool> {
         Ok(self.store.proposals(None)?.iter().any(|p| p.structural == Some(kind) && p.target_path == target && p.created_at.as_str() >= since))
     }
 
-    /// Weekly review: proposes skill rewrites, rule→hook promotions and skill retirements.
+    /// A correction repeated a rule that is already in force, so the rule is not holding. A prose rule gets a
+    /// proposal to enforce it in the rule registry (the first repeat is enough); a rule that is already
+    /// enforced gets a proposal to tighten its check, with the repeating session as the source of a new
+    /// fixture. `None` when the same proposal was made in the last `ESCALATION_DAYS`.
+    pub(crate) fn escalate(&self, rule: &Rule, c: &Candidate) -> Result<Option<String>> {
+        let since = days_ago(ESCALATION_DAYS);
+        let evidence = vec![EvidenceRef { session_id: c.session_id.clone(), quote: c.quote.clone(), at: c.created_at.clone() }];
+        let mut p = if rule.target_kind.is_rule_file() {
+            if self.recently_proposed(StructuralKind::TightenCheck, &rule.target_path, &since)? {
+                return Ok(None);
+            }
+            let mut p = blank_proposal(Tier::Structural, Op::Edit, rule.target_kind, &rule.target_path);
+            p.structural = Some(StructuralKind::TightenCheck);
+            p.rationale = Some(format!("the rule \"{}\" is enforced by {} and was broken again; add the correction as a violation fixture (source: session {}) and tighten the check", rule.draft.rule, rule.target_path, c.session_id.as_deref().unwrap_or("unknown")));
+            p
+        } else {
+            let target = route::rule_file(&self.paths, &rule.draft.rule);
+            if self.recently_proposed(StructuralKind::RuleToHook, &target, &since)? {
+                return Ok(None);
+            }
+            let mut p = blank_proposal(Tier::Structural, Op::Add, route::enforcement_kind(rule.draft.kind), &target);
+            p.structural = Some(StructuralKind::RuleToHook);
+            p.rule = Some(rule.draft.clone());
+            // Only a rule with a line of its own in its target can be taken out of it.
+            p.prose_rule_id = (!rule.line.is_empty()).then(|| rule.id.clone());
+            p.rationale = Some(format!("the rule \"{}\" (in {}) was corrected again; prose is not enforcing it", rule.draft.rule, rule.target_path));
+            p
+        };
+        p.eval = Some(route::prove_eval(&self.paths, &p.target_path)?);
+        p.cwd = c.cwd.clone();
+        p.quote = c.quote.clone();
+        p.evidence = evidence;
+        Ok(Some(self.propose(p)?.id))
+    }
+
+    /// Weekly review: proposes skill rewrites and skill retirements (a repeated rule is escalated as it repeats, in `process`).
     pub fn review_structure(&self, distiller: &dyn Distiller, evaluator: &dyn Evaluator) -> Result<StructureReport> {
         let mut report = StructureReport::default();
         let telemetry = telemetry(&*self.db.conn()?)?;
         report.notes.push(format!("skill usage read from {}", telemetry.source));
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(UNUSED_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let cutoff = days_ago(UNUSED_DAYS);
         let candidates = self.store.candidates(None)?;
 
         // 1. A skill with a high correction rate → rewrite it.
@@ -174,39 +211,7 @@ impl LearnService<'_> {
             report.proposed.push(self.propose(p)?.id);
         }
 
-        // 2. The same correction keeps coming back despite a written rule → enforce it with a hook.
-        for rule in self.store.rules(Some(RuleState::Active))? {
-            let repeats: Vec<&Candidate> = candidates.iter().filter(|c| c.state == CandidateState::Duplicate && c.rule_id.as_deref() == Some(&rule.id) && c.created_at >= rule.created_at).collect();
-            if repeats.len() < RECURRENCE_MIN {
-                continue;
-            }
-            let dirs = rule.cwd.iter().chain(repeats.iter().filter_map(|c| c.cwd.as_ref()));
-            let Some(repo) = dirs.filter_map(|d| git_toplevel(Path::new(d))).next() else {
-                report.notes.push(format!("rule \"{}\" recurred {} times but no project repo is known for a hookify file; skipped", rule.draft.rule, repeats.len()));
-                continue;
-            };
-            let name = slug(&rule.draft.rule);
-            let target = repo.join(format!(".claude/hookify.{name}.local.md")).display().to_string();
-            if Path::new(&target).exists() || self.recently_proposed(StructuralKind::RuleToHook, &target, &cutoff)? {
-                continue;
-            }
-            let quotes: Vec<String> = repeats.iter().map(|c| c.quote.clone()).collect();
-            let hook = distiller.draft_hook(&rule.draft.rule, &quotes).with_context(|| format!("draft hook for rule {}", rule.id))?;
-            regex::Regex::new(&hook.pattern).with_context(|| format!("drafted hook pattern is not a valid regex: {}", hook.pattern))?;
-            let mut p = blank_proposal(Tier::Structural, Op::Add, TargetKind::Hook, &target);
-            p.structural = Some(StructuralKind::RuleToHook);
-            p.cwd = Some(repo.display().to_string());
-            p.delta.new = hook_file(&name, &hook, &rule.draft.rule, &rule.draft.why);
-            p.rationale = Some(format!("the rule \"{}\" (in {}) was repeated as a correction {} times in {} sessions after it was written; prose is not enforcing it", rule.draft.rule, rule.target_path, repeats.len(), sessions(&repeats)));
-            p.quote = quotes.last().cloned().unwrap_or_default();
-            p.evidence = evidence(&repeats);
-            let mut eval = self.eval_info(evaluator, None, "not a skill".to_owned());
-            eval.note = "a hook has no eval suite; watch recurrence of this correction after it lands".to_owned();
-            p.eval = Some(eval);
-            report.proposed.push(self.propose(p)?.id);
-        }
-
-        // 3. A skill nobody used for 30 days → retire it.
+        // 2. A skill nobody used for 30 days → retire it.
         if telemetry.earliest.as_deref().is_none_or(|first| first > cutoff.as_str()) {
             report.notes.push(format!("telemetry does not go back {UNUSED_DAYS} days yet; no unused-skill check"));
             return Ok(report);
@@ -261,6 +266,16 @@ impl LearnService<'_> {
             state => anyhow::bail!("proposal {} is {state}", p.id),
         };
         let mut info = p.eval.clone().context("structural proposal has no eval field")?;
+        if p.target_kind.is_rule_file() {
+            ensure!(!after, "proposal {} is applied; a registry rule is proved before it is approved", p.id);
+            let id = Path::new(&p.target_path).file_stem().and_then(|s| s.to_str()).with_context(|| format!("{} has no rule id", p.target_path))?;
+            let exit_code = evaluator.prove(&self.paths.rules_py, id)?;
+            info.before = Some(EvalRun { exit_code, json_path: p.target_path.clone(), at: now() });
+            info.status = if exit_code == 0 { EvalStatus::Passed } else { EvalStatus::Failed };
+            p.eval = Some(info);
+            self.store.save_proposal(&p)?;
+            return Ok(p);
+        }
         let dir = plugin_dir_with_evals(Path::new(&p.target_path)).with_context(|| format!("no evals/ suite next to {}; create one with `claude plugin eval init`", p.target_path))?;
         let out_dir = cockpit_core::paths::home().join("learn-evals");
         std::fs::create_dir_all(&out_dir)?;

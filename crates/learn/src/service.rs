@@ -3,17 +3,19 @@ use crate::apply;
 use crate::capture::{self, Gh, EVIDENCE_CHARS};
 use crate::config::{Paths, PROFILE_BUDGET};
 use crate::distill::{Distiller, CHILD_ENV};
-use crate::route::{self, Routed};
+use crate::route::{self, NeedsRepo, Routed};
 use crate::store::Store;
 use crate::text::{conflicts, similar};
 use crate::types::*;
 use anyhow::{ensure, Context, Result};
 use cockpit_core::automation::{Automations, SessionAutomation};
 use cockpit_core::hook::HookEvent;
+use cockpit_core::project::ProjectContext;
+use cockpit_core::sessions::SessionService;
 use cockpit_core::{new_id, now, Db};
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct LearnService<'a> {
     pub(crate) db: &'a Db,
@@ -22,6 +24,9 @@ pub struct LearnService<'a> {
     /// Automations, as the app sees them through ops: which one started a session, and whether a changed
     /// workflow file still loads. Without it no rule goes to an automation, and one cannot be applied.
     automations: Option<&'a dyn Automations>,
+    /// Projects, as the app sees them through ops: the repo a session's project works in. Without it a session
+    /// in a scratch folder has no repo, and a project rule from it waits (`repo_of`).
+    projects: Option<&'a dyn ProjectContext>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -30,6 +35,8 @@ pub struct ProcessReport {
     pub proposed: Vec<String>,
     pub rejected: usize,
     pub duplicate: usize,
+    /// Repeats of an existing rule, closed as escalated (the proposals they led to are in `proposed`).
+    pub escalated: usize,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -55,7 +62,7 @@ pub(crate) fn blank_proposal(tier: Tier, op: Op, target_kind: TargetKind, target
     Proposal {
         id: new_id(), tier, op, structural: None, state: ProposalState::Pending, candidate_id: None, rule_ids: vec![], target_kind,
         target_path: target_path.to_owned(), cwd: None, delta: Delta::default(), rule: None, quote: String::new(), diff: String::new(),
-        rationale: None, evidence: vec![], eval: None, branch: None, commit: None, error: None, created_at: now(), decided_at: None, undo: None,
+        rationale: None, evidence: vec![], eval: None, branch: None, commit: None, error: None, created_at: now(), decided_at: None, prose_rule_id: None, undo: None,
     }
 }
 
@@ -72,7 +79,7 @@ fn change(p: &Proposal) -> Change {
     let target = match p.target_kind {
         TargetKind::Lessons => "lessons".to_owned(),
         TargetKind::Skill | TargetKind::NewSkill => skill(),
-        TargetKind::Hook => file.trim_start_matches("hookify.").trim_end_matches(".local.md").to_owned(),
+        TargetKind::Hook | TargetKind::RepoLint => path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         TargetKind::Profile | TargetKind::AgentsMd => file.clone(),
         TargetKind::Automation => path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     };
@@ -83,8 +90,9 @@ fn change(p: &Proposal) -> Change {
         (Some(StructuralKind::MergeSkills), _) => format!("Merge skills into {target}"),
         (Some(StructuralKind::SplitSkill), _) => format!("Split {target}"),
         (Some(StructuralKind::NewSkill), _) | (None, TargetKind::NewSkill) => format!("New skill {target}"),
-        // The hook file carries its rule as a bold line.
-        (Some(StructuralKind::RuleToHook), _) | (None, TargetKind::Hook) => format!("Hook: {}", rule.or_else(|| p.delta.new.iter().find(|l| l.starts_with("**")).map(bare)).unwrap_or_else(|| target.clone())),
+        (Some(StructuralKind::TightenCheck), _) => format!("Tighten check {target}"),
+        (Some(StructuralKind::RuleToHook), TargetKind::RepoLint) | (None, TargetKind::RepoLint) => format!("Lint: {}", rule.unwrap_or_else(|| target.clone())),
+        (Some(StructuralKind::RuleToHook), _) | (None, TargetKind::Hook) => format!("Hook: {}", rule.unwrap_or_else(|| target.clone())),
         (None, _) => match (p.op, rule) {
             (Op::Add | Op::Edit | Op::Merge, Some(rule)) => rule,
             _ => format!("Remove: {}", p.delta.old.first().map(bare).unwrap_or_default()),
@@ -104,12 +112,35 @@ fn change(p: &Proposal) -> Change {
 
 impl<'a> LearnService<'a> {
     pub fn new(db: &'a Db, paths: Paths) -> Self {
-        Self { db, store: Store::new(db), paths, automations: None }
+        Self { db, store: Store::new(db), paths, automations: None, projects: None }
     }
 
     pub fn with_automations(mut self, automations: &'a dyn Automations) -> Self {
         self.automations = Some(automations);
         self
+    }
+
+    pub fn with_projects(mut self, projects: &'a dyn ProjectContext) -> Self {
+        self.projects = Some(projects);
+        self
+    }
+
+    /// The repo a correction belongs to: the git repo of the directory it was made in, else the repo of the
+    /// project its session is linked to (a cockpit session often runs in a scratch folder outside git). `None`
+    /// when neither exists; a lookup that fails is logged and counts as none.
+    fn repo_of(&self, c: &Candidate) -> Option<PathBuf> {
+        if let Some(repo) = c.cwd.as_deref().and_then(|dir| apply::git_toplevel(Path::new(dir))) {
+            return Some(repo);
+        }
+        let linked = || -> Result<Option<PathBuf>> {
+            let (Some(projects), Some(session)) = (self.projects, c.session_id.as_deref()) else { return Ok(None) };
+            let Some(project) = SessionService::new(self.db).get(session)?.and_then(|s| s.work_item_id) else { return Ok(None) };
+            Ok(projects.place(&project, false)?.cwd.and_then(|dir| apply::git_toplevel(Path::new(&dir))))
+        };
+        linked().unwrap_or_else(|e| {
+            self.db.log_error("learn", &format!("candidate {}: which repo its project works in: {e:#}", c.id));
+            None
+        })
     }
 
     /// The automation that started the candidate's session. Fails open: a lookup that fails (the workflow file
@@ -217,10 +248,24 @@ impl<'a> LearnService<'a> {
         c.rule_id = rule_id.map(str::to_owned);
         c.note = (!note.is_empty()).then(|| note.to_owned());
         c.processed_at = Some(now());
-        if let (CandidateState::Duplicate, Some(id)) = (state, rule_id) {
+        if let (CandidateState::Duplicate | CandidateState::Escalated, Some(id)) = (state, rule_id) {
             self.reinforce(id)?;
         }
         self.store.save_candidate(c)
+    }
+
+    /// A correction repeats `rule_id`: when that rule is still in force, prose did not hold it, so it is closed as
+    /// escalated and answered with an enforcement proposal; otherwise it is a plain duplicate.
+    fn close_repeat(&self, c: &mut Candidate, rule_id: Option<&str>, note: &str, report: &mut ProcessReport) -> Result<()> {
+        let Some(rule) = rule_id.map(|id| self.store.rule(id)).transpose()? else {
+            self.close_candidate(c, CandidateState::Duplicate, None, note)?;
+            report.duplicate += 1;
+            return Ok(());
+        };
+        self.close_candidate(c, CandidateState::Escalated, Some(&rule.id), note)?;
+        report.escalated += 1;
+        report.proposed.extend(self.escalate(&rule, c)?);
+        Ok(())
     }
 
     /// Drains the queue: dedupe without a model first, then one distiller call per candidate. Each
@@ -231,15 +276,13 @@ impl<'a> LearnService<'a> {
         for mut c in self.store.candidates(Some(CandidateState::Queued))?.into_iter().take(limit) {
             let rules = self.store.rules(Some(RuleState::Active))?;
             if let Some(rule) = rules.iter().find(|r| similar(&c.quote, &r.draft.rule)) {
-                self.close_candidate(&mut c, CandidateState::Duplicate, Some(&rule.id), "repeats an existing rule")?;
-                report.duplicate += 1;
+                self.close_repeat(&mut c, Some(&rule.id), "repeats an existing rule", &mut report)?;
                 continue;
             }
             let seen = self.store.candidates(None)?;
             if let Some(prior) = seen.iter().find(|o| o.id != c.id && o.state != CandidateState::Queued && similar(&c.quote, &o.quote)) {
                 let active_rule = prior.rule_id.as_deref().filter(|id| rules.iter().any(|r| r.id == *id));
-                self.close_candidate(&mut c, CandidateState::Duplicate, active_rule, &format!("same correction as candidate {}", &prior.id[..8]))?;
-                report.duplicate += 1;
+                self.close_repeat(&mut c, active_rule, &format!("same correction as candidate {}", &prior.id[..8]), &mut report)?;
                 continue;
             }
             let d = distiller.distill(&c, &rules).with_context(|| format!("distill candidate {}", c.id))?;
@@ -251,12 +294,12 @@ impl<'a> LearnService<'a> {
                     continue;
                 }
                 Verdict::AlreadyCovered => {
-                    self.close_candidate(&mut c, CandidateState::Duplicate, known(&d.covered_by).map(|r| r.id.as_str()), d.reason.as_deref().unwrap_or("already covered"))?;
-                    report.duplicate += 1;
+                    self.close_repeat(&mut c, known(&d.covered_by).map(|r| r.id.as_str()), d.reason.as_deref().unwrap_or("already covered"), &mut report)?;
                     continue;
                 }
                 Verdict::Accept => {}
             }
+            let level = d.level.context("distiller accepted without a level")?;
             let draft = RuleDraft {
                 rule: d.rule.clone().filter(|r| !r.trim().is_empty()).context("distiller accepted without a rule")?.trim().to_owned(),
                 why: d.why.clone().unwrap_or_default().trim().to_owned(),
@@ -270,10 +313,11 @@ impl<'a> LearnService<'a> {
                 report.rejected += 1;
                 continue;
             }
+            let repo = self.repo_of(&c);
+            let mut needs_repo = None;
             let contradicted = known(&d.contradicts);
             if let Some(rule) = rules.iter().find(|r| similar(&draft.rule, &r.draft.rule) && Some(&r.id) != contradicted.map(|c| &c.id)) {
-                self.close_candidate(&mut c, CandidateState::Duplicate, Some(&rule.id), "distilled rule matches an existing rule")?;
-                report.duplicate += 1;
+                self.close_repeat(&mut c, Some(&rule.id), "distilled rule matches an existing rule", &mut report)?;
                 continue;
             }
             let pending = self.store.proposals(Some(ProposalState::Pending))?;
@@ -289,14 +333,26 @@ impl<'a> LearnService<'a> {
                     let delta = Delta { section: None, old: vec![old.line.clone()], new: vec![draft.line()] };
                     (Op::Edit, Routed { target_kind: old.target_kind, target_path: old.target_path.clone(), delta }, vec![old.id.clone()])
                 }
-                None => (Op::Add, route::route(&self.paths, &c, &draft, &d, self.automation_of(&c).as_ref()), vec![]),
+                None => {
+                    let routed = route::route(&self.paths, &c, repo.as_deref(), &draft, level, &d, self.automation_of(&c).as_ref()).unwrap_or_else(|NeedsRepo(why)| {
+                        // Kept, waiting with the reason, rather than written to the global lessons.
+                        self.db.log_error("learn", &format!("candidate {}: {why}", c.id));
+                        needs_repo = Some(why);
+                        Routed { target_kind: TargetKind::Lessons, target_path: route::LESSONS_REPO.to_owned(), delta: Delta { section: None, old: vec![], new: vec![draft.line()] } }
+                    });
+                    (Op::Add, routed, vec![])
+                }
             };
-            // A whole new file (skill, hook) is not a one-rule change.
-            let tier = if matches!(routed.target_kind, TargetKind::NewSkill | TargetKind::Hook) { Tier::Structural } else { Tier::Delta };
+            // A whole new file (skill) or a registry rule is not a one-rule change.
+            let tier = if routed.target_kind == TargetKind::NewSkill || routed.target_kind.is_rule_file() { Tier::Structural } else { Tier::Delta };
             let mut p = blank_proposal(tier, op, routed.target_kind, &routed.target_path);
             p.candidate_id = Some(c.id.clone());
             p.rule_ids = rule_ids;
-            p.cwd = c.cwd.clone();
+            p.cwd = repo.as_ref().map(|r| r.display().to_string()).or_else(|| c.cwd.clone());
+            p.error = needs_repo;
+            if routed.target_kind.is_rule_file() {
+                p.eval = Some(route::prove_eval(&self.paths, &routed.target_path)?);
+            }
             p.delta = routed.delta;
             p.rule = Some(draft);
             p.quote = c.quote.clone();
@@ -317,7 +373,8 @@ impl<'a> LearnService<'a> {
     pub(crate) fn propose(&self, mut p: Proposal) -> Result<Proposal> {
         p.diff = apply::preview(&p)?;
         self.store.save_proposal(&p)?;
-        if !self.paths.auto_apply.covers(p.tier) {
+        // One that cannot be applied yet (it has the reason on it) waits for the user, like an over-budget one.
+        if p.error.is_some() || !self.paths.auto_apply.covers(p.tier) {
             return Ok(p);
         }
         self.approve(&p.id, None).or_else(|_| self.store.proposal(&p.id))
@@ -328,6 +385,10 @@ impl<'a> LearnService<'a> {
     pub fn approve(&self, id: &str, text: Option<&str>) -> Result<Proposal> {
         let mut p = self.store.proposal(id)?;
         ensure!(p.state == ProposalState::Pending, "proposal {} is {}, not pending", p.id, p.state);
+        if p.target_kind.is_rule_file() {
+            let eval = p.eval.as_ref().context("an enforcement proposal has no eval field")?;
+            ensure!(eval.status == EvalStatus::Passed, "proposal {} enforces a rule that is not proved ({}): write its rule file with fixtures, then `cockpit learn eval {}` must pass `{}`", p.id, eval.status, &p.id[..8], eval.command);
+        }
         if let Some(text) = text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) {
             ensure!(p.structural.is_none() && p.delta.new.len() == 1, "only a one-line rule can be edited at approval; approve, then edit the file");
             let bare = text.trim_start_matches("- ").to_owned();
@@ -347,13 +408,21 @@ impl<'a> LearnService<'a> {
                 return Err(e.context(format!("apply proposal {}", p.id)));
             }
         };
+        // The rule is enforced now: its prose line goes, through the same removal as a prune.
+        if let Some(prose) = &p.prose_rule_id {
+            if let Err(e) = self.retire_prose(prose, &p) {
+                p.error = Some(format!("{e:#}"));
+                self.store.save_proposal(&p)?;
+                return Err(e.context(format!("remove the prose rule after enforcing it, proposal {}", p.id)));
+            }
+        }
         for mut old in old_rules {
             old.state = RuleState::Deleted;
             old.updated_at = now();
             self.store.save_rule(&old)?;
         }
         let mut undo = UndoInfo { before: applied.before, base: applied.base, rule_id: None };
-        if let (Some(draft), true) = (&p.rule, p.op != Op::Delete && p.structural.is_none()) {
+        if let (Some(draft), true) = (&p.rule, p.op != Op::Delete) {
             let line = if file_backed(p.target_kind) || p.target_kind == TargetKind::Lessons { p.delta.new[0].clone() } else { String::new() };
             let id = new_id();
             undo.rule_id = Some(id.clone());
@@ -370,6 +439,24 @@ impl<'a> LearnService<'a> {
         p.decided_at = Some(now());
         self.store.save_proposal(&p)?;
         Ok(p)
+    }
+
+    /// Removes the prose line of a rule that `enforcement` now enforces: a delete applied at once, so it can be
+    /// undone like any other.
+    fn retire_prose(&self, rule_id: &str, enforcement: &Proposal) -> Result<()> {
+        let rule = self.store.rule(rule_id)?;
+        if rule.state != RuleState::Active {
+            return Ok(());
+        }
+        let mut p = blank_proposal(Tier::Delta, Op::Delete, rule.target_kind, &rule.target_path);
+        p.rule_ids = vec![rule.id.clone()];
+        p.cwd = rule.cwd.clone();
+        p.delta = Delta { section: None, old: vec![rule.line.clone()], new: vec![] };
+        p.rationale = Some(format!("enforced by {}", enforcement.target_path));
+        p.quote = enforcement.quote.clone();
+        p.diff = apply::preview(&p)?;
+        self.store.save_proposal(&p)?;
+        self.approve(&p.id, None).map(drop)
     }
 
     /// Takes an applied change back out of its target (`apply::undo`) and out of the registry: the

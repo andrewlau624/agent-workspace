@@ -19,6 +19,14 @@ pub trait Evaluator {
     fn eval(&self, plugin_dir: &Path, json_out: &Path) -> Result<i32>;
     /// The command line `eval` runs, for display.
     fn eval_command(&self, plugin_dir: &Path) -> String;
+    /// Runs the rule registry's `prove <rule_id>`: exit 0 means the rule blocks its violation fixture and
+    /// passes its clean one. Returns the exit code.
+    fn prove(&self, rules_py: &Path, rule_id: &str) -> Result<i32>;
+}
+
+/// The command line `Evaluator::prove` runs.
+pub fn prove_command(rules_py: &Path, rule_id: &str) -> String {
+    format!("python3 {} prove {rule_id}", rules_py.display())
 }
 
 /// Real implementation: `skills-ref validate` (https://github.com/agentskills/agentskills, when on
@@ -44,6 +52,11 @@ impl Evaluator for CliEvaluator {
 
     fn eval_command(&self, plugin_dir: &Path) -> String {
         format!("{} plugin eval {} --json <file>", self.claude_bin, plugin_dir.display())
+    }
+
+    fn prove(&self, rules_py: &Path, rule_id: &str) -> Result<i32> {
+        let status = Command::new("python3").arg(rules_py).args(["prove", rule_id]).status().with_context(|| format!("run {}", prove_command(rules_py, rule_id)))?;
+        status.code().context("rules.py prove was killed by a signal")
     }
 }
 

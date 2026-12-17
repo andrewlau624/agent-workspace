@@ -1,6 +1,6 @@
 //! Distill: the one model wrapper of this crate. `claude -p --model <cheap> --output-format json`
 //! on the user's subscription login, behind a trait so tests use a fake. Never called from a hook.
-use crate::types::{Candidate, Distilled, HookSpec, Rule};
+use crate::types::{Candidate, Distilled, Rule};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -15,8 +15,6 @@ pub trait Distiller {
     fn distill(&self, candidate: &Candidate, existing: &[Rule]) -> Result<Distilled>;
     /// Rewrites a SKILL.md so the listed corrections stop recurring (structural tier).
     fn rewrite_skill(&self, current: &str, corrections: &[String]) -> Result<String>;
-    /// Turns a rule that prose failed to enforce into a hookify pattern (structural tier).
-    fn draft_hook(&self, rule: &str, quotes: &[String]) -> Result<HookSpec>;
 }
 
 pub struct ClaudeDistiller {
@@ -38,7 +36,7 @@ When you accept:
 - scope: "project" if it only makes sense in this repo, else "global".
 - confidence: 0.3 tentative (vague, said once) | 0.5 clear single correction | 0.7 explicit always/never | 0.9 emphatic or repeated.
 - steps: only when the user describes a procedure of 3 or more steps to repeat; otherwise [].
-- hook: only for never_do, and only when a regex over a Bash command line (event "bash") or over edited file text (event "file") reliably detects the violation; otherwise null. action is "warn" or "block".
+- level: the highest step of the enforcement ladder that can hold this rule, strongest first. architecture: the code is shaped so the mistake cannot be written | types: the type system rejects it | check: a lint, hook or script flags it | test: a test fails on it | prose: only a judgment call no machine can check. Choose prose only when the rule needs judgment; a prohibition or convention a machine can detect is never prose. Do not write the check; only classify.
 - contradicts: the id of an existing rule that this correction reverses, else null.
 When you reject, give reason in a few words and leave the other fields null.
 
@@ -58,7 +56,7 @@ fn distill_schema() -> Value {
             "scope": {"type": ["string", "null"], "enum": ["project", "global", null]},
             "confidence": nullable("number"),
             "steps": {"type": "array", "items": {"type": "string"}},
-            "hook": {"type": ["object", "null"], "properties": {"event": {"type": "string", "enum": ["bash", "file"]}, "pattern": {"type": "string"}, "action": {"type": "string", "enum": ["warn", "block"]}}, "required": ["event", "pattern", "action"]},
+            "level": {"type": ["string", "null"], "enum": ["architecture", "types", "check", "test", "prose", null]},
             "covered_by": nullable("string"), "contradicts": nullable("string"), "reason": nullable("string")
         },
         "required": ["verdict"]
@@ -116,13 +114,4 @@ impl Distiller for ClaudeDistiller {
         Ok(text.to_owned())
     }
 
-    fn draft_hook(&self, rule: &str, quotes: &[String]) -> Result<HookSpec> {
-        let list: String = quotes.iter().map(|q| format!("- {q}\n")).collect();
-        let prompt = format!(
-            "A coding agent keeps breaking this rule although it is written down:\n{rule}\n\nUser corrections:\n{list}\nWrite a hookify rule that detects the violation: event \"bash\" (regex over the Bash command line) or \"file\" (regex over edited file text), a Python regex `pattern`, and action \"warn\" or \"block\". Prefer a narrow pattern over a broad one.\n"
-        );
-        let schema = json!({"type": "object", "properties": {"event": {"type": "string", "enum": ["bash", "file"]}, "pattern": {"type": "string"}, "action": {"type": "string", "enum": ["warn", "block"]}}, "required": ["event", "pattern", "action"]});
-        let out = self.call(&prompt, &schema)?;
-        serde_json::from_value(out.clone()).with_context(|| format!("hook draft does not match the schema: {out}"))
-    }
 }
