@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- CI checks: a cancelled, skipped, neutral or stale check no longer counts as passed, a failing check is no longer hidden by a passing one of the same name, and every page of a commit's checks is read. An agent watching a pull request's checks is told exactly which checks failed, were cancelled or skipped, and that GitHub says the pull request cannot merge yet (blocked, conflicting or behind); only an all-passed, mergeable result reads "finished and passed (N of N)". Project pull request rows say "3 of 9 checks passed" instead of "Checks passed".
+
 ## 0.4.7 (2026-12-16)
 
 Everything below was built for 0.4.6, which was tagged but never published: its release stopped at a layout check that hovered a row scrolled out of view (fixed here).

@@ -1,3 +1,4 @@
+use anyhow::{bail, Result};
 use cockpit_core::types::WorkItemSource;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
@@ -11,6 +12,11 @@ cockpit_core::text_enum!(
     /// GitHub's `mergeStateStatus`: `Behind` needs its base merged in, `Dirty` has conflicts, `Blocked` waits on
     /// required reviews or checks, `Unstable` has failing non-required checks, `Clean` can merge.
     MergeState { Behind, Blocked, Clean, Dirty, Draft, HasHooks, Unknown, Unstable }
+);
+cockpit_core::text_enum!(
+    /// How one check run stands, decided once from GitHub's `status` and `conclusion` (`CheckOutcome::of`).
+    /// Only `Passed` is a pass: `Cancelled`, `Skipped`, `Neutral` and `Stale` ran no verdict that CI is green.
+    CheckOutcome { Passed, Failed, Cancelled, Skipped, Neutral, Stale, Running }
 );
 cockpit_core::text_enum!(
     /// The project's own state. `Open`, or done in one of three ways: `Done` (the user said so),
@@ -112,10 +118,94 @@ pub struct Check {
     pub status: String,
     /// GitHub's conclusion once completed: `success`, `failure`, `cancelled`, `skipped`, ... Empty while running.
     pub conclusion: String,
-    /// The conclusion counts as a failure (decided here, once, for every screen).
+    /// How the run stands (decided in the backend, once, for every screen).
+    pub outcome: CheckOutcome,
+    /// `outcome` is `Failed`.
     pub failed: bool,
     pub url: Option<String>,
     pub completed_at: Option<String>,
+}
+
+impl CheckOutcome {
+    /// GitHub documents the conclusions of a check run as a closed set (REST "check runs"); a status or conclusion
+    /// outside it is an error for the caller to report, never a guess.
+    pub fn of(status: &str, conclusion: &str) -> Result<Self> {
+        match (status, conclusion) {
+            ("queued" | "in_progress" | "waiting" | "requested" | "pending", _) => Ok(CheckOutcome::Running),
+            ("completed", "success") => Ok(CheckOutcome::Passed),
+            ("completed", "failure" | "timed_out" | "action_required" | "startup_failure") => Ok(CheckOutcome::Failed),
+            ("completed", "cancelled") => Ok(CheckOutcome::Cancelled),
+            ("completed", "skipped") => Ok(CheckOutcome::Skipped),
+            ("completed", "neutral") => Ok(CheckOutcome::Neutral),
+            ("completed", "stale") => Ok(CheckOutcome::Stale),
+            ("completed", other) => bail!("unknown check conclusion {other:?}"),
+            (other, _) => bail!("unknown check status {other:?}"),
+        }
+    }
+}
+
+/// What a finished set of checks came to: every check completed, and how each ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChecksSummary {
+    pub total: i64,
+    /// The names of the checks that did not pass, by how they ended.
+    pub failed: Vec<String>,
+    pub cancelled: Vec<String>,
+    pub skipped: Vec<String>,
+    pub neutral: Vec<String>,
+    pub stale: Vec<String>,
+    /// GitHub's `mergeStateStatus` of the pull request; `None` when not known.
+    pub merge_state: Option<MergeState>,
+}
+
+impl ChecksSummary {
+    pub fn new(checks: &[Check], merge_state: Option<MergeState>) -> Self {
+        let named = |outcome: CheckOutcome| checks.iter().filter(|c| c.outcome == outcome).map(|c| c.name.clone()).collect();
+        Self {
+            total: checks.len() as i64,
+            failed: named(CheckOutcome::Failed),
+            cancelled: named(CheckOutcome::Cancelled),
+            skipped: named(CheckOutcome::Skipped),
+            neutral: named(CheckOutcome::Neutral),
+            stale: named(CheckOutcome::Stale),
+            merge_state,
+        }
+    }
+
+    fn passed(&self) -> i64 {
+        self.total - [&self.failed, &self.cancelled, &self.skipped, &self.neutral, &self.stale].iter().map(|names| names.len() as i64).sum::<i64>()
+    }
+
+    /// Every check passed and GitHub does not say the pull request cannot merge. An unknown merge state is not known to block.
+    pub fn all_passed(&self) -> bool {
+        self.passed() == self.total && self.merge_blocker().is_none()
+    }
+
+    /// Every group that did not pass with its names, then what GitHub says about merging: a partial result must
+    /// never read as "N of N passed".
+    fn describe(&self) -> String {
+        let groups = [("failed", &self.failed), ("cancelled", &self.cancelled), ("skipped", &self.skipped), ("neutral", &self.neutral), ("stale", &self.stale)];
+        let mut parts: Vec<String> = groups
+            .iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(what, names)| if *what == "failed" { format!("{} of {} failed: {}", names.len(), self.total, names.join(", ")) } else { format!("{} {what}: {}", names.len(), names.join(", ")) })
+            .collect();
+        parts.push(if parts.is_empty() { format!("all {} checks passed", self.total) } else { format!("{} passed", self.passed()) });
+        let mut text = parts.join("; ");
+        if let Some(blocker) = self.merge_blocker() {
+            text.push_str(&format!(", but GitHub says it can't merge yet ({blocker})"));
+        }
+        text
+    }
+
+    fn merge_blocker(&self) -> Option<&'static str> {
+        match self.merge_state? {
+            MergeState::Blocked => Some("blocked: a required review or check is missing"),
+            MergeState::Dirty => Some("it has conflicts with its base branch"),
+            MergeState::Behind => Some("its base branch has moved on and must be merged in"),
+            MergeState::Clean | MergeState::Draft | MergeState::HasHooks | MergeState::Unknown | MergeState::Unstable => None,
+        }
+    }
 }
 
 /// How a pull request's CI checks stand for an agent that started waiting on them at a given time
@@ -128,10 +218,8 @@ pub enum ChecksOutcome {
     NotFollowed,
     /// A check is queued or running, or none has been reported yet.
     Running,
-    /// Every check completed and none failed.
-    Passed { total: i64 },
-    /// Every check completed; `failed` names the ones that failed.
-    Failed { total: i64, failed: Vec<String> },
+    /// Every check completed; the summary says how each ended and whether GitHub can merge.
+    Finished(ChecksSummary),
     /// Closed or merged: there is nothing left to wait for.
     Ended { state: UpstreamState },
 }
@@ -144,8 +232,8 @@ impl ChecksOutcome {
             ChecksOutcome::NotFollowed => Some(format!(
                 "Agent Cockpit cannot watch the checks of {url}: it does not follow that pull request (its repository is not linked under Settings → Repositories, or the pull request is neither yours, assigned to you, waiting for your review nor attached to a project)."
             )),
-            ChecksOutcome::Passed { total } => Some(format!("The CI checks of {url} finished and passed ({total} of {total}).")),
-            ChecksOutcome::Failed { total, failed } => Some(format!("The CI checks of {url} finished: {} of {total} failed: {}.", failed.len(), failed.join(", "))),
+            ChecksOutcome::Finished(summary) if summary.all_passed() => Some(format!("The CI checks of {url} finished and passed ({total} of {total}).", total = summary.total)),
+            ChecksOutcome::Finished(summary) => Some(format!("The CI checks of {url} finished: {}.", summary.describe())),
             ChecksOutcome::Ended { state } => Some(format!("{url} was {state}; its checks are no longer watched.")),
         }
     }
@@ -165,7 +253,9 @@ pub struct LinkedItem {
     pub unresolved_threads: Option<i64>,
     pub checks_total: i64,
     pub checks_failed: i64,
+    pub checks_passed: i64,
     pub checks_running: i64,
+    pub merge_state: Option<MergeState>,
 }
 
 /// Something a project points at.
@@ -214,7 +304,7 @@ cockpit_core::text_enum!(ActivityKind { ReviewComment, Review, BotReview, Commen
 /// One thing that happened on a project's pull requests and issues.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ActivityItem {
-    /// `event:<n>` or `check:<work item id>:<name>`.
+    /// `event:<n>` or `check:<work item id>:<GitHub's check run id>`.
     pub id: String,
     pub kind: ActivityKind,
     /// The pull request or issue it happened on, and how to name it.
@@ -257,4 +347,33 @@ pub struct StartedWork {
     pub intent: WorkIntent,
     /// `false` only when the project's existing session was returned with nothing sent to it.
     pub prompted: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_outcome_follows_githubs_status_and_conclusion() {
+        let of = |status, conclusion| CheckOutcome::of(status, conclusion).ok();
+        for (status, conclusion, expected) in [
+            ("completed", "success", CheckOutcome::Passed),
+            ("completed", "failure", CheckOutcome::Failed),
+            ("completed", "timed_out", CheckOutcome::Failed),
+            ("completed", "action_required", CheckOutcome::Failed),
+            ("completed", "startup_failure", CheckOutcome::Failed),
+            ("completed", "cancelled", CheckOutcome::Cancelled),
+            ("completed", "skipped", CheckOutcome::Skipped),
+            ("completed", "neutral", CheckOutcome::Neutral),
+            ("completed", "stale", CheckOutcome::Stale),
+            ("queued", "", CheckOutcome::Running),
+            ("in_progress", "", CheckOutcome::Running),
+            ("waiting", "", CheckOutcome::Running),
+        ] {
+            assert_eq!(of(status, conclusion), Some(expected), "{status} {conclusion}");
+        }
+        assert_eq!(of("completed", ""), None, "completed with no conclusion");
+        assert_eq!(of("completed", "surprise"), None);
+        assert_eq!(of("exploded", ""), None);
+    }
 }

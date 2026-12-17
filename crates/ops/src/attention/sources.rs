@@ -212,7 +212,7 @@ mod tests {
         let conn = db.conn().unwrap();
         conn.execute("UPDATE work_items SET review_decision = 'changes_requested', unresolved_threads = 2 WHERE id = 'pr7'", []).unwrap();
         conn.execute("UPDATE work_items SET role = 'review', review_decision = 'changes_requested' WHERE id = 'pr8'", []).unwrap();
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, completed_at) VALUES ('pr7', 'test', 'completed', 'failure', 1, '2999-01-01T00:00:00Z'), ('pr7', 'lint', 'completed', 'success', 0, NULL)", []).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, completed_at) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1, '2999-01-01T00:00:00Z'), ('pr7', 2, 'lint', 'completed', 'success', 'passed', 0, NULL)", []).unwrap();
         conn.execute("INSERT INTO github_events (key, kind, repo, number, work_item_id, title, occurred_at, created_at) VALUES ('k1', 'pr_review_comment', 'acme/web', 7, 'pr7', 'nit', '2999-01-01T00:00:00Z', '2999-01-01T00:00:00Z')", []).unwrap();
 
         let items = GithubSource.items(&db).unwrap();

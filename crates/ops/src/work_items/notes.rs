@@ -137,8 +137,8 @@ mod tests {
         conn.execute("INSERT INTO project_resources (id, work_item_id, kind, value, label, created_at) VALUES ('doc', 'p', 'url', 'https://docs.x/spec', 'Spec', ?1)", [AFTER]).unwrap();
         conn.execute("INSERT INTO project_resources (id, work_item_id, kind, value, created_at) VALUES ('old', 'p', 'folder', '/old', ?1)", [BEFORE]).unwrap();
         // Failing now and finished since; failing but older; passing; failing on a PR of no project.
-        for (item, name, failed, at) in [("pr7", "test", 1, AFTER), ("pr7", "lint", 1, BEFORE), ("pr7", "build", 0, AFTER), ("pr9", "test", 1, AFTER)] {
-            conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, completed_at) VALUES (?1, ?2, 'completed', ?3, ?4, ?5)", params![item, name, if failed == 1 { "failure" } else { "success" }, failed, at]).unwrap();
+        for (check_id, (item, name, failed, at)) in [("pr7", "test", 1, AFTER), ("pr7", "lint", 1, BEFORE), ("pr7", "build", 0, AFTER), ("pr9", "test", 1, AFTER)].into_iter().enumerate() {
+            conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, completed_at) VALUES (?1, ?2, ?3, 'completed', ?4, ?5, ?6, ?7)", params![item, check_id as i64, name, if failed == 1 { "failure" } else { "success" }, if failed == 1 { "failed" } else { "passed" }, failed, at]).unwrap();
         }
         drop(conn);
         event(&db, "pr7", 7, GithubEventKind::PrReview, json!({ "state": "changes_requested" }), AFTER);

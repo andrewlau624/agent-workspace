@@ -3,7 +3,7 @@ use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, PrMe
 use crate::config::{Config, GithubConfig};
 use crate::repos::RepoService;
 use crate::work_items::store::WorkItemStore;
-use crate::work_items::types::{MergeState, Mergeable, UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
+use crate::work_items::types::{CheckOutcome, MergeState, Mergeable, UpstreamState, WorkItemKind, WorkItemRole, WorkItemStatus};
 use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -13,8 +13,6 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-/// Check conclusions that count as a failure. Decided here once; screens get a boolean.
-pub const FAILED_CONCLUSIONS: &[&str] = &["failure", "timed_out", "action_required", "startup_failure"];
 /// How long a pull request's review-thread state is trusted before GraphQL is asked again,
 /// unless something new arrived on the pull request in the meantime.
 const REVIEW_STATE_TTL_SECS: i64 = 120;
@@ -180,6 +178,22 @@ impl<'a> GithubService<'a> {
             all.extend(more);
         }
         Ok(all)
+    }
+
+    /// Every check run of a commit: the endpoint wraps its list in `check_runs` and pages it like the others.
+    /// Its default `filter=latest` leaves out runs a re-run replaced.
+    fn check_runs(&self, repo: &str, sha: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
+        let path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
+        let mut runs: Vec<Value> = vec![];
+        for page in 1.. {
+            let body = self.fetch(&if page == 1 { path.clone() } else { format!("{path}&page={page}") }, now)?;
+            let batch = body["check_runs"].as_array().with_context(|| format!("GitHub body for {path} has no check_runs list"))?;
+            runs.extend(batch.iter().cloned());
+            if batch.len() < PER_PAGE || body["total_count"].as_u64().is_some_and(|total| runs.len() as u64 >= total) {
+                break;
+            }
+        }
+        Ok(runs)
     }
 
     pub fn login(&self, now: DateTime<Utc>) -> Result<String> {
@@ -418,25 +432,20 @@ impl<'a> GithubService<'a> {
                 }
             }
             // The current state of every check run, running ones included; completed ones are also events.
-            let checks = self.fetch(&format!("repos/{repo}/commits/{head_sha}/check-runs?per_page=100"), now)?;
             let mut rows: Vec<CheckRow> = vec![];
-            for check in checks["check_runs"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            for check in &self.check_runs(repo, &head_sha, now)? {
                 let (name, status, conclusion) = (text(check, &["name"]), text(check, &["status"]), text(check, &["conclusion"]));
-                let failed = FAILED_CONCLUSIONS.contains(&conclusion.as_str());
+                let outcome = CheckOutcome::of(&status, &conclusion).with_context(|| format!("check {name:?} of {repo}#{number}"))?;
+                let check_id = check["id"].as_i64().with_context(|| format!("check {name:?} of {repo}#{number} has no id"))?;
                 let when = |field: &str| check[field].as_str().map(str::to_owned);
-                let row = CheckRow { name: name.clone(), status: status.clone(), conclusion: conclusion.clone(), failed, url: when("html_url"), started_at: when("started_at"), completed_at: when("completed_at") };
-                // A re-run has the same name: the newest run of a name is the one that counts.
-                match rows.iter_mut().find(|r| r.name == name) {
-                    Some(existing) if existing.started_at < row.started_at => *existing = row,
-                    Some(_) => {}
-                    None => rows.push(row),
-                }
+                // Every run is kept: two workflows can run a job of the same name, and one passing must not hide the other failing.
+                rows.push(CheckRow { check_id, name: name.clone(), status: status.clone(), conclusion: conclusion.clone(), outcome, url: when("html_url"), started_at: when("started_at"), completed_at: when("completed_at") });
                 if status != "completed" || !mine {
                     continue;
                 }
                 self.emit(&ctx, NewGithubEvent {
                     key: format!("check:{repo}:{}", check["id"]),
-                    kind: if failed { GithubEventKind::CiFailed } else { GithubEventKind::CiCompleted },
+                    kind: if outcome == CheckOutcome::Failed { GithubEventKind::CiFailed } else { GithubEventKind::CiCompleted },
                     repo: repo.to_owned(),
                     number: Some(*number),
                     work_item_id: Some(item.work_item_id.clone()),
@@ -636,6 +645,10 @@ mod tests {
 
     fn seed(api: &FakeGithub) {
         api.set(ISSUES, json!([pr5(), issue3()]));
+        // No check has run yet; GitHub answers with an object, never the fake's default empty array.
+        for sha in ["abc", "def"] {
+            api.set(&format!("repos/o/n/commits/{sha}/check-runs?per_page=100"), json!({ "total_count": 0, "check_runs": [] }));
+        }
         api.set(PULLS, json!([
             { "number": 5, "title": "Add CI", "state": "open", "html_url": "https://github.com/o/n/pull/5", "updated_at": "2026-01-02T00:00:00Z", "user": { "login": "me" }, "head": { "ref": "ci", "sha": "abc", "repo": { "full_name": "o/n" } }, "base": { "ref": "main" }, "requested_reviewers": [] },
             { "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "body": "", "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def", "repo": { "full_name": "ann/n" } }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "Me" }] }
@@ -688,7 +701,7 @@ mod tests {
         let items = WorkItemService::new(&db);
         let all = items.list().unwrap();
         let by = |n: i64| all.iter().find(|i| i.number == Some(n)).unwrap().clone();
-        assert_eq!(items.checks(&by(5).id).unwrap().iter().map(|c| (c.name.as_str(), c.conclusion.as_str(), c.failed)).collect::<Vec<_>>(), [("build", "success", false)]);
+        assert_eq!(items.checks(&by(5).id).unwrap().iter().map(|c| (c.name.as_str(), c.conclusion.as_str(), c.outcome)).collect::<Vec<_>>(), [("build", "success", CheckOutcome::Passed)]);
         // The pull request that says `Fixes #3` is part of issue 3's project, not a second card.
         assert_eq!(by(5).parent_id, Some(by(3).id.clone()));
         assert_eq!((by(9).parent_id, by(9).needs_attention), (None, false));
@@ -878,7 +891,7 @@ mod tests {
         let items = WorkItemService::new(&db);
         let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
         let project = items.get(pr.parent_id.as_deref().unwrap()).unwrap().unwrap();
-        assert_eq!(items.checks(&pr.id).unwrap().iter().map(|c| (c.name.as_str(), c.status.as_str(), c.failed)).collect::<Vec<_>>(), [("deploy", "in_progress", false), ("lint", "completed", false), ("test", "completed", true)]);
+        assert_eq!(items.checks(&pr.id).unwrap().iter().map(|c| (c.name.as_str(), c.status.as_str(), c.outcome)).collect::<Vec<_>>(), [("deploy", "in_progress", CheckOutcome::Running), ("lint", "completed", CheckOutcome::Passed), ("test", "completed", CheckOutcome::Failed)]);
         assert_eq!((pr.review_decision.as_deref(), pr.unresolved_threads, project.needs_attention), (Some("changes_requested"), None, true), "without GraphQL the thread count is unknown, not zero");
         let feed = items.activity(&project.id, 50).unwrap();
         assert_eq!(feed.len(), 9, "six comments and reviews across the issue and its pull request, three checks");
@@ -1003,6 +1016,44 @@ mod tests {
         ]));
         let news = measure(&db, &api, &svc, "2026-03-01T00:05:30Z");
         assert_eq!(news.1, ["github_cache", "github_events"]);
+    }
+
+    fn check_run(id: i64, name: &str, status: &str, conclusion: Option<&str>) -> Value {
+        json!({ "id": id, "name": name, "status": status, "conclusion": conclusion, "html_url": format!("u{id}"), "started_at": "2026-03-01T03:50:00Z", "completed_at": "2026-03-01T04:00:00Z", "app": { "slug": "github-actions" } })
+    }
+
+    #[test]
+    fn every_check_run_is_kept_even_when_two_share_a_name_and_the_list_has_pages() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        // Two workflows each run a job called "build": one passes, one fails. Then 148 more runs fill a second page.
+        let mut runs = vec![check_run(1, "build", "completed", Some("success")), check_run(2, "build", "completed", Some("failure")), check_run(3, "e2e", "completed", Some("cancelled"))];
+        runs.extend((4..=150).map(|id| check_run(id, &format!("job{id}"), "completed", Some("skipped"))));
+        let path = "repos/o/n/commits/abc/check-runs?per_page=100";
+        api.set(path, json!({ "total_count": 150, "check_runs": runs[..100] }));
+        api.set(&format!("{path}&page=2"), json!({ "total_count": 150, "check_runs": runs[100..] }));
+        GithubService::new(&db, &api, &config()).sync(at("2026-03-01T00:00:00Z")).unwrap();
+
+        let items = WorkItemService::new(&db);
+        let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
+        let checks = items.checks(&pr.id).unwrap();
+        assert_eq!(checks.len(), 150, "the second page is read");
+        let named = |name: &str| checks.iter().filter(|c| c.name == name).map(|c| c.outcome).collect::<Vec<_>>();
+        assert_eq!(named("build"), [CheckOutcome::Passed, CheckOutcome::Failed], "a passing run does not hide the failing one of the same name");
+        assert_eq!(named("e2e"), [CheckOutcome::Cancelled]);
+        assert_eq!(named("job150"), [CheckOutcome::Skipped]);
+        assert_eq!(pr.checks_failed, 1);
+    }
+
+    #[test]
+    fn a_check_conclusion_github_does_not_document_fails_the_sync_of_that_repo_loudly() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(1, "build", "completed", Some("surprise"))] }));
+        let report = GithubService::new(&db, &api, &config()).sync(at("2026-03-01T00:00:00Z")).unwrap();
+        assert!(report.errors.iter().any(|e| e.contains("surprise")), "{:?}", report.errors);
     }
 
     #[test]

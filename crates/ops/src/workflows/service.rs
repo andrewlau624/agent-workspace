@@ -9,7 +9,7 @@ use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::service::scope_of;
 use crate::scheduler::types::{DropCause, Due, DueReason};
 use crate::scheduler::SchedulerService;
-use crate::work_items::{ProjectNotes, SessionMessenger, WorkItemService};
+use crate::work_items::{CheckOutcome, ProjectNotes, SessionMessenger, WorkItemService};
 use crate::repos::RepoService;
 use crate::workspaces::WorkspaceService;
 use anyhow::{bail, ensure, Context, Result};
@@ -482,7 +482,7 @@ impl<'a> WorkflowService<'a> {
         let event = match latest {
             Some(id) => GithubStore { db: self.db }.event(id)?.context("the event disappeared")?,
             None => {
-                let failed = items.checks(&item.id)?.into_iter().find(|c| c.failed && c.work_item_id == item.id);
+                let failed = items.checks(&item.id)?.into_iter().find(|c| c.outcome == CheckOutcome::Failed && c.work_item_id == item.id);
                 let kind = match &workflow.trigger {
                     crate::scheduler::types::Trigger::Github { kinds, .. } => kinds[0],
                     _ => crate::github::types::GithubEventKind::IssueComment,
@@ -1316,7 +1316,7 @@ mod tests {
         let notes = NextTurnService::new(&db);
         notes.add(&session, cockpit_core::next_turn::NoteKind::Notice, "The base branch was renamed to trunk.").unwrap();
         let later = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, completed_at) VALUES ('pr1', 'test', 'completed', 'failure', 1, ?1)", [&later]).unwrap();
+        db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, completed_at) VALUES ('pr1', 1, 'test', 'completed', 'failure', 'failed', 1, ?1)", [&later]).unwrap();
         InboxService::new(&db).answer(&question.id, &json!({ "choice": "rename", "note": "use --border-subtle" })).unwrap();
         let (jobs, _) = svc.due(&now).unwrap();
         assert_eq!(jobs, [Job::Resume { run_id: parked.id.clone(), workflow: "fb".into(), scope: "pr1".into() }]);

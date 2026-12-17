@@ -331,6 +331,8 @@ export interface WorkItem {
 }
 /** `work_items::Project` in the UI's words. */
 export type Project = WorkItem;
+// cockpit_ops::work_items::CheckOutcome
+export type CheckOutcome = "passed" | "failed" | "cancelled" | "skipped" | "neutral" | "stale" | "running";
 // cockpit_ops::work_items::Check: one check run on a pull request's head commit (running ones included)
 export interface Check {
   work_item_id: string; // the pull request (a project can hold several)
@@ -338,7 +340,8 @@ export interface Check {
   name: string;
   status: string; // queued | in_progress | completed
   conclusion: string; // GitHub's once completed: success, failure, cancelled, skipped, ...; "" while running
-  failed: boolean; // decided by the backend
+  outcome: CheckOutcome; // decided by the backend from status + conclusion; only "passed" is a pass
+  failed: boolean; // outcome is "failed"
   url: string | null;
   completed_at: string | null;
 }
@@ -358,7 +361,9 @@ export interface LinkedItem {
   unresolved_threads: number | null;
   checks_total: number;
   checks_failed: number;
+  checks_passed: number;
   checks_running: number;
+  merge_state: MergeState | null; // GitHub's mergeStateStatus; null when not known
 }
 export interface ProjectResource {
   id: string; // `self:<work item id>` for the project's own issue or pull request (cannot be removed)

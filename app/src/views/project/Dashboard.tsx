@@ -75,7 +75,7 @@ const prTitle = (repo: string | null, number: number | null, title: string) => (
 const prOfResource = (r: ProjectResource): PrRow => ({ key: r.id, title: prTitle(r.item!.repo, r.item!.number, r.item!.title), tip: r.item!.title, url: r.value, repo: r.item!.repo, number: r.item!.number, state: r.item! });
 function prOfItem(pr: WorkItem): PrRow {
   const p = pr;
-  const state: PrState = { upstream_state: pr.status === "merged" ? "merged" : pr.status === "closed" ? "closed" : "open", review_decision: p.review_decision ?? null, unresolved_threads: p.unresolved_threads ?? null, checks_total: 0, checks_failed: 0, checks_running: 0 };
+  const state: PrState = { upstream_state: pr.status === "merged" ? "merged" : pr.status === "closed" ? "closed" : "open", review_decision: p.review_decision ?? null, unresolved_threads: p.unresolved_threads ?? null, checks_total: 0, checks_failed: 0, checks_passed: 0, checks_running: 0, merge_state: p.merge_state ?? null };
   return { key: pr.id, title: prTitle(pr.repo, pr.number, pr.title), tip: pr.title, url: pr.url, repo: pr.repo, number: pr.number, state };
 }
 

@@ -1,5 +1,5 @@
 use super::types::{GithubEvent, GithubEventKind, NewGithubEvent};
-use crate::work_items::types::{UpstreamState, WorkItemKind, WorkItemRole};
+use crate::work_items::types::{CheckOutcome, UpstreamState, WorkItemKind, WorkItemRole};
 use anyhow::Result;
 use cockpit_core::types::WorkItemSource;
 use cockpit_core::Db;
@@ -42,10 +42,12 @@ pub struct Upserted {
 /// One check run, as stored in `pr_checks`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckRow {
+    /// GitHub's id of the check run: a name is not unique on a commit.
+    pub check_id: i64,
     pub name: String,
     pub status: String,
     pub conclusion: String,
-    pub failed: bool,
+    pub outcome: CheckOutcome,
     pub url: Option<String>,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
@@ -183,9 +185,9 @@ impl GithubStore<'_> {
     /// The pull request's stored check runs, by name.
     pub fn checks(&self, id: &str) -> Result<Vec<CheckRow>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare_cached("SELECT name, status, conclusion, failed, url, started_at, completed_at FROM pr_checks WHERE work_item_id = ?1 ORDER BY name")?;
+        let mut stmt = conn.prepare_cached("SELECT check_id, name, status, conclusion, outcome, url, started_at, completed_at FROM pr_checks WHERE work_item_id = ?1 ORDER BY name, check_id")?;
         let rows = stmt
-            .query_map([id], |r| Ok(CheckRow { name: r.get(0)?, status: r.get(1)?, conclusion: r.get(2)?, failed: r.get(3)?, url: r.get(4)?, started_at: r.get(5)?, completed_at: r.get(6)? }))?
+            .query_map([id], |r| Ok(CheckRow { check_id: r.get(0)?, name: r.get(1)?, status: r.get(2)?, conclusion: r.get(3)?, outcome: r.get(4)?, url: r.get(5)?, started_at: r.get(6)?, completed_at: r.get(7)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -194,7 +196,7 @@ impl GithubStore<'_> {
     /// are the ones stored.
     pub fn replace_checks(&self, id: &str, checks: &[CheckRow]) -> Result<()> {
         let mut wanted = checks.to_vec();
-        wanted.sort_by(|a, b| a.name.cmp(&b.name));
+        wanted.sort_by(|a, b| a.name.cmp(&b.name).then(a.check_id.cmp(&b.check_id)));
         if self.checks(id)? == wanted {
             return Ok(());
         }
@@ -203,8 +205,8 @@ impl GithubStore<'_> {
         tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;
         for c in &wanted {
             tx.execute(
-                "INSERT OR REPLACE INTO pr_checks (work_item_id, name, status, conclusion, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![id, c.name, c.status, c.conclusion, c.failed, c.url, c.started_at, c.completed_at],
+                "INSERT OR REPLACE INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, url, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![id, c.check_id, c.name, c.status, c.conclusion, c.outcome, c.outcome == CheckOutcome::Failed, c.url, c.started_at, c.completed_at],
             )?;
         }
         tx.commit()?;

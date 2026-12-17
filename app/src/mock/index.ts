@@ -194,7 +194,7 @@ let repos: LinkedRepo[] = [
 function resourcesOf(wid: string): ProjectResource[] {
   const item = itemOf(wid);
   const own: ProjectResource[] = item.source === "github" && item.url
-    ? [{ id: `self:${item.id}`, work_item_id: item.id, kind: "github", value: item.url, label: null, is_primary: true, created_at: item.created_at, item: { id: item.id, kind: item.kind, repo: item.repo, number: item.number, title: item.title, upstream_state: item.upstream_state, head_ref: item.head_ref, review_decision: item.review_decision, unresolved_threads: item.unresolved_threads, checks_total: (data.checks[item.id] ?? []).length, checks_failed: (data.checks[item.id] ?? []).filter((c) => c.failed).length, checks_running: 0 } }]
+    ? [{ id: `self:${item.id}`, work_item_id: item.id, kind: "github", value: item.url, label: null, is_primary: true, created_at: item.created_at, item: { id: item.id, kind: item.kind, repo: item.repo, number: item.number, title: item.title, upstream_state: item.upstream_state, head_ref: item.head_ref, review_decision: item.review_decision, unresolved_threads: item.unresolved_threads, checks_total: (data.checks[item.id] ?? []).length, checks_failed: (data.checks[item.id] ?? []).filter((c) => c.failed).length, checks_passed: (data.checks[item.id] ?? []).filter((c) => c.outcome === "passed").length, checks_running: 0, merge_state: item.merge_state } }]
     : [];
   return [...own, ...resources.filter((r) => r.work_item_id === wid)];
 }
@@ -659,7 +659,7 @@ export const mock: Backend = {
     if (kind === "github") {
       const [, repo, what, number] = value.match(/github\.com\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)/) ?? [];
       if (!repo) throw new Error(`\`${value}\` is not a GitHub issue or pull request URL`);
-      res.item = { id: id("wi"), kind: what === "pull" ? "pr" : "issue", repo, number: Number(number), title: `${repo}#${number}`, upstream_state: "open", head_ref: null, review_decision: null, unresolved_threads: null, checks_total: 0, checks_failed: 0, checks_running: 0 };
+      res.item = { id: id("wi"), kind: what === "pull" ? "pr" : "issue", repo, number: Number(number), title: `${repo}#${number}`, upstream_state: "open", head_ref: null, review_decision: null, unresolved_threads: null, checks_total: 0, checks_failed: 0, checks_passed: 0, checks_running: 0, merge_state: null };
     }
     resources.push(res);
     changed();
@@ -697,7 +697,7 @@ export const mock: Backend = {
       const added = await mock.projectResourceAdd(wid, "github", canonical);
       const tracked = state.workItems.find((w) => w.url === canonical);
       const row = need(resources.find((r) => r.id === added.id), `resource ${added.id}`);
-      if (tracked && row.item) Object.assign(row.item, { id: tracked.id, title: tracked.title, upstream_state: tracked.upstream_state ?? "open", head_ref: tracked.head_ref, review_decision: tracked.review_decision, unresolved_threads: tracked.unresolved_threads, checks_total: (data.checks[tracked.id] ?? []).length, checks_failed: (data.checks[tracked.id] ?? []).filter((c) => c.failed).length });
+      if (tracked && row.item) Object.assign(row.item, { id: tracked.id, title: tracked.title, upstream_state: tracked.upstream_state ?? "open", head_ref: tracked.head_ref, review_decision: tracked.review_decision, unresolved_threads: tracked.unresolved_threads, checks_total: (data.checks[tracked.id] ?? []).length, checks_failed: (data.checks[tracked.id] ?? []).filter((c) => c.failed).length, checks_passed: (data.checks[tracked.id] ?? []).filter((c) => c.outcome === "passed").length, merge_state: tracked.merge_state });
       else if (row.item && title) row.item.title = title;
       return structuredClone(row);
     }

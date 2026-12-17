@@ -28,7 +28,7 @@ const SHOWN = 5;
 /** How many recent runs Home reads to find the ones in progress. */
 const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
-  pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
+  pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.merge_state === "blocked" ? "Cannot merge yet" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
 function Row({ href, glyph, title, where, after, end, age, warm, action, menu }: { href: string; glyph: ReactNode; title: string; where?: string; /** A quiet mark after `where`, never clipped by it. */ after?: ReactNode; end?: string; age?: string; warm?: string; action?: ReactNode; /** The row's "…", shown on hover. */ menu?: ReactNode }) {
   return (

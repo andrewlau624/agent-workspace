@@ -13,17 +13,19 @@ import type { LinkedItem, ProjectResource } from "../../types";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** What a pull request's one quiet phrase is built from. */
-export type PrState = Pick<LinkedItem, "upstream_state" | "review_decision" | "unresolved_threads" | "checks_total" | "checks_failed" | "checks_running">;
+export type PrState = Pick<LinkedItem, "upstream_state" | "review_decision" | "unresolved_threads" | "checks_total" | "checks_failed" | "checks_passed" | "checks_running" | "merge_state">;
 const decided = (p: PrState, decision: string) => p.review_decision?.toLowerCase() === decision;
 export function prText(p: PrState): string {
   if (p.upstream_state === "merged") return "Merged";
   if (p.upstream_state === "closed") return "Closed";
   if (p.checks_failed > 0) return `${plural(p.checks_failed, "check")} failed`;
   if (p.checks_running > 0) return "Checks running";
+  // Cancelled, skipped, neutral and stale runs are not passes.
+  if (p.checks_passed < p.checks_total) return `${p.checks_passed} of ${p.checks_total} checks passed`;
   if (decided(p, "changes_requested")) return "Changes requested";
   if ((p.unresolved_threads ?? 0) > 0) return plural(p.unresolved_threads!, "unresolved thread");
   if (decided(p, "approved")) return "Approved";
-  if (p.checks_total > 0) return "Checks passed";
+  if (p.checks_total > 0) return p.merge_state === "blocked" || p.merge_state === "dirty" || p.merge_state === "behind" ? "Checks passed, cannot merge yet" : "Checks passed";
   return "Open";
 }
 

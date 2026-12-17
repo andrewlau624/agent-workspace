@@ -35,7 +35,7 @@ Commands are thin (parse → service → shape) and live in one module per backe
 | | `automationsList` → `Automation.cost` | `WorkflowService::cost_series`: spend per local day over 30 days from `workflow_runs.cost_usd`; the list pane draws it as a sparkline next to the state word, the page says "$x in 30 days". |
 | | `githubSync` → `github_sync` | `GithubService::sync` |
 | | `workspacesList`, `workspaceCreate`, `workspaceRemove` | `WorkspaceService` |
-| | `workItemsList`, `sessionPromote`, `workItemCreateWorktree`, `workItemChecks` → `work_item_checks` | `cockpit_ops::work_items::WorkItemService` (`checks`: a pull request's CI checks, latest conclusion per check, from `github_events`) |
+| | `workItemsList`, `sessionPromote`, `workItemCreateWorktree`, `workItemChecks` → `work_item_checks` | `cockpit_ops::work_items::WorkItemService` (`checks`: a pull request's CI checks, one per GitHub check run of the head commit, from `pr_checks`) |
 | | `archivedWorkItems` → `archived_work_items`; `workItemPullRequests` → `work_item_pull_requests` | `WorkItemService::list_archived`, `pull_requests` (the item itself when it is a PR, plus PRs whose head branch is a branch of the item's sessions or worktrees) |
 | `learn.rs` | `learnList` → `learn_list`, `learnApply`, `learnDismiss`, `learnUndo`; `learnProposals` (pending proposals in full) | `LearnService::learnings`, `approve`, `reject`, `undo` |
 | `insight.rs` | `skillsReport`, `skillsInvocations`, `skillsRate` | `TelemetryService` |
@@ -136,7 +136,7 @@ turn ("News about the CI checks you are watching (see the note).") the same way 
 queued behind a running turn, a turn of its own when it rests, and with its next turn when it is stopped, done, in a
 terminal or on another harness.
 
-- Outcomes: `Passed`, `Failed` (the failed checks' names) once no check is queued or running; `Ended` when the pull
+- Outcomes: `Finished(ChecksSummary)` once no check is queued or running: the names that failed, were cancelled, skipped, neutral or stale, and the pull request's `merge_state`. Only every check `Passed` with no `Blocked`/`Dirty`/`Behind` merge state is "finished and passed (N of N)"; anything else lists each group; `Ended` when the pull
   request closed or merged; `NotFollowed` when its repository is not linked, or a sync since the watch did not track it.
   `Running` (a check not completed, or none reported yet) and `NotReadYet` wait.
 - Only checks read by a sync that started after the watch count (`github_repos.last_ok_at > created_at`), so the
@@ -180,7 +180,7 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `projectPlace(workItemId: string): Promise<SessionPlace>` → `project_place`: where a new session of the project would run (cwd, additional dirs, branch); creates nothing.
 - `projectActivity(workItemId: string, limit?: number): Promise<ActivityItem[]>` → `work_item_activity`: comments, reviews, bot reviews, check runs, merged / closed / reopened, across all the project's pull requests, newest first, each with `needs_attention` and the pull request it is about.
 - `projectMarkSeen(workItemId: string): Promise<void>` → `work_item_mark_seen`: clears "said since you last looked" attention.
-- `workItemChecks(workItemId): Promise<Check[]>` (changed shape): current check runs of every pull request in the project, running ones included, `failed` decided by the backend.
+- `workItemChecks(workItemId): Promise<Check[]>` (changed shape): current check runs of every pull request in the project, running ones included, `outcome` (`CheckOutcome`: passed, failed, cancelled, skipped, neutral, stale, running) and `failed` (outcome is failed) decided by the backend; one row per GitHub check run, so two runs of one name are both listed.
 - `workItemStart(workItemId: string, intent?: WorkIntent | null): Promise<StartedWork>` → `work_item_start`: fetch, a worktree per repo (a pull request's on its head branch, an issue's on `cockpit/<n>-<slug>`), then a session whose first prompt is the intent's (`explain`: `/explain <url>`; `review` for a review request). Without an intent, calling it again returns the same session with nothing sent (`created_session: false`, `prompted: false`). With an intent (`fix_checks`, `address_review`, ...; `workItemId` may be a pull request inside the project) the prompt is built from the item's data (failing checks, review state and reviewers' comments) and goes to the project's session on the pull request's branch, else its most recent user session (`SessionMessenger`, queued behind a running turn), else a new session. `AddressAction` is the one button for it; activity rows carry `intent` while unresolved. Workflows with `workspace: item_worktree` whose worktree a live user session holds hand their prompt to that session instead of starting a second agent there.
 - `workItemCleanup(workItemId: string, force: boolean): Promise<Cleanup>` → `work_item_cleanup`: removes all the project's worktrees; ones with uncommitted work are kept and listed with the reason unless `force`.
 - `sessionPromote(request: PromoteRequest)` (changed): `work_item_id` puts the session in an existing project instead of creating one.

@@ -60,7 +60,7 @@ mod tests {
             )
             .unwrap();
         }
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed) VALUES ('pr7', 'test', 'completed', 'failure', 1), ('pr7', 'lint', 'in_progress', '', 0)", []).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1), ('pr7', 2, 'lint', 'in_progress', '', 'running', 0)", []).unwrap();
         let watches = CheckWatchService::new(&db);
         watches.watch("s1", "https://github.com/acme/web/pull/7").unwrap();
         watches.watch("s1", "https://github.com/acme/web/pull/8").unwrap();
@@ -72,14 +72,14 @@ mod tests {
         assert!(notes().is_empty(), "lint still runs; #8 has no check yet");
         assert_eq!(watches.list().unwrap().len(), 2);
 
-        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success' WHERE name = 'lint'", []).unwrap();
+        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success', outcome = 'passed' WHERE name = 'lint'", []).unwrap();
         conn.execute("UPDATE work_items SET upstream_state = 'merged' WHERE id = 'pr8'", []).unwrap();
         settle(&agents, &db).await.unwrap();
         settle(&agents, &db).await.unwrap();
         assert_eq!(
             notes(),
             [
-                (NoteKind::Notice, "The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 2 failed: test.".to_owned()),
+                (NoteKind::Notice, "The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 2 failed: test; 1 passed.".to_owned()),
                 (NoteKind::Notice, "https://github.com/acme/web/pull/8 was merged; its checks are no longer watched.".to_owned()),
             ]
         );

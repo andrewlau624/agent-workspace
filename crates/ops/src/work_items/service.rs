@@ -1,5 +1,5 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
-use super::types::{ActivityItem, Check, ChecksOutcome, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
+use super::types::{ActivityItem, Check, ChecksOutcome, ChecksSummary, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repo_setup::RepoSetupService;
 use crate::repos::RepoService;
@@ -169,11 +169,8 @@ impl<'a> WorkItemService<'a> {
         if pr.checks_total == 0 || pr.checks_running > 0 {
             return Ok(ChecksOutcome::Running);
         }
-        if pr.checks_failed == 0 {
-            return Ok(ChecksOutcome::Passed { total: pr.checks_total });
-        }
-        let failed = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id && c.failed).map(|c| c.name).collect();
-        Ok(ChecksOutcome::Failed { total: pr.checks_total, failed })
+        let checks: Vec<Check> = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id).collect();
+        Ok(ChecksOutcome::Finished(ChecksSummary::new(&checks, pr.merge_state)))
     }
 
     /// What happened on the project's pull requests and issues, newest first.
@@ -924,7 +921,7 @@ pub(crate) mod tests {
         repos.record_sync("acme/web", since, None).unwrap();
         tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
         let conn = db.conn().unwrap();
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed) VALUES ('pr7', 'test', 'completed', 'failure', 1), ('pr7', 'lint', 'completed', 'success', 0), ('pr7', 'deploy', 'in_progress', '', 0)", []).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1), ('pr7', 2, 'lint', 'completed', 'success', 'passed', 0), ('pr7', 3, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotReadYet, "the last sync started when the wait did: maybe the commit before the push");
 
         repos.record_sync("acme/web", "2026-03-01T04:01:30Z", None).unwrap();
@@ -932,12 +929,26 @@ pub(crate) mod tests {
         assert_eq!((outcome.clone(), outcome.news(url)), (ChecksOutcome::Running, None), "one check still runs");
         assert_eq!(svc.checks_outcome("acme/web", 8, since).unwrap(), ChecksOutcome::NotFollowed, "synced since, and not tracked");
 
-        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success' WHERE name = 'deploy'", []).unwrap();
+        conn.execute("UPDATE pr_checks SET status = 'completed', conclusion = 'success', outcome = 'passed' WHERE name = 'deploy'", []).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
-        assert_eq!(outcome, ChecksOutcome::Failed { total: 3, failed: vec!["test".into()] });
-        assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 3 failed: test."));
+        assert_eq!(outcome, ChecksOutcome::Finished(ChecksSummary { total: 3, failed: vec!["test".into()], cancelled: vec![], skipped: vec![], neutral: vec![], stale: vec![], merge_state: None }));
+        assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 of 3 failed: test; 2 passed."));
 
-        conn.execute("UPDATE pr_checks SET conclusion = 'success', failed = 0", []).unwrap();
+        // Cancelled and skipped runs are not passes, and a hidden failure is not a pass either.
+        conn.execute("UPDATE pr_checks SET conclusion = 'cancelled', outcome = 'cancelled', failed = 0 WHERE name = 'test'", []).unwrap();
+        conn.execute("UPDATE pr_checks SET conclusion = 'skipped', outcome = 'skipped' WHERE name = 'deploy'", []).unwrap();
+        let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
+        assert_eq!(outcome.news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: 1 cancelled: test; 1 skipped: deploy; 1 passed."));
+        conn.execute("UPDATE pr_checks SET conclusion = 'success', outcome = 'passed'", []).unwrap();
+
+        // Every check passed but GitHub says it cannot merge: not "passed".
+        conn.execute("UPDATE work_items SET merge_state = 'blocked' WHERE id = 'pr7'", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap().news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: all 3 checks passed, but GitHub says it can't merge yet (blocked: a required review or check is missing)."));
+        conn.execute("UPDATE work_items SET merge_state = 'unknown' WHERE id = 'pr7'", []).unwrap();
+        assert!(matches!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Finished(s) if s.all_passed()), "an unknown merge state does not block");
+        conn.execute("UPDATE work_items SET merge_state = NULL WHERE id = 'pr7'", []).unwrap();
+
+        conn.execute("UPDATE pr_checks SET conclusion = 'success', outcome = 'passed', failed = 0", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap().news(url).as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished and passed (3 of 3)."));
 
         conn.execute("DELETE FROM pr_checks", []).unwrap();
@@ -960,7 +971,7 @@ pub(crate) mod tests {
         assert_eq!((item.activity_at.as_str(), item.stale), (old.as_str(), true));
         // A CI run on it brings it back.
         let now = cockpit_core::now();
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, started_at, completed_at) VALUES ('pr9', 'test', 'completed', 'success', 0, ?1, ?1)", [&now]).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, started_at, completed_at) VALUES ('pr9', 1, 'test', 'completed', 'success', 'passed', 0, ?1, ?1)", [&now]).unwrap();
         let item = svc.get("pr9").unwrap().unwrap();
         assert_eq!((item.activity_at.as_str(), item.stale), (now.as_str(), false));
     }
@@ -971,7 +982,7 @@ pub(crate) mod tests {
         let svc = WorkItemService::new(&db);
         tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
         let conn = db.conn().unwrap();
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, url, completed_at) VALUES ('pr7', 'test', 'completed', 'failure', 1, 'https://x/run', '2026-03-01T04:00:00Z'), ('pr7', 'lint', 'completed', 'success', 0, NULL, '2026-03-01T03:00:00Z')", []).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, url, completed_at) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1, 'https://x/run', '2026-03-01T04:00:00Z'), ('pr7', 2, 'lint', 'completed', 'success', 'passed', 0, NULL, '2026-03-01T03:00:00Z')", []).unwrap();
         conn.execute("UPDATE work_items SET unresolved_threads = 2, review_decision = 'changes_requested' WHERE id = 'pr7'", []).unwrap();
         conn.execute("INSERT INTO github_events (key, kind, repo, number, work_item_id, url, author, title, body, payload, occurred_at, created_at) VALUES ('c1', 'pr_review_comment', 'acme/web', 7, 'pr7', 'https://x/c', 'ann', 't', 'rename this', '{\"path\":\"a.rs\",\"line\":3}', '2026-03-01T01:00:00Z', '2026-03-01T01:00:00Z')", []).unwrap();
         let pr = svc.get("pr7").unwrap().unwrap();
@@ -992,7 +1003,7 @@ pub(crate) mod tests {
         assert_eq!(intents("pr7"), [(ActivityKind::Check, Some(WorkIntent::FixChecks)), (ActivityKind::Check, None), (ActivityKind::ReviewComment, Some(WorkIntent::AddressReview))]);
 
         // Resolved: the checks pass, the threads are closed and the review approves. Nothing is left to ask.
-        conn.execute("UPDATE pr_checks SET failed = 0, conclusion = 'success'", []).unwrap();
+        conn.execute("UPDATE pr_checks SET failed = 0, conclusion = 'success', outcome = 'passed'", []).unwrap();
         conn.execute("UPDATE work_items SET unresolved_threads = 0, review_decision = 'approved' WHERE id = 'pr7'", []).unwrap();
         let pr = svc.get("pr7").unwrap().unwrap();
         let prs = svc.focus(&pr, "pr7").unwrap();
@@ -1008,7 +1019,7 @@ pub(crate) mod tests {
         assert!(svc.activity("pr7", 50).unwrap().iter().all(|a| a.intent.is_none()));
 
         // A pull request the user only reviews has nothing for them to fix.
-        conn.execute("UPDATE pr_checks SET failed = 1", []).unwrap();
+        conn.execute("UPDATE pr_checks SET failed = 1, outcome = 'failed'", []).unwrap();
         conn.execute("UPDATE work_items SET role = 'review' WHERE id = 'pr7'", []).unwrap();
         assert!(svc.activity("pr7", 50).unwrap().iter().all(|a| a.intent.is_none()));
         assert_eq!(WorkItemService::default_intent(&svc.get("pr7").unwrap().unwrap()), WorkIntent::Review);
@@ -1024,7 +1035,7 @@ pub(crate) mod tests {
         tracked(&db, "pr7", "pr", "acme/web", 7, "Keyset pagination", Some("feat/keyset"));
         let web = github_clone(dir.path(), "acme/web", &["feat/keyset"]);
         RepoService::new(&db).add(&web).unwrap();
-        db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, url, completed_at) VALUES ('pr7', 'test', 'completed', 'failure', 1, NULL, '2026-03-01T04:00:00Z')", []).unwrap();
+        db.conn().unwrap().execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, url, completed_at) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1, NULL, '2026-03-01T04:00:00Z')", []).unwrap();
 
         // No session yet: one starts, its first prompt the intent's and how to finish. The project's
         // brief (and the ticket in it) reaches the agent once, as the launcher's context, not in the prompt.
@@ -1188,7 +1199,7 @@ pub(crate) mod tests {
         let needs = || svc.get(&project.id).unwrap().unwrap().needs_attention;
         assert!(!needs());
         let conn = db.conn().unwrap();
-        conn.execute("INSERT INTO pr_checks (work_item_id, name, status, conclusion, failed, url, completed_at) VALUES ('pr-web', 'test', 'completed', 'failure', 1, 'https://x/run', '2026-03-01T04:00:00Z'), ('pr-web', 'deploy', 'in_progress', '', 0, NULL, NULL), (?1, 'lint', 'completed', 'success', 0, NULL, '2026-03-01T03:00:00Z')", [&api_id]).unwrap();
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed, url, completed_at) VALUES ('pr-web', 1, 'test', 'completed', 'failure', 'failed', 1, 'https://x/run', '2026-03-01T04:00:00Z'), ('pr-web', 2, 'deploy', 'in_progress', '', 'running', 0, NULL, NULL), (?1, 3, 'lint', 'completed', 'success', 'passed', 0, NULL, '2026-03-01T03:00:00Z')", [&api_id]).unwrap();
         assert!(needs());
         let checks = svc.checks(&project.id).unwrap();
         assert_eq!(checks.iter().map(|c| (c.number, c.name.as_str(), c.status.as_str(), c.failed)).collect::<Vec<_>>(), [(Some(3), "lint", "completed", false), (Some(7), "deploy", "in_progress", false), (Some(7), "test", "completed", true)]);

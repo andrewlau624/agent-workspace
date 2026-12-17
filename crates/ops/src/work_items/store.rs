@@ -273,12 +273,12 @@ impl WorkItemStore<'_> {
     pub fn checks(&self, work_item_id: &str) -> Result<Vec<Check>> {
         let conn = self.db.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT c.work_item_id, p.number, c.name, c.status, c.conclusion, c.failed, c.url, c.completed_at FROM pr_checks c JOIN work_items p ON p.id = c.work_item_id
+            "SELECT c.work_item_id, p.number, c.name, c.status, c.conclusion, c.outcome, c.failed, c.url, c.completed_at FROM pr_checks c JOIN work_items p ON p.id = c.work_item_id
              WHERE c.work_item_id = ?1 OR c.work_item_id IN (SELECT ref_id FROM project_resources WHERE work_item_id = ?1 AND kind = 'github' AND ref_id IS NOT NULL)
-             ORDER BY p.number, c.name",
+             ORDER BY p.number, c.name, c.check_id",
         )?;
         let rows = stmt
-            .query_map([work_item_id], |r| Ok(Check { work_item_id: r.get(0)?, number: r.get(1)?, name: r.get(2)?, status: r.get(3)?, conclusion: r.get(4)?, failed: r.get(5)?, url: r.get(6)?, completed_at: r.get(7)? }))?
+            .query_map([work_item_id], |r| Ok(Check { work_item_id: r.get(0)?, number: r.get(1)?, name: r.get(2)?, status: r.get(3)?, conclusion: r.get(4)?, outcome: r.get(5)?, failed: r.get(6)?, url: r.get(7)?, completed_at: r.get(8)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -334,12 +334,12 @@ impl WorkItemStore<'_> {
                 .filter(|_| actionable);
                 out.push(ActivityItem { author, body, state, path, line, url, needs_attention, event_id: Some(id), intent, ..base(format!("event:{id}"), kind, occurred_at) });
             }
-            let mut stmt = conn.prepare("SELECT name, status, conclusion, failed, url, COALESCE(completed_at, started_at, '') FROM pr_checks WHERE work_item_id = ?1")?;
-            let checks = stmt.query_map([&member.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?)))?;
+            let mut stmt = conn.prepare("SELECT check_id, name, status, conclusion, failed, url, COALESCE(completed_at, started_at, '') FROM pr_checks WHERE work_item_id = ?1")?;
+            let checks = stmt.query_map([&member.id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, String>(6)?)))?;
             for check in checks {
-                let (name, status, conclusion, failed, url, at) = check?;
+                let (check_id, name, status, conclusion, failed, url, at) = check?;
                 let state = if conclusion.is_empty() { status } else { conclusion };
-                out.push(ActivityItem { state: Some(state), name: Some(name.clone()), url, needs_attention: failed && open, intent: (failed && actionable).then_some(WorkIntent::FixChecks), ..base(format!("check:{}:{name}", member.id), ActivityKind::Check, at) });
+                out.push(ActivityItem { state: Some(state), name: Some(name.clone()), url, needs_attention: failed && open, intent: (failed && actionable).then_some(WorkIntent::FixChecks), ..base(format!("check:{}:{check_id}", member.id), ActivityKind::Check, at) });
             }
         }
         out.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at).then_with(|| a.id.cmp(&b.id)));
@@ -367,10 +367,12 @@ impl WorkItemStore<'_> {
                 "SELECT w.id, w.kind, w.repo, w.number, w.title, w.upstream_state, w.head_ref, w.review_decision, w.unresolved_threads,
                         (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id),
                         (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.failed = 1),
-                        (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.status <> 'completed')
+                        (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.outcome = 'passed'),
+                        (SELECT COUNT(*) FROM pr_checks c WHERE c.work_item_id = w.id AND c.outcome = 'running'),
+                        w.merge_state
                  FROM work_items w WHERE w.id = ?1",
                 [id],
-                |r| Ok(LinkedItem { id: r.get(0)?, kind: r.get(1)?, repo: r.get(2)?, number: r.get(3)?, title: r.get(4)?, upstream_state: r.get(5)?, head_ref: r.get(6)?, review_decision: r.get(7)?, unresolved_threads: r.get(8)?, checks_total: r.get(9)?, checks_failed: r.get(10)?, checks_running: r.get(11)? }),
+                |r| Ok(LinkedItem { id: r.get(0)?, kind: r.get(1)?, repo: r.get(2)?, number: r.get(3)?, title: r.get(4)?, upstream_state: r.get(5)?, head_ref: r.get(6)?, review_decision: r.get(7)?, unresolved_threads: r.get(8)?, checks_total: r.get(9)?, checks_failed: r.get(10)?, checks_passed: r.get(11)?, checks_running: r.get(12)?, merge_state: r.get(13)? }),
             )
             .optional()?)
     }
