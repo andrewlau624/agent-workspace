@@ -50,6 +50,14 @@ const STATES = [
   ["menu-composer-models", "#/session/ses-keyset", "[aria-label='Session settings']"],
   ["menu-terminal-places", "#/session/ses-keyset", "[data-top=panel]:not([inert] *) >> [data-panel-tab=terminal]:not([inert] *) >> [aria-label='Panel actions']:not([inert] *)"],
   ["dialog-run-in-places", "#/session/ses-dark", "[data-top=panel]:not([inert] *) >> [data-panel-tab=terminal]:not([inert] *) >> [aria-label='Panel actions']:not([inert] *) >> text:Run…"],
+  // A header with a project, tags and several chips, with the panel narrowing the column.
+  ["panel-open-chips", "#/session/ses-release-ci", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-webhooks", "#/session/ses-webhooks", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-feedback", "#/session/ses-feedback", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-term", "#/session/ses-term", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-bench", "#/session/ses-bench", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-flaky", "#/session/ses-flaky", "[data-top=panel]:not([inert] *)"],
+  ["panel-open-chat-bg", "#/session/ses-chat-bg", "[data-top=panel]:not([inert] *)"],
   // Last: the mock's update stays installed, waiting for two sessions, for the rest of the page.
   ["update-waiting", "#/settings/about", "text:Install and restart"],
 ];
@@ -154,9 +162,9 @@ function inspect(phase) {
     }
   }
   // 2c. Overlap: the parts of a bar (the session breadcrumb: its groups and what each holds) sit side by side; none draws over another.
-  for (const bar of document.querySelectorAll(".crumb")) {
-    const parts = [...bar.querySelectorAll(":scope, .crumb-path, .crumb-tags, .crumb-chips, .crumb-end")].flatMap((g) => (g === bar ? [] : [g, ...g.children])).filter(visible);
-    parts.push(...[...bar.children].filter(visible));
+  // Also the strip of a project's tabs and the panel's own header: with the panel open they are the narrowest.
+  for (const bar of document.querySelectorAll(".crumb, .tabstrip, .panel-tabs, .page-head")) {
+    const parts = [...bar.children].flatMap((g) => [g, ...(g.classList.contains("tab") ? [] : g.children)]).filter(visible);
     const boxes = [...new Set(parts)].map((el) => [el, el.getBoundingClientRect()]);
     for (const [i, [a, ar]] of boxes.entries()) {
       for (const [b, br] of boxes.slice(i + 1)) {

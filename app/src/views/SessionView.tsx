@@ -208,7 +208,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                 </span>
               ))}
             {elsewhere.map(({ part, home }) => (
-              <a key={part.item.id} className="crumb-chip" href={routeHash(home.route)} title={`Also touched ${part.item.title}: it lives in ${home.title}`} aria-label={`Also touched pull request ${part.item.number ?? part.item.title}, which lives in ${home.title}`}>
+              <a key={part.item.id} className="crumb-chip crumb-chip-low" href={routeHash(home.route)} title={`Also touched ${part.item.title}: it lives in ${home.title}`} aria-label={`Also touched pull request ${part.item.number ?? part.item.title}, which lives in ${home.title}`}>
                 <Icon name="link" />#{part.item.number}
               </a>
             ))}

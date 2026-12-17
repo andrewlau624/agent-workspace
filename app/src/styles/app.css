@@ -34,7 +34,7 @@ a { color: inherit; text-decoration: none; }
 .link { color: var(--link); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: var(--space-0); }
 .link:hover { text-decoration-color: currentColor; }
 .md a, a.link { cursor: pointer; }
-.link + .link, .inline-error .link, .load-error .link, .send-error .link, .turn-failed .link { margin-left: var(--space-3); }
+.link + .link, .inline-error .link, .load-error .link, .send-error .link, .turn-failed .link { margin-left: var(--space-3); white-space: nowrap; }
 .tone-danger { color: var(--danger-text); }
 
 
