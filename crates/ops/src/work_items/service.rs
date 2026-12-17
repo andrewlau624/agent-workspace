@@ -28,6 +28,9 @@ const TICKET_CHARS: usize = 6_000;
 /// How far back in the project's activity an address-the-review prompt looks for what reviewers said.
 const REVIEW_COMMENTS: u32 = 40;
 
+/// How long after the last check finished a watch still waits for GitHub's merge state of an all-green pull request.
+const MERGE_STATE_WAIT_SECS: i64 = 600;
+
 pub struct WorkItemService<'a> {
     db: &'a Db,
     store: WorkItemStore<'a>,
@@ -172,7 +175,10 @@ impl<'a> WorkItemService<'a> {
         let checks: Vec<Check> = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id).collect();
         let summary = ChecksSummary::new(&checks, pr.merge_state);
         // GitHub computes the merge state in the background and the sync reads it again: wait rather than call it a pass.
-        if summary.awaits_merge_state() {
+        // ...but not for ever: GitHub may never say, and the agent is told what is and is not known.
+        let last_finished = checks.iter().filter_map(|c| c.completed_at.as_deref()).filter_map(|at| at.parse::<chrono::DateTime<chrono::Utc>>().ok()).max();
+        let waited_long_enough = last_finished.is_some_and(|at| chrono::Utc::now() - at > chrono::Duration::seconds(MERGE_STATE_WAIT_SECS));
+        if summary.awaits_merge_state() && !waited_long_enough {
             return Ok(ChecksOutcome::Running);
         }
         Ok(ChecksOutcome::Finished(summary))
@@ -966,6 +972,15 @@ pub(crate) mod tests {
         }
         conn.execute("UPDATE work_items SET merge_state = NULL, merge_state_sha = NULL WHERE id = 'pr7'", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "never read, or forgotten after GitHub could not be asked");
+
+        // ...for ten minutes after the last check finished, then the agent is told what is and is not known.
+        let recent = (chrono::Utc::now() - chrono::Duration::minutes(2)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        conn.execute("UPDATE pr_checks SET completed_at = ?1", [&recent]).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running);
+        let old = (chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        conn.execute("UPDATE pr_checks SET completed_at = ?1", [&old]).unwrap();
+        assert_eq!(news().as_deref(), Some("The CI checks of https://github.com/acme/web/pull/7 finished: all 3 checks succeeded, but GitHub hasn't reported whether it can merge; confirm with `gh pr checks` and `gh pr view --json mergeStateStatus`."));
+        conn.execute("UPDATE pr_checks SET completed_at = NULL", []).unwrap();
 
         // A commit status that is red hides behind green runs no more.
         conn.execute("INSERT INTO pr_checks (work_item_id, source, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 'status', 3, 'vercel', 'completed', 'failure', 'failed', 1)", []).unwrap();

@@ -233,7 +233,12 @@ impl ChecksSummary {
             .filter(|(_, names)| !names.is_empty())
             .map(|(what, names)| if *what == "failed" { format!("{} of {} failed: {}", names.len(), self.total, names.join(", ")) } else { format!("{} {what}: {}", names.len(), names.join(", ")) })
             .collect();
-        parts.push(if parts.is_empty() { format!("all {} checks passed", self.total) } else { format!("{} passed", self.passed) });
+        let unknown_merge_state = matches!(self.merge_state, None | Some(MergeState::Unknown));
+        parts.push(match (parts.is_empty(), unknown_merge_state) {
+            (true, true) => format!("all {} checks succeeded, but GitHub hasn't reported whether it can merge; confirm with `gh pr checks` and `gh pr view --json mergeStateStatus`", self.total),
+            (true, false) => format!("all {} checks passed", self.total),
+            (false, _) => format!("{} passed", self.passed),
+        });
         let mut text = parts.join("; ");
         // An unknown merge state is no news next to a check that already failed.
         if let Some(problem) = self.merge_problem().filter(|_| !matches!(self.merge_state, None | Some(MergeState::Unknown))) {

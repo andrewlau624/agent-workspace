@@ -1125,6 +1125,11 @@ mod tests {
         seed(&api);
         let items = WorkItemService::new(&db);
         let outcome = || items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap();
+        // The checks just finished, so the watch is still inside its wait for the merge state.
+        let fresh = || {
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            db.conn().unwrap().execute("UPDATE pr_checks SET completed_at = ?1", [&now]).unwrap();
+        };
         let passed = || matches!(outcome(), ChecksOutcome::Finished(s) if s.all_passed());
 
         all_green_pull_request(&api, "abc", "CLEAN");
@@ -1134,6 +1139,7 @@ mod tests {
         // The answer is for a commit that is no longer the head: it says nothing about this one.
         all_green_pull_request(&api, "an-older-commit", "CLEAN");
         GithubService::new(&db, &api, &config()).sync(at("2026-03-01T01:00:00Z")).unwrap();
+        fresh();
         assert_eq!(outcome(), ChecksOutcome::Running);
 
         all_green_pull_request(&api, "abc", "CLEAN");
@@ -1145,11 +1151,13 @@ mod tests {
         seed(&broken);
         broken.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "total_count": 1, "check_runs": [check_run(1, "build", "completed", Some("success"))] }));
         GithubService::new(&db, &broken, &config()).sync(at("2026-03-01T03:00:00Z")).unwrap();
+        fresh();
         assert_eq!(outcome(), ChecksOutcome::Running);
 
         // GitHub's "not computed yet" is asked again at the next pass, inside the trust window.
         all_green_pull_request(&api, "abc", "UNKNOWN");
         GithubService::new(&db, &api, &config()).sync(at("2026-03-01T04:00:00Z")).unwrap();
+        fresh();
         assert_eq!(outcome(), ChecksOutcome::Running);
         all_green_pull_request(&api, "abc", "CLEAN");
         GithubService::new(&db, &api, &config()).sync(at("2026-03-01T04:00:30Z")).unwrap();
