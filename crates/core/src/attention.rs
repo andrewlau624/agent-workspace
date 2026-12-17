@@ -25,6 +25,25 @@ crate::text_enum!(
     AttentionKind { Question, Permission, Decision, Waiting, AgentNotice, SessionStopped, ChecksFailed, ChangesRequested, OpenThreads, NewActivity, AutomationFailed, SyncFailed, ConnectorUnhealthy, Problem, CommandHeld }
 );
 
+impl AttentionKind {
+    /// Whether this news is a chat asking for the user (or one that stopped). Only these fill "Needs you" and the
+    /// Dock badge; the rest stays in the feed and shows at its own place (project marks, Automations, Settings).
+    pub fn from_chat(self) -> bool {
+        match self {
+            AttentionKind::Question | AttentionKind::Permission | AttentionKind::Decision | AttentionKind::Waiting | AttentionKind::SessionStopped | AttentionKind::CommandHeld => true,
+            AttentionKind::AgentNotice
+            | AttentionKind::ChecksFailed
+            | AttentionKind::ChangesRequested
+            | AttentionKind::OpenThreads
+            | AttentionKind::NewActivity
+            | AttentionKind::AutomationFailed
+            | AttentionKind::SyncFailed
+            | AttentionKind::ConnectorUnhealthy
+            | AttentionKind::Problem => false,
+        }
+    }
+}
+
 crate::text_enum!(
     /// How much it matters. `Blocking`: an agent waits for the user and keeps needing them until answered.
     Severity { Info, Warning, Error, Blocking }
@@ -122,6 +141,8 @@ pub struct AttentionItem {
     pub seen_at: Option<String>,
     /// Counts toward the dot and the dock badge: unseen, or blocking until it is resolved.
     pub needs_you: bool,
+    /// `kind.from_chat()`: only these fill "Needs you" and the Dock badge.
+    pub from_chat: bool,
     /// The inbox item to answer, for the inbox's kinds.
     pub inbox_item_id: Option<String>,
     pub remedy: Option<Remedy>,
@@ -129,8 +150,13 @@ pub struct AttentionItem {
 
 impl AttentionItem {
     pub fn new(key: String, kind: AttentionKind, subject: Subject, severity: Severity, title: String, reason: String, created_at: String) -> Self {
-        AttentionItem { key, kind, subject, title, reason, severity, created_at, seen_at: None, needs_you: false, inbox_item_id: None, remedy: None }
+        AttentionItem { key, kind, subject, title, reason, severity, created_at, seen_at: None, needs_you: false, from_chat: kind.from_chat(), inbox_item_id: None, remedy: None }
     }
+}
+
+/// What "Needs you" and the Dock badge show: the chats waiting on the user.
+pub fn needs_you_in_chats(items: &[AttentionItem]) -> usize {
+    items.iter().filter(|i| i.needs_you && i.from_chat).count()
 }
 
 /// One table's news, as items. `seen_at` and `needs_you` are filled in by `AttentionService`.
@@ -412,6 +438,21 @@ mod tests {
     use crate::inbox::NewInboxItem;
     use crate::remedy::Remedy;
     use serde_json::json;
+
+    #[test]
+    fn only_chats_waiting_on_the_user_count_for_needs_you() {
+        let chat = [AttentionKind::Question, AttentionKind::Permission, AttentionKind::Decision, AttentionKind::Waiting, AttentionKind::SessionStopped, AttentionKind::CommandHeld];
+        let other = [AttentionKind::AgentNotice, AttentionKind::ChecksFailed, AttentionKind::ChangesRequested, AttentionKind::OpenThreads, AttentionKind::NewActivity, AttentionKind::AutomationFailed, AttentionKind::SyncFailed, AttentionKind::ConnectorUnhealthy, AttentionKind::Problem];
+        for kind in chat {
+            assert!(kind.from_chat(), "{kind:?}");
+        }
+        for kind in other {
+            assert!(!kind.from_chat(), "{kind:?}");
+        }
+        let item = |kind: AttentionKind, needs_you: bool| AttentionItem { needs_you, ..AttentionItem::new(format!("{kind:?}"), kind, Subject::App, Severity::Info, "t".into(), "r".into(), "2026-01-01T00:00:00Z".into()) };
+        let items: Vec<_> = chat.into_iter().chain(other).map(|k| item(k, true)).chain([item(AttentionKind::Question, false)]).collect();
+        assert_eq!(needs_you_in_chats(&items), 6, "an AgentNotice or a failed check does not fill the Dock badge; a seen question does not either");
+    }
 
     fn db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();

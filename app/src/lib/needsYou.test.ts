@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { AttentionItem, Subject } from "../types";
 import { needsYouPlaces, stepPlace } from "./needsYou";
 
-const item = (key: string, subject: Subject): AttentionItem => ({ key, kind: "question", subject, title: key, reason: "", severity: "blocking", created_at: "2026-12-11T00:00:00Z", seen_at: null, needs_you: true, inbox_item_id: null, remedy: null });
+const item = (key: string, subject: Subject): AttentionItem => ({ key, kind: "question", subject, title: key, reason: "", severity: "blocking", created_at: "2026-12-11T00:00:00Z", seen_at: null, needs_you: true, from_chat: true, inbox_item_id: null, remedy: null });
 const s1: Subject = { kind: "session", id: "s1" };
 const p1: Subject = { kind: "project", id: "p1" };
 const app: Subject = { kind: "app" };

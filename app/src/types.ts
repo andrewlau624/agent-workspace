@@ -57,6 +57,8 @@ export interface AttentionItem {
   seen_at: string | null;
   /** Counts toward the Home dot and the Dock badge: unseen, or blocking until resolved. */
   needs_you: boolean;
+  /** `kind` is a chat asking for the user; only these fill "Needs you" and the Dock badge (`AttentionKind::from_chat`). */
+  from_chat: boolean;
   /** The inbox item to answer, for the inbox's kinds. */
   inbox_item_id: string | null;
   remedy: Remedy | null;

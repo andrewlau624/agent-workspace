@@ -752,10 +752,11 @@ export const mock: Backend = {
   },
   // The feed over the mock's own state: open inbox items, failed sessions, projects whose checks fail.
   attentionList: async () => {
+    const CHAT_KINDS = new Set<AttentionItem["kind"]>(["question", "permission", "decision", "waiting", "session_stopped", "command_held"]);
     const item = (key: string, kind: AttentionItem["kind"], subject: AttentionItem["subject"], severity: AttentionItem["severity"], title: string, reason: string, created_at: string, inbox_item_id: string | null = null): AttentionItem => {
       const looked = attentionSeen.get(subjectKey(subject));
       const seen_at = looked && looked >= created_at ? looked : null;
-      return { key, kind, subject, title, reason, severity, created_at, seen_at, needs_you: severity === "blocking" || seen_at === null, inbox_item_id, remedy: null };
+      return { key, kind, subject, title, reason, severity, created_at, seen_at, needs_you: severity === "blocking" || seen_at === null, from_chat: CHAT_KINDS.has(kind), inbox_item_id, remedy: null };
     };
     const lead: Partial<Record<InboxItem["kind"], string>> = { question: "Question: ", permission: "Permission needed: ", decision: "Decision needed: " };
     const items = [

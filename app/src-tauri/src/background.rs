@@ -126,7 +126,7 @@ pub fn spawn(app: AppHandle, db: Db) {
                 }
                 match FeedService::new(&db, extra).list() {
                     Ok(items) => {
-                        if let Err(e) = badge.show(&app, items.iter().filter(|i| i.needs_you).count()) {
+                        if let Err(e) = badge.show(&app, cockpit_core::attention::needs_you_in_chats(&items)) {
                             db.log_error("app.background.badge", &format!("{e:#}"));
                         }
                     }

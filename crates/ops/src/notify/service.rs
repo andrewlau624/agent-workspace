@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(svc.drain().unwrap(), 0);
         assert!(fake.sent.lock().unwrap().is_empty());
         assert!(feed.unannounced().unwrap().is_empty(), "held back items count as announced");
-        assert_eq!(feed.list().unwrap().iter().filter(|i| i.needs_you).count(), 7, "the Dock badge counts them all the same");
+        assert_eq!(cockpit_core::attention::needs_you_in_chats(&feed.list().unwrap()), 3, "the Dock badge counts only the chats waiting on the user, at every level");
     }
 
     #[test]

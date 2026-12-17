@@ -49,7 +49,7 @@ export interface AppState extends Toaster {
   openInbox: InboxItem[];
   /** The "needs attention" feed (`attentionList`): every kind of news, what needs the user first. */
   attention: AttentionItem[];
-  /** What of it needs the user (`needs_you`), less answers still held behind Undo: Home's "Needs you" and the rail dot. */
+  /** What of it needs the user (`needs_you`) from a chat (`from_chat`), less answers still held behind Undo: Home's "Needs you" and the rail dot. */
   needsYou: AttentionItem[];
   entries: Entry[];
   /** What "Recent" lists: everything that is not finished. */
@@ -295,7 +295,7 @@ export function App() {
   // Only a session blocked on the user waits for them: that is the inbox, its count, and "Needs you".
   const held = useHeld();
   const waiting = useMemo(() => (inbox.data ?? EMPTY).filter((i) => blocksSession(i) && !held.has(i.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)), [inbox.data, held]);
-  const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
+  const needsYou = useMemo(() => (attention.data ?? EMPTY).filter((i) => i.needs_you && i.from_chat && !(i.inbox_item_id && held.has(i.inbox_item_id))), [attention.data, held]);
   // Each pull request's and issue's one home row: a chat's PRs and tickets fold into the chat's row, a project's into the project's.
   const workRows = useQuery(() => api.workRows(), [places], "work-rows", PR_PLACE_TOPICS);
   const entries = useMemo(() => buildEntries(sessions.data ?? EMPTY, items.data ?? EMPTY, waiting, prompts.data ?? NO_PROMPTS, workRows.data), [sessions.data, items.data, waiting, prompts.data, workRows.data]);
