@@ -1,5 +1,7 @@
 // A session's pull requests (the backend's `session_pull_requests`) as the screens show them. No React, no backend calls.
-import type { Session, SessionPullRequests, Topic, WorkItem } from "../types";
+import type { LinkRow } from "../components/LinkList";
+import type { Session, SessionPullRequests, SessionTicket, Topic, WorkItem } from "../types";
+import { refUrl } from "./refs";
 import { prTone, type PrTone } from "./model";
 
 /** The tables besides `sessions` that sessions' pull requests and Home's rows are read from (`PlaceService::pull_requests`,
@@ -40,5 +42,11 @@ export function prsBySession(lists: readonly SessionPullRequests[], items: reado
   return new Map(lists.map((l) => [l.session_id, l.pull_request_ids.flatMap((id) => byId.get(id) ?? [])]));
 }
 
-/** The one the PR tab shows: the one asked for, else the first (the one on the session's own folder). */
-export const shownPr = (prs: readonly WorkItem[], focus: string | null): WorkItem | undefined => prs.find((p) => p.id === focus) ?? prs[0];
+/** A session's pull requests and Linear tickets as plain links, pull requests first. */
+export function sessionLinks(prs: readonly WorkItem[], tickets: readonly SessionTicket[]): LinkRow[] {
+  const pulls = prs.map((p): LinkRow => {
+    if (!p.repo || !p.number) throw new Error(`pull request ${p.id} has no repository or number`);
+    return { key: p.id, url: refUrl({ kind: "github_pr", repo: p.repo, number: p.number }), label: null, note: p.upstream_state === "merged" ? "Merged" : p.upstream_state === "closed" ? "Closed" : null };
+  });
+  return [...pulls, ...tickets.map((t): LinkRow => ({ key: t.url, url: t.url, label: t.identifier, note: t.state }))];
+}

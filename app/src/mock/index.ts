@@ -1044,7 +1044,7 @@ export const mock: Backend = {
     changed();
   },
 
-  // ── reviews, wiki (src/rrw/mock.ts) ──
+  // ── wiki (src/rrw/mock.ts) ──
   ...rrwMock,
 };
 

@@ -180,9 +180,6 @@ const steps: Record<string, () => Promise<void>> = {
     const answeredWiki = await until(() => Boolean(document.querySelector("[data-wiki] .wiki-answer")), 120_000);
     await report("11 wiki ask", { answeredWiki, answer: texts("[data-wiki] .wiki-answer").map((t) => t.slice(0, 200)), cites: texts("[data-wiki] .wiki-cites") });
     await shot("r11-wiki-answer");
-    // Review of the branch's diff.
-    const review = await api.reviewRun({ folder: dir, session_id: sid, work_item_id: id, model: "haiku", validator: "haiku", max_cost: 0.4 }).then(async (r) => ({ status: r.status, error: r.error, findings: r.finding_count, validated: r.validated_count, cost: r.cost_usd, list: (await api.reviewFindings(r.id)).map((f) => `${f.severity} ${f.file}:${f.line_start} ${f.title}${f.validated ? " ✓" : ""}`) }), (e) => ({ rejected: String(e) }));
-    await report("11 review", review);
     await go(`#/item/${encodeURIComponent(id)}`);
     await sleep(1200);
     await report("11 overview after", { text: document.querySelector(".main")?.textContent?.replace(/\s+/g, " ").slice(0, 700) });

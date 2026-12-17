@@ -12,7 +12,6 @@ use crate::work_items::{WorkItemKind, WorkItemService};
 use crate::workflows::review::{git, range, MAX_DIFF_CHARS};
 use crate::workflows::AgentRunner;
 use anyhow::{bail, ensure, Context, Result};
-use cockpit_core::patch::FileChange;
 use cockpit_core::sessions::SessionService;
 use cockpit_core::Db;
 use serde::Deserialize;
@@ -321,48 +320,6 @@ impl<'a> ReviewService<'a> {
         ids.iter().map(|id| self.store().finding(id)?.with_context(|| format!("no finding {id}"))).collect()
     }
 
-    pub fn dismiss(&self, ids: &[String]) -> Result<Vec<Finding>> {
-        for f in self.selected(ids)? {
-            ensure!(f.state != FindingState::Posted, "\"{}\" is already posted to GitHub and cannot be dismissed here", f.title);
-            self.store().set_state(&f.id, FindingState::Dismissed, None, None)?;
-        }
-        self.selected(ids)
-    }
-
-    pub fn reopen(&self, ids: &[String]) -> Result<Vec<Finding>> {
-        for f in self.selected(ids)? {
-            ensure!(f.state != FindingState::Posted, "\"{}\" is already posted to GitHub", f.title);
-            self.store().set_state(&f.id, FindingState::Open, None, None)?;
-        }
-        self.selected(ids)
-    }
-
-    /// The message that asks the owning session to fix the findings. Changes nothing: call
-    /// `mark_sent` once the message was delivered.
-    pub fn address_request(&self, ids: &[String], session_id: Option<&str>) -> Result<AddressRequest> {
-        let findings = self.selected(ids)?;
-        let review = self.get(&findings[0].review_id)?;
-        let session_id = session_id.map(str::to_owned).or(review.session_id).context("no session owns this review; say which session should address the findings")?;
-        let mut text = format!("A code review of this work raised {} finding{}. Address each one: fix it, or say briefly why it does not apply. Do not push or post anything.\n", findings.len(), if findings.len() == 1 { "" } else { "s" });
-        for (i, f) in findings.iter().enumerate() {
-            let lines = if f.line_end > f.line_start { format!("{}-{}", f.line_start, f.line_end) } else { f.line_start.to_string() };
-            text.push_str(&format!("\n{}. [{}] {} ({}:{lines})\n{}\n", i + 1, f.severity.to_string().to_uppercase(), f.title, f.file, f.explanation));
-            if let Some(fix) = &f.suggested_fix {
-                text.push_str(&format!("Suggested fix: {fix}\n"));
-            }
-        }
-        Ok(AddressRequest { session_id, text, finding_ids: ids.to_vec() })
-    }
-
-    pub fn mark_sent(&self, ids: &[String], session_id: &str) -> Result<Vec<Finding>> {
-        for f in self.selected(ids)? {
-            if f.state != FindingState::Posted {
-                self.store().set_state(&f.id, FindingState::SentToAgent, Some(session_id), None)?;
-            }
-        }
-        self.selected(ids)
-    }
-
     /// Posts the selected findings to their pull request as ONE review of kind "comment", each
     /// finding on its lines. The only code path that writes to GitHub; call it for an explicit
     /// user action and nothing else.
@@ -417,46 +374,6 @@ impl<'a> ReviewService<'a> {
             bail!("{repo}#{number} is an issue, not a pull request: it has no diff, checks or reviews to show");
         }
         Ok(())
-    }
-
-    /// Submits the user's review of a pull request. A comment or a request for changes needs a body (GitHub refuses
-    /// one without); an approval may have none. Only an explicit user action calls this.
-    pub fn submit_review(&self, repo: &str, number: i64, event: ReviewEvent, body: &str) -> Result<()> {
-        self.require_pr(repo, number)?;
-        ensure!(event == ReviewEvent::Approve || !body.trim().is_empty(), "say something: a {} review needs a body", if event == ReviewEvent::Comment { "comment" } else { "request-changes" });
-        self.gh.pr_review(repo, number, event, body)
-    }
-
-    /// Re-runs the failed jobs of every failed workflow run on the pull request's head commit; returns how many runs.
-    /// A failed commit status (an outside CI) has no run to restart, so with nothing to re-run this says so.
-    pub fn rerun_failed_checks(&self, repo: &str, number: i64) -> Result<usize> {
-        self.require_pr(repo, number)?;
-        let head = self.gh.pr_view(repo, number)?.head_sha;
-        let runs = self.gh.failed_runs(repo, number, &head)?;
-        ensure!(!runs.is_empty(), "no failed GitHub Actions run on {repo}#{number}'s head commit to re-run (a failing status from another CI is re-run there)");
-        for run in &runs {
-            self.gh.rerun_failed(repo, number, *run)?;
-        }
-        Ok(runs.len())
-    }
-
-    /// Merges the pull request (or turns on auto-merge) as of head `head_sha`. Only an explicit, confirmed user action calls this.
-    pub fn merge(&self, repo: &str, number: i64, method: MergeMethod, auto: bool, head_sha: &str) -> Result<()> {
-        self.require_pr(repo, number)?;
-        ensure!(!head_sha.trim().is_empty(), "the head commit the merge is for is missing");
-        self.gh.pr_merge(repo, number, method, auto, head_sha)
-    }
-
-    /// Updates its branch, marks it ready for review, closes or reopens it. Only an explicit, confirmed user action calls this.
-    pub fn change(&self, repo: &str, number: i64, change: PrChange) -> Result<()> {
-        self.require_pr(repo, number)?;
-        self.gh.pr_change(repo, number, change)
-    }
-
-    /// The pull request's diff as GitHub has it now, one entry per file with its hunks.
-    pub fn pr_diff(&self, repo: &str, number: i64) -> Result<Vec<FileChange>> {
-        self.require_pr(repo, number)?;
-        Ok(cockpit_core::patch::parse_patch(&self.gh.pr_diff(repo, number)?))
     }
 
     pub fn pr_details(&self, repo: &str, number: i64, analyze: bool) -> Result<PrDetails> {
@@ -606,12 +523,7 @@ mod tests {
         let findings = svc.findings(&review.id, false).unwrap();
         let ids: Vec<String> = findings.iter().map(|f| f.id.clone()).collect();
 
-        // Dismiss one, send one to the agent: still nothing but reads went to gh.
-        assert_eq!(svc.dismiss(&ids[1..]).unwrap()[0].state, FindingState::Dismissed);
-        let ask = svc.address_request(&ids[..1], None).unwrap();
-        assert_eq!(ask.session_id, "ses-1");
-        assert!(ask.text.contains("1. [P1] b panics (a.rs:2)") && ask.text.contains("Suggested fix: return instead"));
-        assert_eq!(svc.mark_sent(&ids[..1], "ses-1").unwrap()[0].state, FindingState::SentToAgent);
+        // Nothing but reads went to gh.
         assert!(!calls(tmp.path()).contains("reviews") && !tmp.path().join("posted.json").exists());
 
         // The explicit call posts one COMMENT review with a line comment on the head commit.
@@ -624,11 +536,9 @@ mod tests {
         let after = svc.findings(&review.id, false).unwrap();
         assert_eq!((after[0].state, after[0].posted_url.is_some()), (FindingState::Posted, true));
         assert!(svc.post(&ids[..1]).unwrap_err().to_string().contains("already posted"));
-        assert!(svc.dismiss(&ids[..1]).is_err());
 
         // A line GitHub refuses: the findings go into the review body instead.
         std::fs::write(tmp.path().join("reject-inline"), "").unwrap();
-        svc.reopen(&ids[1..]).unwrap();
         let flat = svc.post(&ids[1..]).unwrap();
         assert!(!flat.inline);
         let posted: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("posted.json")).unwrap()).unwrap();
@@ -675,67 +585,5 @@ mod tests {
         assert_eq!(calls(tmp.path()), "");
         // A pull request is still read.
         assert_eq!(svc.pr_details("acme/api", 7, false).unwrap().number, 7);
-    }
-
-    /// A `gh` that records each call with its standard input and succeeds.
-    fn recording_gh(dir: &Path) -> Gh {
-        let program = dir.join("gh");
-        let script = format!("#!/bin/sh\nD='{}'\necho \"$*\" >> \"$D/calls.log\"\ncase \"$*\" in *--body-file*) cat >> \"$D/calls.log\"; echo >> \"$D/calls.log\";; esac\n", dir.display());
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Gh { program }
-    }
-
-    #[test]
-    fn a_review_goes_to_gh_with_its_event_and_the_body_on_stdin() {
-        let (tmp, db) = crate::test_db();
-        let runner = FakeAgentRunner::default();
-        let svc = ReviewService::new(&db, &runner, recording_gh(tmp.path()), Config::default());
-        svc.submit_review("acme/api", 7, ReviewEvent::RequestChanges, "Please add a test; `$(rm -rf)` stays text").unwrap();
-        svc.submit_review("acme/api", 7, ReviewEvent::Approve, "").unwrap();
-        assert!(svc.submit_review("acme/api", 7, ReviewEvent::Comment, "  ").unwrap_err().to_string().contains("needs a body"));
-        assert_eq!(calls(tmp.path()), "pr review 7 --repo acme/api --request-changes --body-file -\nPlease add a test; `$(rm -rf)` stays text\npr review 7 --repo acme/api --approve\n");
-    }
-
-    #[test]
-    fn rerun_failed_restarts_only_the_failed_runs_of_the_head_commit() {
-        let (tmp, db) = crate::test_db();
-        let gh = fake_gh(tmp.path(), "sha1");
-        // The fake answers `run list` and `run rerun` too.
-        let script = std::fs::read_to_string(&gh.program).unwrap().replace("  *) echo \"unexpected", "  'run list') echo '[{\"databaseId\":11,\"status\":\"completed\",\"conclusion\":\"failure\"},{\"databaseId\":12,\"status\":\"completed\",\"conclusion\":\"success\"},{\"databaseId\":13,\"status\":\"in_progress\",\"conclusion\":\"\"},{\"databaseId\":14,\"status\":\"completed\",\"conclusion\":\"timed_out\"}]';;\n  'run rerun') ;;\n  *) echo \"unexpected");
-        std::fs::write(&gh.program, script).unwrap();
-        let runner = FakeAgentRunner::default();
-        let svc = ReviewService::new(&db, &runner, gh, Config::default());
-        assert_eq!(svc.rerun_failed_checks("acme/api", 7).unwrap(), 2);
-        let log = calls(tmp.path());
-        assert!(log.contains("run list --repo acme/api --commit sha1"), "{log}");
-        assert!(log.contains("run rerun 11 --failed --repo acme/api\nrun rerun 14 --failed --repo acme/api\n"), "{log}");
-    }
-
-    #[test]
-    fn merge_box_actions_go_to_gh_as_the_user_chose_them() {
-        let (tmp, db) = crate::test_db();
-        let runner = FakeAgentRunner::default();
-        let svc = ReviewService::new(&db, &runner, recording_gh(tmp.path()), Config::default());
-        svc.merge("acme/api", 7, MergeMethod::Squash, false, "abc").unwrap();
-        svc.merge("acme/api", 7, MergeMethod::Rebase, true, "abc").unwrap();
-        assert!(svc.merge("acme/api", 7, MergeMethod::Merge, false, " ").is_err());
-        for change in [PrChange::UpdateBranch, PrChange::ReadyForReview, PrChange::Close, PrChange::Reopen] {
-            svc.change("acme/api", 7, change).unwrap();
-        }
-        assert_eq!(
-            calls(tmp.path()),
-            "pr merge 7 --repo acme/api --squash --match-head-commit abc\npr merge 7 --repo acme/api --rebase --match-head-commit abc --auto\npr update-branch 7 --repo acme/api\npr ready 7 --repo acme/api\npr close 7 --repo acme/api\npr reopen 7 --repo acme/api\n"
-        );
-    }
-
-    #[test]
-    fn pr_diff_splits_ghs_diff_into_files() {
-        let (tmp, db) = crate::test_db();
-        let runner = FakeAgentRunner::default();
-        let svc = ReviewService::new(&db, &runner, fake_gh(tmp.path(), "sha1"), Config::default());
-        std::fs::write(tmp.path().join("diff.txt"), "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n fn a() {}\n+fn b() {}\n").unwrap();
-        let files = svc.pr_diff("acme/api", 7).unwrap();
-        assert_eq!((files.len(), files[0].path.as_str(), files[0].insertions, files[0].hunks[0].lines.len()), (1, "a.rs", 1, 2));
     }
 }

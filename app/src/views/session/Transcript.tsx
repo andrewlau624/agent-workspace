@@ -131,8 +131,8 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
   );
 }
 
-/** A pull request the agent opened or updated. Its button opens the panel's PR tab; a pull request the app does not follow opens on GitHub. */
-function PrCard({ pr, onOpen }: { pr: WorkItem; onOpen: () => void }) {
+/** A pull request the agent opened or updated. Its button opens it on GitHub. */
+function PrCard({ pr }: { pr: WorkItem }) {
   return (
     <div className="pr-card" data-pr-card>
       <span className="pr-card-title">{pr.title}</span>
@@ -140,9 +140,9 @@ function PrCard({ pr, onOpen }: { pr: WorkItem; onOpen: () => void }) {
         <Glyph kind="pr" tone={prTone(pr)} />
         {pr.repo} #{pr.number}
       </span>
-      <button type="button" className="btn btn-primary" onClick={onOpen}>
+      <a className="btn btn-primary" href={pr.url ?? undefined} target="_blank" rel="noreferrer">
         <span className="btn-label">View PR</span>
-      </button>
+      </a>
     </div>
   );
 }
@@ -159,8 +159,6 @@ interface TranscriptProps {
   onOpenAgent?: (key: string) => void;
   /** The session's pull requests: one changed during a turn gets a card there. */
   prs: readonly WorkItem[];
-  /** Opens the panel's pull request tab on one of them. */
-  onOpenPr: (id: string) => void;
   /** The session settings button of the message box (model, effort, mode). */
   settings?: ReactNode;
   /** The effort, said beside the send control. */
@@ -170,7 +168,7 @@ interface TranscriptProps {
   agentName?: string;
 }
 
-export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs, onOpenPr, settings, effort, mode, agentName }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs, settings, effort, mode, agentName }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -429,7 +427,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
                     <Markdown source={row.text} />
                   </div>
                 ) : row.kind === "pr" ? (
-                  <PrCard pr={row.pr} onOpen={() => onOpenPr(row.pr.id)} />
+                  <PrCard pr={row.pr} />
                 ) : row.kind === "denied" ? (
                   <p className="quiet-row" data-denied title={row.reason}>
                     <Icon name="shield" />

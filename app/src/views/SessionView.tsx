@@ -6,7 +6,7 @@ import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
 import { backgroundLine, originLine, prTone, routeHash, sessionRoute, sessionTitle, SLEEP_CAUSE_LABEL, sleeping, touchedElsewhere } from "../lib/model";
-import { prChip, PR_PLACE_TOPICS } from "../lib/sessionPrs";
+import { prChip, PR_PLACE_TOPICS, sessionLinks } from "../lib/sessionPrs";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
 import type { Session, SessionInspection, SessionTicket, Topic, WorkItem } from "../types";
@@ -104,16 +104,15 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   const [agentFocus, setAgentFocus] = useState<string | null>(null);
   const openAgent = (key: string | null) => (setAgentFocus(key), show("agents"));
   const hasAgents = (kids.data?.length ?? 0) > 0 || Object.keys(live.tasks).length > 0 || live.messages.some((m) => m.blocks.some((b) => b.type === "tool_call" && b.name === "Agent"));
-  // Its pull requests (the ones on its places' branches, and its project's), and the one the PR tab shows.
+  // Its pull requests (the ones on its places' branches, and its project's); they and its tickets open in the browser.
   // Full rows: their checks and activity too. Read again when the sessions' places change, not on every write of a working chat.
   const prsQuery = useQuery(() => api.sessionPullRequests(session.id), [session.id, app.placesKey], `session-prs:${session.id}`, SESSION_PR_TOPICS);
   const prs = prsQuery.data ?? NO_PRS;
-  const chip = prChip(prs);
   // A chat outside projects: the Linear tickets it or its pull requests name (a project's are its sources).
   const ticketsQuery = useQuery(() => (session.work_item_id ? Promise.resolve(NO_TICKETS) : api.sessionsTickets([session.id])), [session.id, session.work_item_id], `session-tickets:${session.id}`);
   const tickets = ticketsQuery.data ?? NO_TICKETS;
-  const [prFocus, setPrFocus] = useState<string | null>(null);
-  const openPr = (id: string) => (setPrFocus(id), show("pr"));
+  const chip = prChip(prs);
+  const links = sessionLinks(prs, tickets);
   const project = session.work_item_id ? app.items.find((i) => i.id === session.work_item_id) : undefined;
   // Pull requests this chat also touched whose home is another row (a chat that opened it first, a project): a chip to that row.
   const elsewhere = useMemo(() => touchedElsewhere(app.entries, session.id), [app.entries, session.id]);
@@ -199,9 +198,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           <span className="crumb-chips">
             {claude && <SessionConnectorsChip session={session} />}
             {chip?.kind === "one" && (
-              <button type="button" className="crumb-chip" title={chip.pr.title} aria-label={`Pull request ${chip.pr.number}`} data-top="pr" onClick={() => (setPrFocus(chip.pr.id), toggle("pr"))}>
+              <a className="crumb-chip" href={chip.pr.url ?? undefined} target="_blank" rel="noreferrer" title={chip.pr.title} aria-label={`Pull request ${chip.pr.number}`} data-top="pr">
                 <Glyph kind="pr" tone={prTone(chip.pr)} />#{chip.pr.number}
-              </button>
+              </a>
             )}
             {elsewhere.map(({ part, home }) => (
               <a key={part.item.id} className="crumb-chip" href={routeHash(home.route)} title={`Also touched ${part.item.title}: it lives in ${home.title}`} aria-label={`Also touched pull request ${part.item.number ?? part.item.title}, which lives in ${home.title}`}>
@@ -224,7 +223,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
                     {chip.prs.length}
                   </span>
                 }
-                items={chip.prs.map((p) => ({ label: `#${p.number} ${p.title}`, title: p.repo ?? undefined, checked: ws.open && ws.tab === "pr" && p.id === prFocus, onSelect: () => openPr(p.id) }))}
+                items={chip.prs.map((p) => ({ label: `#${p.number} ${p.title}`, title: p.repo ?? undefined, onSelect: () => window.open(p.url!, "_blank", "noreferrer") }))}
               />
             )}
           </span>
@@ -276,9 +275,9 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </header>
         )}
 
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} onOpenPr={openPr} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
+        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
-      {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, prs, prFocus, onPrFocus: setPrFocus, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
+      {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, links, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
     </div>
   );
 }

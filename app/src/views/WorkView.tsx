@@ -88,9 +88,9 @@ export function WorkView() {
     return (
       <>
         {p && (
-          <span className="card-pr">
+          <a className="card-pr" href={p.url ?? undefined} target="_blank" rel="noreferrer" title={p.title} onClick={(ev) => ev.stopPropagation()}>
             <Glyph kind="pr" tone={prTone(p)} />#{p.number}
-          </span>
+          </a>
         )}
         <span className="card-time">{e.done ? new Date(e.updated_at).toLocaleDateString([], { month: "short", day: "numeric" }) : ago(e.updated_at)}</span>
       </>

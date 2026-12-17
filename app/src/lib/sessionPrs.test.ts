@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Session, WorkItem } from "../types";
-import { placesKey, prChip, prsBySession, prsTone, PR_PLACE_TOPICS, shownPr } from "./sessionPrs";
+import { placesKey, prChip, prsBySession, prsTone, PR_PLACE_TOPICS, sessionLinks } from "./sessionPrs";
 import { reads } from "./topics";
 
 const pr = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ id, kind: "pr", upstream_state: "open", review_decision: null, needs_attention: false, number: Number(id.slice(2)), title: id, repo: "o/app", ...over }) as WorkItem;
@@ -38,13 +38,16 @@ describe("prsBySession", () => {
   });
 });
 
-describe("shownPr", () => {
-  test("the one asked for, else the first", () => {
-    expect(shownPr([open, needsYou], "pr7153")).toBe(needsYou);
-    expect(shownPr([open, needsYou], null)).toBe(open);
-    expect(shownPr([open, needsYou], "gone")).toBe(open);
-    expect(shownPr([], null)).toBeUndefined();
+describe("sessionLinks", () => {
+  const ticket = { session_id: "s", identifier: "ENG-1", url: "https://linear.app/acme/issue/ENG-1", title: "Fix", state: "In Progress" };
+  test("pull requests first as their canonical URL, then tickets by identifier and state", () => {
+    expect(sessionLinks([open, merged], [ticket])).toEqual([
+      { key: "pr7149", url: "https://github.com/o/app/pull/7149", label: null, note: null },
+      { key: "pr7000", url: "https://github.com/o/app/pull/7000", label: null, note: "Merged" },
+      { key: ticket.url, url: ticket.url, label: "ENG-1", note: "In Progress" },
+    ]);
   });
+  test("a pull request without a repository fails loudly", () => expect(() => sessionLinks([{ ...open, repo: null } as WorkItem], [])).toThrow());
 });
 
 describe("what sessions' pull requests reload on", () => {

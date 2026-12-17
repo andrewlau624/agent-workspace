@@ -8,9 +8,8 @@ test("a session tab of a project is the session's place, never the project's", (
   expect(shownSubject({ view: "session", id: "s1" })).toEqual({ kind: "session", id: "s1" });
 });
 
-test("a project's overview and its pull requests are the project's place; its wiki, notes and composer are no item's", () => {
+test("a project's overview is the project's place; its wiki, notes and composer are no item's", () => {
   expect(shownSubject({ view: "item", id: "p1" })).toEqual({ kind: "project", id: "p1" });
-  expect(shownSubject({ view: "item", id: "p1", tab: "p:pr7" })).toEqual({ kind: "project", id: "p1" });
   for (const tab of ["wiki", "new", "a:n1"]) expect(shownSubject({ view: "item", id: "p1", tab })).toBeNull();
 });
 

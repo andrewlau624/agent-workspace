@@ -202,11 +202,6 @@ export function HomeBoard() {
   const olderPrs = groups.filter(quiet);
   const projects = app.items.filter((i) => i.source === "manual" && i.status === "open" && !i.parent_id);
   const todos = useQuery(() => loadTodos(projects), [projects.map((p) => p.id).join(" ")], "todos");
-  const prHref = (pr: WorkItem) => {
-    // The session whose own folder is on its branch, else any session it is one of.
-    const s = app.sessions.find((x) => app.sessionPrs(x.id)[0]?.id === pr.id) ?? app.sessions.find((x) => app.sessionPrs(x.id).some((p) => p.id === pr.id));
-    return routeHash(s ? sessionRoute(s) : { view: "item", id: pr.parent_id ?? pr.id, tab: `p:${pr.id}` });
-  };
   // What "Clear" dismisses: everything in "Needs you" except what an agent waits on (answered, not cleared).
   const clearable = app.needsYou.filter((i) => i.severity !== "blocking").map((i) => i.key);
   const markAll = () => {
@@ -262,13 +257,13 @@ export function HomeBoard() {
         older={olderPrs}
         render={({ entry, prs: parts }) => {
           const pr = parts[0]!.item;
-          // A pull request that is its own row reads as before; a chat's or project's row names them all.
+          // A pull request that is its own row opens on GitHub; a chat's or project's row names them all and opens that.
           const alone = parts.length === 1 && entry.item?.id === pr.id;
           const latest = parts.map((p) => p.item.activity_at).sort().at(-1);
           return (
             <Row
               key={entry.key}
-              href={alone ? prHref(pr) : routeHash(entry.route)}
+              href={alone && pr.url ? pr.url : routeHash(entry.route)}
               glyph={<Glyph kind="pr" tone={prTone(pr)} />}
               title={alone ? pr.title : entry.title}
               where={groupWhere(entry, parts)}

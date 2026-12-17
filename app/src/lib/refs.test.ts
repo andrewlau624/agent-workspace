@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isLinearIdentifier, parseRef, type Ref, refsIn, refUrl } from "./refs";
+import { isLinearIdentifier, parseRef, type Ref, refLabel, refsIn, refUrl } from "./refs";
 
 const pr = (repo: string, number: number): Ref => ({ kind: "github_pr", repo, number });
 const web = (url: string): Ref => ({ kind: "web", url });
@@ -46,4 +46,12 @@ test("linear identifiers are a team key and a number", () => {
 test("urls are found in text without the punctuation after them", () => {
   expect(refsIn("Opened https://github.com/acme/web/pull/7.\nSee (https://linear.app/acme/issue/ENG-3).")).toEqual([pr("acme/web", 7), { kind: "linear", workspace: "acme", identifier: "ENG-3" }]);
   expect(refsIn("no links here")).toEqual([]);
+});
+
+test("a link reads as its short name", () => {
+  expect(refLabel(pr("acme/web", 7))).toBe("acme/web#7");
+  expect(refLabel({ kind: "github_issue", repo: "acme/web", number: 12 })).toBe("acme/web#12");
+  expect(refLabel({ kind: "linear", workspace: "acme", identifier: "ENG-12" })).toBe("ENG-12");
+  expect(refLabel(web("https://www.notion.so/team/Plan-1?v=2#top"))).toBe("notion.so/team/Plan-1");
+  expect(refLabel(web("https://example.com/"))).toBe("example.com");
 });

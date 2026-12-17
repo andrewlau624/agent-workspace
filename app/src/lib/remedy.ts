@@ -65,7 +65,7 @@ export function shownSubject(route: Route): Subject | null {
   if (route.view === "session") return { kind: "session", id: route.id };
   if (route.view === "item") {
     if (route.tab?.startsWith("s:")) return { kind: "session", id: route.tab.slice(2) };
-    if (route.tab === undefined || route.tab.startsWith("p:")) return { kind: "project", id: route.id };
+    if (route.tab === undefined) return { kind: "project", id: route.id };
     return null;
   }
   if (route.view === "automations") return route.name ? { kind: "automation", name: route.name } : null;

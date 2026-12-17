@@ -68,7 +68,7 @@ Brag entries need no approval (the Activity page's "This week" is `bragDigestWee
 
 ### Attention (`attention.rs`, `cockpit_core::attention`, `cockpit_ops::attention`)
 
-One feed of everything that needs the user, read by Home's "Needs you", the Home rail dot, the Dock badge and the banners.
+One feed of everything that needs the user, read by Home's "Needs you", the Home rail dot, the Dock badge and the banners. "Needs you", the rail dot, ⌘⇧I, stepping and the Dock badge show only chats: `needs_you && from_chat` (`AttentionKind::from_chat`; the badge counts through `cockpit_core::attention::needs_you_in_chats`). Agent notices, checks, automation, sync and connector news stay in the feed and at their own places.
 It stores no news: each item is read from the table that holds the fact (`AttentionSource`s): open inbox items (learnings
 and digests excepted), session stop records whose cause is not `user_interrupt` and that are not acknowledged (not while
 `background`), a project's failed checks / requested changes / open review threads / comments since last looked, the latest
@@ -79,7 +79,7 @@ the last 7 days as `problem`s (one per origin, place and message, with a `remedy
 commands (`attention::with_app_sources`); `App.tsx` reads the feed again every 30 s while any session has a `running_call`,
 since a held command becomes news with time, not with a write.
 
-- `attentionList(): Promise<AttentionItem[]>` → `attention_list`: `{ key, kind, subject, title, reason, severity, created_at, seen_at, needs_you, inbox_item_id, remedy }`, what needs the user first, then by severity, newest first. `needs_you`: unseen, or `blocking` until answered.
+- `attentionList(): Promise<AttentionItem[]>` → `attention_list`: `{ key, kind, subject, title, reason, severity, created_at, seen_at, needs_you, from_chat, inbox_item_id, remedy }`, what needs the user first, then by severity, newest first. `needs_you`: unseen, or `blocking` until answered.
 - `attentionMarkSeen(subject: Subject): Promise<void>` → `attention_mark_seen`: the user has that place open; for a session or project it also clears the row's own unseen dot. `App.tsx` calls it only for the place actually on screen (`shownSubject` in `lib/remedy.ts`): a session (also as a project's tab), a project's overview or pull request tab, an automation, Settings → Repositories / Connectors, Home (app-wide news). A session tab never marks its project seen.
 - `attentionDismiss(keys: string[]): Promise<void>` → `attention_dismiss`: Home's "Needs you" row "…" → Dismiss, and the section's "Clear all" / "Clear N" (every item but the blocking ones). Each key leaves the feed until it happens again (`attention_dismissed`, core migration 012: hidden while `created_at` ≤ `dismissed_at`). A blocking item (an agent waits on it) or a key the feed does not list fails.
 - Seen state is per place (`attention_seen`, core migration 008): an item is seen when its place was opened after it happened. Lasting conditions are dated from when they began (a sync failing since its last success), so they stay seen while they last. So is a `problem` that repeats unchanged: one item per origin, place and message, dated from its first time this week.
@@ -260,7 +260,7 @@ Old addresses (`inbox`, `reviews`, `wiki`, `workflows`, `archived`) are rewritte
 - `lib/cache.ts`: `useQuery(fn, deps, key)` reads through it; `optimistic(key, patch, call, confirmed?)` for gestures.
 - `views/session/panel/registry.tsx` lists the panel tabs.
 - Placeholders with no backend yet, each a typed module re-exported from `api.ts` / `types.ts`: `api/profiles.ts`
-  (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/wiki.ts` (project → Wiki, keyed by project id), `api/reviews.ts` (findings under Pull request).
+  (More → Agents), `api/connectors.ts` (Settings → Connectors), `api/wiki.ts` (project → Wiki, keyed by project id).
 - `Session.parent_session_id` nests child sessions; the session DTO does not send it yet.
 - `Session.started_by: StartedBy | null` (`cockpit_core::types::StartedBy`: `user | project | cli | child | fork | automation | terminal`;
   null for a session recorded before the app kept it) and `Session.sleep: { cause: "idle" | "cap", since } | null`
@@ -493,10 +493,10 @@ again** (the stream cannot take messages back), and put `outcome.prompt` in the 
 
 Recording (verify runs with step screenshots) was removed by the owner's call; migration `ops_rrw` 3 drops its tables.
 
-Wired: the project Wiki tab (`views/project/Wiki.tsx`), the Pull request panel (analysis, findings, review, dismiss,
-post, send to the agent; `views/session/panel/PullRequest.tsx`). Rust: `crates/ops/src/{reviews,wiki}/` (services, stores, types),
-`crates/ops/src/headless.rs` (the read-only budgeted model call they share), `src-tauri/src/rrw.rs` (commands).
-TypeScript: `src/rrw/types.ts` (types, re-exported from `src/api.ts`), `src/rrw/api.ts` (`RrwBackend`, merged into
+Wired: the project Wiki tab (`views/project/Wiki.tsx`). The app has no review UI: pull requests are plain links that open in the
+browser (`components/LinkList.tsx`). The review service stays for `cockpit review` and project link generation. Rust: `crates/ops/src/{reviews,wiki}/` (services, stores, types),
+`crates/ops/src/headless.rs` (the read-only budgeted model call they share), `src-tauri/src/rrw.rs` (the wiki commands).
+TypeScript (wiki only): `src/rrw/types.ts` (types, re-exported from `src/api.ts`), `src/rrw/api.ts` (`RrwBackend`, merged into
 `Backend`, so everything below is `api.<name>`), `src/rrw/mock.ts`. Tables live in their own migration namespace
 (`ops_rrw`, `crates/ops/migrations/rrw/`). The same services are on the CLI: `cockpit review|wiki …`.
 
@@ -504,36 +504,12 @@ Rules that hold everywhere here:
 
 - Every model call is headless `claude -p`, read-only (`--permission-mode dontAsk`, only Read/Grep/Glob allowed, write tools
   disallowed), has a `--max-budget-usd`, and saves no transcript (`--no-session-persistence`).
-- Nothing writes to GitHub except `reviewPost`. No automation, background job or other command calls it.
+- Nothing in the app writes to GitHub; `cockpit review post` (CLI) is the only writer.
 - Costs are what `claude` reports (`total_cost_usd`) and are stored per review and wiki.
 
-### Reviews and PR analysis
+### Reviews (CLI only)
 
-A review is one two-pass run over a pull request (`repo` + `pr_number`, diff through `gh`) or a local branch (a folder,
-diff against its base, uncommitted work included). Pass 1 lists candidate findings; pass 2, a fresh session, confirms or
-drops each. All candidates are stored: `validated: true` means pass 2 confirmed it, `validation_note` says why either way
-(show unconfirmed ones dimmed or behind a filter). Findings belong to a target (`target_key`), so they carry over between
-reviews of the same pull request or branch.
-
-Incremental by sha: a later review of the same target examines only `last reviewed head..current head` (GitHub compare API
-for a pull request, `git diff` for a folder) and is told what was already raised. Same head again: no model call, summary
-"Nothing new since the last review". `full: true` reviews everything again.
-
-| `api.` | Signature | Notes |
-| --- | --- | --- |
-| `reviewRun` | `(request: ReviewRequest) => Promise<Review>` | Blocks for minutes. A model/`gh` failure resolves with `status: "failed"` and `error`; only a request that names nothing reviewable rejects. While it runs the row is `running` in `reviewsList`. Defaults: both passes `sonnet`, $2.00 for the two together. |
-| `reviewsList` | `(filter?: ReviewFilter) => Promise<Review[]>` | Newest first; filter by `work_item_id`, `session_id`, `repo`, `pr_number`, `limit` (50). |
-| `reviewFindings` | `(reviewId: string, wholeTarget?: boolean) => Promise<Finding[]>` | `wholeTarget`: every finding ever raised on that pull request or branch. |
-| `reviewDismiss` / `reviewReopen` | `(findingIds: string[]) => Promise<Finding[]>` | Rejects for a `posted` finding. |
-| `reviewSendToAgent` | `(findingIds: string[], sessionId?: string) => Promise<AddressRequest>` | Sends one message (the findings with file, lines, explanation, suggested fix) into the review's `session_id`, or `sessionId`; then state `sent_to_agent`. Rejects when no session is known or the send fails (state unchanged). |
-| `reviewPost` | `(findingIds: string[]) => Promise<PostOutcome>` | The only GitHub write: one pull request review of kind COMMENT on the last reviewed commit, one line comment per finding (`start_line`..`line`, side RIGHT), body ends with the agent marker. If GitHub refuses the line comments (a line outside the diff), the findings go into the review body and `inline` is false. Then state `posted` with `posted_url`. Rejects for a local-branch review and for findings already posted. |
-| `prDetails` | `(repo: string, number: number, analyze?: boolean) => Promise<PrDetails>` | `gh pr view`: title, state, draft, author, `base_ref` ← `head_ref`, head sha, files with +/−, totals, checks (check runs and commit statuses in one shape). `analysis` (summary, risk + reason, what to check) is cached per head sha; `analyze: true` generates a missing one (one `haiku` call over the diff, $0.40 cap, about a cent). Call without `analyze` first to paint, then with it. Refuses an item tracked as an issue (`<repo>#<n> is an issue, not a pull request`) without calling `gh`; issues open in the issue view (`views/project/Issue.tsx`). A failed `gh` call reads as what to do (`GhFailure`: not signed in → `gh auth login`; not found or no access; an issue; rate limited), classified from gh's exit status 4 and GitHub's HTTP status / rate-limit headers for that number, and is logged to `errors` with gh's own words. |
-| `prDiff` | `(repo: string, number: number) => Promise<FileChange[]>` | `gh pr diff` split into files with hunks (`cockpit_core::patch`, the parser the Changes tab uses) for the PR view's Files tab. Refuses a tracked issue like `prDetails`; failures are classified and logged the same way. "Viewed" on a file is the UI's own mark in localStorage, per head commit. |
-| `prReview` | `(repo, number, event: ReviewEvent, body) => Promise<void>` | `ReviewService::submit_review` → `gh pr review --comment / --approve / --request-changes`, body on stdin (`--body-file -`). Writes to GitHub: the Conversation tab's review box calls it only after a confirm naming `repo #n`, then reads the PR again and runs `githubSync`. A comment or request for changes needs a body. |
-| `prRerunFailed` | `(repo, number) => Promise<number>` | `ReviewService::rerun_failed_checks`: `gh pr view` for the head sha, `gh run list --commit <sha> --json databaseId,status,conclusion`, then `gh run rerun <id> --failed` for each completed run concluded `failure` / `timed_out` / `startup_failure`; resolves with how many. Rejects when there is none (a failing status from another CI). Behind a confirm on the Checks tab. |
-| `prMerge` | `(repo, number, method: MergeMethod, auto, headSha) => Promise<void>` | `ReviewService::merge` → `gh pr merge --squash/--merge/--rebase --match-head-commit <sha> [--auto]`. The merge box (`PrMergeBox.tsx`) offers it from the synced `mergeable` / `merge_state` / `is_draft` on the work item (GraphQL, with the review state), method remembered per repo, behind a confirm. |
-| `prChange` | `(repo, number, change: PrChange) => Promise<void>` | `ReviewService::change` → `gh pr update-branch / ready / close / reopen`, behind a confirm. Conflicts are not resolved here: "Resolve with agent" is the `resolve_conflicts` work intent. |
-| `onReviewFinished` | `(cb: (review: Review) => void) => Unsubscribe` | Event `cockpit://review-finished`. |
+`cockpit review run|list|findings|pr|post` calls `ReviewService` (`crates/ops/src/reviews/`); `project_sources` calls `pr_details`. No Tauri command, `api.` method or screen reaches them; the app opens a pull request on GitHub.
 
 ### Wiki
 
@@ -588,10 +564,6 @@ Pages are project artifacts. Each written page is an artifact of kind `wiki` (`A
 
 ### Mock (`src/rrw/mock.ts`)
 
-- Reviews: two reviews of `acme/ledger-api#431` (`wi-431`, session `ses-keyset`; the second incremental) and one clean
-  local-branch review for `wi-88`. Four findings covering every state and both `validated` values. `reviewRun` takes
-  1.8 s: incremental says "Nothing new since the last review", `full: true` adds one finding. `reviewPost` returns a fake
-  review URL. `prDetails` has a cached analysis for #431; other numbers get one after `analyze: true` (1.2 s).
 - Wiki: eight pages for project `wi-431` (repo `ledger-api`, one note, sessions, pull requests as sources), with Mermaid
   flowchart, sequence, state and ER diagrams and a `current-work` page; `invoices-module` is stale, and `wikiGenerate`
   rewrites it (0.7 s per page). Other projects are `empty`. Page `artifact_id`s are `wiki-<slug>`; the main mock's
@@ -602,8 +574,8 @@ Pages are project artifacts. Each written page is an artifact of kind `wiki` (`A
 Real runs (temp `COCKPIT_HOME`): a project wiki over two throwaway repos and a note (three pages, the overview and architecture pages spanning both
 repos), a second run that called no model, a refresh after a commit in one repo that rewrote exactly the two pages naming
 the changed file and kept the third, and a two-page wiki of a project with two notes and no repo, with search; a two-pass review of a branch with three planted bugs
-and an incremental re-review; `prDetails` with analysis on a public pull request. Not verified: `reviewPost` against real
-GitHub (a fake `gh` only); a pull request review end to end against real GitHub (fake `gh` only); every Tauri command inside the running app (they compile; the services under them are tested); `wikiAsk` on a real
+and an incremental re-review. Not verified: `cockpit review post` against real
+GitHub (a fake `gh` only); every Tauri command inside the running app (they compile; the services under them are tested); `wikiAsk` on a real
 project (tested with a fake model only).
 
 ## Profiles, connectors, children

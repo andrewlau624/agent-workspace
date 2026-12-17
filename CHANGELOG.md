@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- Needs you: Home's list, the rail dot, ⌘⇧I and the Dock badge show only chats waiting on you (a question, permission, decision, waiting for input, a stop or a held command). Agent notices, failed checks and automation or sync news stay in the feed and at their own places
+- Pull requests and tickets are plain links that open in the browser (or the service's app): in a chat's header and its Links tab, a project's Connected sources, Home's Pull requests and Work's cards. A chat's Pull request tab and a project's pull request, ticket, checks and activity views are gone
+
+### Removed
+
+- The in-app pull request view (files, merge box, review box) and the review bot's findings panel. `cockpit review` on the command line is unchanged
+
 ### Fixed
 
 - CI checks: a cancelled, skipped, neutral or stale check no longer counts as passed, a failing check is no longer hidden by a passing one of the same name, and every page of a commit's checks is read. An agent watching a pull request's checks is told exactly which checks failed, were cancelled or skipped, and that GitHub says the pull request cannot merge yet (blocked, conflicting or behind); only an all-passed, mergeable result reads "finished and passed (N of N)". A pass also needs GitHub to say the head commit is mergeable (clean), commit statuses from Vercel, Buildkite, CircleCI or Jenkins are read like check runs, and a check status this app does not know is reported on that pull request instead of failing the repository's sync. Project pull request rows say "3 of 9 checks passed" instead of "Checks passed".

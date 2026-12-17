@@ -57,3 +57,16 @@ export function refUrl(ref: Ref): string {
 export function refsIn(text: string): Ref[] {
   return (text.match(/https?:\/\/\S+/g) ?? []).map((u) => parseRef(u.replace(/[).,;:'"\]>]+$/, ""))).filter((r): r is Ref => r !== null);
 }
+
+/** What a link reads as: `owner/name#7`, `ENG-123`, or a web page's host and path. */
+export function refLabel(ref: Ref): string {
+  switch (ref.kind) {
+    case "github_pr":
+    case "github_issue":
+      return `${ref.repo}#${ref.number}`;
+    case "linear":
+      return ref.identifier;
+    case "web":
+      return ref.url.replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/s, "").replace(/\/+$/, "");
+  }
+}

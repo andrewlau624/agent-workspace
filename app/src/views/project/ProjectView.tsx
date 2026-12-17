@@ -13,8 +13,6 @@ import { Dashboard } from "./Dashboard";
 import { HomeStart } from "../home/Start";
 import { Wiki } from "./Wiki";
 import { Generate } from "./Generate";
-import { PullRequest } from "../session/panel/PullRequest";
-import { Issue } from "./Issue";
 import { WorktreeSetups } from "./WorktreeSetups";
 import { isGhost } from "../../lib/starting";
 
@@ -75,7 +73,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   const artifacts = useQuery(() => api.artifactsList({ work_item_id: itemId }), [itemId], `artifacts:${itemId}`);
   const workspaces = useQuery(() => (isGhost(itemId) ? Promise.resolve([]) : api.workspacesList(itemId)), [itemId], `workspaces:${itemId}`, ["workspaces"]);
   const go = (next: string) => app.go({ view: "item", id: itemId, tab: next === "overview" ? "dashboard" : next });
-  const closable = tab.startsWith("s:") || tab.startsWith("a:") || tab.startsWith("p:");
+  const closable = tab.startsWith("s:") || tab.startsWith("a:");
 
   // Whatever comes on screen becomes an open tab, however it was reached.
   useEffect(() => {
@@ -83,7 +81,7 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }, [tab, closable, setOpen]);
 
   // A stored tab whose session or note is gone (archived, moved, deleted) is forgotten; if it was on screen, the dashboard is.
-  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`), ...app.items.filter((x) => x.kind === "pr" || x.kind === "issue").map((x) => `p:${x.id}`)]) : null;
+  const known = app.loaded && artifacts.data ? new Set([...sessions.map((x) => `s:${x.id}`), ...artifacts.data.map((x) => `a:${x.id}`)]) : null;
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     // A session started a moment ago is not listed until the next reload: give the current tab that long.
@@ -99,17 +97,11 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
   }, [stale, settled]);
 
   const blocked = new Set(app.openInbox.map((i) => i.session_id));
-  const prItem = tab.startsWith("p:") ? app.items.find((x) => x.id === tab.slice(2)) : undefined;
   const describe = (key: string): { title: string; icon: IconName; glyph?: RowGlyph; session?: Session } | null => {
     const id = key.slice(2);
     if (key.startsWith("s:")) {
       const s = sessions.find((x) => x.id === id);
       return s ? { title: sessionTitle(s, app.prompts), icon: "chat", glyph: sessionGlyph(s, blocked.has(s.id), app.sessionPrs(s.id), app.sessionFeatureBranch(s.id)), session: s } : key === tab ? { title: "New chat", icon: "chat" } : null;
-    }
-    if (key.startsWith("p:")) {
-      // A pull request no session owns (a ticket's, or someone else's to review), or an issue, opens as a tab of its own.
-      const pr = app.items.find((x) => x.id === id);
-      return pr ? { title: pr.repo && pr.number ? `${pr.repo.split("/").pop()} #${pr.number}` : pr.title, icon: pr.kind === "issue" ? "issue" : "pr" } : null;
     }
     const a = artifacts.data?.find((x) => x.id === id);
     return a ? { title: a.title, icon: "file" } : !artifacts.data || key === tab ? { title: "", icon: "file" } : null;
@@ -225,10 +217,6 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
             <div className="start-col">
               <HomeStart project={item.id} embedded focus />
             </div>
-          </div>
-        ) : tab.startsWith("p:") ? (
-          <div className="page">
-            <div className="page-inner">{prItem && (prItem.kind === "issue" ? <Issue issue={prItem} /> : <PullRequest pr={prItem} projectId={item.id} sessionId={null} changes={null} />)}</div>
           </div>
         ) : tab.startsWith("a:") ? (
           <div className="page">

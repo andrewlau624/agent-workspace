@@ -1,6 +1,6 @@
 //! The `gh` calls reviews need: read a pull request, its diff, and (only from `ReviewService::post`)
 //! create one review with line comments. `program` is replaceable so tests run a fake `gh`.
-use super::types::{GhFailure, MergeMethod, PrChange, PrCheck, PrDetails, PrFile, ReviewEvent};
+use super::types::{GhFailure, PrCheck, PrDetails, PrFile};
 use crate::exec;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -40,70 +40,6 @@ impl Gh {
             return Err(self.failure(args, &out, target).into());
         }
         Ok(out.stdout)
-    }
-
-    /// A call that changes pull request `repo`#`number` on GitHub; `input` goes to gh's standard input.
-    fn write(&self, args: &[&str], input: Option<&str>, repo: &str, number: i64) -> Result<()> {
-        let out = self.run(args, input)?;
-        if !out.success() {
-            return Err(self.failure(args, &out, Some((repo, number))).into());
-        }
-        Ok(())
-    }
-
-    /// Submits a review (`gh pr review`); `body` is read from standard input, never from an argument.
-    pub fn pr_review(&self, repo: &str, number: i64, event: ReviewEvent, body: &str) -> Result<()> {
-        let n = number.to_string();
-        let flag = match event {
-            ReviewEvent::Comment => "--comment",
-            ReviewEvent::Approve => "--approve",
-            ReviewEvent::RequestChanges => "--request-changes",
-        };
-        let mut args = vec!["pr", "review", n.as_str(), "--repo", repo, flag];
-        if !body.trim().is_empty() {
-            args.extend(["--body-file", "-"]);
-        }
-        self.write(&args, (!body.trim().is_empty()).then_some(body), repo, number)
-    }
-
-    /// Merges the pull request now, or with `auto` once its requirements are met (`gh pr merge`). `head_sha` is the head
-    /// the user saw: GitHub refuses the merge if a push moved it since.
-    pub fn pr_merge(&self, repo: &str, number: i64, method: MergeMethod, auto: bool, head_sha: &str) -> Result<()> {
-        let n = number.to_string();
-        let flag = match method {
-            MergeMethod::Squash => "--squash",
-            MergeMethod::Merge => "--merge",
-            MergeMethod::Rebase => "--rebase",
-        };
-        let mut args = vec!["pr", "merge", n.as_str(), "--repo", repo, flag, "--match-head-commit", head_sha];
-        if auto {
-            args.push("--auto");
-        }
-        self.write(&args, None, repo, number)
-    }
-
-    /// `gh pr update-branch`, `gh pr ready`, `gh pr close` or `gh pr reopen`.
-    pub fn pr_change(&self, repo: &str, number: i64, change: PrChange) -> Result<()> {
-        let verb = match change {
-            PrChange::UpdateBranch => "update-branch",
-            PrChange::ReadyForReview => "ready",
-            PrChange::Close => "close",
-            PrChange::Reopen => "reopen",
-        };
-        self.write(&["pr", verb, &number.to_string(), "--repo", repo], None, repo, number)
-    }
-
-    /// The workflow runs on commit `sha` of `repo` that ended failed (GitHub's run conclusions `failure`, `timed_out`,
-    /// `startup_failure`): the ones `gh run rerun --failed` can start again. Read only.
-    pub fn failed_runs(&self, repo: &str, number: i64, sha: &str) -> Result<Vec<i64>> {
-        let raw = self.ok_for(&["run", "list", "--repo", repo, "--commit", sha, "--json", "databaseId,status,conclusion", "--limit", "100"], Some((repo, number)))?;
-        let runs: Vec<Value> = serde_json::from_str(raw.trim()).context("gh run list did not print a JSON list")?;
-        Ok(runs.iter().filter(|r| r["status"] == "completed" && matches!(r["conclusion"].as_str(), Some("failure" | "timed_out" | "startup_failure"))).filter_map(|r| r["databaseId"].as_i64()).collect())
-    }
-
-    /// Starts the failed jobs of run `run` of pull request `repo`#`number` again (`gh run rerun --failed`).
-    pub fn rerun_failed(&self, repo: &str, number: i64, run: i64) -> Result<()> {
-        self.write(&["run", "rerun", &run.to_string(), "--failed", "--repo", repo], None, repo, number)
     }
 
     /// The failure of a call, classified only from typed answers: gh's exit status, and for a call about one pull
@@ -174,13 +110,6 @@ pub struct GhError {
     /// `owner/name#number` when the call was about one pull request.
     pub target: Option<String>,
     pub detail: String,
-}
-
-impl GhError {
-    /// The line for the `errors` log: the message and gh's own words.
-    pub fn log_line(&self) -> String {
-        format!("{self} [{}: {}]", self.command, self.detail)
-    }
 }
 
 impl std::fmt::Display for GhError {
