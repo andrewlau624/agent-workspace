@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 (2026-12-17)
+
+### Changes
+
+- Keep a session header's title readable with the panel open
+- Remove the project activity and checks reads nothing shows now, and never link a null URL
+- Open pull requests and tickets as plain links and drop the in-app GitHub views
+- Show only chats under Needs you and in the Dock badge
+- Prove registry rules at approval, undo enforcement cleanly, and stop swallowing escalation errors
+- Stop a CI watch waiting for ever on a merge state GitHub never reports
+- Require positive evidence before the CI watcher says checks passed
+- Rewrite the learn skill around the enforcement ladder
+- Stop the CI watcher reporting cancelled, skipped or merge-blocked checks as passed
+- Route learned corrections to enforcement and escalate repeats instead of dropping them
+
 ## Unreleased
 
 ### Changed
