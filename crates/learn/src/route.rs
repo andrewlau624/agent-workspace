@@ -19,7 +19,11 @@ pub const SECTION_AUTOMATION: &str = "Learned corrections";
 
 /// A project-scoped rule whose repo is unknown: it must wait, not go to the global lessons.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NeedsRepo(pub String);
+pub struct NeedsRepo {
+    pub why: String,
+    /// Where the rule goes once it has a repo, so the waiting proposal shows its target.
+    pub waiting: Routed,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routed {
@@ -41,9 +45,15 @@ pub fn enforcement_kind(kind: RuleKind) -> TargetKind {
     }
 }
 
-/// Where a rule's registry file lives; the file's stem is the id `prove` takes.
-pub fn rule_file(paths: &Paths, rule: &str) -> String {
-    paths.rules_dir.join(format!("{}.json", slug(rule))).display().to_string()
+/// The id of a registry rule, as the registry names them (`L56-no-git-stash`): `L`, the first 8 characters of
+/// `seed` (an id nothing else shares, so two rules with the same first words never collide), and the rule's slug.
+pub fn rule_id(seed: &str, rule: &str) -> String {
+    format!("L{}-{}", seed.chars().take(8).collect::<String>(), slug(rule))
+}
+
+/// Where a registry rule's file lives; the file's stem is the id `prove` takes.
+pub fn rule_file(paths: &Paths, seed: &str, rule: &str) -> String {
+    paths.rules_dir.join(format!("{}.json", rule_id(seed, rule))).display().to_string()
 }
 
 /// A rule file waits for its fixtures and a passing `prove` before anyone can approve it.
@@ -84,24 +94,28 @@ pub fn owned_by_user(root: &Path, owners: &[String]) -> bool {
 }
 
 /// Picks the target for one accepted correction. `automation` started the session it came from, if one did.
-/// `repo` is the repo the correction belongs to (see `LearnService::repo_of`). `level` is how high on the ladder
-/// the distiller put the rule: anything above prose is enforced by a registry rule, not written as a line.
-/// A project-scoped rule with no repo is an error: it is never written to the global lessons instead.
-pub fn route(paths: &Paths, c: &Candidate, repo: Option<&Path>, draft: &RuleDraft, level: Level, d: &Distilled, automation: Option<&SessionAutomation>) -> Result<Routed, NeedsRepo> {
+/// `repo` is the repo the correction belongs to (see `LearnService::repo_of`). `draft.level` is how high on the
+/// ladder the distiller put the rule: anything above prose is enforced by a registry rule (named from `seed`), not
+/// written as a line. `steps` are the procedure the user described. A project-scoped rule with no repo is an
+/// error that carries where it will go: it is never written to the global lessons instead.
+pub fn route(paths: &Paths, c: &Candidate, repo: Option<&Path>, draft: &RuleDraft, steps: &[String], seed: &str, automation: Option<&SessionAutomation>) -> Result<Routed, NeedsRepo> {
     let cwd = c.cwd.as_deref();
+    let needs_repo = |waiting: Routed| NeedsRepo { why: format!("needs a repo: the project rule \"{}\" has no repo (the session is in {} and is linked to no project repo)", draft.rule, cwd.unwrap_or("no directory")), waiting };
     let lessons = || {
         let mut text = draft.rule.clone();
         if !draft.why.is_empty() {
             text.push_str(&format!(" (why: {})", draft.why));
         }
         let global = draft.scope == Scope::Global;
+        let routed = add(TargetKind::Lessons, if global { LESSONS_GLOBAL } else { LESSONS_REPO }, None, vec![text]);
         if !global && repo.is_none() {
-            return Err(NeedsRepo(format!("needs a repo: the project rule \"{}\" has no repo (the session is in {} and is linked to no project repo)", draft.rule, cwd.unwrap_or("no directory"))));
+            return Err(needs_repo(routed));
         }
-        Ok(add(TargetKind::Lessons, if global { LESSONS_GLOBAL } else { LESSONS_REPO }, None, vec![text]))
+        Ok(routed)
     };
-    if level != Level::Prose {
-        return Ok(add(enforcement_kind(draft.kind), rule_file(paths, &draft.rule), None, vec![]));
+    if draft.level != Level::Prose {
+        let routed = add(enforcement_kind(draft.kind), rule_file(paths, seed, &draft.rule), None, vec![]);
+        return if draft.scope == Scope::Project && repo.is_none() { Err(needs_repo(routed)) } else { Ok(routed) };
     }
     let skill = c.skill.as_deref().and_then(|s| paths.skill_file(s, cwd));
     // A correction made while a skill was running fixes that skill (a prohibition no hook detects goes to lessons).
@@ -124,13 +138,13 @@ pub fn route(paths: &Paths, c: &Candidate, repo: Option<&Path>, draft: &RuleDraf
             Some(root) if owned_by_user(root, &paths.owners) => add(TargetKind::AgentsMd, root.join("AGENTS.md"), Some(SECTION_CONVENTIONS), vec![draft.line()]),
             _ => lessons()?,
         },
-        RuleKind::Workflow if d.steps.len() >= 3 => {
+        RuleKind::Workflow if steps.len() >= 3 => {
             let name = slug(&draft.rule);
             let base = match (repo, draft.scope) {
                 (Some(root), Scope::Project) => root.join(".claude/skills"),
                 _ => paths.claude_dir.join("skills"),
             };
-            add(TargetKind::NewSkill, base.join(&name).join("SKILL.md"), None, skill_file(&name, draft, &d.steps))
+            add(TargetKind::NewSkill, base.join(&name).join("SKILL.md"), None, skill_file(&name, draft, steps))
         }
         RuleKind::Workflow | RuleKind::NeverDo => lessons()?,
     })

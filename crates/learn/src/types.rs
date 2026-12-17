@@ -21,9 +21,10 @@ pub struct HeldCall {
     pub finished: bool,
 }
 text_enum!(
+    /// `Errored`: it could not be turned into a proposal (the reason is its note and in the errors log); it is not retried.
     /// `Escalated`: it repeats a rule that already exists, so prose did not hold it; `LearnService::escalate`
     /// answered with an enforcement proposal (or found one already made).
-    CandidateState { Queued, Proposed, Rejected, Duplicate, Escalated }
+    CandidateState { Queued, Proposed, Rejected, Duplicate, Escalated, Errored }
 );
 text_enum!(
     /// Lauren Tan's enforcement ladder, strongest first: the highest step that can hold a rule. Only `Prose`
@@ -68,6 +69,13 @@ text_enum!(StructuralKind { RewriteSkill, MergeSkills, SplitSkill, RetireSkill, 
 text_enum!(RuleState { Active, Deleted });
 text_enum!(Verdict { Accept, OneOff, AlreadyCovered });
 text_enum!(EvalStatus { NotRun, Passed, Failed, Unavailable });
+
+impl Default for Level {
+    /// Rules stored before the ladder existed were all written as prose.
+    fn default() -> Self {
+        Level::Prose
+    }
+}
 
 /// Instinct confidence band (ECC continuous-learning-v2): 0.3 tentative … 0.9 near certain.
 pub const CONFIDENCE_MIN: f64 = 0.3;
@@ -139,6 +147,10 @@ pub struct RuleDraft {
     pub kind: RuleKind,
     pub scope: Scope,
     pub confidence: f64,
+    /// The ladder step the distiller chose. A rule above prose is enforced by a registry rule; a prose (judgment)
+    /// rule is never turned into one.
+    #[serde(default)]
+    pub level: Level,
 }
 
 impl RuleDraft {
@@ -246,6 +258,16 @@ pub struct Proposal {
     /// The prose rule an enforcement proposal replaces: approving it removes that rule's line.
     #[serde(default)]
     pub prose_rule_id: Option<String>,
+    /// A project-scoped rule whose repo is unknown: it waits, and `process` routes it again once its session
+    /// or project has a repo.
+    #[serde(default)]
+    pub needs_repo: bool,
+    /// The scope the registry rule must carry: `global`, or `repo:<12-hex root commit>` (lessons.py's repo key).
+    #[serde(default)]
+    pub rule_scope: Option<String>,
+    /// A tightened check's rule file and fixtures as they were when it was proposed: approval needs them changed.
+    #[serde(default)]
+    pub baseline: Option<String>,
     /// Recorded when the proposal is applied.
     #[serde(default)]
     pub undo: Option<UndoInfo>,
@@ -260,6 +282,9 @@ pub struct UndoInfo {
     pub base: Option<String>,
     /// Registry rule the change created.
     pub rule_id: Option<String>,
+    /// The removal of the prose line that enforcing a rule applied; undoing the enforcement undoes it too.
+    #[serde(default)]
+    pub retired: Option<String>,
 }
 
 /// One row of the Learnings page: a proposal without paths in its text or file snapshots.

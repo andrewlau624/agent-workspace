@@ -1,8 +1,8 @@
 //! Pipeline tests: fake distiller, fake evaluator, fake lessons CLI, temp dirs only.
 use crate::config::{AutoApply, Paths};
 use crate::distill::Distiller;
-use crate::evaluate::{Evaluator, Validation};
-use crate::service::{LearnService, NewCandidate, ProcessReport};
+use crate::evaluate::{Evaluator, Proof, Validation};
+use crate::service::{blank_proposal, LearnService, NewCandidate, ProcessReport};
 use crate::types::*;
 use anyhow::Result;
 use cockpit_core::automation::{AutomationStep, Automations, SessionAutomation};
@@ -41,6 +41,7 @@ fn env_with(auto_apply: AutoApply) -> Env {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     git(&root.join("repo"), &["init", "-q", "-b", "main"]);
+    git(&root.join("repo"), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "root"]);
     std::fs::write(root.join("lessons.py"), FAKE_LESSONS).unwrap();
     let paths = Paths { profile_dir: root.join("profile"), lessons_py: root.join("lessons.py"), rules_dir: root.join("rules"), rules_py: root.join("rules.py"), claude_dir: root.join("claude"), claude_bin: "false".into(), model: "none".into(), auto_apply, owners: vec!["me".into()] };
     Env { tmp, db, paths }
@@ -113,8 +114,8 @@ impl Distiller for FakeDistiller {
 
 struct FakeEvaluator {
     valid: bool,
-    /// Exit code of `prove`.
-    proof: Cell<i32>,
+    /// What `prove` says.
+    proof: Cell<Proof>,
     evals: Cell<usize>,
 }
 
@@ -131,13 +132,13 @@ impl Evaluator for FakeEvaluator {
     fn eval_command(&self, dir: &Path) -> String {
         format!("fake eval {}", dir.display())
     }
-    fn prove(&self, _: &Path, _: &str) -> Result<i32> {
+    fn prove(&self, _: &Path, _: &Path, _: &str) -> Result<Proof> {
         Ok(self.proof.get())
     }
 }
 
 fn evaluator(valid: bool) -> FakeEvaluator {
-    FakeEvaluator { valid, proof: Cell::new(0), evals: Cell::new(0) }
+    FakeEvaluator { valid, proof: Cell::new(Proof::Proved), evals: Cell::new(0) }
 }
 
 #[test]
@@ -233,10 +234,10 @@ fn a_correction_is_written_and_committed_without_approval_one_commit_per_rule() 
     // The same correction again costs no model call, raises the rule's confidence and escalates it.
     e.note("use early returns instead of nesting conditionals!", None, false);
     let again = svc.process(&distiller, 10).unwrap();
-    assert_eq!((again.duplicate, again.escalated, again.proposed.len(), distiller.calls.get()), (0, 1, 1, 2));
+    assert_eq!((again.duplicate, again.escalated, again.proposed.len(), distiller.calls.get()), (1, 0, 0, 2), "a prose (judgment) rule has nothing above it to escalate to");
     let rule = svc.store().rules(Some(RuleState::Active)).unwrap().into_iter().find(|r| r.draft.rule.starts_with("Use early returns")).unwrap();
     assert_eq!((rule.evidence_count, rule.draft.confidence), (2, 0.55));
-    let repeat = svc.store().candidates(Some(CandidateState::Escalated)).unwrap().remove(0);
+    let repeat = svc.store().candidates(Some(CandidateState::Duplicate)).unwrap().remove(0);
     assert_eq!(repeat.rule_id.as_deref(), Some(rule.id.as_str()));
 }
 
@@ -345,7 +346,7 @@ fn rejects_one_offs_and_dedupes_distilled_rules() {
     let brief = accept("Keep summaries under five lines", RuleKind::ExplanationStyle, Scope::Global);
     let distiller = fake(vec![one_off, brief.clone(), brief]);
     let report = svc.process(&distiller, 10).unwrap();
-    assert_eq!((report.proposed.len(), report.rejected, report.duplicate, report.escalated), (2, 1, 0, 1), "the third repeats the rule the second wrote: an enforcement proposal");
+    assert_eq!((report.proposed.len(), report.rejected, report.duplicate, report.escalated), (1, 1, 1, 0), "the third matches the rule the second wrote");
     assert_eq!(svc.store().candidates(Some(CandidateState::Rejected)).unwrap()[0].note.as_deref(), Some("situational"));
 
     // A distiller failure is loud and leaves the candidate queued.
@@ -357,7 +358,8 @@ fn rejects_one_offs_and_dedupes_distilled_rules() {
 #[test]
 fn routes_each_kind_to_its_target() {
     let e = env();
-    let svc = e.svc();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
     let skill_file = e.skill("deploy", "---\nname: deploy\ndescription: d\n---\n\n# Deploy\n");
     let mut procedure = accept("Release with the tag script", RuleKind::Workflow, Scope::Global);
     procedure.steps = vec!["bump version".into(), "tag".into(), "push".into()];
@@ -388,21 +390,22 @@ fn routes_each_kind_to_its_target() {
     let repo = e.root().join("repo");
     let new_skill_file = e.paths.claude_dir.join("skills/release-with-the-tag-script/SKILL.md");
     let hook = svc.store().proposal(&ids[4]).unwrap();
-    assert_eq!(hook.target_path, e.paths.rules_dir.join("never-run-npm-install-in.json").display().to_string());
-    assert_eq!((hook.eval.as_ref().unwrap().status, hook.eval.as_ref().unwrap().command.clone()), (EvalStatus::NotRun, format!("python3 {} prove never-run-npm-install-in", e.paths.rules_py.display())));
+    let hook_id = Path::new(&hook.target_path).file_stem().unwrap().to_str().unwrap().to_owned();
+    assert!(hook.target_path.starts_with(&e.paths.rules_dir.display().to_string()) && hook_id.starts_with('L') && hook_id.ends_with("-never-run-npm-install-in"), "{}", hook.target_path);
+    assert_eq!(hook.eval.as_ref().unwrap().command, format!("python3 {} prove {hook_id}", e.paths.rules_py.display()));
+    let key = git(&repo, &["rev-list", "--max-parents=0", "HEAD"]);
+    assert_eq!(hook.rule_scope.as_deref(), Some(format!("repo:{}", &key[..12]).as_str()), "a project rule carries lessons.py's repo key");
     assert!(!new_skill_file.exists() && !e.paths.rules_dir.exists(), "cockpit never writes a rule file");
     let page = svc.learnings().unwrap();
-    assert_eq!(page.waiting.iter().map(|c| (c.title.as_str(), c.target.as_str())).collect::<Vec<_>>(), [("New skill release-with-the-tag-script", "release-with-the-tag-script"), ("Hook: Never run npm install in this repo", "never-run-npm-install-in")]);
+    assert_eq!(page.waiting.iter().map(|c| (c.title.as_str(), c.target.as_str())).collect::<Vec<_>>(), [("New skill release-with-the-tag-script", "release-with-the-tag-script"), ("Hook: Never run npm install in this repo", hook_id.as_str())]);
     assert_eq!(page.applied.iter().map(|c| c.target.as_str()).collect::<Vec<_>>(), ["deploy", "lessons", "AGENTS.md"]);
     assert!(InboxService::new(&e.db).list(None, None).unwrap().is_empty(), "a waiting proposal is not an inbox item");
     svc.approve(&ids[3], None).unwrap();
-    let ev = evaluator(true);
-    ev.proof.set(1);
+    ev.proof.set(Proof::Failed);
     assert!(svc.eval(&ids[4], &ev).unwrap().eval.unwrap().status == EvalStatus::Failed);
     let refused = format!("{:#}", svc.approve(&ids[4], None).unwrap_err());
-    assert!(refused.contains("not proved") && refused.contains("prove never-run-npm-install-in"), "{refused}");
-    ev.proof.set(0);
-    assert_eq!(svc.eval(&ids[4], &ev).unwrap().eval.unwrap().status, EvalStatus::Passed);
+    assert!(refused.contains("fails") && refused.contains("prove L"), "{refused}");
+    ev.proof.set(Proof::Proved);
     svc.approve(&ids[4], None).unwrap();
     assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "## Conventions\n\n- Use pnpm for every package command (why: because; e.g. like so)\n");
     assert_eq!(e.lessons_calls(), [["add", "--evidence", "run the tests before you say done", "Run the tests before reporting done (why: because)", "--global"]]);
@@ -515,7 +518,7 @@ fn a_reversing_correction_edits_the_old_line_and_budget_is_enforced() {
 }
 
 fn rule(e: &Env, text: &str, confidence: f64, created_at: &str) -> Rule {
-    let draft = RuleDraft { rule: text.into(), why: String::new(), example: String::new(), kind: RuleKind::CodeStyle, scope: Scope::Global, confidence };
+    let draft = RuleDraft { rule: text.into(), why: String::new(), example: String::new(), kind: RuleKind::CodeStyle, scope: Scope::Global, confidence, level: Level::Prose };
     let rule = Rule {
         id: cockpit_core::new_id(), state: RuleState::Active, target_kind: TargetKind::Profile, target_path: e.paths.profile_file().display().to_string(), target_ref: None,
         cwd: None, line: draft.line(), draft, evidence_count: 1, created_at: created_at.into(), updated_at: created_at.into(),
@@ -918,53 +921,246 @@ fn a_skill_linked_from_another_checkout_takes_one_rule_changes_but_no_branch() {
     assert_eq!(std::fs::read_to_string(app.join("skills/learn/SKILL.md")).unwrap(), body);
 }
 
-/// Learns `rule` as prose, then repeats the correction in a new session; returns what the repeat made.
-fn repeat(e: &Env, svc: &LearnService, quote: &str, session: &str) -> ProcessReport {
+/// The distiller's reply to a repeat: it is already covered by `rule_id`.
+fn covered_by(rule_id: &str) -> Distilled {
+    Distilled { verdict: Verdict::AlreadyCovered, covered_by: Some(rule_id.into()), reason: Some("said before".into()), ..accept("", RuleKind::Workflow, Scope::Global) }
+}
+
+/// A repeat of the correction in session `session`, which the distiller says rule `rule_id` already covers.
+fn repeat(e: &Env, svc: &LearnService, quote: &str, session: &str, rule_id: &str) -> ProcessReport {
     let mut c = e.note(quote, None, false);
     c.session_id = Some(session.to_owned());
     svc.store().save_candidate(&c).unwrap();
-    svc.process(&fake(vec![]), 10).unwrap()
+    svc.process(&fake(vec![covered_by(rule_id)]), 10).unwrap()
+}
+
+/// A rule the distiller put above prose but that is written as a lesson (the case escalation is for).
+fn prose_lesson_above_prose(e: &Env) -> Rule {
+    learn(e, "no, use pnpm not npm", "Use pnpm not npm for installs", RuleKind::Workflow);
+    let mut rule = e.svc().store().rules(Some(RuleState::Active)).unwrap().remove(0);
+    rule.draft.level = Level::Check;
+    e.svc().store().save_rule(&rule).unwrap();
+    rule
+}
+
+/// Escalates `rule`, proves the proposal and approves it; returns the approved proposal.
+fn enforced(e: &Env, svc: &LearnService, rule: &Rule) -> Proposal {
+    let id = repeat(e, svc, "use pnpm not npm for installs again!", "s2", &rule.id).proposed.remove(0);
+    svc.approve(&id, None).unwrap()
 }
 
 #[test]
-fn a_repeat_escalates_prose_to_a_proved_rule_and_an_enforced_rule_to_a_tighter_check() {
+fn a_repeat_the_distiller_confirms_escalates_a_prose_rule_to_a_registry_rule_proved_at_approval() {
     let e = env();
-    let svc = e.svc();
-    learn(&e, "no, use pnpm not npm", "Use pnpm not npm for installs", RuleKind::Workflow);
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
     assert_eq!(e.lessons_calls().len(), 1, "written as a prose lesson first");
 
-    // The first repeat is enough: it closes as escalated and proposes the registry rule, once.
-    let report = repeat(&e, &svc, "use pnpm not npm for installs again!", "s2");
+    let report = repeat(&e, &svc, "pnpm not npm, again", "s2", &rule.id);
     assert_eq!((report.escalated, report.duplicate, report.proposed.len()), (1, 0, 1));
     let hook = svc.store().proposal(&report.proposed[0]).unwrap();
-    let target = e.paths.rules_dir.join("use-pnpm-not-npm-for.json").display().to_string();
-    assert_eq!((hook.structural, hook.tier, hook.target_kind, hook.state, hook.target_path.as_str()), (Some(StructuralKind::RuleToHook), Tier::Structural, TargetKind::Hook, ProposalState::Pending, target.as_str()));
-    assert_eq!(hook.eval.as_ref().unwrap().command, format!("python3 {} prove use-pnpm-not-npm-for", e.paths.rules_py.display()));
-    assert_eq!(repeat(&e, &svc, "pnpm not npm for installs, third time", "s3").proposed.len(), 0, "one proposal per rule inside the window");
+    let id = format!("L{}-use-pnpm-not-npm-for", &rule.id[..8]);
+    assert_eq!((hook.structural, hook.tier, hook.target_kind, hook.state, hook.rule_scope.as_deref()), (Some(StructuralKind::RuleToHook), Tier::Structural, TargetKind::Hook, ProposalState::Pending, Some("global")));
+    assert_eq!(hook.target_path, e.paths.rules_dir.join(format!("{id}.json")).display().to_string());
+    assert_eq!(hook.eval.as_ref().unwrap().command, format!("python3 {} prove {id}", e.paths.rules_py.display()));
+    assert_eq!(repeat(&e, &svc, "pnpm not npm, third time", "s3", &rule.id).proposed.len(), 0, "one proposal per target while it waits");
     assert_eq!(svc.store().candidates(Some(CandidateState::Escalated)).unwrap().len(), 2);
 
-    // Approval needs the registry's `prove` to pass; then the prose line goes.
-    let ev = evaluator(true);
-    ev.proof.set(1);
+    // Approval re-runs `prove` itself: a stored pass is not trusted, a missing rule file is told apart.
     svc.eval(&hook.id, &ev).unwrap();
+    assert_eq!(svc.store().proposal(&hook.id).unwrap().eval.unwrap().status, EvalStatus::Passed);
+    ev.proof.set(Proof::Failed);
     let refused = format!("{:#}", svc.approve(&hook.id, None).unwrap_err());
-    assert!(refused.contains("not proved"), "{refused}");
+    assert!(refused.contains("fails") && refused.contains(&format!("prove {id}")), "{refused}");
+    ev.proof.set(Proof::Missing);
+    let refused = format!("{:#}", svc.approve(&hook.id, None).unwrap_err());
+    assert!(refused.contains("no rule file"), "{refused}");
     assert_eq!(svc.store().proposal(&hook.id).unwrap().state, ProposalState::Pending);
     assert_eq!(e.lessons_calls().len(), 1, "the prose rule stays while the check is unproved");
-    ev.proof.set(0);
-    svc.eval(&hook.id, &ev).unwrap();
+
+    ev.proof.set(Proof::Proved);
     svc.approve(&hook.id, None).unwrap();
     assert_eq!(e.lessons_calls()[1], ["rm", "L7", "--global"]);
     let active = svc.store().rules(Some(RuleState::Active)).unwrap();
-    assert_eq!(active.iter().map(|r| (r.target_kind, r.target_path.as_str())).collect::<Vec<_>>(), [(TargetKind::Hook, target.as_str())]);
+    assert_eq!(active.iter().map(|r| (r.target_kind, r.target_path.as_str(), r.draft.level)).collect::<Vec<_>>(), [(TargetKind::Hook, hook.target_path.as_str(), Level::Check)]);
+}
 
-    // Broken again although enforced: tighten the check, with the new session as its fixture source.
-    let report = repeat(&e, &svc, "again pnpm not npm for installs please", "s4");
+#[test]
+fn undoing_an_enforcement_brings_the_prose_line_back() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
+    let hook = enforced(&e, &svc, &rule);
+    assert_eq!(e.lessons_calls()[1][0], "rm");
+
+    let undone = svc.undo(&hook.id).unwrap();
+    assert_eq!(undone.state, ProposalState::Undone);
+    assert_eq!(e.lessons_calls()[2][0], "add", "the lesson is written again");
+    let active = svc.store().rules(Some(RuleState::Active)).unwrap();
+    assert_eq!(active.iter().map(|r| (r.target_kind, r.id.as_str())).collect::<Vec<_>>(), [(TargetKind::Lessons, rule.id.as_str())]);
+    assert!(!std::path::Path::new(&hook.target_path).exists(), "cockpit never wrote the registry file, and does not delete one");
+}
+
+#[test]
+fn a_tightened_check_needs_the_rule_or_its_fixtures_to_have_changed() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
+    let hook = enforced(&e, &svc, &rule);
+    let registry_rule = svc.store().rules(Some(RuleState::Active)).unwrap().remove(0);
+
+    // The enforced rule's file is gone: escalating cannot snapshot it, so the repeat stays queued, with the reason logged.
+    let mut c = e.note("the lockfile says pnpm yet you ran npm i", None, false);
+    c.session_id = Some("s4".into());
+    svc.store().save_candidate(&c).unwrap();
+    let held = svc.process(&fake(vec![covered_by(&registry_rule.id)]), 10).unwrap();
+    assert_eq!((held.escalated, held.proposed.len(), svc.store().candidates(Some(CandidateState::Queued)).unwrap().len()), (0, 0, 1));
+    let logged: i64 = e.db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'learn' AND message LIKE '%stays queued%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(logged, 1);
+
+    // With the file there, the retry proposes a tighter check with the new session as evidence.
+    std::fs::create_dir_all(&e.paths.rules_dir).unwrap();
+    std::fs::write(&hook.target_path, "{}").unwrap();
+    let report = svc.process(&fake(vec![covered_by(&registry_rule.id)]), 10).unwrap();
     let tighten = svc.store().proposal(&report.proposed[0]).unwrap();
-    assert_eq!((tighten.structural, tighten.target_kind, tighten.target_path.as_str()), (Some(StructuralKind::TightenCheck), TargetKind::Hook, target.as_str()));
+    assert_eq!((tighten.structural, tighten.target_kind, tighten.target_path.as_str()), (Some(StructuralKind::TightenCheck), TargetKind::Hook, hook.target_path.as_str()));
     assert_eq!(tighten.evidence[0].session_id.as_deref(), Some("s4"));
-    assert!(tighten.rationale.as_deref().unwrap().contains("session s4"));
-    assert!(svc.approve(&tighten.id, None).is_err(), "a tightened check is proved before it is approved too");
+
+    // The rule already passes, but nothing changed since: refused. A new fixture lets it through.
+    let refused = format!("{:#}", svc.approve(&tighten.id, None).unwrap_err());
+    assert!(refused.contains("not tightened"), "{refused}");
+    let id = Path::new(&hook.target_path).file_stem().unwrap().to_str().unwrap();
+    let fixtures = e.paths.rules_dir.join("fixtures").join(id);
+    std::fs::create_dir_all(&fixtures).unwrap();
+    std::fs::write(fixtures.join("violation.event.json"), "{\"session\": \"s4\"}").unwrap();
+    assert_eq!(svc.approve(&tighten.id, None).unwrap().state, ProposalState::Approved);
+}
+
+#[test]
+fn a_judgment_rule_and_a_lookalike_never_escalate_without_the_distiller() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    // Prose is a judgment rule's highest level: the repeat is a duplicate, never a registry proposal.
+    let judgment = learn(&e, "keep summaries brief please", "Keep summaries under five lines", RuleKind::ExplanationStyle);
+    let rule = svc.store().rules(Some(RuleState::Active)).unwrap().remove(0);
+    let report = repeat(&e, &svc, "keep summaries under five lines!", "s2", &rule.id);
+    assert_eq!((report.duplicate, report.escalated, report.proposed.len()), (1, 0, 0), "{judgment:?}");
+    assert!(svc.store().candidates(Some(CandidateState::Duplicate)).unwrap()[0].note.as_deref().unwrap().contains("judgment rule"));
+
+    // A rule above prose is not escalated by a lookalike quote alone: the distiller is asked, and says one-off.
+    let mut stronger = svc.store().rule(&rule.id).unwrap();
+    stronger.draft.level = Level::Check;
+    svc.store().save_rule(&stronger).unwrap();
+    e.note("keep summaries under five lines!!", None, false);
+    let one_off = Distilled { verdict: Verdict::OneOff, reason: Some("situational".into()), ..accept("", RuleKind::Workflow, Scope::Global) };
+    let distiller = fake(vec![one_off]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((distiller.calls.get(), report.escalated, report.rejected), (1, 0, 1));
+}
+
+#[test]
+fn rules_that_share_their_first_words_get_their_own_registry_files() {
+    let e = env();
+    for (note, rule) in [("first", "Never run npm install in docker images without a lockfile present"), ("second", "Never run npm install in the monorepo root because workspaces break")] {
+        e.note(note, None, false);
+        let mut d = accept(rule, RuleKind::NeverDo, Scope::Global);
+        d.level = Some(Level::Check);
+        e.svc().process(&fake(vec![d]), 1).unwrap();
+    }
+    let targets: Vec<String> = e.svc().store().proposals(None).unwrap().into_iter().map(|p| p.target_path).collect();
+    assert_eq!(targets.len(), 2);
+    assert_ne!(targets[0], targets[1]);
+    // And a file that already belongs to a rule is never given to another.
+    let owned = e.svc().store().proposals(None).unwrap().remove(0);
+    let mut other = blank_proposal(Tier::Structural, Op::Add, TargetKind::Hook, &owned.target_path);
+    other.eval = None;
+    assert!(e.svc().ensure_unclaimed(&owned.target_path, &other.id).unwrap_err().to_string().contains("already the target"));
+}
+
+#[test]
+fn a_project_repo_lint_with_no_repo_waits_and_is_routed_again_once_its_session_has_one() {
+    use cockpit_core::sessions::{LaunchedRow, SessionService};
+    use cockpit_core::types::{SessionOrigin, SessionState, StartedBy};
+    let e = env();
+    let ev = evaluator(true);
+    e.note("in this project name test files after the module", None, false);
+    let mut d = accept("Name test files after the module", RuleKind::ProjectConvention, Scope::Project);
+    d.level = Some(Level::Test);
+    let id = e.svc().with_evaluator(&ev).process(&fake(vec![d]), 1).unwrap().proposed.remove(0);
+    let waiting = e.svc().store().proposal(&id).unwrap();
+    assert_eq!((waiting.target_kind, waiting.state, waiting.needs_repo, waiting.rule_scope.as_deref()), (TargetKind::RepoLint, ProposalState::Pending, true, None));
+    assert!(waiting.error.as_deref().unwrap().contains("needs a repo"), "{:?}", waiting.error);
+    let refused = format!("{:#}", e.svc().with_evaluator(&ev).approve(&id, None).unwrap_err());
+    assert!(refused.contains("waits for a repo"), "{refused}");
+
+    // The session is linked to a project that has a repo: the next run routes it again.
+    let projects = FakeProjects { cwd: e.repo() };
+    e.db.conn().unwrap().execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES ('wi-1', 'manual', 'proj', 'open', 'now', 'now')", []).unwrap();
+    let scratch = e.root().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    SessionService::write_launched(&e.db.conn().unwrap(), &LaunchedRow {
+        id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: &scratch.display().to_string(), model: None, title: None,
+        work_item_id: Some("wi-1"), workspace_id: None, repo: None, branch: None, parent_session_id: None, started_by: StartedBy::User,
+    }).unwrap();
+    let report = e.svc().with_projects(&projects).with_evaluator(&ev).process(&fake(vec![]), 10).unwrap();
+    assert_eq!(report.proposed, [id.clone()]);
+    let moved = e.svc().store().proposal(&id).unwrap();
+    let key = git(Path::new(&e.repo()), &["rev-list", "--max-parents=0", "HEAD"]);
+    assert_eq!((moved.needs_repo, moved.error, moved.rule_scope), (false, None, Some(format!("repo:{}", &key[..12]))));
+}
+
+#[test]
+fn a_distiller_that_forgets_the_level_errors_one_candidate_and_the_queue_moves_on() {
+    let e = env();
+    e.note("first", None, false);
+    e.note("then this one", None, false);
+    let mut no_level = accept("Use the logger, not print", RuleKind::CodeStyle, Scope::Global);
+    no_level.level = None;
+    let report = e.svc().process(&fake(vec![no_level, accept("Lead with the answer", RuleKind::ExplanationStyle, Scope::Global)]), 10).unwrap();
+    assert_eq!((report.errored, report.proposed.len()), (1, 1));
+    let errored = e.svc().store().candidates(Some(CandidateState::Errored)).unwrap();
+    assert!(errored[0].note.as_deref().unwrap().contains("without a level"));
+    let logged: i64 = e.db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'learn' AND message LIKE '%without a level%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(logged, 1);
+}
+
+#[test]
+fn auto_apply_all_leaves_an_unproved_registry_rule_waiting_and_logs_why() {
+    let e = env_with(AutoApply::All);
+    let ev = evaluator(true);
+    ev.proof.set(Proof::Missing);
+    e.note("never force push", None, false);
+    let mut d = accept("Never force push to main", RuleKind::NeverDo, Scope::Global);
+    d.level = Some(Level::Check);
+    let id = e.svc().with_evaluator(&ev).process(&fake(vec![d]), 1).unwrap().proposed.remove(0);
+    let p = e.svc().store().proposal(&id).unwrap();
+    assert_eq!(p.state, ProposalState::Pending);
+    assert!(p.error.as_deref().unwrap().contains("no rule file"), "{:?}", p.error);
+    let logged: i64 = e.db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'learn' AND message LIKE '%was not applied%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(logged, 1);
+}
+
+#[test]
+fn hookify_rows_from_before_the_registry_stop_counting_as_registry_rules() {
+    let e = env();
+    let svc = e.svc();
+    let mut old = rule(&e, "Never run npm install", 0.7, "2026-01-01T00:00:00Z");
+    old.id = cockpit_core::new_id();
+    old.target_kind = TargetKind::Hook;
+    old.target_path = "/repo/.claude/hookify.never-run-npm-install.local.md".into();
+    svc.store().save_rule(&old).unwrap();
+    let mut waiting = blank_proposal(Tier::Structural, Op::Add, TargetKind::Hook, &old.target_path);
+    waiting.structural = Some(StructuralKind::RuleToHook);
+    svc.store().save_proposal(&waiting).unwrap();
+    e.db.conn().unwrap().execute_batch(include_str!("../migrations/003_legacy_hookify.sql")).unwrap();
+    assert_eq!(svc.store().rule(&old.id).unwrap().state, RuleState::Deleted);
+    let closed = svc.store().proposal(&waiting.id).unwrap();
+    assert_eq!(closed.state, ProposalState::Rejected);
+    assert!(closed.error.unwrap().contains("hookify"));
 }
 
 #[test]

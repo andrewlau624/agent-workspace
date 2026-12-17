@@ -35,6 +35,12 @@ pub fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     git(existing, &["rev-parse", "--show-toplevel"]).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
+/// lessons.py's repo key: the first 12 characters of the repo's root commit. `None` for a repo without commits.
+pub fn repo_key(repo: &Path) -> Option<String> {
+    let roots = git(repo, &["rev-list", "--max-parents=0", "HEAD"]).ok()?;
+    roots.split_whitespace().last().map(|root| root.chars().take(12).collect())
+}
+
 /// The user's identity, or a local fallback when git has none configured.
 fn identity(repo: &Path) -> Vec<&'static str> {
     if git(repo, &["config", "user.email"]).is_err() { vec!["-c", "user.name=cockpit learn", "-c", "user.email=cockpit-learn@localhost"] } else { vec![] }
@@ -367,7 +373,9 @@ fn undo_file(paths: &Paths, p: &Proposal, info: &UndoInfo, automations: Option<&
 /// `lessons_ref` is the id the lessons store gave the rule this proposal added. Returns the revert
 /// commit, and the new id of a lesson that a delete had removed.
 pub fn undo(paths: &Paths, p: &Proposal, info: &UndoInfo, lessons_ref: Option<&str>, automations: Option<&dyn Automations>) -> Result<Applied> {
-    if p.target_kind.is_rule_file() {
+    // Cockpit never wrote a registry rule file, so it never deletes one. (A hookify rule applied before the
+    // registry existed has a branch to take back.)
+    if p.target_kind.is_rule_file() && p.branch.is_none() {
         return Ok(Applied::default());
     }
     if is_lessons(p) {

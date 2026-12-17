@@ -2,7 +2,7 @@
 //! skill telemetry), not from one critique. Each carries rationale, evidence and an eval field,
 //! and is applied onto a git branch of its target.
 use crate::distill::Distiller;
-use crate::evaluate::{plugin_dir_with_evals, Evaluator};
+use crate::evaluate::{plugin_dir_with_evals, registry_snapshot, Evaluator, Proof};
 use crate::route;
 use crate::service::{blank_proposal, LearnService};
 use crate::types::*;
@@ -112,29 +112,35 @@ impl LearnService<'_> {
         Ok(self.store.proposals(None)?.iter().any(|p| p.structural == Some(kind) && p.target_path == target && p.created_at.as_str() >= since))
     }
 
-    /// A correction repeated a rule that is already in force, so the rule is not holding. A prose rule gets a
-    /// proposal to enforce it in the rule registry (the first repeat is enough); a rule that is already
-    /// enforced gets a proposal to tighten its check, with the repeating session as the source of a new
-    /// fixture. `None` when the same proposal was made in the last `ESCALATION_DAYS`.
+    /// A correction repeated a rule above prose that is already in force, so the rule is not holding. One written as
+    /// prose gets a proposal to enforce it in the rule registry (the first repeat is enough); one that is already
+    /// enforced gets a proposal to tighten its check, with the repeating session as the source of a new fixture.
+    /// `None` when a proposal for the same target waits or was made in the last `ESCALATION_DAYS`.
     pub(crate) fn escalate(&self, rule: &Rule, c: &Candidate) -> Result<Option<String>> {
         let since = days_ago(ESCALATION_DAYS);
-        let evidence = vec![EvidenceRef { session_id: c.session_id.clone(), quote: c.quote.clone(), at: c.created_at.clone() }];
+        let session = c.session_id.as_deref().unwrap_or("unknown");
         let mut p = if rule.target_kind.is_rule_file() {
-            if self.recently_proposed(StructuralKind::TightenCheck, &rule.target_path, &since)? {
+            let target = rule.target_path.as_str();
+            if self.is_waiting_or_recent(StructuralKind::TightenCheck, target, &since)? {
                 return Ok(None);
             }
-            let mut p = blank_proposal(Tier::Structural, Op::Edit, rule.target_kind, &rule.target_path);
+            let id = Path::new(target).file_stem().and_then(|s| s.to_str()).with_context(|| format!("{target} has no rule id"))?;
+            let mut p = blank_proposal(Tier::Structural, Op::Edit, rule.target_kind, target);
             p.structural = Some(StructuralKind::TightenCheck);
-            p.rationale = Some(format!("the rule \"{}\" is enforced by {} and was broken again; add the correction as a violation fixture (source: session {}) and tighten the check", rule.draft.rule, rule.target_path, c.session_id.as_deref().unwrap_or("unknown")));
+            p.baseline = Some(registry_snapshot(&self.paths.rules_dir, id)?);
+            p.rule_scope = Some(self.registry_scope_of(rule)?);
+            p.rationale = Some(format!("the rule \"{}\" is enforced by {target} and was broken again; add the correction as a violation fixture (source: session {session}) and tighten the check. Approval needs the rule or its fixtures changed and `prove` passing", rule.draft.rule));
             p
         } else {
-            let target = route::rule_file(&self.paths, &rule.draft.rule);
-            if self.recently_proposed(StructuralKind::RuleToHook, &target, &since)? {
+            let target = route::rule_file(&self.paths, &rule.id, &rule.draft.rule);
+            if self.is_waiting_or_recent(StructuralKind::RuleToHook, &target, &since)? {
                 return Ok(None);
             }
             let mut p = blank_proposal(Tier::Structural, Op::Add, route::enforcement_kind(rule.draft.kind), &target);
+            self.ensure_unclaimed(&target, &p.id)?;
             p.structural = Some(StructuralKind::RuleToHook);
             p.rule = Some(rule.draft.clone());
+            p.rule_scope = Some(self.registry_scope_of(rule)?);
             // Only a rule with a line of its own in its target can be taken out of it.
             p.prose_rule_id = (!rule.line.is_empty()).then(|| rule.id.clone());
             p.rationale = Some(format!("the rule \"{}\" (in {}) was corrected again; prose is not enforcing it", rule.draft.rule, rule.target_path));
@@ -143,8 +149,20 @@ impl LearnService<'_> {
         p.eval = Some(route::prove_eval(&self.paths, &p.target_path)?);
         p.cwd = c.cwd.clone();
         p.quote = c.quote.clone();
-        p.evidence = evidence;
+        p.evidence = vec![EvidenceRef { session_id: c.session_id.clone(), quote: c.quote.clone(), at: c.created_at.clone() }];
         Ok(Some(self.propose(p)?.id))
+    }
+
+    /// True when a proposal for `target` waits (whatever it is), or the same structural change was proposed since.
+    fn is_waiting_or_recent(&self, kind: StructuralKind, target: &str, since: &str) -> Result<bool> {
+        let waiting = self.store.proposals(Some(ProposalState::Pending))?.iter().any(|p| p.target_path == target);
+        Ok(waiting || self.recently_proposed(kind, target, since)?)
+    }
+
+    /// The registry scope of an existing rule: global, or the repo it was made in.
+    fn registry_scope_of(&self, rule: &Rule) -> Result<String> {
+        let repo = rule.cwd.as_deref().and_then(|d| crate::apply::git_toplevel(Path::new(d)));
+        self.registry_scope(rule.draft.scope, repo.as_deref())
     }
 
     /// Weekly review: proposes skill rewrites and skill retirements (a repeated rule is escalated as it repeats, in `process`).
@@ -269,9 +287,10 @@ impl LearnService<'_> {
         if p.target_kind.is_rule_file() {
             ensure!(!after, "proposal {} is applied; a registry rule is proved before it is approved", p.id);
             let id = Path::new(&p.target_path).file_stem().and_then(|s| s.to_str()).with_context(|| format!("{} has no rule id", p.target_path))?;
-            let exit_code = evaluator.prove(&self.paths.rules_py, id)?;
-            info.before = Some(EvalRun { exit_code, json_path: p.target_path.clone(), at: now() });
-            info.status = if exit_code == 0 { EvalStatus::Passed } else { EvalStatus::Failed };
+            let proof = evaluator.prove(&self.paths.rules_dir, &self.paths.rules_py, id)?;
+            ensure!(proof != Proof::Missing, "no rule file {} that loads: write it with its fixtures first", p.target_path);
+            info.before = Some(EvalRun { exit_code: i32::from(proof != Proof::Proved), json_path: p.target_path.clone(), at: now() });
+            info.status = if proof == Proof::Proved { EvalStatus::Passed } else { EvalStatus::Failed };
             p.eval = Some(info);
             self.store.save_proposal(&p)?;
             return Ok(p);

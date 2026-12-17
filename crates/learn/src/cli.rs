@@ -157,7 +157,7 @@ pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations, projects: &dyn Proj
     let paths = Paths::from_env()?;
     let distiller = ClaudeDistiller { bin: paths.claude_bin.clone(), model: paths.model.clone() };
     let evaluator = CliEvaluator { claude_bin: paths.claude_bin.clone() };
-    let svc = LearnService::new(db, paths).with_automations(automations).with_projects(projects);
+    let svc = LearnService::new(db, paths).with_automations(automations).with_projects(projects).with_evaluator(&evaluator);
     match cmd {
         LearnCmd::Add { note, evidence, skill, session } => {
             let c = svc.enqueue(NewCandidate {
@@ -178,7 +178,7 @@ pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations, projects: &dyn Proj
         LearnCmd::PullReviews { repo, all } => println!("queued {} new review comment(s) from {repo}", svc.pull_reviews(&GhCli, &repo, all, cwd().as_deref())?),
         LearnCmd::Process { limit } => {
             let report = svc.process(&distiller, limit)?;
-            println!("{} proposed, {} rejected as one-off, {} already covered, {} repeats escalated", report.proposed.len(), report.rejected, report.duplicate, report.escalated);
+            println!("{} proposed, {} rejected as one-off, {} already covered, {} repeats escalated, {} errored (see the errors log)", report.proposed.len(), report.rejected, report.duplicate, report.escalated, report.errored);
             outcome(&svc, &report.proposed)?;
         }
         LearnCmd::Review => svc.review(&mut std::io::stdin().lock(), &mut std::io::stdout())?,
@@ -211,6 +211,9 @@ pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations, projects: &dyn Proj
             let p = svc.undo(&id)?;
             let commit = p.commit.as_deref().map(|c| format!(", commit {c}")).unwrap_or_default();
             println!("undone {}: restored {}{commit}", &p.id[..8], p.target_path);
+            if p.target_kind.is_rule_file() && p.branch.is_none() {
+                println!("cockpit does not delete registry rules: remove {} and rules/fixtures/{} yourself, or the rule keeps blocking", p.target_path, std::path::Path::new(&p.target_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            }
         }
         LearnCmd::Rules => {
             for r in svc.store().rules(Some(RuleState::Active))? {
