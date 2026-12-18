@@ -100,5 +100,7 @@ test("the Archive view says why a rule archived a chat, and nothing for the user
   expect(archiveNote(archived("rule", "merged_untouched"), [])).toBe("Auto-archived: its PR merged, you never messaged it");
   expect(archiveNote(archived("rule", "finished_stale"), [])).toBe("Auto-archived: idle 8 days");
   expect(archiveNote(archived("rule", "finished_stale", "2026-12-08T00:00:00Z"), [])).toBe("Auto-archived: idle 1 day");
+  // The row's `updated_at` moved on after the archive (a restore and a new archive, a sync): no negative or zero days.
+  expect(archiveNote(archived("rule", "finished_stale", "2026-12-06T00:00:00Z"), [])).toBe("Auto-archived: it went quiet");
   expect(() => archiveNote(archived("rule", null), [])).toThrow("without a reason");
 });

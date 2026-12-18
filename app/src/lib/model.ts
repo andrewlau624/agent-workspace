@@ -243,7 +243,10 @@ export function archiveNote(s: Session, prs: readonly WorkItem[]): string | null
     return `Auto-archived: ${merged?.number ? `PR #${merged.number}` : "its PR"} merged, you never messaged it`;
   }
   if (archive.reason === "finished_stale") {
-    const days = Math.max(1, Math.floor((Date.parse(archive.at) - Date.parse(s.updated_at)) / DAY));
+    // Counted to the archive time. The chat's `updated_at` moves on after it (a restore, a sync), and then it no longer says how long it sat idle.
+    const idle = Date.parse(archive.at) - Date.parse(s.updated_at);
+    if (idle < DAY) return "Auto-archived: it went quiet";
+    const days = Math.floor(idle / DAY);
     return `Auto-archived: idle ${days} ${days === 1 ? "day" : "days"}`;
   }
   throw new Error(`session ${s.id} was archived by a rule without a reason`);

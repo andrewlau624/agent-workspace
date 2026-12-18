@@ -88,16 +88,19 @@ const archiveAfterLabel = (days: number) => (days === 0 ? "Never" : days === 1 ?
 function FinishedChatsGroup({ fail }: { fail: (e: unknown) => void }) {
   const days = useQuery(() => api.chatArchiveAfterDays(), [], "chat-archive-after-days");
   const put = (next: number) => void optimistic<number, number>("chat-archive-after-days", () => next, api.chatArchiveAfterDaysSet(next)).catch(fail);
+  // Any stored value is a choice the menu shows, so one set outside the presets (the CLI) is not hidden.
+  const choices = days.data === undefined || ARCHIVE_AFTER.includes(days.data) ? ARCHIVE_AFTER : [...ARCHIVE_AFTER, days.data].sort((a, b) => a - b);
   return (
     <section className="set-section set-group" aria-label="Finished chats">
       <div className="set-row">
-        <span title="Chats that finished and had no activity this long are archived, with no open pull request. A side chat whose pull request merged and that you never wrote to is archived as soon as it merges. Writing to an archived chat, or its pull request reopening, brings it back. Never turns both off.">Archive finished chats after</span>
+        <span>Auto-archive finished chats</span>
         <Menu
-          label="Archive finished chats after"
+          label="Auto-archive finished chats after"
           trigger={popup(days.data === undefined ? "…" : archiveAfterLabel(days.data))}
-          items={ARCHIVE_AFTER.map((n) => ({ label: archiveAfterLabel(n), checked: days.data === n, onSelect: () => put(n) }))}
+          items={choices.map((n) => ({ label: archiveAfterLabel(n), checked: days.data === n, onSelect: () => put(n) }))}
         />
       </div>
+      <p className="set-note">Side chats archive once their PR merges if you never wrote to them; other chats after the days above with no activity. Archived chats stay in search and Archive. Writing to one brings it back.</p>
     </section>
   );
 }
@@ -332,7 +335,6 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
       </section>
       )}
       {section === "new" && <ChildSessionsGroup fail={app.fail} />}
-      {section === "new" && <FinishedChatsGroup fail={app.fail} />}
       {section === "appearance" && (
       <section className="set-section set-group" aria-label="Appearance">
         <div className="set-row">
@@ -350,6 +352,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
         </div>
       </section>
       )}
+      {section === "appearance" && <FinishedChatsGroup fail={app.fail} />}
       {section === "notifications" && <NotificationsSection fail={app.fail} />}
       {section === "memory" && <MemorySection fail={app.fail} />}
       {section === "usage" && <UsageSection popup={popup} fail={app.fail} />}
