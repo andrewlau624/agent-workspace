@@ -23,6 +23,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - name: Sidecar dependencies (some agents tests read the SDK's types)
         run: cd sidecar/claude && bun install --frozen-lockfile
       - run: cargo test --locked -p cockpit-core -p cockpit-learn -p cockpit-insight -p cockpit-agents -p cockpit-ops -p cockpit
@@ -36,6 +38,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - name: Frontend (the app crate embeds app/dist)
         run: cd app && bun install --frozen-lockfile && bun run build
       - name: Frontend unit tests
@@ -60,6 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - working-directory: sidecar/claude
         run: |
           bun install --frozen-lockfile

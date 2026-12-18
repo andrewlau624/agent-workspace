@@ -64,6 +64,8 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - name: Install JavaScript dependencies
         run: |
           (cd app && bun install --frozen-lockfile)

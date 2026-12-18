@@ -628,8 +628,9 @@ function slowed(b: Backend): Backend {
   });
 }
 
-/** Inside the app every call goes to Rust. The mock answers only in the browser preview. */
-export const api: Backend = import.meta.env.DEV ? slowed(backend) : backend;
+/** Inside the app every call goes to Rust. The mock answers only in the browser preview. The dev wrapper needs a
+ * browser window; `bun test` also reports DEV (Bun 1.5+) but has none, so tests get the plain backend. */
+export const api: Backend = import.meta.env.DEV && typeof window !== "undefined" ? slowed(backend) : backend;
 
 /** The wiki (src/rrw/api.ts) are part of the contract. */
 export interface Backend extends RrwBackend {}
