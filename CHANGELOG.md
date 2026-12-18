@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.0 (2026-12-18)
+
+### Changes
+
+- Pin Bun in CI and keep the dev API wrapper out of tests
+- Reword the auto-archive help so it does not point at a menu "above"
+- List an automation's chat in the sidebar while it needs you
+- Say plainly what auto-archive does, and where it is set
+- Mark a chat with news by a dot on its glyph, not a dot at the end of the row
+- Show the agent's reply to a Stop hook as prose, and fold several blocks in order
+- Take a finished turn's summary only from a transcript that has reached that turn
+- Sweep finished chats when a pull request changes state, and hourly, not every tick
+- Count only the user's own messages as writing to a chat, and leave busy chats alone
+- Restore a rule-archived chat the way the sweep judged it
+- Keep a child's worktree when a rule archived its chat for being quiet, or while it works
+- Archive by rule only what is still at rest and untouched, and never a fork
+- Do not mark chats that predate chat tidy as never written to
+- Read a finished turn's summary from the transcript
+- Check the Archive view in ui-check
+- Show which chats in the sidebar are new
+- Leave automation chats out of the sidebar's Chats list
+- Keep a turn's answer visible when a Stop hook blocks it
+- Archive finished chats on their own
+- Keep a menu open when an unrelated scroller moves
+- Wait for each click-path element in ui-check instead of sleeping
+
 ## 0.5.0 (2026-12-17)
 
 ### Changes
