@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
-import { atWork, fromAutomation, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type ChatOrigin, type RailItem, type Route } from "../../lib/model";
+import { atWork, listedInChats, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type ChatOrigin, type RailItem, type Route } from "../../lib/model";
 import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
@@ -65,12 +65,13 @@ export function Rail() {
   // A choice stored before automations left the list ("automation") is no longer one of the origins: it reads as All.
   const [stored, setOrigin] = useStored<ChatOrigin | "all">("cockpit.chats.origin", "all");
   const origin = stored === "all" || ORIGINS.includes(stored) ? stored : "all";
-  // The chats you started or were handed; an automation's run is reached from the Automations page and search.
-  const allChatEntries = app.recent.filter((e) => !e.item && !fromAutomation(e.sessions[0]!));
+  const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
+  const asking = new Set(app.needsYou.flatMap((i) => (i.subject.kind === "session" ? [i.subject.id] : [])));
+  // The chats you started or were handed; an automation's run is reached from the Automations page and search, and listed here only while it needs you.
+  const allChatEntries = app.recent.filter((e) => !e.item && listedInChats(e.sessions[0]!, blocked.has(e.sessions[0]!.id) || asking.has(e.sessions[0]!.id)));
   const origins = ORIGINS.filter((o) => o === origin || allChatEntries.some((e) => originOf(e.sessions[0]!) === o));
   const chats = origin === "all" ? allChatEntries : allChatEntries.filter((e) => originOf(e.sessions[0]!) === origin);
   const live = useLivePhrases(open ? app.sessions.filter(atWork).map((s) => s.id) : []);
-  const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const waiting = (learnings.data?.waiting.length ?? 0) > 0;
 
   const entry = (key: string, label: string, icon: IconName, props: { href?: string; onClick?: () => void; active?: boolean; dot?: "needs" | "unread" }) => {

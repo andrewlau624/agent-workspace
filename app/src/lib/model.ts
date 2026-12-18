@@ -147,6 +147,8 @@ export type Origin = StartedBy | "unknown";
 export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
 /** An automation's run: the sidebar does not list it (the Automations page and search do). `origin` is how a workflow's session is recorded; `started_by` is what a user reads. */
 export const fromAutomation = (s: Session) => s.started_by === "automation" || s.origin === "workflow";
+/** Whether the sidebar's Chats lists a chat: all but an automation's run, which is listed only while it needs you (waiting, or an open item or Needs-you entry of its own). */
+export const listedInChats = (s: Session, needsYou: boolean) => needsYou || s.state === "waiting" || !fromAutomation(s);
 /** The origins the sidebar's Chats filter offers: those of chats the sidebar lists, so not an automation. */
 export type ChatOrigin = Exclude<Origin, "automation">;
 /** The filter menu's names, in its order. */

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { archiveNote, buildEntries, fromAutomation, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import { archiveNote, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -76,6 +76,15 @@ test("an automation's run is a chat the sidebar leaves out, by what started it o
   expect(fromAutomation(s("automation"))).toBe(true);
   expect(fromAutomation(s(null, "workflow"))).toBe(true);
   for (const by of ["user", "project", "cli", "child", "fork", "terminal", null] as const) expect(fromAutomation(s(by, by === "terminal" ? "terminal" : "app"))).toBe(false);
+});
+
+test("an automation's run is listed in the sidebar's Chats only while it needs you; your own chats always are", () => {
+  const run = { started_by: "automation", origin: "workflow", state: "idle" } as Session;
+  expect(listedInChats(run, false)).toBe(false);
+  expect(listedInChats({ ...run, state: "done" }, false)).toBe(false);
+  expect(listedInChats({ ...run, state: "waiting" }, false)).toBe(true);
+  expect(listedInChats(run, true)).toBe(true);
+  expect(listedInChats({ started_by: "user", origin: "app", state: "idle" } as Session, false)).toBe(true);
 });
 
 test("a session's origin: what started it, unknown when the app did not keep it, and the parent's title for a child or fork", () => {
