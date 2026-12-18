@@ -4,10 +4,10 @@ use crate::work_items::types::UpstreamState;
 use crate::work_items::WorkItem;
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use cockpit_core::archive::{Archivable, ArchiveService};
+use cockpit_core::archive::ArchiveService;
 use cockpit_core::inbox::InboxService;
 use cockpit_core::sessions::{Session, SessionService};
-use cockpit_core::types::{ArchiveReason, ArchivedBy, InboxState, SessionState, StartedBy};
+use cockpit_core::types::{ArchiveReason, InboxState, SessionState, StartedBy};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
@@ -18,8 +18,9 @@ const ARCHIVE_AFTER_DAYS_KEY: &str = "chats.archive_after_days";
 pub const DEFAULT_ARCHIVE_AFTER_DAYS: u32 = 7;
 pub const MAX_ARCHIVE_AFTER_DAYS: u32 = 365;
 
-/// Chats started by these were not typed to by the user, so a done pull request with no message from them ends the chat.
-const SIDE_CHATS: [StartedBy; 3] = [StartedBy::Child, StartedBy::Automation, StartedBy::Fork];
+/// Chats started by these were not typed to by the user, so (a fork is the user's own act: it shares its source's branch, so it
+/// would read as merged the moment it is made) a done pull request with no message from them ends the chat.
+const SIDE_CHATS: [StartedBy; 2] = [StartedBy::Child, StartedBy::Automation];
 
 pub struct ChatTidyService<'a> {
     db: &'a Db,
@@ -63,8 +64,9 @@ impl<'a> ChatTidyService<'a> {
                 if session.work_item_id.is_some() || asking.contains(&session.id) || retrying {
                     continue;
                 }
+                // The archive re-checks, in SQL, what the reading above assumed: a chat the user archived or wrote to meanwhile stays.
                 let archived = self.reason(&session, now, days).and_then(|reason| match reason {
-                    Some(reason) => ArchiveService::new(self.db).archive(Archivable::Session, &session.id, ArchivedBy::Rule, Some(reason)).map(|()| Some(reason)),
+                    Some(reason) => ArchiveService::new(self.db).archive_by_rule(&session.id, reason).map(|archived| archived.then_some(reason)),
                     None => Ok(None),
                 });
                 match archived {
@@ -102,6 +104,8 @@ impl<'a> ChatTidyService<'a> {
 mod tests {
     use super::*;
     use crate::test_db;
+    use cockpit_core::archive::Archivable;
+    use cockpit_core::types::ArchivedBy;
     use cockpit_core::inbox::NewInboxItem;
     use cockpit_core::lifecycle::{Retry, SessionLifecycle, Stop};
     use cockpit_core::session_links::{LinkSource, SessionLinkService};
@@ -192,6 +196,28 @@ mod tests {
         assert!(rig.tidy().sweep(Utc::now()).unwrap().is_empty());
         // Not stale, and the rule for merged chats does not cover them; stale, the other rule does.
         assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_fork_is_the_users_own_act_and_is_not_archived_as_merged_the_moment_it_is_made() {
+        let rig = Rig::new();
+        // A fork shares its source's branch, so it sees the source's merged pull request.
+        rig.chat("fork", SessionState::Idle, StartedBy::Fork, None);
+        rig.pr("fork", 1, UpstreamState::Merged);
+        assert!(rig.tidy().sweep(Utc::now()).unwrap().is_empty());
+        assert_eq!(rig.archived("fork"), None);
+    }
+
+    #[test]
+    fn a_chat_the_user_archived_between_the_read_and_the_archive_stays_the_users() {
+        let rig = Rig::new();
+        rig.chat("kid", SessionState::Idle, StartedBy::Child, None);
+        rig.pr("kid", 1, UpstreamState::Merged);
+        let session = SessionService::new(&rig.db).get("kid").unwrap().unwrap();
+        let reason = rig.tidy().reason(&session, Utc::now(), 7).unwrap().unwrap();
+        ArchiveService::new(&rig.db).archive(Archivable::Session, "kid", ArchivedBy::User, None).unwrap();
+        assert!(!ArchiveService::new(&rig.db).archive_by_rule("kid", reason).unwrap());
+        assert_eq!(rig.archived("kid"), Some((ArchivedBy::User, None)));
     }
 
     #[test]

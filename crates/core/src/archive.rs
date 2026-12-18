@@ -1,6 +1,6 @@
 //! Putting sessions and work items away without deleting them, and hiding rows from "Recent".
 //! Archived rows keep everything; the default lists (`SessionService::list`, the work item list) skip them.
-use crate::types::{ArchiveReason, ArchivedBy};
+use crate::types::{ArchiveReason, ArchivedBy, SessionState};
 use crate::Db;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
@@ -34,6 +34,18 @@ impl<'a> ArchiveService<'a> {
         };
         anyhow::ensure!(n == 1, "nothing to archive with id {id}");
         Ok(())
+    }
+
+    /// The rule's archive: puts a session away only if it still rests (idle or done), is not archived, and, for
+    /// `MergedUntouched`, the user has still not written to it. All of that is decided in the one UPDATE, so a chat the
+    /// user archived or wrote to after the sweep read it stays as it is. Returns whether the session was archived.
+    pub fn archive_by_rule(&self, session_id: &str, reason: ArchiveReason) -> Result<bool> {
+        let untouched = if reason == ArchiveReason::MergedUntouched { "AND user_sent_at IS NULL" } else { "" };
+        let n = self.db.conn()?.execute(
+            &format!("UPDATE sessions SET archived_at = ?2, archived_by = ?3, archive_reason = ?4 WHERE id = ?1 AND archived_at IS NULL AND state IN (?5, ?6) {untouched}"),
+            params![session_id, crate::now(), ArchivedBy::Rule, reason, SessionState::Idle, SessionState::Done],
+        )?;
+        Ok(n == 1)
     }
 
     pub fn unarchive(&self, kind: Archivable, id: &str) -> Result<()> {
@@ -136,6 +148,27 @@ mod tests {
         assert!(archive.archive(Archivable::Session, "auto", ArchivedBy::Rule, None).is_err());
         assert!(archive.archive(Archivable::Session, "auto", ArchivedBy::User, Some(ArchiveReason::FinishedStale)).is_err());
         assert!(archive.archive(Archivable::WorkItem, "w1", ArchivedBy::Rule, Some(ArchiveReason::FinishedStale)).is_err());
+    }
+
+    #[test]
+    fn a_rule_archives_only_a_resting_session_nobody_archived_or_wrote_to_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let sessions = SessionService::new(&db);
+        for (id, state) in [("idle", SessionState::Idle), ("busy", SessionState::Working), ("mine", SessionState::Idle), ("written", SessionState::Idle)] {
+            sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state, cwd: None, transcript_path: None }).unwrap();
+        }
+        let archive = ArchiveService::new(&db);
+        archive.archive(Archivable::Session, "mine", ArchivedBy::User, None).unwrap();
+        sessions.user_sent("written").unwrap();
+        let by = |id: &str| sessions.get(id).unwrap().unwrap().archive.map(|a| a.by);
+        assert!(!archive.archive_by_rule("busy", ArchiveReason::FinishedStale).unwrap(), "working");
+        assert!(!archive.archive_by_rule("mine", ArchiveReason::FinishedStale).unwrap());
+        assert_eq!(by("mine"), Some(ArchivedBy::User), "the user's archive is never overwritten");
+        assert!(!archive.archive_by_rule("written", ArchiveReason::MergedUntouched).unwrap(), "written to since the sweep read it");
+        assert!(archive.archive_by_rule("idle", ArchiveReason::MergedUntouched).unwrap());
+        assert_eq!(by("idle"), Some(ArchivedBy::Rule));
+        assert!(!archive.archive_by_rule("idle", ArchiveReason::MergedUntouched).unwrap(), "not twice");
     }
 
     #[test]
