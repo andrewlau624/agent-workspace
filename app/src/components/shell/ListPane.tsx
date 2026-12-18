@@ -102,6 +102,8 @@ interface RowProps {
   phrase?: ReactNode;
   /** Changed since you last opened it: the title carries the weight. */
   unread?: boolean;
+  /** The glyph carries the unread dot on its corner: news the glyph itself (a pull request, a branch) cannot say. */
+  badged?: boolean;
   /** A child of the row above. */
   child?: boolean;
   /** Something at the right end at rest (a quiet word such as "on"). */
@@ -115,10 +117,10 @@ interface RowProps {
   row?: string;
 }
 /** One row: a glyph, a title, at most one quiet phrase. Hover shows its "…". */
-export function PaneRow({ href, onClick, active, glyph, title, phrase, unread, child, end, menu, tall, draggable, onDragStart, onWarm, row }: RowProps) {
+export function PaneRow({ href, onClick, active, glyph, title, phrase, unread, badged, child, end, menu, tall, draggable, onDragStart, onWarm, row }: RowProps) {
   const inner = (
     <>
-      {glyph !== undefined && <span className="pane-glyph">{glyph}</span>}
+      {glyph !== undefined && <span className="pane-glyph" data-unread={badged || undefined}>{glyph}</span>}
       <span className="pane-row-main">
         <span className="pane-row-title">{title}</span>
         {phrase && <span className="pane-row-phrase">{phrase}</span>}

@@ -96,7 +96,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
       title={title}
       phrase={runningCallLine(session, now) ?? phrase ?? sessionNote(session, now) ?? undefined}
       unread={session.changed_since_seen}
-      end={unreadBehind(session, glyph) ? <Glyph kind="unread" /> : undefined}
+      badged={unreadBehind(session, glyph)}
       child={child}
       draggable
       onDragStart={(e) => (e.dataTransfer.setData(DRAG, `session:${session.id}`), (e.dataTransfer.effectAllowed = "move"))}

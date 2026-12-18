@@ -86,6 +86,9 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .pane-row-main { flex: 1; min-width: 0; display: grid; }
 .pane-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-row-phrase { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--lh-sm); }
+/* News under a pull request or branch glyph: the rail's dot, on the glyph's corner. */
+.pane-glyph[data-unread] { position: relative; }
+.pane-glyph[data-unread]::after { content: ""; position: absolute; top: 0; right: 0; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--run); box-shadow: 0 0 0 var(--space-0) var(--chrome); }
 .pane-row[data-unread] .pane-row-title { font-weight: var(--w-medium); }
 .pane-row-end { flex: none; display: inline-flex; align-items: center; color: var(--ink-3); font-size: var(--text-sm); }
 /* A row's "…": at the right end inside the row, no fill of its own; on hover the title makes room for it. */
