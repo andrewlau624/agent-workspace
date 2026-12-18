@@ -32,6 +32,7 @@ const SCREENS = [
   ["learnings", "#/learnings"],
   ["activity", "#/activity"],
   ["archive", "#/done"],
+  ["archived", "#/archived"],
 ];
 
 // States behind a click: [name, address, what to click (CSS selector, or text: a menu trigger's label; `a >> b` clicks a, then b)].
