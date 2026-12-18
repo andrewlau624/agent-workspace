@@ -564,7 +564,8 @@ impl AgentService {
         if let Some(dir) = self.opencode_cwd(id)? {
             self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
-        self.send_turn(id, text, &[], false).await.map(drop)
+        self.send_turn(id, text, &[], false).await?;
+        SessionService::new(&self.db).user_sent(id)
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
@@ -640,6 +641,7 @@ impl AgentService {
         let Some(session_id) = item.session_id else { return Ok(None) };
         if let (true, Some(note)) = (waiting, &follow_up) {
             self.send_turn(&session_id, note, &[], false).await?;
+            sessions.user_sent(&session_id)?;
         }
         if !waiting && item.payload["source"] == ADAPTER_SOURCE {
             NextTurnService::new(&self.db).add(&session_id, NoteKind::LateAnswer, &late_answer(&item.title, &answer, note))?;
@@ -970,7 +972,7 @@ mod tests {
         let dir = Path::new("/work/restarted");
         assert!(opencode_folder_in_use(&db, dir, None).unwrap());
         assert!(!opencode_folder_in_use(&db, dir, Some("ses_a")).unwrap(), "only ses_a works there");
-        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "ses_a").unwrap();
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "ses_a", cockpit_core::types::ArchivedBy::User, None).unwrap();
         assert!(!opencode_folder_in_use(&db, dir, None).unwrap(), "an archived session does not hold the folder");
         assert!(!release_opencode_mcp(&db, Path::new("/work/connected"), None).await.unwrap(), "ses_c still works there: nothing is removed, and OpenCode is not asked");
     }
@@ -1165,6 +1167,7 @@ mod tests {
             expected["mcpServers"] = servers;
         }
         assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &expected));
+        assert!(sessions.get("cold-1").unwrap().unwrap().user_sent_at.is_some(), "a message from the user is stamped on the chat");
         assert!(service.set_model("unknown", "opus").await.is_err(), "a session without a row cannot store a choice");
         assert!(service.set_model("ses_abc", "opus").await.unwrap_err().to_string().contains("not supported for OpenCode"));
         assert!(service.inspect("ses_abc").await.is_err());

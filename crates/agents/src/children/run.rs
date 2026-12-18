@@ -293,9 +293,9 @@ mod tests {
         // Stopping the parent interrupts the children still at work.
         assert_eq!(stop_children(&agents, &db, "parent").await.unwrap().len(), 3);
 
-        // Archiving a child removes its worktree on the next sweep, and only its own.
+        // Archiving a child removes its worktree on the next sweep, and only its own. A chat tidy archive (a rule's) is one too.
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty());
-        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::Rule, Some(cockpit_core::types::ArchiveReason::MergedUntouched)).unwrap();
         let cleaned = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((cleaned.len(), cleaned[0].worktree_removed), (1, true));
         assert_eq!(fake.removed.lock().unwrap().as_slice(), [(first.workspace_id.clone().unwrap(), false)]);
@@ -356,7 +356,7 @@ mod tests {
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
         let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
         assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"));
-        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((kept[0].worktree_removed, kept[0].error.as_deref()), (false, Some("worktree has uncommitted changes: notes.txt")));
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");

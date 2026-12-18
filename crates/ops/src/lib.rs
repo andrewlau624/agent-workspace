@@ -1,6 +1,7 @@
 //! Workspaces/worktrees, work items, terminals, GitHub polling, scheduler, workflows, notifications.
 pub mod attention;
 pub mod catchup;
+pub mod chat_tidy;
 pub mod cli;
 pub mod config;
 pub mod exec;

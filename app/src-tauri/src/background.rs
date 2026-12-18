@@ -101,6 +101,10 @@ pub fn spawn(app: AppHandle, db: Db) {
                     github_db.log_error("app.chat_links", &format!("{e:#}"));
                 }
                 crate::ops::github_poll(&github_db)?;
+                // Their pull requests' states are fresh now: archive the chats that are finished.
+                if let Err(e) = crate::ops::chat_tidy(&github_db) {
+                    github_db.log_error("app.chat_tidy", &format!("{e:#}"));
+                }
                 crate::check_watches::settle_now(&github_app, &github_db)
             }),
             Job::new("drain", DRAIN_EVERY, FIRST_DRAIN_AFTER, move || {

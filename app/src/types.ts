@@ -127,6 +127,21 @@ export interface Session {
   started_by: StartedBy | null;
   /** The app closed its process to save memory; non-null only while it is closed, cleared once it works again. */
   sleep: SessionSleep | null;
+  /** When the user last sent it a message; null: never, or before the app kept it. */
+  user_sent_at: string | null;
+  /** Non-null while archived (the Archive view). */
+  archive: SessionArchive | null;
+}
+
+/** Who archived a session (cockpit_core::types::ArchivedBy). rule: the chat tidy sweep, undone when the user writes to it or a linked PR reopens. */
+export type ArchivedBy = "user" | "rule";
+/** Why a rule archived a session (cockpit_core::types::ArchiveReason). merged_untouched: its PRs are done, one merged, and the user never wrote to it; finished_stale: it finished and went quiet for the set days. */
+export type ArchiveReason = "merged_untouched" | "finished_stale";
+/** cockpit_core::sessions::SessionArchive. `reason` is set when `by` is "rule". */
+export interface SessionArchive {
+  at: string;
+  by: ArchivedBy;
+  reason: ArchiveReason | null;
 }
 
 /**

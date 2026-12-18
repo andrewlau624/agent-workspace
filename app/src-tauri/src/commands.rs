@@ -183,7 +183,7 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
         }
     } else {
         let svc = ArchiveService::new(&db);
-        shape(if archived { svc.archive(kind, &id) } else { svc.unarchive(kind, &id) })?;
+        shape(if archived { svc.archive(kind, &id, cockpit_core::types::ArchivedBy::User, None) } else { svc.unarchive(kind, &id) })?;
     }
     // An archived OpenCode session no longer needs the cockpit MCP process OpenCode keeps for its
     // folder (it is added back if the session is sent to again).

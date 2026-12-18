@@ -2,6 +2,7 @@
 use chrono::{Local, Utc};
 use cockpit_core::Db;
 use crate::types::CmdError;
+use cockpit_ops::chat_tidy::ChatTidyService;
 use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
 use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
@@ -227,6 +228,25 @@ fn start_due(db: &Db, host: Option<AppMessenger>) -> anyhow::Result<()> {
 pub fn github_poll(db: &Db) -> anyhow::Result<()> {
     // A repo that failed is on the Repositories screen (github_status); the loop goes on.
     GithubService::new(db, &GhCli, &Config::load()?).sync(Utc::now()).map(|_| ())
+}
+
+/// Archives the finished chats the tidy rules cover (`ChatTidyService::sweep`). Run after a GitHub sync, so the pull
+/// request states it reads are fresh.
+pub fn chat_tidy(db: &Db) -> anyhow::Result<()> {
+    ChatTidyService::new(db, cockpit_core::paths::scratch()).sweep(Utc::now()).map(drop)
+}
+
+/// Days a chat may sit finished before it is archived on its own (`chats.archive_after_days`); 0 = never.
+#[tauri::command]
+pub async fn chat_archive_after_days(db: State<'_, Db>) -> CmdResult<u32> {
+    let db = db.inner().clone();
+    blocking(move || ChatTidyService::new(&db, cockpit_core::paths::scratch()).archive_after_days()).await
+}
+
+#[tauri::command]
+pub async fn chat_archive_after_days_set(db: State<'_, Db>, days: u32) -> CmdResult<u32> {
+    let db = db.inner().clone();
+    blocking(move || ChatTidyService::new(&db, cockpit_core::paths::scratch()).set_archive_after_days(days)).await
 }
 
 /// Runs the worktree setups queued since the last pass (`RepoSetupService::run_pending`). `first`: the app just

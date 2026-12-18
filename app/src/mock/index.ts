@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
+import type { ArchiveReason, ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -324,7 +324,9 @@ function termReply(line: string): string {
 }
 
 /** Archived ids (sessions and work items) and rows removed from Recent; the first is seeded so the Archived page has content. */
-const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now() - 3 * 86_400_000).toISOString()]]);
+const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now() - 3 * 86_400_000).toISOString()], ["session:ses-spike", new Date(Date.now() - 86_400_000).toISOString()]]);
+/** The sessions of `archived` a rule put away (the chat tidy), and why; the rest the user archived. */
+const archivedByRule = new Map<string, ArchiveReason>([["ses-deps", "merged_untouched"], ["ses-spike", "finished_stale"]]);
 const hiddenRecents: Record<string, string> = {};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
 
@@ -351,6 +353,7 @@ const liveMock = createLiveMock({
 /** Permission requests the live mock waits on, by inbox item. */
 const asked = new Map<string, (answer: InboxAnswer) => void>();
 let mockMaxLive = 4;
+let mockArchiveAfterDays = 7;
 
 const agentsMock = createAgentsMock({ id, now: nowIso, changed, sessions: () => state.sessions, start: (request) => mock.sessionStart(request) });
 
@@ -459,6 +462,8 @@ export const mock: Backend = {
   devLog: async (line) => console.info(line),
   memoryUsage: () => delay({ app_mb: 28, webview_mb: 96, sidecar_mb: 33, agents_mb: 690, agent_processes: 12, terminals_mb: 6, total_mb: 853, live_sessions: 2, max_live: mockMaxLive }),
   agentLimitSet: (maxLive) => delay((mockMaxLive = maxLive)),
+  chatArchiveAfterDays: () => delay(mockArchiveAfterDays),
+  chatArchiveAfterDaysSet: (days) => delay((mockArchiveAfterDays = days)),
 
   transcriptMessages: (sid) => delay(transcript(sid)),
   transcriptTail: (sid) => delay(transcript(sid).slice(-20)),
@@ -490,7 +495,7 @@ export const mock: Backend = {
     const ses: Session = {
       id: id("ses"), harness: req.harness, origin: "app", state: "working", cwd: req.cwd, repo: null, branch: null,
       title: null, model: req.model ?? (req.harness === "opencode" ? "opencode-go/qwen3-coder" : "claude-sonnet-4-5"),
-      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null,
+      transcript_path: null, work_item_id: req.work_item_id, workspace_id: req.workspace_id, summary: null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null, user_sent_at: null, archive: null,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, req.prompt ? [said(ses.id, "user", req.prompt)] : []);
@@ -501,7 +506,7 @@ export const mock: Backend = {
     const src = state.sessions.find((x) => x.id === sid);
     const ses: Session = {
       ...(src ?? { harness: "claude_code", cwd: null, repo: null, branch: null, model: null, transcript_path: null, work_item_id: null, workspace_id: null, summary: null }),
-      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid, started_by: "fork", sleep: null,
+      id: id("ses"), origin: "app", state: "idle", title: src?.title ? `${src.title} (fork)` : null, started_at: nowIso(), updated_at: nowIso(), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, parent_session_id: sid, started_by: "fork", sleep: null, user_sent_at: null, archive: null,
     };
     state.sessions.unshift(ses);
     state.transcripts.set(ses.id, transcript(sid).map((m) => ({ ...m, session_id: ses.id })));
@@ -828,8 +833,17 @@ export const mock: Backend = {
     return structuredClone(setup);
   },
   archivedWorkItems: () => delay(state.workItems.filter((w) => !live("item", w.id))),
-  archivedSessions: () => delay(state.sessions.filter((x) => !live("session", x.id))),
+  archivedSessions: () =>
+    delay(
+      state.sessions
+        .filter((x) => !live("session", x.id))
+        .map((x) => {
+          const reason = archivedByRule.get(x.id) ?? null;
+          return { ...x, archive: { at: archived.get(`session:${x.id}`) ?? nowIso(), by: reason ? ("rule" as const) : ("user" as const), reason } };
+        }),
+    ),
   archiveSet: async (kind, id, on) => {
+    archivedByRule.delete(id);
     if (on) archived.set(`${kind}:${id}`, new Date().toISOString());
     else archived.delete(`${kind}:${id}`);
     changed();

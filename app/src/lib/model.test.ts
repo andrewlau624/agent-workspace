@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { buildEntries, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import { archiveNote, buildEntries, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -80,4 +80,17 @@ test("a session's origin: what started it, unknown when the app did not keep it,
   expect(originLine(s("child"), null)).toBe("Started by another session");
   expect(originLine(s("fork"), "Fix retry queue")).toBe("Forked from Fix retry queue");
   expect(originLine(s("terminal"), "ignored")).toBe("From a terminal");
+});
+
+test("the Archive view says why a rule archived a chat, and nothing for the user's own archive", () => {
+  const archived = (by: "user" | "rule", reason: "merged_untouched" | "finished_stale" | null, at = "2026-12-15T00:00:00Z") =>
+    ({ id: "s1", updated_at: "2026-12-07T00:00:00Z", archive: { at, by, reason } }) as unknown as Session;
+  const pr = (number: number, upstream_state: WorkItem["upstream_state"]) => ({ number, upstream_state }) as WorkItem;
+  expect(archiveNote(archived("user", null), [])).toBeNull();
+  expect(archiveNote({ ...archived("user", null), archive: null }, [])).toBeNull();
+  expect(archiveNote(archived("rule", "merged_untouched"), [pr(11, "closed"), pr(12, "merged")])).toBe("Auto-archived: PR #12 merged, you never messaged it");
+  expect(archiveNote(archived("rule", "merged_untouched"), [])).toBe("Auto-archived: its PR merged, you never messaged it");
+  expect(archiveNote(archived("rule", "finished_stale"), [])).toBe("Auto-archived: idle 8 days");
+  expect(archiveNote(archived("rule", "finished_stale", "2026-12-08T00:00:00Z"), [])).toBe("Auto-archived: idle 1 day");
+  expect(() => archiveNote(archived("rule", null), [])).toThrow("without a reason");
 });
