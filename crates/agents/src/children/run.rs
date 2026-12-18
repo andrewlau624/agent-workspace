@@ -154,7 +154,7 @@ pub async fn remove_worktree(db: &Db, worktrees: Arc<dyn Worktrees>, child_id: &
     let child = children.get(child_id)?;
     let workspace = child.workspace_id.clone().with_context(|| format!("child session {child_id} has no worktree"))?;
     anyhow::ensure!(!child.worktree_removed, "the worktree of child session {child_id} is already removed");
-    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting)) || child.archived, "child session {child_id} is still working in its worktree; stop or archive it first");
+    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting)), "child session {child_id} is still working in its worktree; stop it first");
     match tokio::task::spawn_blocking(move || worktrees.remove(&workspace, force)).await.context("worktree task")? {
         Ok(()) => children.cleaned(child_id)?,
         Err(e) => {
@@ -296,6 +296,10 @@ mod tests {
         // Archiving a child removes its worktree on the next sweep, and only its own. A chat tidy archive (a rule's) is one too.
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty());
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::Rule, Some(cockpit_core::types::ArchiveReason::MergedUntouched)).unwrap();
+        // Still at work in it: kept, whatever archived it. Once it rests, the next sweep removes it.
+        let kept = cleanup(&db, worktrees.clone()).await.unwrap();
+        assert_eq!((kept.len(), kept[0].worktree_removed, fake.removed.lock().unwrap().len()), (1, false, 0));
+        session(&db, "child-1", SessionState::Idle, None);
         let cleaned = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((cleaned.len(), cleaned[0].worktree_removed), (1, true));
         assert_eq!(fake.removed.lock().unwrap().as_slice(), [(first.workspace_id.clone().unwrap(), false)]);
@@ -357,6 +361,7 @@ mod tests {
         let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
         assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"));
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
+        session(&db, "child-1", SessionState::Idle, None);
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((kept[0].worktree_removed, kept[0].error.as_deref()), (false, Some("worktree has uncommitted changes: notes.txt")));
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");

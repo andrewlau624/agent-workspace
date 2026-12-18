@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use cockpit_core::lifecycle::StopRecord;
 use cockpit_core::project::Worktree;
 use cockpit_core::sessions::SessionService;
+use cockpit_core::types::ArchiveReason;
 use cockpit_core::types::{Harness, SessionState};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension, Row};
@@ -345,8 +346,10 @@ impl<'a> ChildService<'a> {
     pub fn to_clean(&self) -> Result<Vec<ChildSession>> {
         let conn = self.db.conn()?;
         // A removal that failed (uncommitted work) is not retried by the sweep: `error` holds why until the user decides.
-        let mut stmt = conn.prepare(&format!("{SELECT} WHERE c.workspace_id IS NOT NULL AND c.worktree_removed_at IS NULL AND c.error IS NULL AND s.archived_at IS NOT NULL ORDER BY c.rowid"))?;
-        let rows = stmt.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // A chat a rule archived because it went quiet keeps its worktree: nothing says its work is merged. (`archive_reason`
+        // is set by a rule only; the user's archive and a merged-and-untouched one are the removal's cases.)
+        let mut stmt = conn.prepare(&format!("{SELECT} WHERE c.workspace_id IS NOT NULL AND c.worktree_removed_at IS NULL AND c.error IS NULL AND s.archived_at IS NOT NULL AND s.archive_reason IS NOT ?1 ORDER BY c.rowid"))?;
+        let rows = stmt.query_map([ArchiveReason::FinishedStale], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
@@ -544,8 +547,12 @@ pub(crate) mod tests {
         assert_eq!(of("parent").child_ids, ["child-1", "fork-1"]);
         assert_eq!((of("child-1").kind, of("child-1").parent_session_id.as_deref(), of("fork-1").kind), (Some(LinkKind::Child), Some("parent"), Some(LinkKind::Fork)));
 
-        // Archiving the child puts its worktree up for removal, once.
+        // Archiving the child puts its worktree up for removal, once. A rule that archived it for being quiet leaves the worktree.
         assert!(svc.to_clean().unwrap().is_empty());
+        let archive = cockpit_core::archive::ArchiveService::new(&db);
+        archive.archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::Rule, Some(ArchiveReason::FinishedStale)).unwrap();
+        assert!(svc.to_clean().unwrap().is_empty(), "quiet is not merged");
+        archive.unarchive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         assert_eq!(svc.to_clean().unwrap().len(), 1);
         svc.cleaned(&asked.id).unwrap();
