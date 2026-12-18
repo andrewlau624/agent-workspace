@@ -5,7 +5,7 @@ import { api } from "../../api";
 import { routeHash, runningCallLine, sessionNote, sessionRoute, sessionTitle } from "../../lib/model";
 import { type Capability, toolCapability } from "../../lib/tools";
 import type { LiveEvent, Session } from "../../types";
-import { Glyph, sessionGlyph } from "../glyphs";
+import { Glyph, sessionGlyph, unreadBehind } from "../glyphs";
 import { SessionMenu } from "../SessionMenu";
 import { useNow } from "../../views/session/Work";
 import { InlineEdit } from "../ui";
@@ -96,6 +96,7 @@ export function SessionRow({ session, child, current, phrase, blocked }: { sessi
       title={title}
       phrase={runningCallLine(session, now) ?? phrase ?? sessionNote(session, now) ?? undefined}
       unread={session.changed_since_seen}
+      end={unreadBehind(session, glyph) ? <Glyph kind="unread" /> : undefined}
       child={child}
       draggable
       onDragStart={(e) => (e.dataTransfer.setData(DRAG, `session:${session.id}`), (e.dataTransfer.effectAllowed = "move"))}

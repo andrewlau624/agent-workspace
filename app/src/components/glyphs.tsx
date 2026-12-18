@@ -114,5 +114,7 @@ export function sessionGlyph(s: Session, blocked: boolean, prs: readonly WorkIte
   if (featureBranch) return { kind: "branch" };
   return { kind: s.changed_since_seen ? "unread" : sleeping(s) ? "sleeping" : "idle" };
 }
+/** News the leading glyph cannot carry: a pull request or branch outranks the unread dot, so a row with news says it at the end. */
+export const unreadBehind = (s: Session, glyph: RowGlyph) => s.changed_since_seen && (glyph.kind === "pr" || glyph.kind === "branch");
 /** The glyph of a rolled-up mark (a project, a rail icon). */
 export const markGlyph = (mark: Mark): GlyphKind => (mark === "needs" ? "needs" : mark === "failed" ? "failed" : mark === "running" ? "working" : mark === "unseen" ? "unread" : "idle");
