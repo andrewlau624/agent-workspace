@@ -170,7 +170,8 @@ export function Menu({ items, label = "More", icon = "more", align = "end", trig
         buttons[(at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
       }
     };
-    const scrolled = (e: Event) => !root.current?.contains(e.target as Node) && setOpen(false);
+    // Only a scroll that carries the trigger away closes it: a scroller beside it (a chat re-measuring its rows) does not.
+    const scrolled = (e: Event) => (e.target as Node).contains(root.current) && setOpen(false);
     window.addEventListener("scroll", scrolled, true);
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", key, true);

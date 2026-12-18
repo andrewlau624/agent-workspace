@@ -324,6 +324,7 @@ async function main() {
             await page.waitForTimeout(700);
             // `a >> b`: click a, then b (a panel's tab once the panel is open).
             let clicked = false;
+            let failed = "";
             // Each step waits for its element (a menu renders late on a slow CI runner) instead of a fixed sleep.
             for (const step of what.split(" >> ")) {
               clicked = await page.waitForFunction((what) => {
@@ -336,11 +337,16 @@ async function main() {
                 if (e.name !== "TimeoutError") throw e;
                 return false;
               });
-              if (!clicked) break;
+              if (!clicked) { failed = step; break; }
               await page.waitForTimeout(300);
             }
             if (!clicked && side === "closed" && what.includes("side-lists")) continue;
-            if (!clicked) { found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${what}` }); continue; }
+            if (!clicked) {
+              // Name the step that never appeared and what the panel and any open menu did show, so a log alone says why.
+              const shown = await page.evaluate(() => [...document.querySelectorAll("[data-panel]:not([inert]) button, .menu-pop button")].map((b) => b.getAttribute("aria-label") || b.textContent.trim()).filter(Boolean).join(" | "));
+              found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${failed} (step ${what.split(" >> ").indexOf(failed) + 1} of ${what.split(" >> ").length}); buttons shown: ${shown}` });
+              continue;
+            }
             await page.waitForTimeout(500);
             for (const v of await page.evaluate(inspect, `${w}x${h} ${theme} side-${side} ${name}`)) found.push(v);
             await page.keyboard.press("Escape");
@@ -358,12 +364,14 @@ async function main() {
   const seen = new Map();
   for (const v of found) {
     const key = `${v.cls}|${v.at.replace(/^\S+ \S+ \S+ /, "")}|${v.msg}`;
-    seen.set(key, (seen.get(key) ?? 0) + 1);
+    const combo = v.at.match(/^\S+ \S+ \S+/)?.[0] ?? "";
+    seen.set(key, [...(seen.get(key) ?? []), combo]);
   }
   const lines = [...seen.keys()].sort();
   const byClass = {};
   for (const k of lines) byClass[k.split("|")[0]] = (byClass[k.split("|")[0]] ?? 0) + 1;
-  for (const k of lines) console.log(k.replace(/\|/g, "  "));
+  // Each line names the size, theme and side it was found in, so a failure in CI says which combination.
+  for (const k of lines) console.log(`${k.replace(/\|/g, "  ")}  [${[...new Set(seen.get(k))].join(", ")}]`);
   console.log(`ui-check: ${lines.length} defect(s) ${JSON.stringify(byClass)} over ${SIZES.length} size(s) × ${THEMES.length} theme(s) × ${SCREENS.length} screens`);
   process.exit(lines.length ? 1 : 0);
 }
