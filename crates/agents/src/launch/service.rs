@@ -454,7 +454,7 @@ mod tests {
     use crate::launch::testing::FixedProjects;
     use crate::launch::types::LaunchDefaults;
     use crate::profiles::types::ProfileInput;
-    use crate::types::PermissionMode;
+    use crate::types::{MessageSender, PermissionMode};
     use crate::inspect::types::Effort;
     use serde_json::Value;
     use std::collections::HashMap;
@@ -568,7 +568,7 @@ mod tests {
         rig.service.set_permission_mode(&id, PermissionMode::Plan).await.unwrap();
         crate::connectors::policy::set_paused(&rig.db, "playwright", true).unwrap();
 
-        rig.service.send(&id, "go on").await.unwrap();
+        rig.service.send(&id, "go on", MessageSender::User).await.unwrap();
         let send = next(&mut rig.peer, "send").await;
         assert_eq!((send["cwd"].as_str(), send["permissionMode"].as_str(), send["readOnly"].as_bool()), (rig.main.to_str(), Some("plan"), Some(true)));
         assert_eq!((send["env"]["MINE"].as_str(), send["env"]["COCKPIT_WORK_ITEM_ID"].as_str()), (Some("1"), Some("p1")), "the environment survives a reopen");
@@ -584,7 +584,7 @@ mod tests {
         let started_by = |id: &str| SessionService::new(&rig.db).get(id).unwrap().unwrap().started_by;
         assert_eq!((started_by(&id), fork.started_by), (Some(StartedBy::User), Some(StartedBy::Fork)), "what started each is on its row");
         transcript(&rig, &fork.id, &rig.main);
-        rig.service.send(&fork.id, "and you").await.unwrap();
+        rig.service.send(&fork.id, "and you", MessageSender::User).await.unwrap();
         let send = next(&mut rig.peer, "send").await;
         assert_eq!((send["permissionMode"].as_str(), send["readOnly"].as_bool(), send["env"]["MINE"].as_str()), (Some("plan"), Some(true), Some("1")));
         assert_eq!(send["deniedMcpServers"], json!(["sentry", "playwright"]));

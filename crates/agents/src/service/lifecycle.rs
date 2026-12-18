@@ -361,7 +361,7 @@ mod tests {
         assert_eq!((asleep.state, asleep.sleep.unwrap().cause, asleep.stop), (SessionState::Idle, cockpit_core::types::SleepCause::Cap, None));
 
         // The user's next message goes to the sidecar, which reopens it in place; once it works it is awake.
-        service.send(&id, "carry on").await.unwrap();
+        service.send(&id, "carry on", crate::types::MessageSender::User).await.unwrap();
         assert_eq!(next(&mut peer, "send").await["text"].as_str(), Some("carry on"));
         peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
         wait_for(|| row(&db, &id).sleep.is_none().then_some(())).await;
@@ -425,7 +425,7 @@ mod tests {
 
         // The next message sends that queue first, as the user's own message carrying what happened
         // (the cause, the tool call cut short, the task that died), then the new message queued behind it.
-        service.send(&id, "go on").await.unwrap();
+        service.send(&id, "go on", crate::types::MessageSender::User).await.unwrap();
         let first = next(&mut peer, "send").await;
         assert_eq!((first["text"].as_str(), first.get("queue")), (Some("also fix the lint"), None), "it starts the turn");
         let note = first["context"].as_str().unwrap();
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(row(&db, &id).state, SessionState::Idle);
 
         // The sidecar itself dies under a working session.
-        service.send(&id, "again").await.unwrap();
+        service.send(&id, "again", crate::types::MessageSender::User).await.unwrap();
         working(&peer);
         wait_for(|| (row(&db, &id).state == SessionState::Working).then_some(())).await;
         peer.emit(json!({"type": SIDECAR_EXITED, "sessionId": ""}));

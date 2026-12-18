@@ -202,6 +202,14 @@ impl<'a> SessionService<'a> {
         Ok(rows)
     }
 
+    /// Sessions that have a child session (a spawn or a fork) at work, waiting or running background tasks.
+    pub fn with_active_child(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare_cached("SELECT DISTINCT parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL AND archived_at IS NULL AND state IN (?1, ?2, ?3)")?;
+        let rows = stmt.query_map(params![SessionState::Working, SessionState::Waiting, SessionState::Background], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     /// The sessions archived on their own, most recently archived first.
     pub fn list_archived(&self) -> Result<Vec<Session>> {
         let conn = self.db.conn()?;

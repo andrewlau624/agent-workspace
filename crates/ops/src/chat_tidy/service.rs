@@ -45,7 +45,8 @@ impl<'a> ChatTidyService<'a> {
     }
 
     /// Archives every finished chat a rule covers, as of `now`. A chat that fails is logged (`errors`) and the rest go on.
-    /// A chat is a candidate when it rests (idle or done), is not a project's, has no open inbox item and no retry pending.
+    /// A chat is a candidate when it rests (idle or done), is not a project's, has no open inbox item, no retry pending, no
+    /// background task and no child session at work.
     /// `MergedUntouched`: every pull request it is linked to is merged or closed, one merged, it was started by a child
     /// spawn, a workflow or a fork, and the user never wrote to it. `FinishedStale`: no pull request of it is open and it
     /// has had no activity for `chats.archive_after_days`. Archiving news is not sent: a child's worktree is removed by the
@@ -57,11 +58,13 @@ impl<'a> ChatTidyService<'a> {
         }
         let sessions = SessionService::new(self.db);
         let asking: HashSet<String> = InboxService::new(self.db).list(Some(InboxState::Open), None)?.into_iter().filter_map(|i| i.session_id).collect();
+        // A chat still has work running for it: a child session of its own, or background tasks it started.
+        let busy_parents = sessions.with_active_child()?;
         let mut tidied = vec![];
         for state in [SessionState::Idle, SessionState::Done] {
             for session in sessions.list(Some(state), u32::MAX)? {
                 let retrying = session.stop.as_ref().is_some_and(|s| s.retry_at.is_some());
-                if session.work_item_id.is_some() || asking.contains(&session.id) || retrying {
+                if session.work_item_id.is_some() || asking.contains(&session.id) || retrying || !session.background_tasks.is_empty() || busy_parents.contains(&session.id) {
                     continue;
                 }
                 // The archive re-checks, in SQL, what the reading above assumed: a chat the user archived or wrote to meanwhile stays.
@@ -125,7 +128,7 @@ mod tests {
     use crate::test_db;
     use cockpit_core::archive::Archivable;
     use cockpit_core::inbox::NewInboxItem;
-    use cockpit_core::lifecycle::{Retry, SessionLifecycle, Stop};
+    use cockpit_core::lifecycle::{Retry, RunningTask, SessionLifecycle, Stop};
     use cockpit_core::session_links::{LinkSource, SessionLinkService};
     use cockpit_core::sessions::LaunchedRow;
     use cockpit_core::types::{Harness, InboxKind, SessionOrigin, StopCause};
@@ -243,17 +246,19 @@ mod tests {
         let rig = Rig::new();
         // The parent acts on the pull request only through its child's link: the sweep sees it, a direct-link lookup does not.
         rig.chat("parent", SessionState::Idle, StartedBy::User, None);
-        let row = LaunchedRow { id: "kid", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: rig.dir.path().to_str().unwrap(), model: None, title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: Some("parent"), started_by: StartedBy::Child };
+        let row = LaunchedRow { id: "kid", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: rig.dir.path().to_str().unwrap(), model: None, title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: Some("parent"), started_by: StartedBy::Child };
         SessionService::write_launched(&rig.db.conn().unwrap(), &row).unwrap();
         rig.pr("kid", 1, UpstreamState::Merged);
         rig.chat("mine", SessionState::Idle, StartedBy::User, None);
         SessionLinkService::new(&rig.db).record("mine", "https://github.com/o/app/pull/1", LinkSource::Transcript, None).unwrap();
         ArchiveService::new(&rig.db).archive(Archivable::Session, "mine", ArchivedBy::User, None).unwrap();
-        assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 1);
+        assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 2, "the parent, and the child it spawned");
         assert_eq!(rig.archived("parent").map(|a| a.0), Some(ArchivedBy::Rule));
 
         rig.db.conn().unwrap().execute("UPDATE work_items SET upstream_state = 'open' WHERE id = 'pr1'", []).unwrap();
-        assert_eq!(rig.tidy().restore_for_reopened("pr1").unwrap(), ["parent"]);
+        let mut back = rig.tidy().restore_for_reopened("pr1").unwrap();
+        back.sort();
+        assert_eq!(back, ["kid", "parent"]);
         assert_eq!((rig.archived("parent"), rig.archived("mine").map(|a| a.0)), (None, Some(ArchivedBy::User)));
     }
 
@@ -282,6 +287,22 @@ mod tests {
         InboxService::new(&rig.db).create(NewInboxItem { kind: InboxKind::Question, session_id: Some("asking".into()), work_item_id: None, title: "which?".into(), body: String::new(), payload: json!({}) }).unwrap();
         SessionLifecycle::new(&rig.db).stop("retrying", &Stop { cause: StopCause::UserInterrupt, detail: None, retry: Retry::At("2099-01-01T00:00:00Z".into()) }).unwrap();
         assert!(rig.tidy().sweep(later()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_chat_with_a_child_session_at_work_or_a_background_task_running_stays() {
+        let rig = Rig::new();
+        rig.chat("parent", SessionState::Idle, StartedBy::User, None);
+        let row = LaunchedRow { id: "kid", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: rig.dir.path().to_str().unwrap(), model: None, title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: Some("parent"), started_by: StartedBy::Child };
+        SessionService::write_launched(&rig.db.conn().unwrap(), &row).unwrap();
+        rig.chat("tasks", SessionState::Idle, StartedBy::User, None);
+        SessionLifecycle::new(&rig.db).set_tasks("tasks", &[RunningTask { task_id: "t".into(), description: "tests".into(), task_type: None, parent_task_id: None, started_at: "2026-01-01T00:00:00Z".into() }]).unwrap();
+        assert!(rig.tidy().sweep(later()).unwrap().is_empty());
+        // Once the child rests, the parent is quiet like any other.
+        rig.db.conn().unwrap().execute("UPDATE sessions SET state = 'idle' WHERE id = 'kid'", []).unwrap();
+        let tidied = rig.tidy().sweep(later()).unwrap();
+        assert_eq!(tidied.iter().map(|t| t.session_id.as_str()).collect::<Vec<_>>().contains(&"parent"), true);
+        assert!(!tidied.iter().any(|t| t.session_id == "tasks"));
     }
 
     #[test]

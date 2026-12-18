@@ -2,7 +2,7 @@
 use crate::claude::transcript::FollowFrom;
 use crate::service::AgentService;
 use crate::launch::{Handshake, LaunchFolder, LaunchSpec, SessionLauncher};
-use crate::types::{AgentEvent, Block, Message, PermissionMode, Reply};
+use crate::types::{AgentEvent, Block, Message, MessageSender, PermissionMode, Reply};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use cockpit_core::artifacts::{ArtifactOrigin, ArtifactService, NewArtifact};
@@ -200,7 +200,13 @@ pub enum SessionsCmd {
     /// Read each session's own title and first prompt from its transcript and print the names.
     Names,
     /// Send a message to an existing session and stream its events until the turn ends.
-    Send { id: String, text: String },
+    Send {
+        id: String,
+        text: String,
+        /// Who is writing: `agent` (the default: an agent, or the app on a project's or workflow's behalf) does not count as the user writing to the chat; `user` does.
+        #[arg(long, default_value = "agent", value_parser = |s: &str| s.parse::<MessageSender>())]
+        from: MessageSender,
+    },
     /// What a session loaded, what fills its context, what it spent and which tools it ran.
     Inspect {
         id: String,
@@ -586,10 +592,10 @@ async fn sessions(db: &Db, cmd: SessionsCmd, host: &Host) -> Result<()> {
             }
             stream_turn(&service, &id, events).await
         }
-        SessionsCmd::Send { id, text } => {
+        SessionsCmd::Send { id, text, from } => {
             let events = service.subscribe();
             let _bridge = service.spawn_bridge();
-            service.send(&id, &text).await?;
+            service.send(&id, &text, from).await?;
             stream_turn(&service, &id, events).await
         }
         SessionsCmd::Inspect { id, json, resume } => {
@@ -835,7 +841,7 @@ async fn change_setting(service: &Arc<AgentService>, id: &str, send: Option<Stri
     service.resume(id).await?;
     let outcome = change(service.clone(), id.to_owned()).await?;
     println!("{} ({})", outcome.value, outcome.applied);
-    service.send(id, &text).await?;
+    service.send(id, &text, MessageSender::Agent).await?;
     stream_turn(service, id, events).await
 }
 

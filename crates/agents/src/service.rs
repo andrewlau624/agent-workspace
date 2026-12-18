@@ -13,7 +13,7 @@ use crate::routing::windows::RateLimitReport;
 use crate::routing::{ModelFactsService, UsageWindowService};
 use crate::timing::types::TurnTiming;
 use crate::timing::TurnTimingService;
-use crate::types::{AgentEvent, Message, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
+use crate::types::{AgentEvent, Message, MessageSender, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::lifecycle::{SessionLifecycle, StopRecord};
@@ -558,14 +558,18 @@ impl AgentService {
 
     /// Sends a message to the session, whoever started it and however long ago: a session this
     /// process is not hosting is resumed under its own id first. There is one session and one row;
-    /// nothing here forks. Refused only while a terminal has the session open.
-    pub async fn send(&self, id: &str, text: &str) -> Result<()> {
+    /// nothing here forks. Refused only while a terminal has the session open. Only a message `from` the user is
+    /// stamped as the user writing to the chat.
+    pub async fn send(&self, id: &str, text: &str, from: MessageSender) -> Result<()> {
         self.ensure_not_in_terminal(id)?;
         if let Some(dir) = self.opencode_cwd(id)? {
             self.attach_opencode_mcp(id, &dir, self.cockpit_servers(id), false).await;
         }
         self.send_turn(id, text, &[], false).await?;
-        SessionService::new(&self.db).user_sent(id)
+        match from {
+            MessageSender::User => SessionService::new(&self.db).user_sent(id),
+            MessageSender::Agent => Ok(()),
+        }
     }
 
     pub async fn resume(&self, id: &str) -> Result<()> {
@@ -1067,7 +1071,7 @@ mod tests {
         // Open in a terminal: said precisely, and not resumed underneath it.
         seen(SessionState::Idle);
         assert_eq!(service.owner("term-1").unwrap(), SessionOwner { owner: OwnerKind::Terminal, pid: Some(20) });
-        let refused = service.send("term-1", "continue").await.unwrap_err().to_string();
+        let refused = service.send("term-1", "continue", MessageSender::User).await.unwrap_err().to_string();
         assert!(refused.contains("running in your terminal (process 20)"), "{refused}");
         assert!(service.resume("term-1").await.is_err());
         assert_eq!(service.owner("unknown").unwrap().owner, OwnerKind::None);
@@ -1075,7 +1079,7 @@ mod tests {
         // Ended there (SessionEnd hook): a message resumes the same session id, and there is still one row.
         seen(SessionState::Done);
         assert_eq!(service.owner("term-1").unwrap(), SessionOwner::of(OwnerKind::None));
-        service.send("term-1", "continue").await.unwrap();
+        service.send("term-1", "continue", MessageSender::User).await.unwrap();
         let sent = peer.requests.recv().await.unwrap();
         assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &json!({"sessionId": "term-1", "cwd": "/work/app", "text": "continue"})));
         assert_eq!(service.owner("term-1").unwrap().owner, OwnerKind::App);
@@ -1188,7 +1192,7 @@ mod tests {
         assert_eq!(service.set_effort("cold-1", Effort::High).await.unwrap().applied, Applied::NextResume);
         let cold = service.inspect("cold-1").await.unwrap();
         assert_eq!((cold.live, cold.chosen_model.as_deref(), cold.chosen_permission_mode, cold.chosen_effort, cold.unavailable[0].field.as_str()), (false, Some("opus"), Some(PermissionMode::AcceptEdits), Some(Effort::High), "sdk"));
-        service.send("cold-1", "continue").await.unwrap();
+        service.send("cold-1", "continue", MessageSender::User).await.unwrap();
         let mut sent = peer.requests.recv().await.unwrap();
         // The agent profiles come back as subagents at every reopen.
         let agents = sent["params"].as_object_mut().unwrap().remove("agents").expect("subagents on reopen");
@@ -1200,6 +1204,10 @@ mod tests {
         }
         assert_eq!((sent["method"].as_str(), &sent["params"]), (Some("send"), &expected));
         assert!(sessions.get("cold-1").unwrap().unwrap().user_sent_at.is_some(), "a message from the user is stamped on the chat");
+        sessions.set_field("cold-1", "title", Some("t")).unwrap();
+        db.conn().unwrap().execute("UPDATE sessions SET user_sent_at = NULL WHERE id = 'cold-1'", []).unwrap();
+        service.send("cold-1", "from an agent", MessageSender::Agent).await.unwrap();
+        assert!(sessions.get("cold-1").unwrap().unwrap().user_sent_at.is_none(), "an agent's message is not the user writing to the chat");
         assert!(service.set_model("unknown", "opus").await.is_err(), "a session without a row cannot store a choice");
         assert!(service.set_model("ses_abc", "opus").await.unwrap_err().to_string().contains("not supported for OpenCode"));
         assert!(service.inspect("ses_abc").await.is_err());

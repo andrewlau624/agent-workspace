@@ -15,6 +15,12 @@ pub type RequestId = String;
 text_enum!(Role { User, Assistant, System });
 
 text_enum!(
+    /// Who a message to a session comes from. Only `User` counts as the user writing to the chat (`sessions.user_sent_at`,
+    /// which keeps chat tidy from archiving it and brings it back from a rule's archive); an agent's or the app's message does not.
+    MessageSender { User, Agent }
+);
+
+text_enum!(
     /// Claude Code permission modes (Agent SDK `PermissionMode`). OpenCode ignores it.
     PermissionMode { Default, AcceptEdits, Plan, BypassPermissions, DontAsk, Auto }
 );
