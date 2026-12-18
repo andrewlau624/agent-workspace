@@ -756,12 +756,12 @@ impl<'a> WorkItemService<'a> {
     /// The user put the project away: archives it and wraps it up (`wrap_up`).
     pub fn finish(&self, config: &Config, id: &str) -> Result<Cleanup> {
         let project = self.require(&self.store.project_of(id)?)?;
-        ArchiveService::new(self.db).archive(Archivable::WorkItem, &project.id)?;
+        ArchiveService::new(self.db).archive(Archivable::WorkItem, &project.id, cockpit_core::types::ArchivedBy::User, None)?;
         self.wrap_up(config, &project)
     }
 
     /// Every pull request and issue of the project merged or closed: its worktrees go, but it stays listed (not
-    /// archived), so its sessions, its PR tab and Work still show it merged or closed. Archiving is the user's act.
+    /// archived), so its sessions, its PR tab and Work still show it merged or closed. It is archived by the user, or by the app a week on (`App.tsx`).
     pub fn complete(&self, config: &Config, id: &str) -> Result<Cleanup> {
         let project = self.require(&self.store.project_of(id)?)?;
         self.wrap_up(config, &project)
@@ -1484,7 +1484,7 @@ pub(crate) mod tests {
         assert_eq!(prs("pr-other"), ["pr-other"], "a pull request item lists itself");
 
         let archive = ArchiveService::new(&db);
-        archive.archive(Archivable::WorkItem, &item.id).unwrap();
+        archive.archive(Archivable::WorkItem, &item.id, cockpit_core::types::ArchivedBy::User, None).unwrap();
         assert!(!svc.list().unwrap().contains(&item));
         assert_eq!(svc.list_archived().unwrap(), vec![item.clone()]);
         archive.unarchive(Archivable::WorkItem, &item.id).unwrap();

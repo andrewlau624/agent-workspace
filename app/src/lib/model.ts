@@ -231,7 +231,23 @@ export function prTone(pr: WorkItem): PrTone {
 }
 
 const groupOfMark = (m: Mark): Group => (m === "needs" || m === "failed" ? "needs" : m === "running" ? "running" : "ready");
-export const WEEK = 7 * 86_400_000;
+export const DAY = 86_400_000;
+export const WEEK = 7 * DAY;
+
+/** Why the chat tidy archived a session (`session.archive`), for the Archive view; null when the user archived it. `prs`: the session's pull requests. */
+export function archiveNote(s: Session, prs: readonly WorkItem[]): string | null {
+  const archive = s.archive;
+  if (!archive || archive.by === "user") return null;
+  if (archive.reason === "merged_untouched") {
+    const merged = prs.find((pr) => pr.upstream_state === "merged");
+    return `Auto-archived: ${merged?.number ? `PR #${merged.number}` : "its PR"} merged, you never messaged it`;
+  }
+  if (archive.reason === "finished_stale") {
+    const days = Math.max(1, Math.floor((Date.parse(archive.at) - Date.parse(s.updated_at)) / DAY));
+    return `Auto-archived: idle ${days} ${days === 1 ? "day" : "days"}`;
+  }
+  throw new Error(`session ${s.id} was archived by a rule without a reason`);
+}
 
 /** Sessions and work items together, session-first: a work item is optional context. */
 export function buildEntries(sessions: Session[], items: WorkItem[], openInbox: InboxItem[], prompts: Prompts, rows?: WorkRows): Entry[] {

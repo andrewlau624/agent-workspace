@@ -226,7 +226,7 @@ mod tests {
         sessions.rename("s-in", Some("Offset fallback")).unwrap();
         sessions.set_derived("s-loose", &Derived { first_prompt: Some("explain this lookbehind regex".into()), harness_title: Some("Regex lookbehind".into()), summary: None }).unwrap();
         sessions.set_derived("s-old", &Derived { first_prompt: Some("why is my heap sort slow".into()), ..Default::default() }).unwrap();
-        ArchiveService::new(&db).archive(Archivable::Session, "s-old").unwrap();
+        ArchiveService::new(&db).archive(Archivable::Session, "s-old", crate::types::ArchivedBy::User, None).unwrap();
         let artifacts = ArtifactService::new(&db, dir.path().join("home"));
         let note = artifacts.publish(&NewArtifact { title: "Week 3 notes", markdown: "# Heaps\n\nInsertion is O(log n), but building a heap is **amortized** O(n) overall.\n", work_item_id: Some("w1"), session_id: None, origin: ArtifactOrigin::User }).unwrap();
 
@@ -263,7 +263,7 @@ mod tests {
         // Archived things are found and flagged, after the live ones.
         let heap = find("heap");
         assert_eq!(heap.last().map(|h| (h.id.as_str(), h.archived)), Some(("s-old", true)));
-        ArchiveService::new(&db).archive(Archivable::WorkItem, "w1").unwrap();
+        ArchiveService::new(&db).archive(Archivable::WorkItem, "w1", crate::types::ArchivedBy::User, None).unwrap();
         assert!(find("61b")[0].archived && find("tries")[0].archived && find("offset fallback")[0].archived);
         assert_eq!(svc.search("e", 2).unwrap().len(), 2);
     }

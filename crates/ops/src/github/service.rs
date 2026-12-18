@@ -8,6 +8,7 @@ use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use cockpit_core::archive::{Archivable, ArchiveService};
+use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -277,14 +278,21 @@ impl<'a> GithubService<'a> {
             let before = items.get(&project)?.map(|p| p.status);
             items.recompute_status(&project)?;
             // Every pull request and issue of the project just merged or closed: its work is over. Its worktrees go,
-            // but it stays listed, shown merged or closed (archiving is the user's act). One reopened brings the
-            // project back from the archive.
+            // but it stays listed, shown merged or closed until the user archives it (or the app does, seven days on:
+            // `App.tsx`). One reopened brings the project back from the archive.
             let after = items.get(&project)?.map(|p| p.status);
             let done = |s: Option<WorkItemStatus>| matches!(s, Some(WorkItemStatus::Merged | WorkItemStatus::Closed));
             if before == Some(WorkItemStatus::Open) && done(after) {
                 WorkItemService::new(self.db).complete(&self.file, &project)?;
             } else if done(before) && after == Some(WorkItemStatus::Open) {
                 ArchiveService::new(self.db).unarchive(Archivable::WorkItem, &project)?;
+            }
+            // A chat the chat tidy archived because this pull request was done is back at work (`ChatTidyService`); one the
+            // user archived stays archived.
+            if seen.is_pr && seen.state == UpstreamState::Open {
+                for link in SessionLinkService::new(self.db).of_pull_request(repo, seen.number)? {
+                    ArchiveService::new(self.db).restore_by_rule(&link.session_id)?;
+                }
             }
             if seen.state != UpstreamState::Open {
                 self.store.replace_checks(&upserted.id, &[]).ok();
@@ -780,7 +788,7 @@ mod tests {
         assert_eq!((report.work_items, report.new_events), (1, 2));
         assert_eq!((status(5), status(9)), ("merged".to_owned(), "closed".to_owned()));
         assert_eq!(status(3), "open", "the project of issue 3 holds the merged pull request and the issue, which is still open");
-        assert_eq!((archived(3), archived(9)), (false, false), "a project whose work is all merged or closed is finished, but stays listed: archiving is the user's act");
+        assert_eq!((archived(3), archived(9)), (false, false), "a project whose work is all merged or closed is finished, but stays listed until it is archived (by the user, or by the app a week on)");
         let kinds: Vec<GithubEventKind> = svc.events(None, 5).unwrap().into_iter().filter(|e| e.kind != GithubEventKind::ReviewRequested).map(|e| e.kind).collect();
         assert_eq!(kinds.len(), 2);
         assert!(kinds.contains(&GithubEventKind::Merged) && kinds.contains(&GithubEventKind::Closed));
@@ -801,13 +809,24 @@ mod tests {
         assert_eq!(db.conn().unwrap().query_row("SELECT COUNT(*) FROM work_items", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
 
         // The user archives the closed one; reopened upstream, the project opens again and comes back from the archive.
-        ArchiveService::new(&db).archive(Archivable::WorkItem, &id(9)).unwrap();
+        ArchiveService::new(&db).archive(Archivable::WorkItem, &id(9), cockpit_core::types::ArchivedBy::User, None).unwrap();
         assert!(archived(9));
+        // Two chats of that pull request, put away: one by the chat tidy rule, one by the user.
+        let sessions = cockpit_core::sessions::SessionService::new(&db);
+        for id in ["auto", "mine"] {
+            sessions.seen(&cockpit_core::sessions::SessionSeen { id, harness: cockpit_core::types::Harness::ClaudeCode, origin: cockpit_core::types::SessionOrigin::App, state: cockpit_core::types::SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+            cockpit_core::session_links::SessionLinkService::new(&db).record(id, "https://github.com/o/n/pull/9", cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
+        }
+        let put_away = ArchiveService::new(&db);
+        put_away.archive(Archivable::Session, "auto", cockpit_core::types::ArchivedBy::Rule, Some(cockpit_core::types::ArchiveReason::FinishedStale)).unwrap();
+        put_away.archive(Archivable::Session, "mine", cockpit_core::types::ArchivedBy::User, None).unwrap();
         theirs["state"] = json!("open");
         api.set(PULLS, json!([{ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "updated_at": "2026-02-06T00:00:00Z", "user": { "login": "ann" }, "head": { "ref": "x", "sha": "def" }, "base": { "ref": "main" }, "requested_reviewers": [{ "login": "me" }] }]));
         svc.sync(at("2026-02-07T00:00:00Z")).unwrap();
         assert_eq!(status(9), "open");
         assert!(!archived(9), "reopened work comes back from the archive");
+        let is_archived = |id: &str| sessions.get(id).unwrap().unwrap().archive.is_some();
+        assert_eq!((is_archived("auto"), is_archived("mine")), (false, true), "a chat a rule archived returns with its reopened pull request; the user's stays away");
     }
 
     #[test]

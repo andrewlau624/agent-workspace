@@ -81,6 +81,27 @@ function MemorySection({ fail }: { fail: (e: unknown) => void }) {
   );
 }
 
+const ARCHIVE_AFTER = [0, 1, 3, 7, 14, 30];
+const archiveAfterLabel = (days: number) => (days === 0 ? "Never" : days === 1 ? "1 day" : `${days} days`);
+
+/** When finished chats archive on their own (`chats.archive_after_days`): merged side chats you never wrote to, and chats that finished and went quiet. */
+function FinishedChatsGroup({ fail }: { fail: (e: unknown) => void }) {
+  const days = useQuery(() => api.chatArchiveAfterDays(), [], "chat-archive-after-days");
+  const put = (next: number) => void optimistic<number, number>("chat-archive-after-days", () => next, api.chatArchiveAfterDaysSet(next)).catch(fail);
+  return (
+    <section className="set-section set-group" aria-label="Finished chats">
+      <div className="set-row">
+        <span title="Chats that finished and had no activity this long are archived, with no open pull request. A side chat whose pull request merged and that you never wrote to is archived as soon as it merges. Writing to an archived chat, or its pull request reopening, brings it back. Never turns both off.">Archive finished chats after</span>
+        <Menu
+          label="Archive finished chats after"
+          trigger={popup(days.data === undefined ? "…" : archiveAfterLabel(days.data))}
+          items={ARCHIVE_AFTER.map((n) => ({ label: archiveAfterLabel(n), checked: days.data === n, onSelect: () => put(n) }))}
+        />
+      </div>
+    </section>
+  );
+}
+
 /** What an agent's spawn_session does: which agent a child runs as, how many may run, and whether you are asked first. */
 function ChildSessionsGroup({ fail }: { fail: (e: unknown) => void }) {
   const settings = useQuery(() => api.childrenSettings(), [], "children-settings");
@@ -311,6 +332,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
       </section>
       )}
       {section === "new" && <ChildSessionsGroup fail={app.fail} />}
+      {section === "new" && <FinishedChatsGroup fail={app.fail} />}
       {section === "appearance" && (
       <section className="set-section set-group" aria-label="Appearance">
         <div className="set-row">

@@ -42,6 +42,7 @@ export const workItems: WorkItem[] = [
   wi({ id: "wi-431", source: "github", kind: "pr", title: "Paginate /v2/invoices with keyset cursors", url: "https://github.com/acme/ledger-api/pull/431", repo: "acme/ledger-api", number: 431, status: "open", head_ref: "feat/keyset-invoices", base_ref: "main", needs_attention: true, review_decision: "changes_requested", unresolved_threads: 2, checks_failed: 1, body: "Offset pagination scans the whole table past page 200. Switch `/v2/invoices` to keyset cursors.\n\n## What changes\n\n- `GET /v2/invoices` takes `cursor` and returns `next_cursor`\n- The store query orders by `(created_at, id)` and drops `OFFSET`\n- `page` still works through the old path until SDK 3.0\n\nCloses #412.", created_at: ago(2 * D), updated_at: ago(11) , mergeable: "conflicting", merge_state: "dirty" }),
   wi({ id: "wi-88", source: "github", kind: "pr", title: "Dark mode tokens for the settings pages", url: "https://github.com/acme/console/pull/88", repo: "acme/console", number: 88, status: "open", created_at: ago(5 * D), updated_at: ago(2 * H) , mergeable: "mergeable", merge_state: "clean" }),
   wi({ id: "wi-87", source: "github", kind: "pr", title: "Dark mode: first pass with hard-coded colours", url: "https://github.com/acme/console/pull/87", repo: "acme/console", number: 87, status: "closed", upstream_state: "closed", parent_id: "wi-88", head_ref: "dark-first-pass", base_ref: "main", created_at: ago(9 * D), updated_at: ago(6 * D) }),
+  wi({ id: "wi-86", source: "github", kind: "pr", title: "Bump 9 dependencies", url: "https://github.com/acme/console/pull/86", repo: "acme/console", number: 86, status: "merged", upstream_state: "merged", head_ref: "chore/deps-w49", base_ref: "main", created_at: ago(5 * D), updated_at: ago(4 * D) }),
   wi({ id: "wi-512", source: "github", kind: "pr", title: "Pin the release 2.4 CI images", url: "https://github.com/acme/console/pull/512", repo: "acme/console", number: 512, status: "open", head_ref: "release/2.4-ci", base_ref: "release/2.4", checks_failed: 1, needs_attention: true, created_at: ago(26 * H), updated_at: ago(30) , mergeable: "mergeable", merge_state: "behind" }),
   wi({ id: "wi-infra-77", source: "github", kind: "pr", title: "Bump runner images for 2.4", url: "https://github.com/acme/infra/pull/77", repo: "acme/infra", number: 77, status: "open", head_ref: "release/2.4-runners", base_ref: "main", created_at: ago(25 * H), updated_at: ago(40) , mergeable: "mergeable", merge_state: "blocked" }),
   wi({ id: "wi-415", source: "github", kind: "pr", title: "Re-subscribe the retry consumer after a Redis reconnect", url: "https://github.com/acme/ledger-api/pull/415", repo: "acme/ledger-api", number: 415, status: "open", head_ref: "fix/retry-reconnect", base_ref: "main", created_at: ago(3 * H), updated_at: ago(50) , mergeable: "mergeable", merge_state: "unstable" }),
@@ -63,7 +64,7 @@ export const workspaces: Workspace[] = [
 const s = (p: Partial<Session> & Pick<Session, "id" | "state">): Session => ({
   title: null,
   harness: "claude_code", origin: "app", cwd: null, repo: null, branch: null, model: "claude-sonnet-4-5", transcript_path: null,
-  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null, ...p,
+  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null, user_sent_at: null, archive: null, ...p,
 });
 
 export const sessions: Session[] = [
@@ -84,11 +85,12 @@ export const sessions: Session[] = [
   s({ id: "ses-handbook", started_by: "project", sleep: { cause: "cap", since: ago(25 * H) }, state: "idle", changed_since_seen: true, title: "On-call handbook outline", work_item_id: "wi-m1", cwd: "~/notes", started_at: ago(27 * H), updated_at: ago(26 * H) }),
   s({ id: "ses-webhooks", started_by: "project", state: "done", title: "Drop legacy webhooks table", work_item_id: "wi-405", repo: "acme/ledger-api", branch: "chore/drop-webhooks", started_at: ago(3 * D), updated_at: ago(2 * D), ended_at: ago(2 * D), summary: "Removed the table, its model and two dead endpoints; migration verified on a staging copy." }),
   s({ id: "ses-flaky", state: "failed", title: "Bisect flaky upload test", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(30 * H), updated_at: ago(29 * H), ended_at: ago(29 * H), summary: "Hit the usage limit after 14 of 22 bisect steps.", stop: { cause: "rate_limited", detail: "The 5-hour usage limit is reached", stopped_at: ago(29 * H), retry_at: ago(-25), acknowledged_at: null } }),
+  s({ id: "ses-spike", state: "idle", title: "Spike: streaming CSV export", cwd: "~/code/console", repo: "acme/console", branch: "main", started_at: ago(10 * D), updated_at: ago(9 * D) }),
   s({ id: "ses-deps", started_by: "automation", state: "done", title: "Weekly dependency bump", origin: "workflow", harness: "opencode", model: "opencode-go/qwen3-coder", repo: "acme/console", branch: "chore/deps-w49", started_at: ago(4 * D), updated_at: ago(4 * D), ended_at: ago(4 * D), summary: "Bumped 9 packages; CI green." }),
 ];
 
 /** The pull requests each chat acted on (its transcript's pr-links), by pull request, the first to act first. */
-export const sessionLinks: Record<string, string[]> = { "wi-140": ["ses-keyset"], "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"], "wi-415": ["ses-retry", "ses-flaky"] };
+export const sessionLinks: Record<string, string[]> = { "wi-140": ["ses-keyset"], "wi-512": ["ses-release-ci", "ses-flaky"], "wi-infra-77": ["ses-release-ci"], "wi-415": ["ses-retry", "ses-flaky"], "wi-86": ["ses-deps"] };
 
 /** The Linear tickets of chats outside projects (the backend finds them in the background). */
 export const sessionTickets: SessionTicket[] = [

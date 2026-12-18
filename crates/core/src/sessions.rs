@@ -1,5 +1,6 @@
 use crate::lifecycle::{RunningCall, RunningTask, SleepRecord, StopRecord};
-use crate::types::{Harness, SessionOrigin, SessionState, StartedBy};
+use crate::archive::ArchiveService;
+use crate::types::{ArchiveReason, ArchivedBy, Harness, SessionOrigin, SessionState, StartedBy};
 use crate::Db;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, Row};
@@ -41,6 +42,20 @@ pub struct Session {
     /// The app closed its resting process to save memory; it reopens on the next send (`lifecycle::SessionLifecycle::sleep`).
     #[serde(default)]
     pub sleep: Option<SleepRecord>,
+    /// When the user last sent it a message; `None`: never, or before this was kept (`SessionService::user_sent`).
+    #[serde(default)]
+    pub user_sent_at: Option<String>,
+    /// Set while it is archived: when, by whom and (a rule) why. `None` in every default list.
+    #[serde(default)]
+    pub archive: Option<SessionArchive>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionArchive {
+    pub at: String,
+    pub by: ArchivedBy,
+    /// Set when `by` is `Rule`.
+    pub reason: Option<ArchiveReason>,
 }
 
 /// Fields known when a session is first seen. Later sightings only fill gaps.
@@ -74,7 +89,7 @@ pub struct LaunchedRow<'a> {
 }
 
 pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
-    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at";
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at, user_sent_at, archived_at, archived_by, archive_reason";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
@@ -89,11 +104,16 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
         (Some(cause), Some(since)) => Some(SleepRecord { cause, since }),
         _ => None,
     };
+    let archive = match (r.get::<_, Option<String>>(28)?, r.get::<_, Option<ArchivedBy>>(29)?) {
+        (Some(at), Some(by)) => Some(SessionArchive { at, by, reason: r.get(30)? }),
+        (None, None) => None,
+        _ => return Err(rusqlite::Error::FromSqlConversionFailure(28, rusqlite::types::Type::Text, "archived_at and archived_by must be set together".into())),
+    };
     Ok(Session {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep,
+        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep, user_sent_at: r.get(27)?, archive,
     })
 }
 
@@ -142,6 +162,15 @@ impl<'a> SessionService<'a> {
                started_by = excluded.started_by",
             params![row.id, row.harness, row.origin, row.state, row.cwd, row.model, row.title, row.work_item_id, row.workspace_id, row.repo, row.branch, row.parent_session_id, now, row.started_by],
         )?;
+        Ok(())
+    }
+
+    /// The user sent the session a message: stamps it, and brings it back if a rule archived it. One the user
+    /// archived stays archived (they may be sending to it from a search result).
+    pub fn user_sent(&self, id: &str) -> Result<()> {
+        let n = self.db.conn()?.execute("UPDATE sessions SET user_sent_at = ?2 WHERE id = ?1", params![id, crate::now()])?;
+        anyhow::ensure!(n == 1, "no session {id} to stamp");
+        ArchiveService::new(self.db).restore_by_rule(id)?;
         Ok(())
     }
 

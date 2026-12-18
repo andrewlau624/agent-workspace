@@ -1,5 +1,6 @@
 //! Putting sessions and work items away without deleting them, and hiding rows from "Recent".
 //! Archived rows keep everything; the default lists (`SessionService::list`, the work item list) skip them.
+use crate::types::{ArchiveReason, ArchivedBy};
 use crate::Db;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
@@ -9,15 +10,6 @@ use std::collections::BTreeMap;
 pub enum Archivable {
     Session,
     WorkItem,
-}
-
-impl Archivable {
-    fn table(self) -> &'static str {
-        match self {
-            Archivable::Session => "sessions",
-            Archivable::WorkItem => "work_items",
-        }
-    }
 }
 
 const HIDDEN_RECENTS: &str = "recents.hidden";
@@ -31,18 +23,33 @@ impl<'a> ArchiveService<'a> {
         Self { db }
     }
 
-    pub fn archive(&self, kind: Archivable, id: &str) -> Result<()> {
-        self.set(kind, id, Some(crate::now()))
+    /// Puts the row away. `by` and `reason` are kept on a session only (`sessions.archived_by`, `archive_reason`): a
+    /// rule gives its reason and archives sessions; the user gives none.
+    pub fn archive(&self, kind: Archivable, id: &str, by: ArchivedBy, reason: Option<ArchiveReason>) -> Result<()> {
+        anyhow::ensure!((by == ArchivedBy::Rule) == reason.is_some(), "an archive by {by} {} a reason", if by == ArchivedBy::Rule { "needs" } else { "has no" });
+        anyhow::ensure!(by == ArchivedBy::User || kind == Archivable::Session, "a rule archives sessions only");
+        let n = match kind {
+            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = ?2, archived_by = ?3, archive_reason = ?4 WHERE id = ?1", params![id, crate::now(), by, reason])?,
+            Archivable::WorkItem => self.db.conn()?.execute("UPDATE work_items SET archived_at = ?2 WHERE id = ?1", params![id, crate::now()])?,
+        };
+        anyhow::ensure!(n == 1, "nothing to archive with id {id}");
+        Ok(())
     }
 
     pub fn unarchive(&self, kind: Archivable, id: &str) -> Result<()> {
-        self.set(kind, id, None)
-    }
-
-    fn set(&self, kind: Archivable, id: &str, at: Option<String>) -> Result<()> {
-        let n = self.db.conn()?.execute(&format!("UPDATE {} SET archived_at = ?2 WHERE id = ?1", kind.table()), params![id, at])?;
+        let n = match kind {
+            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL WHERE id = ?1", [id])?,
+            Archivable::WorkItem => self.db.conn()?.execute("UPDATE work_items SET archived_at = NULL WHERE id = ?1", [id])?,
+        };
         anyhow::ensure!(n == 1, "nothing to archive with id {id}");
         Ok(())
+    }
+
+    /// Brings back a session a rule archived (a linked pull request reopened, the user wrote to it). One the user
+    /// archived stays archived. Returns whether it was restored.
+    pub fn restore_by_rule(&self, session_id: &str) -> Result<bool> {
+        let n = self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL WHERE id = ?1 AND archived_by = ?2", params![session_id, ArchivedBy::Rule])?;
+        Ok(n == 1)
     }
 
     /// Rows hidden from "Recent": key (`session:<id>` or `item:<id>`) → when it was hidden.
@@ -67,7 +74,7 @@ impl<'a> ArchiveService<'a> {
 mod tests {
     use super::*;
     use crate::sessions::{SessionSeen, SessionService};
-    use crate::types::{Harness, SessionOrigin, SessionState};
+    use crate::types::{ArchiveReason, Harness, SessionOrigin, SessionState};
 
     #[test]
     fn archived_things_leave_the_default_list_and_come_back() {
@@ -83,20 +90,52 @@ mod tests {
         let ids = |list: Vec<crate::sessions::Session>| { let mut v: Vec<String> = list.into_iter().map(|s| s.id).collect(); v.sort(); v };
         let archive = ArchiveService::new(&db);
 
-        archive.archive(Archivable::Session, "loose").unwrap();
+        archive.archive(Archivable::Session, "loose", crate::types::ArchivedBy::User, None).unwrap();
         assert_eq!(ids(sessions.list(None, 10).unwrap()), ["in-project"]);
         assert_eq!(ids(sessions.list_archived().unwrap()), ["loose"]);
         assert!(sessions.get("loose").unwrap().is_some(), "an archived session can still be opened");
 
         // A session goes away with its archived project, without being archived itself.
-        archive.archive(Archivable::WorkItem, "w1").unwrap();
+        archive.archive(Archivable::WorkItem, "w1", crate::types::ArchivedBy::User, None).unwrap();
         assert!(sessions.list(None, 10).unwrap().is_empty());
         assert_eq!(ids(sessions.list_archived().unwrap()), ["loose"]);
 
         archive.unarchive(Archivable::WorkItem, "w1").unwrap();
         archive.unarchive(Archivable::Session, "loose").unwrap();
         assert_eq!(ids(sessions.list(None, 10).unwrap()), ["in-project", "loose"]);
-        assert!(archive.archive(Archivable::Session, "nope").is_err());
+        assert!(archive.archive(Archivable::Session, "nope", crate::types::ArchivedBy::User, None).is_err());
+    }
+
+    #[test]
+    fn only_an_archive_by_a_rule_is_undone_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let sessions = SessionService::new(&db);
+        for id in ["auto", "mine"] {
+            sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        }
+        let archive = ArchiveService::new(&db);
+        archive.archive(Archivable::Session, "auto", ArchivedBy::Rule, Some(ArchiveReason::FinishedStale)).unwrap();
+        archive.archive(Archivable::Session, "mine", ArchivedBy::User, None).unwrap();
+        let record = |id: &str| sessions.get(id).unwrap().unwrap().archive.map(|a| (a.by, a.reason));
+        assert_eq!((record("auto"), record("mine")), (Some((ArchivedBy::Rule, Some(ArchiveReason::FinishedStale))), Some((ArchivedBy::User, None))));
+
+        assert!(!archive.restore_by_rule("mine").unwrap());
+        assert!(archive.restore_by_rule("auto").unwrap());
+        assert_eq!((record("auto"), record("mine").map(|r| r.0)), (None, Some(ArchivedBy::User)));
+
+        // The user writing to a chat stamps it and restores a rule's archive only.
+        archive.archive(Archivable::Session, "auto", ArchivedBy::Rule, Some(ArchiveReason::MergedUntouched)).unwrap();
+        sessions.user_sent("auto").unwrap();
+        sessions.user_sent("mine").unwrap();
+        assert_eq!((record("auto"), record("mine").map(|r| r.0)), (None, Some(ArchivedBy::User)));
+        assert!(sessions.get("auto").unwrap().unwrap().user_sent_at.is_some());
+        assert!(sessions.user_sent("nope").is_err());
+
+        // A rule needs a reason, the user gives none, and a rule only archives sessions.
+        assert!(archive.archive(Archivable::Session, "auto", ArchivedBy::Rule, None).is_err());
+        assert!(archive.archive(Archivable::Session, "auto", ArchivedBy::User, Some(ArchiveReason::FinishedStale)).is_err());
+        assert!(archive.archive(Archivable::WorkItem, "w1", ArchivedBy::Rule, Some(ArchiveReason::FinishedStale)).is_err());
     }
 
     #[test]

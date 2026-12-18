@@ -17,6 +17,10 @@
 
 ## Unreleased
 
+### Added
+
+- Finished chats archive on their own. A side chat (a child, a fork or an automation's) whose pull requests are done, one merged, and that you never wrote to, is archived once GitHub sync sees it; a chat that finished with no open pull request and no activity for 7 days is archived too. Settings → New sessions → Archive finished chats after sets the days (Never turns both off). The Archive view says why ("Auto-archived: PR #12 merged, you never messaged it"). Writing to such a chat, or its pull request reopening, brings it back; a chat you archived stays archived. Chats in projects, working or waiting, with an open inbox item or a retry pending are never archived.
+
 ### Changed
 
 - Needs you: Home's list, the rail dot, ⌘⇧I and the Dock badge show only chats waiting on you (a question, permission, decision, waiting for input, a stop or a held command). Agent notices, failed checks and automation or sync news stay in the feed and at their own places

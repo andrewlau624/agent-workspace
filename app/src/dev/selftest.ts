@@ -441,12 +441,15 @@ Object.assign(steps, {
 
     await go("#/archived");
     await until(() => all(".archived-row").length >= 2, 5000);
+    // The rows the chat tidy archived say why; the ones archived by hand say nothing.
+    await until(() => texts(".archived-row .row-meta").length >= 2, 5000);
     const listed = texts(".archived-row .row-title");
-    for (const title of [project, "Rebase onto main"]) await rowMenu(all(".archived-row").find((r) => r.textContent?.includes(title)), "Restore");
+    const why = all(".archived-row").map((r) => [r.querySelector(".row-title")?.textContent, r.querySelector(".row-meta")?.textContent ?? null]);
+    for (const title of listed) await rowMenu(all(".archived-row").find((r) => r.textContent?.includes(title)), "Restore");
     const emptied = await until(() => all(".archived-row").length === 0, 5000);
     await go("#/work");
     const back = await until(() => cards().includes(project) && cards().includes("Rebase onto main"), 5000);
-    await report("restored", { heading: texts("h1"), listed, emptied, back, recent: texts(".pane-row-title"), stillHidden: !recentRow("Bisect flaky upload test"), toasts: texts(".toast") });
+    await report("restored", { heading: texts("h1"), listed, why, emptied, back, recent: texts(".pane-row-title"), stillHidden: !recentRow("Bisect flaky upload test"), toasts: texts(".toast") });
 
     // Tabs: open two sessions of the project, close the current one, then the other.
     await go(`#/item/${encodeURIComponent(itemId)}`);

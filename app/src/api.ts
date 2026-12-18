@@ -126,6 +126,9 @@ export interface Backend {
   memoryUsage(): Promise<MemoryUsage>;
   /** Caps how many sessions keep a Claude Code process (0 = no cap). Idle ones over it are closed and resume on their next message. */
   agentLimitSet(maxLive: number): Promise<number>;
+  /** Days a chat may sit finished before it is archived on its own (kv `chats.archive_after_days`, default 7); 0 = never. */
+  chatArchiveAfterDays(): Promise<number>;
+  chatArchiveAfterDaysSet(days: number): Promise<number>;
 
   // ── agents ──
   transcriptMessages(sessionId: string): Promise<Message[]>;
@@ -414,6 +417,8 @@ const real: Backend = {
   devLog: (line) => invoke("dev_log", { line }),
   memoryUsage: () => invoke("memory_usage"),
   agentLimitSet: (maxLive) => invoke("agent_limit_set", { maxLive }),
+  chatArchiveAfterDays: () => invoke("chat_archive_after_days"),
+  chatArchiveAfterDaysSet: (days) => invoke("chat_archive_after_days_set", { days }),
 
   // ── agents (src-tauri/src/agents.rs) ──
   transcriptMessages: (sessionId) => invoke("transcript_messages", { sessionId }),

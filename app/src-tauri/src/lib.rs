@@ -98,6 +98,8 @@ pub fn run() {
             commands::dev_control,
             memory::memory_usage,
             memory::agent_limit_set,
+            ops::chat_archive_after_days,
+            ops::chat_archive_after_days_set,
             // agents
             agents::transcript_messages,
             agents::transcript_follow,

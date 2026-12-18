@@ -60,6 +60,7 @@ impl AgentService {
         anyhow::ensure!(!text.trim().is_empty() || !attachments.is_empty(), "there is nothing to send");
         // With the session's next-turn note; queued behind a running turn (Claude Code).
         let outcome = self.send_turn(id, text, attachments, true).await?;
+        SessionService::new(&self.db).user_sent(id)?;
         if let Some(cwd) = SessionService::new(&self.db).get(id)?.and_then(|s| s.cwd) {
             store::add_prompt(&self.db, &cwd, Some(id), text)?;
         }

@@ -50,6 +50,17 @@ text_enum!(
     StartedBy { User, Project, Cli, Child, Fork, Automation, Terminal }
 );
 text_enum!(
+    /// Who archived a session (`sessions.archived_by`): `User` put it away, `Rule` is the chat tidy sweep
+    /// (`cockpit_ops::chat_tidy`). Only a `Rule` archive is undone on its own (a linked PR reopens, the user sends to it).
+    ArchivedBy { User, Rule }
+);
+text_enum!(
+    /// Why a rule archived a session (`sessions.archive_reason`): `MergedUntouched` its pull requests are done, at
+    /// least one merged, and the user never wrote to it; `FinishedStale` it finished and has had no activity for the
+    /// set number of days (`chats.archive_after_days`).
+    ArchiveReason { MergedUntouched, FinishedStale }
+);
+text_enum!(
     /// Why the app closed a resting session's process to save memory (`sessions.sleep_cause`): it rested past the
     /// idle-close setting (`Idle`), or more sessions were live than the cap allows (`Cap`). It reopens on the next send.
     SleepCause { Idle, Cap }

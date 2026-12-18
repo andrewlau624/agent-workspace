@@ -546,7 +546,7 @@ pub(crate) mod tests {
 
         // Archiving the child puts its worktree up for removal, once.
         assert!(svc.to_clean().unwrap().is_empty());
-        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1").unwrap();
+        cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         assert_eq!(svc.to_clean().unwrap().len(), 1);
         svc.cleaned(&asked.id).unwrap();
         assert!(svc.to_clean().unwrap().is_empty() && svc.get(&asked.id).unwrap().worktree_removed);
