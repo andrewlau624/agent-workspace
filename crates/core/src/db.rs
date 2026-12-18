@@ -211,6 +211,17 @@ mod tests {
     }
 
     #[test]
+    fn chats_that_exist_when_chat_tidy_arrives_are_not_marked_never_written_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db { path: dir.path().join("t.db"), idle: Arc::default() };
+        db.migrate("core", &CORE_MIGRATIONS[..14]).unwrap();
+        db.conn().unwrap().execute("INSERT INTO sessions (id, harness, origin, state, started_at, updated_at) VALUES ('old', 'claude_code', 'app', 'idle', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')", []).unwrap();
+        db.migrate("core", CORE_MIGRATIONS).unwrap();
+        let sent: Option<String> = db.conn().unwrap().query_row("SELECT user_sent_at FROM sessions WHERE id = 'old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(sent.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
     fn connections_are_reused_and_open_transactions_are_not() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
