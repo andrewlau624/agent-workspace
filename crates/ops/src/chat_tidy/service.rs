@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use cockpit_core::archive::ArchiveService;
 use cockpit_core::inbox::InboxService;
 use cockpit_core::sessions::{Session, SessionService};
-use cockpit_core::types::{ArchiveReason, InboxState, SessionState, StartedBy};
+use cockpit_core::types::{ArchiveReason, ArchivedBy, InboxState, SessionState, StartedBy};
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
@@ -79,6 +79,25 @@ impl<'a> ChatTidyService<'a> {
         Ok(tidied)
     }
 
+    /// A tracked pull request was reopened: the chats a rule archived because it was done come back. They are found the way
+    /// the sweep judges them (`PlaceService::pull_requests`: links, a child's links, branch, project), not by direct link only.
+    /// One the user archived stays archived. A chat that cannot be read is logged and the rest go on.
+    pub fn restore_for_reopened(&self, pull_request_id: &str) -> Result<Vec<String>> {
+        let mut back = vec![];
+        for session in SessionService::new(self.db).list_archived()?.into_iter().filter(|s| s.archive.as_ref().is_some_and(|a| a.by == ArchivedBy::Rule)) {
+            let restored = self.places.pull_requests(&session.id).and_then(|prs| match prs.iter().any(|pr| pr.id == pull_request_id) {
+                true => ArchiveService::new(self.db).restore_by_rule(&session.id),
+                false => Ok(false),
+            });
+            match restored {
+                Ok(true) => back.push(session.id),
+                Ok(false) => {}
+                Err(e) => self.db.log_error("chat_tidy.restore", &format!("{}: {e:#}", session.id)),
+            }
+        }
+        Ok(back)
+    }
+
     fn reason(&self, session: &Session, now: DateTime<Utc>, days: u32) -> Result<Option<ArchiveReason>> {
         let updated = DateTime::parse_from_rfc3339(&session.updated_at).with_context(|| format!("updated_at `{}`", session.updated_at))?;
         let stale = now.signed_duration_since(updated) >= Duration::days(days.into());
@@ -105,7 +124,6 @@ mod tests {
     use super::*;
     use crate::test_db;
     use cockpit_core::archive::Archivable;
-    use cockpit_core::types::ArchivedBy;
     use cockpit_core::inbox::NewInboxItem;
     use cockpit_core::lifecycle::{Retry, SessionLifecycle, Stop};
     use cockpit_core::session_links::{LinkSource, SessionLinkService};
@@ -218,6 +236,25 @@ mod tests {
         ArchiveService::new(&rig.db).archive(Archivable::Session, "kid", ArchivedBy::User, None).unwrap();
         assert!(!ArchiveService::new(&rig.db).archive_by_rule("kid", reason).unwrap());
         assert_eq!(rig.archived("kid"), Some((ArchivedBy::User, None)));
+    }
+
+    #[test]
+    fn a_reopened_pull_request_brings_back_the_chats_that_reach_it_the_way_the_sweep_did() {
+        let rig = Rig::new();
+        // The parent acts on the pull request only through its child's link: the sweep sees it, a direct-link lookup does not.
+        rig.chat("parent", SessionState::Idle, StartedBy::User, None);
+        let row = LaunchedRow { id: "kid", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: rig.dir.path().to_str().unwrap(), model: None, title: None, work_item_id: None, workspace_id: None, repo: None, branch: None, parent_session_id: Some("parent"), started_by: StartedBy::Child };
+        SessionService::write_launched(&rig.db.conn().unwrap(), &row).unwrap();
+        rig.pr("kid", 1, UpstreamState::Merged);
+        rig.chat("mine", SessionState::Idle, StartedBy::User, None);
+        SessionLinkService::new(&rig.db).record("mine", "https://github.com/o/app/pull/1", LinkSource::Transcript, None).unwrap();
+        ArchiveService::new(&rig.db).archive(Archivable::Session, "mine", ArchivedBy::User, None).unwrap();
+        assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 1);
+        assert_eq!(rig.archived("parent").map(|a| a.0), Some(ArchivedBy::Rule));
+
+        rig.db.conn().unwrap().execute("UPDATE work_items SET upstream_state = 'open' WHERE id = 'pr1'", []).unwrap();
+        assert_eq!(rig.tidy().restore_for_reopened("pr1").unwrap(), ["parent"]);
+        assert_eq!((rig.archived("parent"), rig.archived("mine").map(|a| a.0)), (None, Some(ArchivedBy::User)));
     }
 
     #[test]

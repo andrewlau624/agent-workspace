@@ -1,5 +1,6 @@
 use super::store::{CacheRow, CheckRow, GithubStore, ItemUpsert};
 use super::types::{GithubApi, GithubEvent, GithubEventKind, NewGithubEvent, PrMerge, SyncReport, AGENT_MARKER};
+use crate::chat_tidy::ChatTidyService;
 use crate::config::{Config, GithubConfig};
 use crate::repos::RepoService;
 use crate::work_items::store::WorkItemStore;
@@ -8,7 +9,6 @@ use crate::work_items::WorkItemService;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use cockpit_core::archive::{Archivable, ArchiveService};
-use cockpit_core::session_links::SessionLinkService;
 use cockpit_core::Db;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -290,9 +290,7 @@ impl<'a> GithubService<'a> {
             // A chat the chat tidy archived because this pull request was done is back at work (`ChatTidyService`); one the
             // user archived stays archived.
             if seen.is_pr && seen.state == UpstreamState::Open {
-                for link in SessionLinkService::new(self.db).of_pull_request(repo, seen.number)? {
-                    ArchiveService::new(self.db).restore_by_rule(&link.session_id)?;
-                }
+                ChatTidyService::new(self.db, cockpit_core::paths::scratch()).restore_for_reopened(&upserted.id)?;
             }
             if seen.state != UpstreamState::Open {
                 self.store.replace_checks(&upserted.id, &[]).ok();
