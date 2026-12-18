@@ -13,7 +13,7 @@ use crate::routing::windows::RateLimitReport;
 use crate::routing::{ModelFactsService, UsageWindowService};
 use crate::timing::types::TurnTiming;
 use crate::timing::TurnTimingService;
-use crate::types::{AgentEvent, Message, MessageSender, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
+use crate::types::{AgentEvent, Message, MessageSender, Role, PermissionKind, PermissionMode, PermissionRequest, QuestionRequest, Reply, RequestId, SessionId, SessionSummary, StartOpts, UsageKind};
 use anyhow::{Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::lifecycle::{SessionLifecycle, StopRecord};
@@ -58,6 +58,9 @@ pub struct AgentService {
     pending: Mutex<HashMap<String, PendingRequest>>,
     /// Sessions whose names were read from their transcript, with the `updated_at` they had then.
     named: Mutex<HashMap<String, String>>,
+    /// Session id → the uuid of the last assistant message of its running turn, from the live stream: what the transcript must
+    /// have reached before it is read for the turn's last reply.
+    last_assistant: Mutex<HashMap<String, String>>,
     /// (session id, task id) → the output file the session reported when that task ended
     /// (`task_notification`). `task_output` reads only these files.
     task_files: Mutex<HashMap<(String, String), std::path::PathBuf>>,
@@ -125,7 +128,7 @@ impl AgentService {
         if let Some(c) = &claude {
             adapters.insert(Harness::ClaudeCode, c.clone());
         }
-        AgentService { db, adapters, claude, codex: None, pending: Mutex::default(), named: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None, project }
+        AgentService { db, adapters, claude, codex: None, pending: Mutex::default(), named: Mutex::default(), last_assistant: Mutex::default(), task_files: Mutex::default(), processes: Box::new(SystemProcesses), notes: None, project }
     }
 
     /// Gives every session's next turn the news about its project that `notes` reads.
@@ -707,11 +710,14 @@ impl AgentService {
             // What the agent ended the turn with, for "what happened while I was away".
             AgentEvent::Finished { session_id, harness, result: Some(result), .. } if !result.trim().is_empty() => {
                 // A Claude turn's last reply is read from its transcript, by the one rule `refresh_names` uses (the SDK stream has no
-                // typed Stop-hook block, and its `result` is the reply to the hook, not the answer). The turn's own result is the
-                // fallback while the transcript has none, and for the other harnesses.
+                // typed Stop-hook block, and its `result` is the reply to the hook, not the answer). Only once the transcript holds the
+                // turn's last assistant message (by uuid): before that it still ends with the previous turn. Otherwise the turn's own
+                // result is the summary, as for the other harnesses.
+                let reached = self.last_assistant.lock().unwrap().remove(session_id);
                 let from_transcript = match (&self.claude, harness) {
                     (Some(claude), Harness::ClaudeCode) => match claude.names(session_id) {
-                        Ok(names) => names.last_reply,
+                        Ok(names) if names.last_assistant.is_some() && names.last_assistant == reached => names.last_reply,
+                        Ok(_) => None,
                         // Fail-open: the turn's result still becomes the summary.
                         Err(e) => {
                             self.db.log_error("agents.summary", &format!("{session_id}: {e:#}"));
@@ -749,7 +755,12 @@ impl AgentService {
                 Ok(())
             }
             // Connector calls are counted as their messages arrive (`connectors::usage`).
-            AgentEvent::Message { message, .. } => crate::connectors::usage::record_message(&self.db, message),
+            AgentEvent::Message { session_id, message } => {
+                if let (Role::Assistant, Some(uuid)) = (message.role, &message.id) {
+                    self.last_assistant.lock().unwrap().insert(session_id.clone(), uuid.clone());
+                }
+                crate::connectors::usage::record_message(&self.db, message)
+            }
             // A connector that failed to connect is news once per connector (`ConnectorHealthSource`), not per session.
             AgentEvent::Init(_) | AgentEvent::Finished { .. } | AgentEvent::Closed { .. } | AgentEvent::Usage(_) | AgentEvent::Compacted { .. } | AgentEvent::Live { .. } => Ok(()),
         }
@@ -1098,16 +1109,34 @@ mod tests {
         let id = service.start(Harness::ClaudeCode, dir.path(), "research it", StartOpts::default()).await.unwrap();
         let project = dir.path().join("projects").join("-work-app");
         std::fs::create_dir_all(&project).unwrap();
-        let lines = [
-            json!({"type": "user", "uuid": "u1", "cwd": "/work/app", "message": {"content": "research it"}}),
-            json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": "The full report."}]}}),
-            json!({"type": "attachment", "uuid": "h1", "attachment": {"type": "hook_blocking_error", "hookEvent": "Stop", "blockingError": {"blockingError": "tests fail", "command": "verify"}}}),
-            json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": "The hook failure is unrelated."}]}}),
+        let line = |l: serde_json::Value| l.to_string();
+        let first_turn = [
+            line(json!({"type": "user", "uuid": "u0", "cwd": "/work/app", "message": {"content": "earlier"}})),
+            line(json!({"type": "assistant", "uuid": "a0", "message": {"content": [{"type": "text", "text": "The previous turn's answer."}]}})),
         ];
-        std::fs::write(project.join(format!("{id}.jsonl")), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        let rest = [
+            line(json!({"type": "user", "uuid": "u1", "message": {"content": "research it"}})),
+            line(json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": "The full report."}]}})),
+            line(json!({"type": "attachment", "uuid": "h1", "attachment": {"type": "hook_blocking_error", "hookEvent": "Stop", "blockingError": {"blockingError": "tests fail", "command": "verify"}}})),
+            line(json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": "The hook failure is unrelated."}]}})),
+        ];
+        let path = project.join(format!("{id}.jsonl"));
         SessionService::new(&db).seen(&SessionSeen { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some("/work/app"), transcript_path: None }).unwrap();
-        service.apply(&AgentEvent::Finished { session_id: id.clone(), harness: Harness::ClaudeCode, ok: true, result: Some("The hook failure is unrelated.".into()), error: None, failure: None }).unwrap();
-        assert_eq!(SessionService::new(&db).get(&id).unwrap().unwrap().summary.as_deref(), Some("The full report."));
+        let assistant = |uuid: &str| AgentEvent::Message { session_id: id.clone(), message: Message { id: Some(uuid.into()), session_id: id.clone(), role: Role::Assistant, blocks: vec![crate::types::Block::Text { text: "x".into() }], timestamp: None } };
+        let finished = AgentEvent::Finished { session_id: id.clone(), harness: Harness::ClaudeCode, ok: true, result: Some("The hook failure is unrelated.".into()), error: None, failure: None };
+        let summary = || SessionService::new(&db).get(&id).unwrap().unwrap().summary;
+
+        // The transcript is not flushed yet (it still ends with the previous turn): the turn's own result, never the previous turn's reply.
+        std::fs::write(&path, first_turn.join("\n") + "\n").unwrap();
+        service.apply(&assistant("a2")).unwrap();
+        service.apply(&finished).unwrap();
+        assert_eq!(summary().as_deref(), Some("The hook failure is unrelated."));
+
+        // Flushed up to the turn's last message: the rule on the transcript gives the answer before the block.
+        std::fs::write(&path, [first_turn.as_slice(), rest.as_slice()].concat().join("\n") + "\n").unwrap();
+        service.apply(&assistant("a2")).unwrap();
+        service.apply(&finished).unwrap();
+        assert_eq!(summary().as_deref(), Some("The full report."));
     }
 
     #[tokio::test]

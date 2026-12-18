@@ -108,8 +108,11 @@ pub struct Names {
     /// Claude Code's own title: the user's `/rename`, else the generated one, else a compaction summary.
     pub title: Option<String>,
     pub first_prompt: Option<String>,
-    /// The last thing the agent said, trimmed to a couple of lines.
+    /// The last thing the agent said, trimmed to a couple of lines. After a blocking `Stop` hook the answer stays what
+    /// was said before the block; with nothing said before it, the reply to the hook is the answer.
     pub last_reply: Option<String>,
+    /// The uuid of the last assistant record, whatever it held: which message the transcript has been written up to.
+    pub last_assistant: Option<String>,
 }
 
 const LAST_REPLY_CHARS: usize = 280;
@@ -119,8 +122,11 @@ struct Scan {
     title: Option<String>,
     custom_title: bool,
     last_reply: Option<String>,
-    /// A `Stop` hook blocked the turn and the agent has not worked since: what it says next answers the hook, not the user.
+    /// A `Stop` hook blocked the turn and the agent has not worked since.
     stop_blocked: bool,
+    /// The agent has said something in this turn (since the last prompt): the reply to a block is then not the answer.
+    turn_answered: bool,
+    last_assistant: Option<String>,
     first_prompt: Option<String>,
     cwd: Option<String>,
     branch: Option<String>,
@@ -166,13 +172,19 @@ fn scan_summary(path: &Path, len: u64) -> Result<Scan> {
                     scan.first_prompt = Some(truncate(&typed.join(" ").split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
                 }
             }
+            if m.role == Role::Assistant {
+                scan.last_assistant = m.id.clone().or(scan.last_assistant.take());
+            }
             if m.blocks.iter().any(|b| matches!(b, Block::StopHookBlock { .. })) {
                 scan.stop_blocked = true;
-            } else if m.blocks.iter().any(|b| matches!(b, Block::ToolCall { .. })) || (m.role == Role::User && !said.trim().is_empty()) {
+            } else if m.blocks.iter().any(|b| matches!(b, Block::ToolCall { .. })) {
                 scan.stop_blocked = false;
+            } else if m.role == Role::User && !said.trim().is_empty() {
+                (scan.stop_blocked, scan.turn_answered) = (false, false);
             }
-            if m.role == Role::Assistant && !said.trim().is_empty() && !scan.stop_blocked {
+            if m.role == Role::Assistant && !said.trim().is_empty() && !(scan.stop_blocked && scan.turn_answered) {
                 scan.last_reply = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), LAST_REPLY_CHARS));
+                scan.turn_answered = true;
             }
         }
     };
@@ -207,7 +219,7 @@ pub fn first_prompt(path: &Path) -> Result<Option<String>> {
 
 pub fn names(path: &Path) -> Result<Names> {
     let scan = scan_summary(path, std::fs::metadata(path)?.len())?;
-    Ok(Names { title: scan.title, first_prompt: scan.first_prompt, last_reply: scan.last_reply })
+    Ok(Names { title: scan.title, first_prompt: scan.first_prompt, last_reply: scan.last_reply, last_assistant: scan.last_assistant })
 }
 
 /// Every displayable message in a transcript, in file order.
@@ -1137,6 +1149,22 @@ mod tests {
         assert_eq!(names(&path).unwrap().last_reply.as_deref(), Some("The report Standardize on shadcn."));
         // A Stop hook that ran without blocking is not a message.
         assert!(parse_line(r#"{"type":"attachment","uuid":"h","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#, "s").is_none());
+    }
+
+    #[test]
+    fn with_nothing_said_before_a_blocking_stop_hook_the_reply_to_it_is_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"do it"}}"#,
+            r#"{"type":"attachment","uuid":"h1","attachment":{"type":"hook_blocking_error","hookEvent":"Stop","blockingError":{"blockingError":"no","command":"v"}}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Reply."}]}}"#,
+            r#"{"type":"attachment","uuid":"h2","attachment":{"type":"hook_blocking_error","hookEvent":"Stop","blockingError":{"blockingError":"again","command":"v"}}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Second reply."}]}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let names = names(&path).unwrap();
+        assert_eq!((names.last_reply.as_deref(), names.last_assistant.as_deref()), (Some("Reply."), Some("a2")));
     }
 
     #[test]
