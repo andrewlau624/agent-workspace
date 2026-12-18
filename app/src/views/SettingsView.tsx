@@ -100,7 +100,7 @@ function FinishedChatsGroup({ fail }: { fail: (e: unknown) => void }) {
           items={choices.map((n) => ({ label: archiveAfterLabel(n), checked: days.data === n, onSelect: () => put(n) }))}
         />
       </div>
-      <p className="set-note">Side chats archive once their PR merges if you never wrote to them; other chats after the days above with no activity. Archived chats stay in search and Archive. Writing to one brings it back.</p>
+      <p className="set-note">Side chats archive once their PR merges if you never wrote to them; other chats after that many days without activity. Archived chats stay in search and Archive. Writing to one brings it back.</p>
     </section>
   );
 }
