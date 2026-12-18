@@ -701,8 +701,22 @@ impl AgentService {
                 Ok(())
             }
             // What the agent ended the turn with, for "what happened while I was away".
-            AgentEvent::Finished { session_id, result: Some(result), .. } if !result.trim().is_empty() => {
-                let line = crate::claude::transcript::truncate(&result.split_whitespace().collect::<Vec<_>>().join(" "), 280);
+            AgentEvent::Finished { session_id, harness, result: Some(result), .. } if !result.trim().is_empty() => {
+                // A Claude turn's last reply is read from its transcript, by the one rule `refresh_names` uses (the SDK stream has no
+                // typed Stop-hook block, and its `result` is the reply to the hook, not the answer). The turn's own result is the
+                // fallback while the transcript has none, and for the other harnesses.
+                let from_transcript = match (&self.claude, harness) {
+                    (Some(claude), Harness::ClaudeCode) => match claude.names(session_id) {
+                        Ok(names) => names.last_reply,
+                        // Fail-open: the turn's result still becomes the summary.
+                        Err(e) => {
+                            self.db.log_error("agents.summary", &format!("{session_id}: {e:#}"));
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                let line = from_transcript.unwrap_or_else(|| crate::claude::transcript::truncate(&result.split_whitespace().collect::<Vec<_>>().join(" "), 280));
                 SessionService::new(&self.db).set_derived(session_id, &Derived { summary: Some(line), ..Default::default() })
             }
             // The session's cost and context window as of this turn, for when it is no longer live.
@@ -1072,6 +1086,24 @@ mod tests {
         let row = sessions.get("term-1").unwrap().unwrap();
         assert_eq!((row.title, row.summary.as_deref()), (None, Some("The session lookup runs twice per request.")));
         assert_eq!(db.conn().unwrap().query_row("SELECT first_prompt FROM sessions WHERE id = 'term-1'", [], |r| r.get::<_, String>(0)).unwrap(), "why is the login slow");
+    }
+
+    #[tokio::test]
+    async fn a_finished_turn_a_stop_hook_blocked_keeps_the_answer_before_the_block_as_its_summary() {
+        let (service, _peer, dir, db) = service();
+        let id = service.start(Harness::ClaudeCode, dir.path(), "research it", StartOpts::default()).await.unwrap();
+        let project = dir.path().join("projects").join("-work-app");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "cwd": "/work/app", "message": {"content": "research it"}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": "The full report."}]}}),
+            json!({"type": "attachment", "uuid": "h1", "attachment": {"type": "hook_blocking_error", "hookEvent": "Stop", "blockingError": {"blockingError": "tests fail", "command": "verify"}}}),
+            json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": "The hook failure is unrelated."}]}}),
+        ];
+        std::fs::write(project.join(format!("{id}.jsonl")), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        SessionService::new(&db).seen(&SessionSeen { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some("/work/app"), transcript_path: None }).unwrap();
+        service.apply(&AgentEvent::Finished { session_id: id.clone(), harness: Harness::ClaudeCode, ok: true, result: Some("The hook failure is unrelated.".into()), error: None, failure: None }).unwrap();
+        assert_eq!(SessionService::new(&db).get(&id).unwrap().unwrap().summary.as_deref(), Some("The full report."));
     }
 
     #[tokio::test]
