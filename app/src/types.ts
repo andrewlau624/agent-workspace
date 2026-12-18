@@ -612,6 +612,7 @@ export interface SyncReport {
   work_items: number;
   new_events: number;
   ignored_own: number; // dropped by the loop guard
+  pr_state_changes: number; // pull requests that opened, merged, closed or reopened: what chat tidy reads
   errors: string[]; // repos whose sync failed, as `owner/name: why`
 }
 

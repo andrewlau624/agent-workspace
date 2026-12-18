@@ -865,7 +865,7 @@ export const mock: Backend = {
   githubSync: async () => {
     await delay(null, 500);
     repos = repos.map((r) => ({ ...r, last_synced_at: nowIso(), last_ok_at: nowIso(), last_error: null }));
-    return { repos: repos.length, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0, errors: [] };
+    return { repos: repos.length, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0, pr_state_changes: 0, errors: [] };
   },
   workspacesList: (itemId) => delay(state.workspaces.filter((w) => !itemId || w.work_item_id === itemId)),
   workspaceCreate: async (req) => {

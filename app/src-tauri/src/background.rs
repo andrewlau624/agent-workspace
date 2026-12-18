@@ -84,6 +84,7 @@ pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
         let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db, retry_app, github_app) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone(), app.clone(), app.clone());
         let warmed = AtomicBool::new(false);
+        let sweeps = cockpit_ops::chat_tidy::SweepSchedule::default();
         let (setup_db, setup_started) = (db.clone(), AtomicBool::new(false));
         [
             Job::new("retry", RETRY_EVERY, Duration::ZERO, move || crate::agents::retry_due(&retry_app)),
@@ -100,10 +101,13 @@ pub fn spawn(app: AppHandle, db: Db) {
                 if let Err(e) = crate::chat_links::refresh(&github_db) {
                     github_db.log_error("app.chat_links", &format!("{e:#}"));
                 }
-                crate::ops::github_poll(&github_db)?;
-                // Their pull requests' states are fresh now: archive the chats that are finished.
-                if let Err(e) = crate::ops::chat_tidy(&github_db) {
-                    github_db.log_error("app.chat_tidy", &format!("{e:#}"));
+                let synced = crate::ops::github_poll(&github_db)?;
+                // Their pull requests' states are fresh now: archive the chats that are finished, when one changed state
+                // (and once an hour, for the chats that only went quiet), not on every tick.
+                if sweeps.due(&synced, std::time::Instant::now()) {
+                    if let Err(e) = crate::ops::chat_tidy(&github_db) {
+                        github_db.log_error("app.chat_tidy", &format!("{e:#}"));
+                    }
                 }
                 crate::check_watches::settle_now(&github_app, &github_db)
             }),

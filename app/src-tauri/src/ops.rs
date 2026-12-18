@@ -225,9 +225,9 @@ fn start_due(db: &Db, host: Option<AppMessenger>) -> anyhow::Result<()> {
 }
 
 /// One GitHub sync of the linked repos (none linked: does nothing). Waits on `gh`.
-pub fn github_poll(db: &Db) -> anyhow::Result<()> {
+pub fn github_poll(db: &Db) -> anyhow::Result<SyncReport> {
     // A repo that failed is on the Repositories screen (github_status); the loop goes on.
-    GithubService::new(db, &GhCli, &Config::load()?).sync(Utc::now()).map(|_| ())
+    GithubService::new(db, &GhCli, &Config::load()?).sync(Utc::now())
 }
 
 /// Archives the finished chats the tidy rules cover (`ChatTidyService::sweep`). Run after a GitHub sync, so the pull

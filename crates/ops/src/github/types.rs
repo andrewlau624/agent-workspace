@@ -79,6 +79,9 @@ pub struct SyncReport {
     pub new_events: usize,
     /// Events dropped by the loop guard (authored by you or carrying the agent marker).
     pub ignored_own: usize,
+    /// Tracked pull requests whose state changed (opened, merged, closed, reopened): what chat tidy's rules read.
+    #[serde(default)]
+    pub pr_state_changes: usize,
     /// Repos whose sync failed, as `owner/name: why`. The other repos were still synced.
     #[serde(default)]
     pub errors: Vec<String>,

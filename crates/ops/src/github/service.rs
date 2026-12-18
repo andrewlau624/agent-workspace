@@ -263,6 +263,9 @@ impl<'a> GithubService<'a> {
                 UpstreamState::Closed => GithubEventKind::Closed,
                 UpstreamState::Open => GithubEventKind::Reopened,
             };
+            if seen.is_pr {
+                self.report.borrow_mut().pr_state_changes += 1;
+            }
             let occurred_at = seen.closed_at.clone().filter(|_| seen.state != UpstreamState::Open).unwrap_or_else(|| seen.updated_at.clone());
             self.emit(ctx, NewGithubEvent {
                 key: format!("state:{repo}:{}:{}:{occurred_at}", seen.number, seen.state),
@@ -783,7 +786,7 @@ mod tests {
         let mut theirs = json!({ "number": 9, "title": "Theirs", "state": "closed", "html_url": "https://github.com/o/n/pull/9", "user": { "login": "ann" }, "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "closed_at": "2026-02-02T01:00:00Z", "pull_request": { "merged_at": null } });
         api.set("repos/o/n/issues/9", theirs.clone());
         let report = svc.sync(at("2026-02-03T00:00:00Z")).unwrap();
-        assert_eq!((report.work_items, report.new_events), (1, 2));
+        assert_eq!((report.work_items, report.new_events, report.pr_state_changes), (1, 2, 2));
         assert_eq!((status(5), status(9)), ("merged".to_owned(), "closed".to_owned()));
         assert_eq!(status(3), "open", "the project of issue 3 holds the merged pull request and the issue, which is still open");
         assert_eq!((archived(3), archived(9)), (false, false), "a project whose work is all merged or closed is finished, but stays listed until it is archived (by the user, or by the app a week on)");
