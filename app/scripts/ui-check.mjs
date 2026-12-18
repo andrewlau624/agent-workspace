@@ -8,6 +8,8 @@ import { webkit } from "playwright-core";
 
 const PORT = 1599;
 const QUICK = process.argv.includes("--quick");
+// How long a click path waits for each element to appear before reporting it missing.
+const STEP_WAIT_MS = 5000;
 const SIZES = QUICK ? [[1440, 900]] : [[1280, 800], [1440, 900], [1728, 1117]];
 const THEMES = QUICK ? ["light"] : ["light", "dark"];
 const SCREENS = [
@@ -322,16 +324,20 @@ async function main() {
             await page.waitForTimeout(700);
             // `a >> b`: click a, then b (a panel's tab once the panel is open).
             let clicked = false;
+            // Each step waits for its element (a menu renders late on a slow CI runner) instead of a fixed sleep.
             for (const step of what.split(" >> ")) {
-              clicked = await page.evaluate((what) => {
+              clicked = await page.waitForFunction((what) => {
                 const el = what.startsWith("text:") ? [...document.querySelectorAll("button, [role=button]")].find((b) => b.textContent.trim().startsWith(what.slice(5))) : document.querySelector(what);
                 const target = el?.closest("button, a") ?? el;
                 if (!target) return false;
                 target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
                 return true;
-              }, step);
+              }, step, { timeout: STEP_WAIT_MS, polling: 100 }).then(() => true, (e) => {
+                if (e.name !== "TimeoutError") throw e;
+                return false;
+              });
               if (!clicked) break;
-              await page.waitForTimeout(800);
+              await page.waitForTimeout(300);
             }
             if (!clicked && side === "closed" && what.includes("side-lists")) continue;
             if (!clicked) { found.push({ cls: "missing", at: `${w}x${h} ${theme} side-${side} ${name}`, msg: `nothing to click: ${what}` }); continue; }
