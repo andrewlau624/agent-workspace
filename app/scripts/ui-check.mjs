@@ -19,6 +19,7 @@ const SCREENS = [
   ["wiki", "#/item/wi-431/wiki"],
   ["session", "#/session/ses-retry"],
   ["session-background-chat", "#/session/ses-chat-bg"],
+  ["session-stop-hook", "#/session/ses-hook"],
   ["automations", "#/automations"],
   ["settings", "#/settings"],
   ["settings-appearance", "#/settings/appearance"],

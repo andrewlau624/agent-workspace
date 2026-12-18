@@ -119,6 +119,8 @@ struct Scan {
     title: Option<String>,
     custom_title: bool,
     last_reply: Option<String>,
+    /// A `Stop` hook blocked the turn and the agent has not worked since: what it says next answers the hook, not the user.
+    stop_blocked: bool,
     first_prompt: Option<String>,
     cwd: Option<String>,
     branch: Option<String>,
@@ -164,7 +166,12 @@ fn scan_summary(path: &Path, len: u64) -> Result<Scan> {
                     scan.first_prompt = Some(truncate(&typed.join(" ").split_whitespace().collect::<Vec<_>>().join(" "), SUMMARY_CHARS));
                 }
             }
-            if m.role == Role::Assistant && !said.trim().is_empty() {
+            if m.blocks.iter().any(|b| matches!(b, Block::StopHookBlock { .. })) {
+                scan.stop_blocked = true;
+            } else if m.blocks.iter().any(|b| matches!(b, Block::ToolCall { .. })) || (m.role == Role::User && !said.trim().is_empty()) {
+                scan.stop_blocked = false;
+            }
+            if m.role == Role::Assistant && !said.trim().is_empty() && !scan.stop_blocked {
                 scan.last_reply = Some(truncate(&said.split_whitespace().collect::<Vec<_>>().join(" "), LAST_REPLY_CHARS));
             }
         }
@@ -649,7 +656,7 @@ fn parse_record_in(record: &Value, session_id: &str, subagent: bool) -> Option<M
                 timestamp: text("timestamp"),
             });
         }
-        "attachment" => return queued_prompt(record, session_id),
+        "attachment" => return queued_prompt(record, session_id).or_else(|| stop_hook_block(record, session_id)),
         _ => return None, // system, api-request, queue-operation, file-history-snapshot, ...
     };
     let flag = |k: &str| record.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -666,6 +673,25 @@ fn parse_record_in(record: &Value, session_id: &str, subagent: bool) -> Option<M
         session_id: text("sessionId").unwrap_or_else(|| session_id.to_owned()),
         role,
         blocks,
+        timestamp: text("timestamp"),
+    })
+}
+
+/// A `Stop` hook that refused to let the turn end: Claude Code records it as a `hook_blocking_error` attachment
+/// (and a `stop_hook_summary` system record, which carries nothing more the UI needs).
+fn stop_hook_block(record: &Value, session_id: &str) -> Option<Message> {
+    let attachment = record.get("attachment")?;
+    if attachment.get("type")?.as_str()? != "hook_blocking_error" || attachment.get("hookEvent")?.as_str()? != "Stop" {
+        return None;
+    }
+    let error = attachment.get("blockingError")?;
+    let field = |k: &str| error.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let text = |k: &str| record.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(Message {
+        id: text("uuid"),
+        session_id: text("sessionId").unwrap_or_else(|| session_id.to_owned()),
+        role: Role::System,
+        blocks: vec![Block::StopHookBlock { command: field("command"), reason: field("blockingError") }],
         timestamp: text("timestamp"),
     })
 }
@@ -1082,6 +1108,43 @@ mod tests {
         ] {
             assert!(parse_line(line, "s").is_none(), "{line}");
         }
+    }
+
+    /// The turn shape of a research report followed by a blocking `Stop` hook and the agent's reply to it.
+    fn stop_blocked_transcript(worked_after: bool) -> String {
+        let mut lines = vec![
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"research it"}}"#.to_owned(),
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"The report\n\nStandardize on shadcn."}]}}"#.to_owned(),
+            r#"{"type":"attachment","uuid":"h1","parentUuid":"a1","timestamp":"2026-12-18T22:12:16.404Z","attachment":{"type":"hook_blocking_error","hookName":"Stop","hookEvent":"Stop","blockingError":{"blockingError":"verify fails (exit 127)","command":"python3 verify.py"}}}"#.to_owned(),
+            r#"{"type":"system","uuid":"h2","parentUuid":"h1","subtype":"stop_hook_summary","hookErrors":["verify fails (exit 127)"]}"#.to_owned(),
+        ];
+        if worked_after {
+            lines.push(r#"{"type":"assistant","uuid":"a2","parentUuid":"h2","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test"}}]}}"#.to_owned());
+        }
+        lines.push(r#"{"type":"assistant","uuid":"a3","parentUuid":"h2","message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"The hook failure is unrelated: jest is not installed."}]}}"#.to_owned());
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_blocking_stop_hook_is_a_system_message_and_leaves_the_answer_before_it_as_the_last_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, stop_blocked_transcript(false)).unwrap();
+        let messages = read_messages(&path).unwrap();
+        let blocked: Vec<_> = messages.iter().filter(|m| m.role == Role::System).collect();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].blocks, vec![Block::StopHookBlock { command: "python3 verify.py".into(), reason: "verify fails (exit 127)".into() }]);
+        assert_eq!(names(&path).unwrap().last_reply.as_deref(), Some("The report Standardize on shadcn."));
+        // A Stop hook that ran without blocking is not a message.
+        assert!(parse_line(r#"{"type":"attachment","uuid":"h","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#, "s").is_none());
+    }
+
+    #[test]
+    fn work_after_a_blocking_stop_hook_makes_what_follows_the_last_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, stop_blocked_transcript(true)).unwrap();
+        assert_eq!(names(&path).unwrap().last_reply.as_deref(), Some("The hook failure is unrelated: jest is not installed."));
     }
 
     #[test]

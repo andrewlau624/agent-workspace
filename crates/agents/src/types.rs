@@ -134,6 +134,9 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ToolDetail>,
     },
+    /// A `Stop` hook refused to let the agent end its turn (`hook_blocking_error`): `reason` is the feedback it gave
+    /// the agent, which then continued. A system message; what the agent said before it is still the turn's answer.
+    StopHookBlock { command: String, reason: String },
 }
 
 text_enum!(TodoStatus { Pending, InProgress, Completed });

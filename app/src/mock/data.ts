@@ -76,6 +76,8 @@ export const sessions: Session[] = [
   s({ id: "ses-release-ci", state: "working", title: "Wait for CI on the release branch", workspace_id: "ws-scratch", cwd: "~/code/console", repo: "acme/console", branch: "release/2.4", started_at: ago(25), updated_at: ago(12), running_call: { tool_use_id: "toolu-watch", tool: "Bash", summary: "gh run watch 9142 --exit-status", started_at: ago(12) } }),
   s({ id: "ses-bench", started_by: "cli", state: "working", title: "Benchmark JSON parsers", harness: "opencode", model: "opencode-go/qwen3-coder", workspace_id: "ws-scratch", cwd: "~/code/scratch/bench", started_at: ago(18), updated_at: ago(1) }),
   s({ id: "ses-feedback", started_by: "automation", parent_session_id: "ses-dark", state: "working", title: "PR feedback on #88", origin: "workflow", work_item_id: "wi-88", workspace_id: "ws-88", cwd: "~/code/console.wt/88-dark-tokens", repo: "acme/console", branch: "feat/dark-tokens", started_at: ago(3), updated_at: ago(0) }),
+  // A research report, then a Stop hook that blocked the turn and the agent's reply to it: the report is the answer.
+  s({ id: "ses-hook", state: "idle", title: "Standardize the component library", cwd: "~/code/console", repo: "acme/console", branch: "main", summary: "Standardize on shadcn/ui on one shared set of design tokens, shared through a private registry.", started_at: ago(50), updated_at: ago(40) }),
   s({ id: "ses-term", started_by: "terminal", state: "idle", title: "Rebase onto main", origin: "terminal", cwd: "~/code/ledger-api", repo: "acme/ledger-api", branch: "main", started_at: ago(7 * H), updated_at: ago(52) }),
   s({ id: "ses-chat-bg", state: "background", title: "Cleanup the scratch notes", updated_at: ago(9), background_tasks: [{ task_id: "bg-sed", description: "sed -i '' 's|const sec = process.env.SECTION_NAME_DEFAULT|const sec = readSection(process.env)|' src/lib/**/*.ts", task_type: "local_bash", parent_task_id: null, started_at: ago(9) }] }),
   s({ id: "ses-regex", started_by: null, sleep: { cause: "idle", since: ago(24 * H) }, state: "idle", changed_since_seen: true, cwd: null, started_at: ago(26 * H), updated_at: ago(25 * H) }),
@@ -382,7 +384,7 @@ flowchart LR
 
 // ───────── transcripts ─────────
 
-type Step = { role: Message["role"] | "tool"; text?: string; tool?: [name: string, summary: string, output: string, ok?: boolean] };
+type Step = { role: Message["role"] | "tool"; text?: string; tool?: [name: string, summary: string, output: string, ok?: boolean]; stopHook?: [command: string, reason: string] };
 
 const retryScript: Step[] = [
   { role: "user", text: "Jobs disappear from the retry queue whenever Redis blips. Issue #412 has a repro. Find out why and fix it." },
@@ -394,6 +396,15 @@ const retryScript: Step[] = [
   { role: "tool", tool: ["Bash", "bun test src/queue/worker.test.ts", "bun test v1.3.14\n\n src/queue/worker.test.ts:\n ✓ polls in batches of 50\n ✗ re-enqueues the batch on reconnect\n   expected 50 jobs, received 0\n\n 1 pass, 1 fail", false] },
   { role: "assistant", text: "The new test fails the way the issue describes: 50 jobs in, 0 after reconnect. There are three reasonable fixes and they differ in what consumers must tolerate, so I've put the choice in your inbox:\n\n1. Re-enqueue the batch (at-least-once)\n2. Persist a cursor and resume\n3. Keep dropping, but log and alert\n\nI'll wait for your answer before changing `reset()`." },
   { role: "assistant", text: "While you decide, here is what each part of the fix touches:\n\n| Part | What changes |\n|---|---|\n| **launcher** | One way to start every session and one saved launch record, so resume and fork keep their settings; each harness declares what it supports. |\n| **lifecycle** | Stop records with a cause and a time, retries timed from the data, and a resume note on the agent's next turn with late answers and queued messages. |\n| **work-actions** | Start says what it is for, one Address button everywhere, and a finish step on merge that cleans up `~/code/ledger-api.wt/412-retry-queue`. |" },
+];
+
+const hookScript: Step[] = [
+  { role: "user", text: "Look across our frontend repos and recommend one component library to standardize on." },
+  { role: "tool", tool: ["Bash", "gh repo clone acme/console", "Cloning into 'console'..."] },
+  { role: "tool", tool: ["Grep", "@radix-ui in */package.json", "console/package.json:21:    \"@radix-ui/react-dialog\": \"^1.1.2\""] },
+  { role: "assistant", text: "# Standardizing the component library\n\n**Verdict:** standardize on shadcn/ui built on Radix, styled by one shared set of design tokens, and share it through a private registry rather than a compiled package.\n\n- Eight of the 12 repos already copy in shadcn components.\n- The real divergence is in the tokens (colours, fonts, radius), not in the choice of library.\n- No shared UI package exists today." },
+  { role: "system", stopHook: ["python3 ~/.claude/hooks/verify.py", "verify: `npm test --silent` fails after your edits (exit 127). Fix it if your change caused it; if it is unrelated and pre-existing, say so in your final answer.\n\nsh: jest: command not found"] },
+  { role: "assistant", text: "I made no edits, so the failing `npm test` is not from this work: this checkout has no `node_modules`, so `jest` is not installed." },
 ];
 
 const generic: Step[] = [
@@ -422,7 +433,9 @@ function longScript(turns: number): Step[] {
 
 /** A scripted tool step becomes an assistant message holding the call and its result. */
 function message(id: string, sessionId: string, timestamp: string, st: Step): Message {
-  const blocks: Message["blocks"] = st.tool
+  const blocks: Message["blocks"] = st.stopHook
+    ? [{ type: "stop_hook_block", command: st.stopHook[0], reason: st.stopHook[1] }]
+    : st.tool
     ? [
         { type: "tool_call", id: `${id}-call`, name: st.tool[0], input_summary: st.tool[1], input: {} },
         { type: "tool_result", tool_call_id: `${id}-call`, text: st.tool[2], is_error: st.tool[3] === false },
@@ -438,6 +451,7 @@ function build(sessionId: string, steps: Step[], startMin: number): Message[] {
 
 export function transcriptFor(sessionId: string): Message[] {
   if (sessionId === "ses-retry") return build(sessionId, retryScript, 96);
+  if (sessionId === "ses-hook") return build(sessionId, hookScript, 50);
   if (sessionId === "ses-dark") return build(sessionId, longScript(450), 42);
   return build(sessionId, generic, 30);
 }

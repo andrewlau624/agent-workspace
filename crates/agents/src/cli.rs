@@ -938,6 +938,7 @@ fn print_message(m: &Message) {
             Block::ToolResult { text, is_error, .. } => {
                 println!("[tool {}] {}\n", if *is_error { "error" } else { "result" }, crate::claude::transcript::truncate(&text.replace('\n', " "), 200))
             }
+            Block::StopHookBlock { reason, .. } => println!("[stop hook blocked] {}\n", crate::claude::transcript::truncate(&reason.replace('\n', " "), 200)),
         }
     }
 }

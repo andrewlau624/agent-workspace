@@ -23,6 +23,42 @@ describe("buildRows", () => {
   });
 });
 
+describe("a turn a Stop hook blocked", () => {
+  const block: Message["blocks"][number] = { type: "stop_hook_block", command: "python3 verify.py", reason: "npm test fails (exit 127)\n\nsh: jest: command not found" };
+  const turn = (after: Message[]): Message[] => [
+    msg("u1", "user", 0, [{ type: "text", text: "Research it" }]),
+    msg("a1", "assistant", 1, [{ type: "tool_call", id: "c1", name: "Bash", input_summary: "", input: { command: "git clone x" } }]),
+    msg("r1", "user", 2, [{ type: "tool_result", tool_call_id: "c1", text: "ok", is_error: false }]),
+    msg("a2", "assistant", 3, [{ type: "text", text: "The full report." }]),
+    msg("h1", "system", 4, [block]),
+    ...after,
+  ];
+  test("the report stays the answer and the exchange trails it as a note holding the agent's reply", () => {
+    const { rows } = buildRows(turn([msg("a3", "assistant", 5, [{ type: "thinking", text: "unrelated" }, { type: "text", text: "The hook failure is unrelated." }])]), new Map(), false);
+    expect(kinds(rows)).toEqual(["user", "work", "text", "hook"]);
+    expect(rows[2]).toMatchObject({ kind: "text", text: "The full report." });
+    expect(rows[3]).toMatchObject({ kind: "hook", reply: "The hook failure is unrelated." });
+    expect((rows[1] as Extract<Row, { kind: "work" }>).steps.map((s) => s.kind)).toEqual(["call"]);
+  });
+  test("before the agent replies, the note stands without one", () => {
+    expect(buildRows(turn([]), new Map(), false).rows[3]).toMatchObject({ kind: "hook", reply: null });
+  });
+  test("work after the block folds the report and the exchange into the turn, and what follows is the answer", () => {
+    const { rows } = buildRows(
+      turn([
+        msg("a3", "assistant", 5, [{ type: "tool_call", id: "c2", name: "Bash", input_summary: "", input: { command: "npm test" } }]),
+        msg("r2", "user", 6, [{ type: "tool_result", tool_call_id: "c2", text: "pass", is_error: false }]),
+        msg("a4", "assistant", 7, [{ type: "text", text: "Fixed and tests pass." }]),
+      ]),
+      new Map(),
+      false,
+    );
+    expect(kinds(rows)).toEqual(["user", "work", "text"]);
+    expect((rows[1] as Extract<Row, { kind: "work" }>).steps.map((s) => s.kind)).toEqual(["call", "said", "quiet", "call"]);
+    expect(rows[2]).toMatchObject({ text: "Fixed and tests pass." });
+  });
+});
+
 describe("withPrCards", () => {
   const rows = buildRows(messages, new Map(), false).rows;
   test("each pull request GitHub says was opened or changed during a turn gets a card after that turn's answer", () => {

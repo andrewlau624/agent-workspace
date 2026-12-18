@@ -424,6 +424,24 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
                     </button>
                     {opened.has(row.key) && row.step.text && <pre className="code tool-out">{row.step.text}</pre>}
                   </div>
+                ) : row.kind === "hook" ? (
+                  <div className="tool" data-hook>
+                    <button type="button" className="tool-head" aria-expanded={opened.has(row.key)} onClick={() => toggle(row.key)}>
+                      <Icon name={opened.has(row.key) ? "chevron-down" : "chevron-right"} size="sm" />
+                      <span className="tool-name">Stop hook</span>
+                      <span className="tool-summary">{row.reason.split("\n", 1)[0]}</span>
+                    </button>
+                    {opened.has(row.key) && (
+                      <>
+                        <pre className="code tool-out">{row.reason}</pre>
+                        {row.reply && (
+                          <div className="output">
+                            <Markdown source={row.reply} />
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 ) : row.kind === "output" ? (
                   <div className="output" data-output>
                     <Markdown source={row.text} />

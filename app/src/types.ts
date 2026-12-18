@@ -606,7 +606,9 @@ export type Block =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_call"; id: string; name: string; input_summary: string; input: unknown }
-  | { type: "tool_result"; tool_call_id: string; text: string; is_error: boolean; /** the tool's structured output: an edit's patch, the todo list */ detail?: import("./liveTypes").ToolDetail };
+  | { type: "tool_result"; tool_call_id: string; text: string; is_error: boolean; /** the tool's structured output: an edit's patch, the todo list */ detail?: import("./liveTypes").ToolDetail }
+  /** A Stop hook refused to let the agent end its turn (a system message); `reason` is the feedback the agent got. */
+  | { type: "stop_hook_block"; command: string; reason: string };
 export interface Message {
   id: string | null;
   session_id: string;

@@ -22,6 +22,15 @@ export interface WorkRow {
   del: number;
   running: boolean;
 }
+/** A Stop hook that refused to let the turn end, and what the agent said back: a note under the answer it did not replace. */
+export interface HookRow {
+  key: string;
+  kind: "hook";
+  at: number;
+  command: string;
+  reason: string;
+  reply: string | null;
+}
 export type Row =
   | WorkRow
   | { key: string; kind: "user"; at: number; id: string | null; text: string; pending?: boolean; attachments?: number }
@@ -29,6 +38,7 @@ export type Row =
   | { key: string; kind: "quiet"; at: number; step: Extract<Step, { kind: "quiet" }> }
   | { key: string; kind: "output"; at: number; text: string }
   | { key: string; kind: "pr"; at: number; pr: WorkItem }
+  | HookRow
   | { key: string; kind: "denied"; at: number; tool: string; reason: string; subagent: boolean }
   | { key: string; kind: "alert" | "info"; at: number; text: string }
   | { key: string; kind: "now" | "failed"; at: number };
@@ -86,8 +96,11 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
   let end = 0;
   let open = false;
   let quietCommand = false;
+  // The Stop hook note that trails the turn's answer, until the agent works again.
+  let hook: HookRow | null = null;
 
   const close = (running: boolean) => {
+    hook = null;
     if (work) {
       work.running = running;
       work.ms = running ? null : Math.max(0, end - start);
@@ -96,10 +109,15 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
   };
   /** The folded line of this turn; answers written before more work move inside it, in order. */
   const fold = (key: string): WorkRow => {
+    // Work after a Stop hook block makes the exchange part of the work, and what was said before it moves in too.
+    const blocked = hook;
+    if (blocked) rows.pop();
+    hook = null;
     const said = tail > 0 ? (rows.splice(rows.length - tail, tail) as Extract<Row, { kind: "text" }>[]) : [];
     tail = 0;
     if (!work) rows.push((work = { key: `w:${key}`, kind: "work", at, steps: [], ms: null, add: 0, del: 0, running: false }));
     work.steps.push(...said.map((r) => ({ key: r.key, kind: "said" as const, text: r.text })));
+    if (blocked) work.steps.push({ key: blocked.key, kind: "quiet", name: "Stop hook", summary: blocked.reason.split("\n", 1)[0] ?? "", text: [blocked.reason, blocked.reply].filter(Boolean).join("\n\n") });
     return work;
   };
 
@@ -150,12 +168,19 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
           quietCommand = false;
           rows.push({ key, kind: "user", at, id: m.id, text: attached(b) ? "" : b.text, ...(files ? { attachments: files } : {}) });
           [start, open] = [at, true];
+        } else if (hook) {
+          // What the agent says to a blocking Stop hook answers the hook; the answer stays the text before it.
+          hook.reply = [hook.reply, b.text].filter(Boolean).join("\n\n");
         } else {
           rows.push({ key: (j === 0 && m.id && aliases.get(m.id)) || key, kind: "text", at, text: b.text });
           tail += 1;
         }
+      } else if (b.type === "stop_hook_block") {
+        hook = { key, kind: "hook", at, command: b.command, reason: b.reason, reply: null };
+        rows.push(hook);
       } else if (b.type === "thinking") {
-        if (b.text.trim()) fold(key).steps.push({ key, kind: "thought", text: b.text });
+        // Its thinking about a Stop hook's feedback is part of the exchange, not work that folds the answer away.
+        if (b.text.trim() && !hook) fold(key).steps.push({ key, kind: "thought", text: b.text });
       } else if (b.type === "tool_call") {
         const w = fold(key);
         const step: Step = { key, kind: "call", id: b.id, name: toolLabel(b.name), capability: toolCapability(b.name), ...callLine(b.name, b.input, b.input_summary), input: b.input, result: null, failed: false };
