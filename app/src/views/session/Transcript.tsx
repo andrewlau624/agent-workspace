@@ -431,16 +431,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
                       <span className="tool-name">Stop hook</span>
                       <span className="tool-summary">{row.reason.split("\n", 1)[0]}</span>
                     </button>
-                    {opened.has(row.key) && (
-                      <>
-                        <pre className="code tool-out">{row.reason}</pre>
-                        {row.reply && (
-                          <div className="output">
-                            <Markdown source={row.reply} />
-                          </div>
-                        )}
-                      </>
-                    )}
+                    {opened.has(row.key) && <pre className="code tool-out">{[row.reason, ...row.thinking].join("\n\n")}</pre>}
                   </div>
                 ) : row.kind === "output" ? (
                   <div className="output" data-output>

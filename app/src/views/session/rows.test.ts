@@ -24,38 +24,48 @@ describe("buildRows", () => {
 });
 
 describe("a turn a Stop hook blocked", () => {
-  const block: Message["blocks"][number] = { type: "stop_hook_block", command: "python3 verify.py", reason: "npm test fails (exit 127)\n\nsh: jest: command not found" };
+  const block = (reason: string): Message["blocks"][number] => ({ type: "stop_hook_block", command: "python3 verify.py", reason });
+  const call = (id: string, n: number) => msg(`a-${id}`, "assistant", n, [{ type: "tool_call", id, name: "Bash", input_summary: "", input: { command: "npm test" } }]);
   const turn = (after: Message[]): Message[] => [
     msg("u1", "user", 0, [{ type: "text", text: "Research it" }]),
-    msg("a1", "assistant", 1, [{ type: "tool_call", id: "c1", name: "Bash", input_summary: "", input: { command: "git clone x" } }]),
+    call("c1", 1),
     msg("r1", "user", 2, [{ type: "tool_result", tool_call_id: "c1", text: "ok", is_error: false }]),
     msg("a2", "assistant", 3, [{ type: "text", text: "The full report." }]),
-    msg("h1", "system", 4, [block]),
+    msg("h1", "system", 4, [block("npm test fails (exit 127)\n\nsh: jest: command not found")]),
     ...after,
   ];
-  test("the report stays the answer and the exchange trails it as a note holding the agent's reply", () => {
+  const steps = (rows: Row[]) => (rows[1] as Extract<Row, { kind: "work" }>).steps.map((s) => s.kind);
+  test("the report stays the answer, the hook is a note under it and the agent's reply is prose after the note", () => {
     const { rows } = buildRows(turn([msg("a3", "assistant", 5, [{ type: "thinking", text: "unrelated" }, { type: "text", text: "The hook failure is unrelated." }])]), new Map(), false);
-    expect(kinds(rows)).toEqual(["user", "work", "text", "hook"]);
-    expect(rows[2]).toMatchObject({ kind: "text", text: "The full report." });
-    expect(rows[3]).toMatchObject({ kind: "hook", reply: "The hook failure is unrelated." });
-    expect((rows[1] as Extract<Row, { kind: "work" }>).steps.map((s) => s.kind)).toEqual(["call"]);
+    expect(kinds(rows)).toEqual(["user", "work", "text", "hook", "text"]);
+    expect(rows[2]).toMatchObject({ text: "The full report." });
+    expect(rows[3]).toMatchObject({ kind: "hook", thinking: ["unrelated"] });
+    expect(rows[4]).toMatchObject({ text: "The hook failure is unrelated." });
+    expect(steps(rows)).toEqual(["call"]);
   });
-  test("before the agent replies, the note stands without one", () => {
-    expect(buildRows(turn([]), new Map(), false).rows[3]).toMatchObject({ kind: "hook", reply: null });
+  test("with nothing said before the block, the reply is the answer", () => {
+    const { rows } = buildRows([msg("u1", "user", 0, [{ type: "text", text: "Do it" }]), msg("h1", "system", 1, [block("no")]), msg("a1", "assistant", 2, [{ type: "text", text: "Done, then." }])], new Map(), false);
+    expect(kinds(rows)).toEqual(["user", "hook", "text"]);
   });
   test("work after the block folds the report and the exchange into the turn, and what follows is the answer", () => {
+    const { rows } = buildRows(turn([call("c2", 5), msg("r2", "user", 6, [{ type: "tool_result", tool_call_id: "c2", text: "pass", is_error: false }]), msg("a4", "assistant", 7, [{ type: "text", text: "Fixed and tests pass." }])]), new Map(), false);
+    expect(kinds(rows)).toEqual(["user", "work", "text"]);
+    expect(steps(rows)).toEqual(["call", "said", "quiet", "call"]);
+    expect(rows[2]).toMatchObject({ text: "Fixed and tests pass." });
+  });
+  test("two blocks, then work: everything before the work folds in order and nothing is left behind or lost", () => {
     const { rows } = buildRows(
-      turn([
-        msg("a3", "assistant", 5, [{ type: "tool_call", id: "c2", name: "Bash", input_summary: "", input: { command: "npm test" } }]),
-        msg("r2", "user", 6, [{ type: "tool_result", tool_call_id: "c2", text: "pass", is_error: false }]),
-        msg("a4", "assistant", 7, [{ type: "text", text: "Fixed and tests pass." }]),
-      ]),
+      turn([msg("a3", "assistant", 5, [{ type: "text", text: "reply one" }]), msg("h2", "system", 6, [block("second")]), call("c2", 7), msg("a5", "assistant", 9, [{ type: "text", text: "Fixed." }])]),
       new Map(),
       false,
     );
     expect(kinds(rows)).toEqual(["user", "work", "text"]);
-    expect((rows[1] as Extract<Row, { kind: "work" }>).steps.map((s) => s.kind)).toEqual(["call", "said", "quiet", "call"]);
-    expect(rows[2]).toMatchObject({ text: "Fixed and tests pass." });
+    expect(steps(rows)).toEqual(["call", "said", "quiet", "said", "quiet", "call"]);
+    expect(rows[2]).toMatchObject({ text: "Fixed." });
+  });
+  test("two blocks and no work: both notes and both replies stay visible after the report", () => {
+    const { rows } = buildRows(turn([msg("a3", "assistant", 5, [{ type: "text", text: "reply one" }]), msg("h2", "system", 6, [block("second")]), msg("a4", "assistant", 7, [{ type: "text", text: "reply two" }])]), new Map(), false);
+    expect(kinds(rows)).toEqual(["user", "work", "text", "hook", "text", "hook", "text"]);
   });
 });
 

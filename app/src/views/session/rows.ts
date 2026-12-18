@@ -22,14 +22,15 @@ export interface WorkRow {
   del: number;
   running: boolean;
 }
-/** A Stop hook that refused to let the turn end, and what the agent said back: a note under the answer it did not replace. */
+/** A Stop hook that refused to let the turn end: a collapsed note under the answer it did not replace. What the agent said back is the text row after it. */
 export interface HookRow {
   key: string;
   kind: "hook";
   at: number;
   command: string;
   reason: string;
-  reply: string | null;
+  /** What the agent thought before replying to the hook. */
+  thinking: string[];
 }
 export type Row =
   | WorkRow
@@ -91,33 +92,26 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
   let at = 0;
   // The turn being read: its folded line, and how many answer rows trail it.
   let work: WorkRow | null = null;
-  let tail = 0;
   let start = 0;
   let end = 0;
   let open = false;
   let quietCommand = false;
-  // The Stop hook note that trails the turn's answer, until the agent works again.
-  let hook: HookRow | null = null;
 
   const close = (running: boolean) => {
-    hook = null;
     if (work) {
       work.running = running;
       work.ms = running ? null : Math.max(0, end - start);
     }
-    [work, tail, open] = [null, 0, false];
+    [work, open] = [null, false];
   };
   /** The folded line of this turn; answers written before more work move inside it, in order. */
   const fold = (key: string): WorkRow => {
-    // Work after a Stop hook block makes the exchange part of the work, and what was said before it moves in too.
-    const blocked = hook;
-    if (blocked) rows.pop();
-    hook = null;
-    const said = tail > 0 ? (rows.splice(rows.length - tail, tail) as Extract<Row, { kind: "text" }>[]) : [];
-    tail = 0;
+    // The answer rows that trail the turn so far (the text and any Stop hook notes between) move inside, in order.
+    let from = rows.length;
+    while (from > 0 && (rows[from - 1]!.kind === "text" || rows[from - 1]!.kind === "hook")) from -= 1;
+    const said = rows.splice(from) as (Extract<Row, { kind: "text" }> | HookRow)[];
     if (!work) rows.push((work = { key: `w:${key}`, kind: "work", at, steps: [], ms: null, add: 0, del: 0, running: false }));
-    work.steps.push(...said.map((r) => ({ key: r.key, kind: "said" as const, text: r.text })));
-    if (blocked) work.steps.push({ key: blocked.key, kind: "quiet", name: "Stop hook", summary: blocked.reason.split("\n", 1)[0] ?? "", text: [blocked.reason, blocked.reply].filter(Boolean).join("\n\n") });
+    work.steps.push(...said.map((r): Step => (r.kind === "text" ? { key: r.key, kind: "said", text: r.text } : { key: r.key, kind: "quiet", name: "Stop hook", summary: r.reason.split("\n", 1)[0] ?? "", text: [r.reason, ...r.thinking].join("\n\n") })));
     return work;
   };
 
@@ -168,19 +162,15 @@ export function buildRows(messages: Message[], aliases: ReadonlyMap<string, stri
           quietCommand = false;
           rows.push({ key, kind: "user", at, id: m.id, text: attached(b) ? "" : b.text, ...(files ? { attachments: files } : {}) });
           [start, open] = [at, true];
-        } else if (hook) {
-          // What the agent says to a blocking Stop hook answers the hook; the answer stays the text before it.
-          hook.reply = [hook.reply, b.text].filter(Boolean).join("\n\n");
         } else {
           rows.push({ key: (j === 0 && m.id && aliases.get(m.id)) || key, kind: "text", at, text: b.text });
-          tail += 1;
         }
       } else if (b.type === "stop_hook_block") {
-        hook = { key, kind: "hook", at, command: b.command, reason: b.reason, reply: null };
-        rows.push(hook);
+        rows.push({ key, kind: "hook", at, command: b.command, reason: b.reason, thinking: [] });
       } else if (b.type === "thinking") {
-        // Its thinking about a Stop hook's feedback is part of the exchange, not work that folds the answer away.
-        if (b.text.trim() && !hook) fold(key).steps.push({ key, kind: "thought", text: b.text });
+        const last = rows[rows.length - 1];
+        // Its thinking about a Stop hook's feedback belongs to the note: folding it into the work would take the answer before the block with it.
+        if (b.text.trim()) last?.kind === "hook" ? last.thinking.push(b.text) : fold(key).steps.push({ key, kind: "thought", text: b.text });
       } else if (b.type === "tool_call") {
         const w = fold(key);
         const step: Step = { key, kind: "call", id: b.id, name: toolLabel(b.name), capability: toolCapability(b.name), ...callLine(b.name, b.input, b.input_summary), input: b.input, result: null, failed: false };
