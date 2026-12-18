@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
-import { atWork, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type Origin, type RailItem, type Route } from "../../lib/model";
+import { atWork, fromAutomation, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type ChatOrigin, type RailItem, type Route } from "../../lib/model";
 import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
@@ -62,8 +62,11 @@ export function Rail() {
 
   const projects = app.recent.filter((e) => e.item && e.group !== "pickup");
   // Chats by what started them: the menu offers the origins the chats have (and the one chosen, so it can be undone).
-  const [origin, setOrigin] = useStored<Origin | "all">("cockpit.chats.origin", "all");
-  const allChatEntries = app.recent.filter((e) => !e.item);
+  // A choice stored before automations left the list ("automation") is no longer one of the origins: it reads as All.
+  const [stored, setOrigin] = useStored<ChatOrigin | "all">("cockpit.chats.origin", "all");
+  const origin = stored === "all" || ORIGINS.includes(stored) ? stored : "all";
+  // The chats you started or were handed; an automation's run is reached from the Automations page and search.
+  const allChatEntries = app.recent.filter((e) => !e.item && !fromAutomation(e.sessions[0]!));
   const origins = ORIGINS.filter((o) => o === origin || allChatEntries.some((e) => originOf(e.sessions[0]!) === o));
   const chats = origin === "all" ? allChatEntries : allChatEntries.filter((e) => originOf(e.sessions[0]!) === origin);
   const live = useLivePhrases(open ? app.sessions.filter(atWork).map((s) => s.id) : []);

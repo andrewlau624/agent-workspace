@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { buildEntries, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import { buildEntries, fromAutomation, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -68,6 +68,14 @@ test("a session sleeps only while idle with a sleep record; a failed or done one
   expect(sleeping({ ...s, state: "failed" })).toBe(false);
   expect(sleeping({ ...s, state: "done" })).toBe(false);
   expect(sleeping({ ...s, state: "working" })).toBe(false);
+});
+
+test("an automation's run is a chat the sidebar leaves out, by what started it or by how it is recorded; a child or a fork stays", () => {
+  const s = (started_by: Session["started_by"], origin: Session["origin"] = "app") => ({ started_by, origin }) as Session;
+  expect(fromAutomation(s("automation", "workflow"))).toBe(true);
+  expect(fromAutomation(s("automation"))).toBe(true);
+  expect(fromAutomation(s(null, "workflow"))).toBe(true);
+  for (const by of ["user", "project", "cli", "child", "fork", "terminal", null] as const) expect(fromAutomation(s(by, by === "terminal" ? "terminal" : "app"))).toBe(false);
 });
 
 test("a session's origin: what started it, unknown when the app did not keep it, and the parent's title for a child or fork", () => {

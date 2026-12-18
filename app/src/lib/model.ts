@@ -145,9 +145,13 @@ export const SLEEP_CAUSE_LABEL: Record<SleepCause, string> = { idle: "Closed aft
 /** A session's origin as a filter sees it: what started it, or `unknown` for a session recorded before the app kept that. */
 export type Origin = StartedBy | "unknown";
 export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
+/** An automation's run: the sidebar does not list it (the Automations page and search do). `origin` is how a workflow's session is recorded; `started_by` is what a user reads. */
+export const fromAutomation = (s: Session) => s.started_by === "automation" || s.origin === "workflow";
+/** The origins the sidebar's Chats filter offers: those of chats the sidebar lists, so not an automation. */
+export type ChatOrigin = Exclude<Origin, "automation">;
 /** The filter menu's names, in its order. */
-export const ORIGIN_LABEL: Record<Origin, string> = { user: "You", project: "Projects", child: "Children", fork: "Forks", automation: "Automations", terminal: "Terminal", cli: "CLI", unknown: "Unknown" };
-export const ORIGINS = Object.keys(ORIGIN_LABEL) as Origin[];
+export const ORIGIN_LABEL: Record<ChatOrigin, string> = { user: "You", project: "Projects", child: "Children", fork: "Forks", terminal: "Terminal", cli: "CLI", unknown: "Unknown" };
+export const ORIGINS = Object.keys(ORIGIN_LABEL) as ChatOrigin[];
 /** "Started by you": where a session came from, in the header. */
 export const ORIGIN_LINE: Record<Origin, string> = { user: "Started by you", project: "From a project", cli: "From the CLI", child: "Started by another session", fork: "Forked", automation: "From an automation", terminal: "From a terminal", unknown: "Unknown origin" };
 /** The header's origin line; a child or fork names the session it came from (`parent`: its title) when that is known. */
