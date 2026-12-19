@@ -48,6 +48,12 @@ pub struct Session {
     /// Set while it is archived: when, by whom and (a rule) why. `None` in every default list.
     #[serde(default)]
     pub archive: Option<SessionArchive>,
+    /// When the user last brought it back from the Archive; the chat tidy sweep counts that as the user touching it.
+    #[serde(default)]
+    pub restored_at: Option<String>,
+    /// The session this one was started from (a fork, a child); the list nests it under that row.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,7 +95,7 @@ pub struct LaunchedRow<'a> {
 }
 
 pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
-    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at, user_sent_at, archived_at, archived_by, archive_reason";
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at, user_sent_at, archived_at, archived_by, archive_reason, restored_at, parent_session_id";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
@@ -113,7 +119,7 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep, user_sent_at: r.get(27)?, archive,
+        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep, user_sent_at: r.get(27)?, archive, restored_at: r.get(31)?, parent_session_id: r.get(32)?,
     })
 }
 

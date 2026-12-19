@@ -121,8 +121,8 @@ export interface Session {
   background_tasks: RunningTask[];
   /** The tool call its turn waits on, once it has run a few seconds; null when none does. */
   running_call: RunningCall | null;
-  /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
-  parent_session_id?: string | null;
+  /** The session this one was started from (a fork, a child). The list pane nests it under that row. */
+  parent_session_id: string | null;
   /** What started it; null: unknown (a session recorded before the app kept it). */
   started_by: StartedBy | null;
   /** The app closed its process to save memory; non-null only while it is closed, cleared once it works again. */
@@ -131,6 +131,8 @@ export interface Session {
   user_sent_at: string | null;
   /** Non-null while archived (the Archive view). */
   archive: SessionArchive | null;
+  /** When the user last brought it back from the Archive; the chat tidy sweep counts that as the user touching it. */
+  restored_at: string | null;
 }
 
 /** Who archived a session (cockpit_core::types::ArchivedBy). rule: the chat tidy sweep, undone when the user writes to it or a linked PR reopens. */

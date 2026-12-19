@@ -37,10 +37,10 @@ impl<'a> ArchiveService<'a> {
     }
 
     /// The rule's archive: puts a session away only if it still rests (idle or done), is not archived, and, for
-    /// `MergedUntouched`, the user has still not written to it. All of that is decided in the one UPDATE, so a chat the
+    /// `MergedUntouched`, the user has still not written to it or restored it. All of that is decided in the one UPDATE, so a chat the
     /// user archived or wrote to after the sweep read it stays as it is. Returns whether the session was archived.
     pub fn archive_by_rule(&self, session_id: &str, reason: ArchiveReason) -> Result<bool> {
-        let untouched = if reason == ArchiveReason::MergedUntouched { "AND user_sent_at IS NULL" } else { "" };
+        let untouched = if reason == ArchiveReason::MergedUntouched { "AND user_sent_at IS NULL AND restored_at IS NULL" } else { "" };
         let n = self.db.conn()?.execute(
             &format!("UPDATE sessions SET archived_at = ?2, archived_by = ?3, archive_reason = ?4 WHERE id = ?1 AND archived_at IS NULL AND state IN (?5, ?6) {untouched}"),
             params![session_id, crate::now(), ArchivedBy::Rule, reason, SessionState::Idle, SessionState::Done],
@@ -50,7 +50,8 @@ impl<'a> ArchiveService<'a> {
 
     pub fn unarchive(&self, kind: Archivable, id: &str) -> Result<()> {
         let n = match kind {
-            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL WHERE id = ?1", [id])?,
+            // The user bringing a chat back is the user touching it: `restored_at` keeps the sweep from archiving it again.
+            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL, restored_at = ?2 WHERE id = ?1", params![id, crate::now()])?,
             Archivable::WorkItem => self.db.conn()?.execute("UPDATE work_items SET archived_at = NULL WHERE id = ?1", [id])?,
         };
         anyhow::ensure!(n == 1, "nothing to archive with id {id}");

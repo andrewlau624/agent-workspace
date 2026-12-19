@@ -102,9 +102,12 @@ impl<'a> ChatTidyService<'a> {
     }
 
     fn reason(&self, session: &Session, now: DateTime<Utc>, days: u32) -> Result<Option<ArchiveReason>> {
-        let updated = DateTime::parse_from_rfc3339(&session.updated_at).with_context(|| format!("updated_at `{}`", session.updated_at))?;
-        let stale = now.signed_duration_since(updated) >= Duration::days(days.into());
-        let untouched = session.started_by.is_some_and(|by| SIDE_CHATS.contains(&by)) && session.user_sent_at.is_none();
+        let parse = |name: &str, at: &str| DateTime::parse_from_rfc3339(at).with_context(|| format!("{name} `{at}`"));
+        // A chat the user brought back from the Archive was touched then, whatever its last activity says.
+        let restored = session.restored_at.as_deref().map(|at| parse("restored_at", at)).transpose()?;
+        let last_touched = restored.into_iter().chain([parse("updated_at", &session.updated_at)?]).max().expect("two times at most, one at least");
+        let stale = now.signed_duration_since(last_touched) >= Duration::days(days.into());
+        let untouched = session.started_by.is_some_and(|by| SIDE_CHATS.contains(&by)) && session.user_sent_at.is_none() && restored.is_none();
         if !stale && !untouched {
             return Ok(None);
         }
@@ -217,6 +220,25 @@ mod tests {
         assert!(rig.tidy().sweep(Utc::now()).unwrap().is_empty());
         // Not stale, and the rule for merged chats does not cover them; stale, the other rule does.
         assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_chat_the_user_restored_is_not_archived_again_by_the_next_sweep() {
+        let rig = Rig::new();
+        rig.chat("quiet", SessionState::Done, StartedBy::User, None);
+        rig.chat("kid", SessionState::Idle, StartedBy::Child, None);
+        rig.pr("kid", 1, UpstreamState::Merged);
+        // Both went quiet a month ago, and a sweep put them away.
+        rig.db.conn().unwrap().execute("UPDATE sessions SET updated_at = ?1", [(Utc::now() - Duration::days(30)).to_rfc3339()]).unwrap();
+        assert_eq!(rig.tidy().sweep(Utc::now()).unwrap().len(), 2);
+        for id in ["quiet", "kid"] {
+            ArchiveService::new(&rig.db).unarchive(Archivable::Session, id).unwrap();
+        }
+        // Restoring is the user touching the chat: not stale from its old activity, and not "never touched" either.
+        assert!(rig.tidy().sweep(Utc::now()).unwrap().is_empty());
+        assert_eq!((rig.archived("quiet"), rig.archived("kid")), (None, None));
+        // Left alone for the set days after the restore, it goes quiet again like any other.
+        assert_eq!(rig.tidy().sweep(later()).unwrap().len(), 2);
     }
 
     #[test]
