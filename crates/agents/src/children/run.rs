@@ -35,13 +35,20 @@ fn child_prompt(task: &str, branch: &str) -> String {
     format!("{task}\n\n(You are a child session started by another agent session. You work in your own git worktree on branch `{branch}`; the parent's uncommitted changes are not here. Stay in this folder. When you are done, end with a short summary of the result: your last message is what the parent reads.)")
 }
 
+/// A child works in its own git worktree, cut from the parent's folder, so that folder has to be in a git repository.
+/// `spawn_session` checks this before it asks the user; the start checks it again, as the folder may have changed.
+pub fn ensure_repo(cwd: &Path) -> Result<()> {
+    anyhow::ensure!(cwd.is_dir(), "the parent session's folder {} is gone", cwd.display());
+    git(cwd, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not in a git repository; a child session needs one to make its worktree from", cwd.display()))?;
+    Ok(())
+}
+
 /// Makes the worktree and starts the session of a child that was claimed (`Starting`).
 async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, child: &ChildSession) -> Result<ChildSession> {
     let sessions = SessionService::new(db);
     let parent = sessions.get(&child.parent_session_id)?.with_context(|| format!("no session {}", child.parent_session_id))?;
     let cwd = PathBuf::from(parent.cwd.clone().context("the parent session has no folder")?);
-    anyhow::ensure!(cwd.is_dir(), "the parent session's folder {} is gone", cwd.display());
-    git(&cwd, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not in a git repository; a child session needs one to make its worktree from", cwd.display()))?;
+    ensure_repo(&cwd)?;
     // Cut from where the parent is now, not from the default branch. A detached head is named by its commit.
     let base = match git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.as_str() {
         "HEAD" => git(&cwd, &["rev-parse", "HEAD"])?,
