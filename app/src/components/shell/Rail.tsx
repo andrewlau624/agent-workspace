@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
-import { atWork, listedInChats, routeHash, type RailItem, type Route } from "../../lib/model";
+import { atWork, chatsShown, listedInChats, routeHash, type RailItem, type Route } from "../../lib/model";
 import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
@@ -69,7 +69,7 @@ export function Rail() {
   const chats = allChatEntries;
   const live = useLivePhrases(open ? app.sessions.filter(atWork).map((s) => s.id) : []);
   const waiting = learnings.data?.waiting.length ?? 0;
-  const listed = chats.filter((e, i) => i < CHATS || e.sessions[0]!.changed_since_seen || blocked.has(e.sessions[0]!.id) || asking.has(e.sessions[0]!.id));
+  const listed = chatsShown(chats, CHATS, (e) => e.sessions[0]!.changed_since_seen || blocked.has(e.sessions[0]!.id) || asking.has(e.sessions[0]!.id));
 
   const entry = (key: string, label: string, icon: IconName, props: { href?: string; onClick?: () => void; active?: boolean; dot?: "needs" | "unread" }) => {
     const inner = (

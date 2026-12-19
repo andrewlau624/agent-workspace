@@ -134,6 +134,8 @@ export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
 /** An automation's run: the sidebar does not list it (the Automations page and search do). `origin` is how a workflow's session is recorded; `started_by` is what a user reads. */
 export const fromAutomation = (s: Session) => s.started_by === "automation" || s.origin === "workflow";
 /** Whether the sidebar's Chats lists a chat: all but an automation's run, which is listed only while it needs you (waiting, or an open item or Needs-you entry of its own). */
+/** The chats the sidebar lists before "All chats": the newest `cap`, and any chat that is new or needs you, whatever its age. */
+export const chatsShown = <T,>(chats: readonly T[], cap: number, hasNews: (chat: T) => boolean): T[] => chats.filter((chat, i) => i < cap || hasNews(chat));
 export const listedInChats = (s: Session, needsYou: boolean) => needsYou || s.state === "waiting" || !fromAutomation(s);
 /** "Started by you": where a session came from, in the header. */
 export const ORIGIN_LINE: Record<Origin, string> = { user: "Started by you", project: "From a project", cli: "From the CLI", child: "Started by another session", fork: "Forked", automation: "From an automation", terminal: "From a terminal", unknown: "Unknown origin" };

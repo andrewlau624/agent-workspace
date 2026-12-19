@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
 import type { Session, WorkItem, WorkRows } from "../types";
-import { archiveNote, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, homeSplit, sessionNote } from "./model";
+import { archiveNote, chatsShown, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, homeSplit, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -112,4 +112,10 @@ test("the Archive view says why a rule archived a chat, and nothing for the user
   // The row's `updated_at` moved on after the archive (a restore and a new archive, a sync): no negative or zero days.
   expect(archiveNote(archived("rule", "finished_stale", "2026-12-06T00:00:00Z"), [])).toBe("Auto-archived: it went quiet");
   expect(() => archiveNote(archived("rule", null), [])).toThrow("without a reason");
+});
+
+test("the sidebar lists the newest chats and always the ones with news, past the cap", () => {
+  const chats = ["a", "b", "c", "d", "old-new", "old-quiet"];
+  expect(chatsShown(chats, 3, (c) => c === "old-new")).toEqual(["a", "b", "c", "old-new"]);
+  expect(chatsShown(chats, 3, () => false)).toEqual(["a", "b", "c"]);
 });
