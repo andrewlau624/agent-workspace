@@ -2,6 +2,7 @@
 use super::types::*;
 use crate::transcript::Tokens;
 use anyhow::Result;
+use std::collections::HashSet;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Two records of the same thing from different sources (hook now, transcript later) land
@@ -272,6 +273,18 @@ pub struct SessionPr {
     pub session_id: String,
     pub pr_url: String,
     pub invocations: Vec<(String, String)>,
+}
+
+/// Pull requests whose outcome is settled.
+pub fn settled_prs(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT pr_url FROM skill_pr_outcomes")?;
+    let urls = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+    Ok(urls)
+}
+
+pub fn settle_pr(conn: &Connection, url: &str, verdict: PrVerdict) -> Result<()> {
+    conn.execute("INSERT INTO skill_pr_outcomes (pr_url, verdict, checked_at) VALUES (?1, ?2, ?3) ON CONFLICT(pr_url) DO UPDATE SET verdict = ?2, checked_at = ?3", params![url, verdict, cockpit_core::now()])?;
+    Ok(())
 }
 
 pub fn sessions_with_pr(conn: &Connection) -> Result<Vec<SessionPr>> {

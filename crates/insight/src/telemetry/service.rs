@@ -2,7 +2,7 @@
 use super::inventory;
 use super::store::{self, SessionFacts};
 use super::types::*;
-use crate::gh::{CiState, GitHub, PrOutcome, PrState};
+use crate::gh::{CiState, GitHub, PrNotFound, PrOutcome, PrState};
 use crate::model::{clip, CheapModel};
 use crate::transcript::{self, Item, ToolFault, Transcript};
 use anyhow::{bail, ensure, Context, Result};
@@ -485,11 +485,32 @@ impl<'a> TelemetryService<'a> {
     pub fn outcomes(&self, gh: &dyn GitHub) -> Result<OutcomeSummary> {
         let conn = self.db.conn()?;
         let sessions = store::sessions_with_pr(&conn)?;
+        let settled = store::settled_prs(&conn)?;
         let mut summary = OutcomeSummary { sessions_with_pr: sessions.len() as u32, ..Default::default() };
         let mut cache: HashMap<String, Option<PrOutcome>> = HashMap::new();
         for store::SessionPr { session_id, pr_url: url, invocations } in sessions {
+            // Merged, closed and missing pull requests cannot change: they are not asked about again.
+            if settled.contains(&url) {
+                continue;
+            }
             if !cache.contains_key(&url) {
-                let outcome = gh.pr_outcome(&url).map_err(|e| summary.errors.push(format!("{url}: {e:#}"))).ok();
+                let outcome = match gh.pr_outcome(&url) {
+                    Ok(outcome) => {
+                        match outcome.state {
+                            PrState::Merged => store::settle_pr(&conn, &url, PrVerdict::Merged)?,
+                            PrState::Closed => store::settle_pr(&conn, &url, PrVerdict::Closed)?,
+                            PrState::Open => {}
+                        }
+                        Some(outcome)
+                    }
+                    Err(e) => {
+                        if e.downcast_ref::<PrNotFound>().is_some() {
+                            store::settle_pr(&conn, &url, PrVerdict::Missing)?;
+                        }
+                        summary.errors.push(format!("{url}: {e:#}"));
+                        None
+                    }
+                };
                 summary.prs_checked += u32::from(outcome.is_some());
                 cache.insert(url.clone(), outcome);
             }
@@ -931,15 +952,46 @@ mod tests {
         assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 0);
         assert_eq!(svc.report().unwrap().skills.iter().find(|s| s.skill == "codex").unwrap().pr_merged, 1);
 
-        // CI went green: the failed verdict is replaced.
+        // Merged is settled: a later CI change on it is not read (CI is followed while the pull request is open).
         gh.outcomes.get_mut(&url).unwrap().ci = CiState::Green;
-        assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 3);
+        assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 0);
+
+        // A merged pull request cannot change: it is not asked about again, even by a gh that now fails.
+        let failing = FakeGitHub::default();
+        let s = svc.outcomes(&failing).unwrap();
+        assert_eq!((s.prs_checked, s.errors.len()), (0, 0));
+    }
+
+    #[test]
+    fn an_open_pr_is_asked_again_and_a_missing_one_never_is() {
+        let e = env();
+        write_fixture(&e);
+        let svc = TelemetryService::new(&e.db, e.home.clone());
+        svc.ingest(&e.projects, None).unwrap();
+        let url = "https://github.com/o/app/pull/7".to_owned();
+
+        // A failure that is not a 404 (network, rate limit) is tried again on the next pass.
+        let failing = FakeGitHub::default();
+        assert_eq!(svc.outcomes(&failing).unwrap().errors.len(), 1);
+        assert_eq!(svc.outcomes(&failing).unwrap().errors.len(), 1);
+        let mut open = FakeGitHub::default();
+        open.outcomes.insert(url.clone(), PrOutcome { title: "t".into(), state: PrState::Open, ci: CiState::Pending, review_count: 0, reverted: false });
+        assert_eq!(svc.outcomes(&open).unwrap().prs_checked, 1);
+        assert_eq!(svc.outcomes(&open).unwrap().prs_checked, 1, "open: still asked");
+
+        // CI went from failed to green: the failed verdict is replaced.
+        open.outcomes.get_mut(&url).unwrap().ci = CiState::Failed;
+        assert_eq!(svc.outcomes(&open).unwrap().signals_new, 3);
+        open.outcomes.get_mut(&url).unwrap().ci = CiState::Green;
+        assert_eq!(svc.outcomes(&open).unwrap().signals_new, 3);
         let kinds: Vec<String> = signals(&e.db).into_iter().map(|s| s.0).collect();
         assert!(kinds.contains(&"ci_green".to_owned()) && !kinds.contains(&"ci_failed".to_owned()));
 
-        let failing = FakeGitHub::default();
-        let s = svc.outcomes(&failing).unwrap();
-        assert_eq!((s.prs_checked, s.errors.len()), (0, 1));
+        // GitHub says there is no such pull request: reported once, then left alone.
+        let gone = FakeGitHub { missing: vec![url], ..Default::default() };
+        assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 1);
+        assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 0);
+        assert_eq!(svc.outcomes(&failing).unwrap().errors.len(), 0);
     }
 
     #[test]
