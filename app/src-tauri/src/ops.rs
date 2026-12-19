@@ -670,7 +670,7 @@ pub async fn project_add_repo(db: State<'_, Db>, work_item_id: String, folder: S
 
 fn with_sources<T>(db: &Db, f: impl FnOnce(&ProjectSources) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let runner = CliAgentRunner;
-    f(&ProjectSources::new(db, &runner, Gh::default(), &crate::connectors::CachedLinear))
+    f(&ProjectSources::new(db, &runner, Gh::default(), &crate::connectors::CachedLinear(db)))
 }
 
 /// When a session came into its project.
@@ -740,7 +740,7 @@ pub async fn project_generate_links(db: State<'_, Db>, work_item_id: String) -> 
     blocking(move || {
         let runner = CliAgentRunner;
         let reviews = ReviewService::new(&db, &runner, Gh::default(), Config::load()?);
-        ProjectSources::new(&db, &runner, Gh::default(), &crate::connectors::CachedLinear).generate_links(&work_item_id, Some(&reviews))
+        ProjectSources::new(&db, &runner, Gh::default(), &crate::connectors::CachedLinear(&db)).generate_links(&work_item_id, Some(&reviews))
     })
     .await
 }

@@ -39,7 +39,8 @@ pub fn refresh(db: &Db, unlocated: &UnlocatedTranscripts) -> anyhow::Result<()> 
 /// once, and the pass stops, since every other chat would fail the same way.
 pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
     let runner = CliAgentRunner;
-    let sources = ProjectSources::new(db, &runner, Gh::default(), &crate::connectors::CachedLinear);
+    let linear = crate::connectors::CachedLinear(db);
+    let sources = ProjectSources::new(db, &runner, Gh::default(), &linear);
     for session in SessionService::new(db).list(None, TICKET_SESSIONS)?.into_iter().filter(|s| s.work_item_id.is_none()) {
         if let Err(e) = sources.chat_tickets(&session.id) {
             let problem = Problem::from_error(&e);
@@ -56,7 +57,7 @@ pub fn find_tickets(db: &Db) -> anyhow::Result<()> {
 #[tauri::command]
 pub async fn sessions_tickets(db: State<'_, Db>, session_ids: Vec<String>) -> Result<Vec<SessionTicket>, CmdError> {
     let db = db.inner().clone();
-    crate::ops::blocking(move || ProjectSources::new(&db, &CliAgentRunner, Gh::default(), &crate::connectors::CachedLinear).tickets_of(&session_ids)).await
+    crate::ops::blocking(move || ProjectSources::new(&db, &CliAgentRunner, Gh::default(), &crate::connectors::CachedLinear(&db)).tickets_of(&session_ids)).await
 }
 
 /// Follows the repo of every linked pull request (`RepoService::follow`: one the user unlinked stays unlinked). A repo

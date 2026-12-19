@@ -90,7 +90,7 @@ async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
 /// Deletes the folders `spawn_session(parent_images)` saved this child's pasted images in
 /// (`<home>/child-images/<folder>/pasted-N.<ext>`). Images given by path anywhere else are the
 /// caller's and are left alone.
-fn remove_saved_images(home: &Path, child: &ChildSession) {
+fn remove_saved_images(db: &Db, home: &Path, child: &ChildSession) {
     let root = home.join("child-images");
     let folders: std::collections::BTreeSet<&Path> = child
         .images
@@ -100,7 +100,7 @@ fn remove_saved_images(home: &Path, child: &ChildSession) {
         .filter(|d| d.parent() == Some(root.as_path()) && matches!(d.components().next_back(), Some(std::path::Component::Normal(_))))
         .collect();
     for folder in folders {
-        let _ = std::fs::remove_dir_all(folder);
+        cockpit_core::paths::remove_scratch(db, folder);
     }
 }
 
@@ -111,7 +111,7 @@ async fn start_or_fail(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
     let result = start_claimed(agents, db, worktrees, &child).await;
     // Started or failed, the images are done with: they were read into the start options before
     // anything else, and a failed child is never started again.
-    remove_saved_images(&cockpit_core::paths::home(), &child);
+    remove_saved_images(db, &cockpit_core::paths::home(), &child);
     match result {
         Ok(started) => Ok(started),
         Err(e) => {
@@ -421,7 +421,7 @@ mod tests {
             path(other.join("..").join("pasted-1.png")),
         ];
         let child = ChildService::new(&db).request(&NewChild { parent_session_id: "parent".into(), task: "look".into(), images, ..Default::default() }, None, ModelSource::User).unwrap();
-        remove_saved_images(&home, &child);
+        remove_saved_images(&db, &home, &child);
         assert!(!saved.exists());
         assert!(other.join("pasted-1.png").exists() && outside.join("pasted-1.png").exists() && home.join("child-images").join("loose.png").exists());
         assert!(home.join("pasted-1.png").exists() && home.join("child-images").join("pasted-1.png").exists());

@@ -354,9 +354,15 @@ pub fn catalog_connector<'l>(list: &'l ConnectorList, id: &str) -> Option<&'l Co
     list.connectors.iter().filter(|c| c.catalog_id.as_deref() == Some(id)).min_by_key(|c| rank(c.health))
 }
 
-/// The list `save_cache` kept; `None` when there is none or it no longer reads.
-pub fn load_cache(path: &Path) -> Option<ConnectorList> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+/// The list `save_cache` kept; `None` when there is none yet. A file that cannot be read or no longer parses is an
+/// error, so a corrupt cache is never taken for "nothing is wrong".
+pub fn load_cache(path: &Path) -> Result<Option<ConnectorList>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    };
+    serde_json::from_slice(&bytes).map(Some).with_context(|| format!("{} is not a connector list", path.display()))
 }
 
 pub struct ConnectorService<'a> {
@@ -627,18 +633,18 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_round_trips_and_a_bad_file_is_none() {
+    fn the_cache_round_trips_and_a_bad_file_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("connectors.json");
-        assert!(load_cache(&path).is_none());
+        assert!(load_cache(&path).unwrap().is_none());
         let list = ConnectorList { connectors: parse_list(REAL), github: GithubConnector::default(), catalog: vec![], cwd: None, checked_at: "t".into() };
         save_cache(&path, &list).unwrap();
-        assert_eq!(load_cache(&path), Some(list));
+        assert_eq!(load_cache(&path).unwrap(), Some(list));
         std::fs::write(&path, "{not json").unwrap();
-        assert!(load_cache(&path).is_none());
+        assert!(load_cache(&path).unwrap_err().to_string().contains("not a connector list"));
         // A cache written before the catalogue was part of the list still reads.
         std::fs::write(&path, r#"{"connectors":[],"github":{"installed":false,"authenticated":false,"account":null,"host":null,"scopes":[],"accounts":[],"message":""},"cwd":null,"checked_at":"t"}"#).unwrap();
-        assert!(load_cache(&path).is_some());
+        assert!(load_cache(&path).unwrap().is_some());
     }
 
     #[test]

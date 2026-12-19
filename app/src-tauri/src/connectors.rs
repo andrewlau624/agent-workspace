@@ -51,8 +51,11 @@ pub(crate) fn cache_path() -> PathBuf {
 
 /// The user's own servers as the last `connectors_list` found them (a file read, no CLI); `null` before the first list.
 #[tauri::command]
-pub fn connectors_cached() -> Option<ConnectorList> {
-    load_cache(&cache_path())
+pub fn connectors_cached(db: State<'_, Db>) -> CmdResult<Option<ConnectorList>> {
+    load_cache(&cache_path()).map_err(|e| {
+        db.log_error("connectors.cache", &format!("{e:#}"));
+        format!("{e:#}")
+    })
 }
 
 #[tauri::command]
@@ -145,11 +148,16 @@ pub fn connector_sign_in_status(jobs: State<'_, Arc<SignInService>>, name: Strin
 
 /// The Linear connector as the last `connectors_list` found it (the cache file, no CLI call), for the Linear reads of
 /// `cockpit_ops::project_sources`.
-pub(crate) struct CachedLinear;
+pub(crate) struct CachedLinear<'a>(pub &'a Db);
 
-impl LinearConnector for CachedLinear {
+impl LinearConnector for CachedLinear<'_> {
     fn readiness(&self) -> LinearReadiness {
-        let Some(list) = load_cache(&cache_path()) else { return LinearReadiness { state: LinearConnectorState::Unchecked, connector: None } };
+        // A cache that cannot be read is logged and answers "not checked", never "ready".
+        let list = load_cache(&cache_path()).unwrap_or_else(|e| {
+            self.0.log_error("connectors.cache", &format!("{e:#}"));
+            None
+        });
+        let Some(list) = list else { return LinearReadiness { state: LinearConnectorState::Unchecked, connector: None } };
         let Some(found) = catalog_connector(&list, "linear") else { return LinearReadiness { state: LinearConnectorState::Missing, connector: None } };
         let state = match found.health {
             ConnectorHealth::Connected => LinearConnectorState::Ready,

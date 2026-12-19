@@ -10,9 +10,9 @@
 //! - `GET /api/event` is SSE (`data: {json}` frames, `: heartbeat` comments) with no replay; every
 //!   (re)connect starts with `server.connected`, which is the cue to resync.
 //! - Errors are `{"_tag": "...", "message": "..."}` with a 4xx/5xx status.
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use futures::StreamExt;
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +21,15 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:49374";
 pub const DEFAULT_USER: &str = "opencode";
 const PAGE: u32 = 100;
 const MAX_PAGES: usize = 20;
+
+/// A non-2xx answer from the server; callers that branch on a status downcast to this.
+#[derive(Debug, thiserror::Error)]
+#[error("opencode {what}: HTTP {status}: {message}")]
+pub struct HttpError {
+    what: String,
+    pub status: StatusCode,
+    message: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct OpenCodeConfig {
@@ -141,7 +150,7 @@ impl OpenCodeClient {
         let body = response.text().await.unwrap_or_default();
         if !status.is_success() {
             let message = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned)).unwrap_or(body);
-            bail!("opencode {what}: HTTP {status}: {message}");
+            return Err(HttpError { what: what.to_owned(), status, message }.into());
         }
         if body.trim().is_empty() {
             return Ok(Value::Null); // 204
@@ -265,7 +274,7 @@ impl OpenCodeClient {
         let request = self.request(Method::DELETE, &path).query(&[("location[directory]", dir.to_string_lossy())]);
         match self.send(request, &format!("DELETE {path}")).await {
             Ok(_) => Ok(true),
-            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(false),
+            Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == StatusCode::NOT_FOUND) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -397,6 +406,33 @@ mod tests {
         assert_eq!((models[1].reference.as_str(), models[1].price), ("local/free", None));
         assert!(serde_json::from_value::<ModelList>(json!({"data": []})).unwrap().into_models().is_err());
         assert!(serde_json::from_value::<ModelList>(json!({"data": [{"id": 3}]})).is_err());
+    }
+
+    /// Serves one canned response on a local port and returns a client pointed at it.
+    async fn client_answering(status_line: &'static str, body: &'static str) -> OpenCodeClient {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let reply = format!("HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        OpenCodeClient::new(OpenCodeConfig { base_url, username: DEFAULT_USER.into(), password: None }).unwrap()
+    }
+
+    #[tokio::test]
+    async fn remove_mcp_is_false_on_404_and_an_error_on_any_other_failure() {
+        let missing = client_answering("404 Not Found", r#"{"message":"no such server"}"#).await;
+        assert!(!missing.remove_mcp(Path::new("/tmp"), "x").await.unwrap());
+        // A body that merely says "HTTP 404" must not be read as a 404.
+        let broken = client_answering("500 Internal Server Error", r#"{"message":"HTTP 404"}"#).await;
+        let error = broken.remove_mcp(Path::new("/tmp"), "x").await.unwrap_err();
+        assert_eq!(error.downcast_ref::<HttpError>().map(|h| h.status), Some(StatusCode::INTERNAL_SERVER_ERROR));
+        let removed = client_answering("200 OK", "{}").await;
+        assert!(removed.remove_mcp(Path::new("/tmp"), "x").await.unwrap());
     }
 
     /// Against the real server on this machine: `cargo test -p cockpit-agents live_models -- --ignored --nocapture`.

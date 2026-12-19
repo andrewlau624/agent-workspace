@@ -207,7 +207,7 @@ impl LearnService<'_> {
             std::fs::create_dir_all(&scratch)?;
             std::fs::write(scratch.join("SKILL.md"), &rewritten)?;
             let validation = evaluator.validate_skill(&scratch);
-            let _ = std::fs::remove_dir_all(scratch.parent().expect("scratch has a parent"));
+            cockpit_core::paths::remove_scratch(&self.db, scratch.parent().expect("scratch has a parent"));
             let validation = validation?;
             if !validation.ok {
                 report.notes.push(format!("{skill}: rewritten SKILL.md failed validation, not proposed: {}", validation.output));

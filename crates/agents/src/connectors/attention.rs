@@ -18,7 +18,7 @@ pub struct ConnectorHealthSource {
 impl AttentionSource for ConnectorHealthSource {
     fn items(&self, db: &Db) -> Result<Vec<AttentionItem>> {
         // Before the first list there is nothing known to be wrong.
-        let Some(list) = load_cache(&self.cache) else { return Ok(vec![]) };
+        let Some(list) = load_cache(&self.cache)? else { return Ok(vec![]) };
         // A connector the user paused is not their concern until they resume it (paused names are the listed names).
         let paused = paused(db)?;
         let mut out = vec![];
@@ -82,5 +82,15 @@ mod tests {
         save_cache(&source.cache, &list).unwrap();
         let asana = source.items(&db).unwrap().into_iter().find(|i| i.key == "connector:Asana").unwrap();
         assert_eq!(asana.reason, "HTTP 410 · claude.ai Asana is also added; this one can be removed");
+    }
+
+    #[test]
+    fn a_corrupt_cache_is_an_error_not_a_healthy_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let source = ConnectorHealthSource { cache: dir.path().join("connectors.json") };
+        std::fs::write(&source.cache, "{not json").unwrap();
+        assert!(source.items(&db).is_err());
     }
 }

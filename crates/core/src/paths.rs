@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use crate::Db;
+use std::path::{Path, PathBuf};
 
 /// `$COCKPIT_HOME`, else `~/.cockpit`. In test builds (this crate's `cfg(test)`, or any crate that turns on the
 /// `test-home` feature through its `[dev-dependencies]`) the fallback is a throwaway dir made once per test process
@@ -28,10 +29,37 @@ pub fn scratch() -> PathBuf {
     home().join("scratch")
 }
 
+/// Removes a scratch folder after use. A folder that cannot be removed is left behind, and said so in `errors`.
+pub fn remove_scratch(db: &Db, dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            db.log_error("scratch.remove", &format!("{}: {e}", dir.display()));
+        }
+    }
+}
+
 pub fn db_path() -> PathBuf {
     home().join("cockpit.db")
 }
 
 pub fn workflows_dir() -> PathBuf {
     home().join("workflows")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scratch_folder_that_cannot_be_removed_is_reported_and_a_missing_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        remove_scratch(&db, &dir.path().join("gone"));
+        let not_a_folder = dir.path().join("file");
+        std::fs::write(&not_a_folder, "x").unwrap();
+        remove_scratch(&db, &not_a_folder);
+        let logged: Vec<String> = db.conn().unwrap().prepare("SELECT message FROM errors WHERE origin = 'scratch.remove'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].contains("file"));
+    }
 }

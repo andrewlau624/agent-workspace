@@ -225,7 +225,7 @@ impl<'a> ReviewService<'a> {
             _ => bail!("the review has neither a pull request nor a folder"),
         };
         let result = self.two_passes(review, req, &diff, &cwd, note);
-        crate::exec::remove_scratch(self.db, &scratch);
+        cockpit_core::paths::remove_scratch(self.db, &scratch);
         result
     }
 
@@ -397,7 +397,7 @@ impl<'a> ReviewService<'a> {
         let scratch = self.home.join("scratch").join(format!("analysis-{}", cockpit_core::new_id()));
         std::fs::create_dir_all(&scratch)?;
         let answered = headless::call_json::<Analysis>(self.runner, &Ask { prompt, cwd: &scratch, model: ANALYSIS_MODEL, max_cost: ANALYSIS_MAX_COST, schema: Some(ANALYSIS_SCHEMA), timeout: Duration::from_secs(180) });
-        crate::exec::remove_scratch(self.db, &scratch);
+        cockpit_core::paths::remove_scratch(self.db, &scratch);
         let (a, cost_usd) = answered?;
         let analysis = PrAnalysis { head_sha: pr.head_sha.clone(), summary: a.summary.trim().to_owned(), risk: a.risk.to_lowercase().parse().unwrap_or(Risk::Medium), risk_reason: a.risk_reason.trim().to_owned(), what_to_check: a.what_to_check, cost_usd, created_at: cockpit_core::now() };
         self.store().save_analysis(repo, number, &analysis)?;

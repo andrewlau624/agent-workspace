@@ -5,7 +5,7 @@ use crate::repo_setup::RepoSetupService;
 use crate::workflows::store::RunStore;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::sessions::{Session, SessionService};
-use cockpit_core::types::{SessionOrigin, SessionState, WorkspaceKind};
+use cockpit_core::types::WorkspaceKind;
 use cockpit_core::Db;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -343,6 +343,7 @@ fn remove_if_empty(dir: &Path) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use cockpit_core::types::{SessionOrigin, SessionState};
     use crate::test_db;
     use crate::scheduler::types::DueReason;
     use crate::workflows::types::{RunStatus, WorkflowRun};

@@ -755,7 +755,7 @@ impl Tools {
         let result = self.request_child(&children, &new, &parent_session).await;
         // Files saved for a child that was never recorded, or that the user denied, are of no use to anyone.
         if let (Err(_) | Ok(Err(_)), Some((dir, _))) = (&result, &pasted) {
-            let _ = std::fs::remove_dir_all(dir);
+            cockpit_core::paths::remove_scratch(&self.db, dir);
         }
         let (child, mut changed) = match result? {
             Ok(approved) => approved,
@@ -865,7 +865,7 @@ impl Tools {
         match saved {
             Ok(saved) => Ok((dir, saved)),
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
+                cockpit_core::paths::remove_scratch(&self.db, &dir);
                 Err(e)
             }
         }

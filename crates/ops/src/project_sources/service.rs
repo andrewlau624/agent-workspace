@@ -87,7 +87,7 @@ impl<'a> ProjectSources<'a> {
         let dir = self.home.join("scratch").join(format!("sources-{}", cockpit_core::new_id()));
         std::fs::create_dir_all(&dir)?;
         let out = f(&dir);
-        crate::exec::remove_scratch(self.db, &dir);
+        cockpit_core::paths::remove_scratch(self.db, &dir);
         out
     }
 
