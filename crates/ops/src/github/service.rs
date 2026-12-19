@@ -165,6 +165,21 @@ impl<'a> GithubService<'a> {
         }
     }
 
+    /// Every item of a list: page 1 keeps its plain path (in the usual pass it is the only request and answers 304),
+    /// then `&page=n` is read while a full page came back.
+    fn list_all(&self, path: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
+        let mut all = self.list(path, now)?;
+        let mut page = 1;
+        let mut last_len = all.len();
+        while last_len == PER_PAGE {
+            page += 1;
+            let more = self.list(&format!("{path}&page={page}"), now)?;
+            last_len = more.len();
+            all.extend(more);
+        }
+        Ok(all)
+    }
+
     /// A list sorted newest first by `created_at`, followed page by page while a full page still reaches back to
     /// `cutoff`. Page 1 keeps its plain path, so in the usual pass it is the only request and answers 304.
     fn list_back_to(&self, path: &str, cutoff: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
@@ -333,7 +348,7 @@ impl<'a> GithubService<'a> {
         let comment_cutoff = overlap.filter(|t| t.as_str() > since.as_str()).unwrap_or_else(|| since.clone());
         let mut items: HashMap<i64, Item> = HashMap::new();
         for (param, role) in [("creator", WorkItemRole::Author), ("assignee", WorkItemRole::Assignee)] {
-            for issue in self.list(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
+            for issue in self.list_all(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
                 let Some(seen) = Seen::from_issue(&issue) else { bail!("issue without a number in {repo}") };
                 let number = seen.number;
                 if !items.contains_key(&number) {
@@ -345,7 +360,7 @@ impl<'a> GithubService<'a> {
 
         // Every open pull request of the repo: the head of each tracked one, and the ones waiting for the user's review.
         let mut pulls: HashMap<i64, Value> = HashMap::new();
-        for pr in self.list(&format!("repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100"), now)? {
+        for pr in self.list_all(&format!("repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100"), now)? {
             let Some(seen) = Seen::from_pull(&pr) else { continue };
             let number = seen.number;
             let requested = pr["requested_reviewers"].as_array().is_some_and(|r| r.iter().any(|u| text(u, &["login"]).eq_ignore_ascii_case(login)));
@@ -713,6 +728,33 @@ mod tests {
         assert_eq!(store.project_on_branch("acme/web", "child/x", "pr-1").unwrap().as_deref(), Some(project.id.as_str()));
         assert_eq!(store.project_on_branch("acme/web", "other", "pr-1").unwrap(), None);
         assert_eq!(store.project_on_branch("acme/web", "child/x", &project.id).unwrap(), None, "never the pull request itself");
+    }
+
+    #[test]
+    fn open_pull_requests_past_the_first_page_are_read_too() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let mut page1: Vec<Value> = serde_json::from_str(&api.get(PULLS, None).unwrap().body).unwrap();
+        let theirs = page1[1].clone();
+        let other = |number: i64, reviewers: Value| {
+            let mut pr = theirs.clone();
+            pr["number"] = json!(number);
+            pr["html_url"] = json!(format!("https://github.com/o/n/pull/{number}"));
+            pr["requested_reviewers"] = reviewers;
+            pr
+        };
+        page1.truncate(1);
+        page1.extend((100..199).map(|n| other(n, json!([]))));
+        assert_eq!(page1.len(), PER_PAGE);
+        api.set(PULLS, json!(page1));
+        api.set(&format!("{PULLS}&page=2"), json!([other(300, json!([{ "login": "me" }]))]));
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [] }));
+        let svc = GithubService::new(&db, &api, &config());
+        let report = svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let role: Option<String> = db.conn().unwrap().query_row("SELECT role FROM work_items WHERE number = 300", [], |r| r.get(0)).unwrap();
+        assert_eq!(role.as_deref(), Some("review"), "a review request on page 2 is seen");
     }
 
     #[test]
