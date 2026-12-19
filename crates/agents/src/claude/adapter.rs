@@ -84,7 +84,7 @@ impl ClaudeAdapter {
 
     /// `~/.claude/projects` and the sidecar found on first use (a missing sidecar only fails drive calls).
     pub fn discover() -> Self {
-        Self::new(transcript::default_projects_root(), Sidecar::lazy())
+        Self::new(cockpit_core::paths::claude_projects_root(), Sidecar::lazy())
     }
 
     /// The session's transcript, `None` while it has none.

@@ -749,11 +749,19 @@ impl<'a> WorkflowService<'a> {
                     Some(session) => self.agent_call(workflow, run, &place, &prompt, session, true)?,
                     None => self.agent_call(workflow, run, &place, &prompt, &uuid::Uuid::new_v4().to_string(), false)?,
                 };
-                // The earlier conversation is gone (cleared history, another machine): start a new one.
-                if known.is_some() && outcome.conversation_missing {
+                // The earlier conversation is gone (cleared history, another machine): a new one starts, and the run says so.
+                let mut restarted = None;
+                if let Some(earlier) = known.filter(|_| outcome.conversation_missing) {
+                    let note = format!("The earlier conversation {earlier} of this automation was not found under {}, so this run started a new one.", cockpit_core::paths::claude_projects_root().display());
+                    self.db.log_error("workflows.conversation_missing", &format!("{} run {}: {note}", workflow.name, run.id));
                     outcome = self.agent_call(workflow, run, &place, &prompt, &uuid::Uuid::new_v4().to_string(), false)?;
+                    restarted = Some(note);
                 }
-                self.after_agent(workflow, run, &place, outcome, true).map(|_| Delivery::Own)
+                self.after_agent(workflow, run, &place, outcome, true)?;
+                if let Some(note) = restarted {
+                    run.output_tail = format!("{note}\n\n{}", run.output_tail);
+                }
+                Ok(Delivery::Own)
             }
             (Step::Agent { .. }, None) => unreachable!("agent steps always render a prompt"),
         }
@@ -2001,6 +2009,10 @@ mod tests {
         let fresh = svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
         let asked = runner.requests.lock().unwrap()[before..].iter().map(|r| r.resume).collect::<Vec<_>>();
         assert_eq!((fresh.status, asked), (RunStatus::Succeeded, vec![true, false]), "{:?}", fresh.error);
+        // ... and says so in the run and in `errors`, instead of starting fresh unnoticed.
+        assert!(fresh.output_tail.starts_with("The earlier conversation ") && fresh.output_tail.contains("so this run started a new one"), "{}", fresh.output_tail);
+        let logged: i64 = db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'workflows.conversation_missing'", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 1);
 
         // The user's own session works in that worktree: no second agent goes in. The run's task
         // goes to that session, or, with no way to reach it, the run is skipped and says why.

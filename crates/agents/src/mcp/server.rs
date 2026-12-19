@@ -846,7 +846,7 @@ impl Tools {
         anyhow::ensure!(parent.harness == cockpit_core::types::Harness::ClaudeCode, "parent_images only works from a Claude Code session");
         let path = match parent.transcript_path.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
             Some(path) => path,
-            None => transcript::find_transcript(&transcript::default_projects_root(), &parent.id)?.context("your session's transcript was not found, so its pasted images cannot be read")?,
+            None => transcript::find_transcript(&cockpit_core::paths::claude_projects_root(), &parent.id)?.context("your session's transcript was not found, so its pasted images cannot be read")?,
         };
         let pasted = transcript::last_user_attachments(&path)?;
         anyhow::ensure!(!pasted.is_empty(), "no images were pasted into your chat; leave parent_images out");

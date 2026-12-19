@@ -504,7 +504,7 @@ mod tests {
 
     /// A transcript the adapter can read the session's folder from, so it can be reopened.
     fn transcript(rig: &Rig, id: &str, cwd: &Path) {
-        let folder = rig.dir.path().join("projects").join(crate::claude::transcript::project_slug(cwd));
+        let folder = rig.dir.path().join("projects").join(cockpit_core::paths::claude_project_slug(cwd));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("{id}.jsonl")), format!("{}\n", json!({ "type": "user", "cwd": cwd, "sessionId": id, "message": { "content": "hi" } }))).unwrap();
     }

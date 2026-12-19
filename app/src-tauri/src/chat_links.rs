@@ -4,7 +4,6 @@
 //! call each other, so this bridge runs the passes that need both: the scan, then following each linked PR's repo
 //! (polled, its clone found among the folders the app knows) so the automations get its events without the user linking
 //! it by hand; and finding the Linear tickets of chats outside projects.
-use cockpit_agents::claude::transcript::default_projects_root;
 use cockpit_agents::session_pr::{SessionPrService, UnlocatedTranscripts};
 use cockpit_core::attention::record_problem;
 use cockpit_core::remedy::Problem;
@@ -29,7 +28,7 @@ const TICKET_SESSIONS: u32 = 50;
 /// One pass on the background thread, before the GitHub poll (`background.rs`): reads new `pr-link` records, then
 /// follows their repos.
 pub fn refresh(db: &Db, unlocated: &UnlocatedTranscripts) -> anyhow::Result<()> {
-    SessionPrService::new(db).scan(&default_projects_root(), unlocated)?;
+    SessionPrService::new(db).scan(&cockpit_core::paths::claude_projects_root(), unlocated)?;
     follow_linked_repos(db, &cockpit_core::paths::scratch())
 }
 

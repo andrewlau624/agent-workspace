@@ -21,19 +21,6 @@ const SCAN_BYTES: u64 = 256 * 1024;
 const SUMMARY_CHARS: usize = 140;
 const FOLLOW_POLL: Duration = Duration::from_millis(250);
 
-/// `$COCKPIT_CLAUDE_PROJECTS` or `~/.claude/projects`.
-pub fn default_projects_root() -> PathBuf {
-    match std::env::var_os("COCKPIT_CLAUDE_PROJECTS") {
-        Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().expect("no home directory").join(".claude").join("projects"),
-    }
-}
-
-/// The folder name Claude Code derives from a working directory: every non-alphanumeric char becomes `-`.
-pub fn project_slug(dir: &Path) -> String {
-    dir.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
 /// A session's transcript: the path its row recorded (hooks report it) when that file is there, else found by
 /// scanning the project folders under `root`. Prefer this over `find_transcript` wherever the database is at hand:
 /// the scan reads every project folder.
@@ -64,7 +51,7 @@ pub fn find_transcript(root: &Path, session_id: &str) -> Result<Option<PathBuf>>
 /// Sessions under `root`, most recently modified first. `dir` limits it to one working directory.
 pub fn list_sessions(root: &Path, dir: Option<&Path>) -> Result<Vec<SessionSummary>> {
     let project_dirs: Vec<PathBuf> = match dir {
-        Some(d) => vec![root.join(project_slug(d))],
+        Some(d) => vec![root.join(cockpit_core::paths::claude_project_slug(d))],
         None => match std::fs::read_dir(root) {
             Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect(),
             Err(_) => Vec::new(), // no Claude Code data on this machine
@@ -1189,7 +1176,7 @@ mod tests {
     #[test]
     fn lists_sessions_newest_first_and_reads_messages() {
         let root = tempfile::tempdir().unwrap();
-        let project = root.path().join(project_slug(Path::new("/work/app")));
+        let project = root.path().join(cockpit_core::paths::claude_project_slug(Path::new("/work/app")));
         std::fs::create_dir_all(&project).unwrap();
         assert_eq!(project.file_name().unwrap(), "-work-app");
         std::fs::write(project.join("old.jsonl"), format!("{USER}\n")).unwrap();

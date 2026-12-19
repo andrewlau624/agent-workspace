@@ -112,13 +112,10 @@ impl CliAgentRunner {
     }
 }
 
-/// Where Claude Code keeps a conversation: `<projects>/<cwd with every non-alphanumeric char as '-'>/<id>.jsonl`, the
-/// projects folder being `$COCKPIT_CLAUDE_PROJECTS` or `~/.claude/projects` (`cockpit_agents` reads the same place).
+/// Where Claude Code keeps a conversation: `<projects>/<slug of the cwd>/<id>.jsonl` (`cockpit_core::paths`, the one
+/// place the layout is known, which `cockpit_agents` reads through too).
 fn claude_transcript(cwd: &std::path::Path, session_id: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("COCKPIT_CLAUDE_PROJECTS").map(std::path::PathBuf::from).unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".claude").join("projects"));
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let slug: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    root.join(slug).join(format!("{session_id}.jsonl"))
+    cockpit_core::paths::claude_projects_root().join(cockpit_core::paths::claude_project_slug(cwd)).join(format!("{session_id}.jsonl"))
 }
 
 /// What `claude -p --output-format json` answered (`reply`, the SDK's result message), as an outcome.
