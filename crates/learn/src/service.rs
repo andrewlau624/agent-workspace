@@ -264,6 +264,33 @@ impl<'a> LearnService<'a> {
         self.store.save_candidate(c)
     }
 
+    /// The active rule an earlier correction turned into. A closed candidate names its rule only when it was a repeat
+    /// (`rule_id`); an accepted one is closed as `Proposed` and reaches its rule through its approved proposal. A rule
+    /// since replaced (prose taken out when a check enforces it, a line edited in place) is followed to the one that
+    /// replaced it. `None` when the correction never became a rule or the rule is gone.
+    fn rule_behind(&self, prior: &Candidate, active: &[Rule]) -> Result<Option<Rule>> {
+        let approved = self.store.proposals(Some(ProposalState::Approved))?;
+        let written = |p: &Proposal| p.undo.as_ref().and_then(|u| u.rule_id.clone());
+        let mut id = match &prior.rule_id {
+            Some(id) => id.clone(),
+            None => match approved.iter().find(|p| p.candidate_id.as_deref() == Some(prior.id.as_str())).and_then(written) {
+                Some(id) => id,
+                None => return Ok(None),
+            },
+        };
+        for _ in 0..=approved.len() {
+            if let Some(rule) = active.iter().find(|r| r.id == id) {
+                return Ok(Some(rule.clone()));
+            }
+            let replaced_by = approved.iter().filter(|p| p.prose_rule_id.as_deref() == Some(id.as_str()) || p.rule_ids.contains(&id)).find_map(written);
+            match replaced_by {
+                Some(next) => id = next,
+                None => return Ok(None),
+            }
+        }
+        anyhow::bail!("rules replace each other in a loop from candidate {}", prior.id)
+    }
+
     /// A correction the distiller confirmed repeats `rule`. A rule above prose that is still in force was not held by
     /// what is written, so the repeat is answered with an enforcement proposal and closed as escalated (after the
     /// proposal exists, so a failure leaves the candidate queued to retry). A prose (judgment) rule has nothing
@@ -378,9 +405,9 @@ impl<'a> LearnService<'a> {
             }
             let seen = self.store.candidates(None)?;
             if let Some(prior) = seen.iter().find(|o| o.id != c.id && o.state != CandidateState::Queued && similar(&c.quote, &o.quote)) {
-                let active_rule = prior.rule_id.as_deref().and_then(|id| rules.iter().find(|r| r.id == id));
-                if active_rule.is_none_or(|r| judgment(&r)) {
-                    self.confirmed_repeat(&mut c, active_rule, &format!("same correction as candidate {}", &prior.id[..8]), &mut report)?;
+                let active_rule = self.rule_behind(prior, &rules)?;
+                if active_rule.as_ref().is_none_or(|r| judgment(&r)) {
+                    self.confirmed_repeat(&mut c, active_rule.as_ref(), &format!("same correction as candidate {}", &prior.id[..8]), &mut report)?;
                     continue;
                 }
             }

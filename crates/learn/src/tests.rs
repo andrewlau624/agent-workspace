@@ -1040,6 +1040,31 @@ fn a_tightened_check_needs_the_rule_or_its_fixtures_to_have_changed() {
 }
 
 #[test]
+fn a_near_verbatim_repeat_of_an_accepted_correction_reaches_the_rule_it_became() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    // The accepted correction is closed as `Proposed` with no rule id; the rule is found through its proposal.
+    let rule = prose_lesson_above_prose(&e);
+    e.note("no, use pnpm not npm!", None, false);
+    let distiller = fake(vec![covered_by(&rule.id)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((distiller.calls.get(), report.escalated, report.duplicate, report.proposed.len()), (1, 1, 0, 1), "asked, then escalated, not closed as a plain duplicate");
+
+    // Once the check is enforced the prose rule is Deleted; a lookalike of the original quote still reaches the check.
+    let hook = svc.approve(&report.proposed[0], None).unwrap();
+    std::fs::create_dir_all(&e.paths.rules_dir).unwrap();
+    std::fs::write(&hook.target_path, "{}").unwrap();
+    let registry_rule = svc.store().rules(Some(RuleState::Active)).unwrap().remove(0);
+    e.note("no, use pnpm not npm!!", None, false);
+    let distiller = fake(vec![covered_by(&registry_rule.id)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((distiller.calls.get(), report.escalated), (1, 1));
+    let tighten = svc.store().proposal(&report.proposed[0]).unwrap();
+    assert_eq!(tighten.structural, Some(StructuralKind::TightenCheck));
+}
+
+#[test]
 fn a_judgment_rule_and_a_lookalike_never_escalate_without_the_distiller() {
     let e = env();
     let ev = evaluator(true);
