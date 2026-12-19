@@ -2,7 +2,7 @@
 // api.ts) and the real implementation. The mock is src/mock/agents.ts. See app/WIRING.md,
 // "Profiles, connectors, children".
 import { invoke } from "@tauri-apps/api/core";
-import type { Effort, Harness, PermissionMode, SessionState } from "./types";
+import type { Effort, Harness, PermissionMode, SessionState, SessionStop } from "./types";
 
 // ── profiles (cockpit_agents::profiles::types) ──
 
@@ -252,6 +252,8 @@ export interface ChildSession {
   title: string | null;
   /** The child's last message: its result once `session_state` is idle or done. */
   result: string | null;
+  /** How its session last stopped on its own (cause, detail, retry); null when it has not. A failed child's result is this. */
+  stop?: SessionStop | null;
   archived: boolean;
   created_at: string;
   updated_at: string;
