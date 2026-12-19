@@ -208,6 +208,15 @@ impl<'a> SessionService<'a> {
         Ok(rows)
     }
 
+    /// The sessions a user has going in a worktree: started there or in its folder, not ended (done, failed), not
+    /// archived, and not an automation run's own. Most recently active first.
+    pub fn open_in(&self, workspace_id: &str, path: Option<&str>) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND origin <> ?3 AND state NOT IN (?4, ?5) AND archived_at IS NULL ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map(params![workspace_id, path, SessionOrigin::Workflow, SessionState::Done, SessionState::Failed], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// The sessions of any origin and archive state that are at work in a worktree right now (working, waiting or running
     /// background tasks), found by its workspace row or its folder. A resting session (idle, done, failed) is not at work.
     pub fn active_in(&self, workspace_id: &str, path: Option<&str>) -> Result<Vec<Session>> {
