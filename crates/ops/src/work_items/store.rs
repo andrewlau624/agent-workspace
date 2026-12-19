@@ -191,7 +191,7 @@ impl WorkItemStore<'_> {
     pub fn update(&self, id: &str, patch: &ProjectPatch) -> Result<()> {
         let now = cockpit_core::now();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let known: i64 = tx.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [id], |r| r.get(0))?;
         ensure!(known == 1, "no work item {id}");
         if let Some(title) = &patch.title {
@@ -248,7 +248,7 @@ impl WorkItemStore<'_> {
     /// projects of their own again.
     pub fn remove(&self, id: &str) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let files: Vec<String> = {
             let mut stmt = tx.prepare("SELECT path FROM artifacts WHERE work_item_id = ?1")?;
             let rows = stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;

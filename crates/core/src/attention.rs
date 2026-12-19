@@ -212,7 +212,7 @@ impl<'a> AttentionService<'a> {
         let items = self.list()?;
         let now = crate::now();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for key in keys {
             let Some(item) = items.iter().find(|i| &i.key == key) else { bail!("no attention item {key} to dismiss") };
             if item.severity == Severity::Blocking {

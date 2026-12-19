@@ -256,7 +256,7 @@ impl<'a> SessionService<'a> {
     /// The artifacts the session produced go with it.
     pub fn set_work_item(&self, id: &str, work_item_id: Option<&str>) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(item) = work_item_id {
             let known: i64 = tx.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [item], |r| r.get(0))?;
             anyhow::ensure!(known == 1, "no work item {item}");
