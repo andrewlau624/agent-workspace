@@ -190,6 +190,12 @@ impl EventStore<'_> {
         Ok(rows)
     }
 
+    /// Removes the log rows of connector checks that failed before `before` (one per failed check, never tied to a
+    /// run). What became of events that started a run stays. Returns how many went.
+    pub fn prune_failed_checks(&self, before: &str) -> Result<usize> {
+        Ok(self.db.conn()?.execute("DELETE FROM automation_events WHERE reason = ?1 AND run_id IS NULL AND session_id IS NULL AND occurred_at < ?2", params![EventReason::CheckFailed, before])?)
+    }
+
     pub fn of_run(&self, run_id: &str) -> Result<Option<AutomationEvent>> {
         Ok(self.db.conn()?.query_row(&format!("SELECT {EVENT_COLS} FROM automation_events e LEFT JOIN workflow_runs r ON r.id = e.run_id WHERE e.run_id = ?1"), [run_id], event_row).optional()?)
     }

@@ -100,6 +100,15 @@ impl<'a> InboxService<'a> {
         Ok(())
     }
 
+    /// Removes notices and digests (news, not questions) that were closed before `before`. Questions, decisions and
+    /// learnings stay: a run, a rule or a chat may still point at them. Returns how many went.
+    pub fn prune_closed_news(&self, before: &str) -> Result<usize> {
+        Ok(self.db.conn()?.execute(
+            "DELETE FROM inbox_items WHERE state <> ?1 AND kind IN (?2, ?3) AND COALESCE(answered_at, created_at) < ?4",
+            params![InboxState::Open, InboxKind::Notice, InboxKind::Digest, before],
+        )?)
+    }
+
     /// Open items no notification was sent for yet; the caller notifies, then calls `mark_notified`.
     pub fn unnotified(&self) -> Result<Vec<InboxItem>> {
         let conn = self.db.conn()?;

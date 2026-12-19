@@ -263,6 +263,15 @@ impl GithubStore<'_> {
         Ok(n == 1)
     }
 
+    /// Removes events that happened before `before` on items that are no longer open (or on none): the activity
+    /// of an open pull request or issue is what a view and the automations still read. Returns how many went.
+    pub fn prune_events(&self, before: &str) -> Result<usize> {
+        Ok(self.db.conn()?.execute(
+            "DELETE FROM github_events WHERE occurred_at < ?1 AND (work_item_id IS NULL OR work_item_id NOT IN (SELECT id FROM work_items WHERE upstream_state = ?2))",
+            params![before, UpstreamState::Open],
+        )?)
+    }
+
     /// Events with an id above `after`, oldest first.
     pub fn events_after(&self, after: i64, kind: Option<GithubEventKind>, limit: u32) -> Result<Vec<GithubEvent>> {
         let conn = self.db.conn()?;
