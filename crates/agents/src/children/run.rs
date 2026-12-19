@@ -197,8 +197,10 @@ pub async fn stop_children(agents: &AgentService, db: &Db, parent: &str) -> Resu
     let mut stopped = Vec::new();
     for child in ChildService::new(db).list(parent)? {
         if let (Some(id), Some(SessionState::Working | SessionState::Waiting)) = (&child.session_id, child.session_state) {
-            if agents.interrupt(id).await.is_ok() {
-                stopped.push(id.clone());
+            match agents.interrupt(id).await {
+                Ok(()) => stopped.push(id.clone()),
+                // One child that cannot be reached does not keep the others running.
+                Err(e) => db.log_error("agents.children.stop", &format!("{id}: {e:#}")),
             }
         }
     }

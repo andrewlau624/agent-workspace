@@ -329,15 +329,24 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
         // is the lifecycle's to decide from the reason and the state it was in.
         "closed" => {
             live.lock().unwrap().remove(&session_id);
-            let Some(reason) = text("reason").and_then(|r| r.parse().ok()) else { return Vec::new() };
+            let mut decode_errors = Vec::new();
+            // A reason this app does not know still means the process is gone: it is closed as lost, and says so.
+            let reason = match text("reason").map(|r| (r.parse(), r)) {
+                Some((Ok(reason), _)) => reason,
+                other => {
+                    decode_errors.push(format!("the sidecar closed the session for {}", other.map_or("no reason".to_owned(), |(_, r)| format!("the unknown reason {r:?}"))));
+                    crate::lifecycle::CloseReason::Lost
+                }
+            };
             vec![AgentEvent::Closed {
                 session_id,
                 harness,
                 reason,
                 state: text("state").and_then(|s| s.parse().ok()),
                 error: text("error"),
-                queue: raw.get("queue").cloned().and_then(|q| serde_json::from_value(q).ok()).unwrap_or_default(),
-                tasks: raw.get("tasks").cloned().and_then(|t| serde_json::from_value(t).ok()).unwrap_or_default(),
+                queue: decode_list(raw, "queue", "the queued messages", &mut decode_errors),
+                tasks: decode_list(raw, "tasks", "the running tasks", &mut decode_errors),
+                decode_errors,
             }]
         }
         "state" => {
@@ -381,14 +390,11 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             })]
         }
         "request_cancelled" => vec![AgentEvent::RequestCancelled { session_id, request_id: text("requestId").unwrap_or_default() }],
-        "finished" => vec![AgentEvent::Finished {
-            session_id,
-            harness,
-            ok: raw.get("ok").and_then(Value::as_bool).unwrap_or(false),
-            result: text("result"),
-            error: text("error"),
-            failure: raw.get("failure").filter(|f| !f.is_null()).cloned().and_then(|f| serde_json::from_value(f).ok()),
-        }],
+        "finished" => {
+            let mut decode_errors = Vec::new();
+            let failure = decode_one(raw, "failure", "the turn's failure detail", &mut decode_errors);
+            vec![AgentEvent::Finished { session_id, harness, ok: raw.get("ok").and_then(Value::as_bool).unwrap_or(false), result: text("result"), error: text("error"), failure, decode_errors }]
+        }
         "usage" => {
             let usage = raw.get("usage").unwrap_or(&Value::Null);
             let count = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -433,7 +439,7 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
             let orphaned: Vec<SessionId> = live.lock().unwrap().drain().collect();
             orphaned
                 .into_iter()
-                .map(|session_id| AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::SidecarExit, state: None, error: None, queue: Vec::new(), tasks: Vec::new() })
+                .map(|session_id| AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::SidecarExit, state: None, error: None, queue: Vec::new(), tasks: Vec::new(), decode_errors: Vec::new() })
                 .collect()
         }
         _ => Vec::new(),
@@ -442,14 +448,14 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
 
 /// Translates the sidecar's events once and hands the result to every subscriber, until the sidecar is gone.
 /// A subscriber's channel is unbounded: a `Closed` that a slow reader lost would leave its session `working` for good.
-async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live: Arc<Mutex<HashSet<SessionId>>>, subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>) {
+async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live: Arc<Mutex<HashSet<SessionId>>>, subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>, db: Option<Db>) {
     loop {
         let events = match raw.recv().await {
             Ok(raw) => translate(&raw, &live),
             // The pump fell behind and lost events (the UI catches up on messages through `messages`): what they
             // said about each session's state is read again instead.
             Err(broadcast::error::RecvError::Lagged(_)) => match sidecar.upgrade() {
-                Some(sidecar) => resync(&sidecar, &live).await,
+                Some(sidecar) => resync(&sidecar, &live, db.as_ref()).await,
                 None => return,
             },
             Err(broadcast::error::RecvError::Closed) => return,
@@ -465,13 +471,18 @@ fn deliver(subscribers: &Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>, events: 
 
 /// After lost events: the state and running tasks of every session the sidecar hosts, and a `Lost`
 /// close for each one this side thought live that it no longer hosts.
-async fn resync(sidecar: &Sidecar, live: &Mutex<HashSet<SessionId>>) -> Vec<AgentEvent> {
+async fn resync(sidecar: &Sidecar, live: &Mutex<HashSet<SessionId>>, db: Option<&Db>) -> Vec<AgentEvent> {
     let hosted = match sidecar.request_if_running("live_sessions", json!({})).await {
         Ok(Some(answer)) => answer.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default(),
         // No sidecar: its exit event says what happened to its sessions.
         Ok(None) => return Vec::new(),
         // Nothing better is known; the next event of each session sets it right.
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            if let Some(db) = db {
+                db.log_error("agents.sidecar.resync", &format!("could not read the hosted sessions after lost events: {e:#}"));
+            }
+            return Vec::new();
+        }
     };
     resync_events(&hosted, live)
 }
@@ -495,7 +506,7 @@ pub(crate) fn resync_events(hosted: &[Value], live: &Mutex<HashSet<SessionId>>) 
     let gone: Vec<SessionId> = known.iter().filter(|id| !ids.contains(*id)).cloned().collect();
     for session_id in gone {
         known.remove(&session_id);
-        events.push(AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new() });
+        events.push(AgentEvent::Closed { session_id, harness, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new(), decode_errors: Vec::new() });
     }
     known.extend(ids);
     events
@@ -555,6 +566,18 @@ pub(crate) fn start_params(opts: &StartOpts) -> serde_json::Map<String, Value> {
 
 fn attachments_json(attachments: &[Attachment]) -> Value {
     json!(attachments.iter().map(|a| json!({ "mediaType": a.media_type, "data": a.data, "name": a.name })).collect::<Vec<_>>())
+}
+
+/// `decode_list` for one value.
+fn decode_one<T: serde::de::DeserializeOwned>(raw: &Value, key: &str, what: &str, errors: &mut Vec<String>) -> Option<T> {
+    let value = raw.get(key).filter(|v| !v.is_null())?;
+    match serde_json::from_value(value.clone()) {
+        Ok(decoded) => Some(decoded),
+        Err(e) => {
+            errors.push(format!("the sidecar's {what} have an unexpected shape, not recorded: {e}"));
+            None
+        }
+    }
 }
 
 /// A list the sidecar sends in a typed shape (`key` of `raw`): empty when absent; when it does not decode,
@@ -641,7 +664,7 @@ impl AgentAdapter for ClaudeAdapter {
         let (tx, rx) = mpsc::unbounded_channel();
         self.subscribers.lock().unwrap().push(tx);
         self.pump.call_once(|| {
-            tokio::spawn(pump(self.sidecar.subscribe(), Arc::downgrade(&self.sidecar), self.live.clone(), self.subscribers.clone()));
+            tokio::spawn(pump(self.sidecar.subscribe(), Arc::downgrade(&self.sidecar), self.live.clone(), self.subscribers.clone(), self.sessions.clone()));
         });
         UnboundedReceiverStream::new(rx).boxed()
     }
@@ -684,7 +707,7 @@ impl AgentAdapter for ClaudeAdapter {
         // The sidecar does not host it: a session this side thought live lost its process unseen, and stopping it is
         // what clears it (the same close as a resync that finds it gone).
         if answer.get("interrupted").and_then(Value::as_bool) != Some(true) && self.live.lock().unwrap().remove(id) {
-            let lost = AgentEvent::Closed { session_id: id.clone(), harness: Harness::ClaudeCode, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new() };
+            let lost = AgentEvent::Closed { session_id: id.clone(), harness: Harness::ClaudeCode, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new(), decode_errors: Vec::new() };
             deliver(&self.subscribers, &[lost]);
         }
         Ok(())
@@ -892,6 +915,21 @@ mod tests {
         assert!(live.lock().unwrap().is_empty());
         translate(&json!({"type": "state", "sessionId": "s1", "state": "idle"}), &live);
         assert!(live.lock().unwrap().contains("s1"));
+    }
+
+    #[test]
+    fn what_a_close_or_a_failure_says_that_cannot_be_read_is_reported_not_dropped() {
+        let live = Mutex::new(HashSet::from(["s1".to_string()]));
+        let closed = translate(&json!({"type": "closed", "sessionId": "s1", "reason": "cap", "state": "idle", "queue": [{"id": 1}], "tasks": "none", "pending": []}), &live);
+        let [AgentEvent::Closed { reason, queue, decode_errors, .. }] = closed.as_slice() else { panic!("{closed:?}") };
+        assert_eq!((*reason, queue.len(), decode_errors.len()), (crate::lifecycle::CloseReason::Cap, 0, 2), "{decode_errors:?}");
+        // A reason from a newer sidecar still means the process is gone.
+        let unknown = translate(&json!({"type": "closed", "sessionId": "s1", "reason": "teleported", "queue": [], "tasks": []}), &live);
+        let [AgentEvent::Closed { reason, decode_errors, .. }] = unknown.as_slice() else { panic!("{unknown:?}") };
+        assert_eq!(*reason, crate::lifecycle::CloseReason::Lost);
+        assert!(decode_errors[0].contains("teleported"), "{decode_errors:?}");
+        let finished = translate(&json!({"type": "finished", "sessionId": "s1", "ok": false, "failure": {"apiErrorStatus": "not a number"}}), &live);
+        assert!(matches!(finished.as_slice(), [AgentEvent::Finished { failure: None, decode_errors, .. }] if decode_errors.len() == 1));
     }
 
     #[test]

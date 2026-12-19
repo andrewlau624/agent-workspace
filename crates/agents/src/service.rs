@@ -675,15 +675,27 @@ impl AgentService {
     fn apply_event(&self, event: &AgentEvent) -> Result<Option<StopRecord>> {
         let lifecycle = SessionLifecycle::new(&self.db);
         match event {
-            AgentEvent::Finished { session_id, ok: false, failure, error, .. } => return self.record_turn_failure(session_id, failure.as_ref(), error.as_deref()),
-            AgentEvent::Closed { session_id, reason, state, error, queue, tasks, .. } => {
-                let held = reason.reports_held().then_some((queue.as_slice(), tasks.as_slice()));
+            AgentEvent::Finished { session_id, ok: false, failure, error, decode_errors, .. } => {
+                self.log_decode_errors(session_id, decode_errors);
+                return self.record_turn_failure(session_id, failure.as_ref(), error.as_deref());
+            }
+            AgentEvent::Closed { session_id, reason, state, error, queue, tasks, decode_errors, .. } => {
+                self.log_decode_errors(session_id, decode_errors);
+                // What could not be read is not what the session held: the queue and tasks saved from its events stay.
+                let held = (reason.reports_held() && decode_errors.is_empty()).then_some((queue.as_slice(), tasks.as_slice()));
                 return self.record_close(session_id, *reason, *state, error.as_deref(), held);
             }
             AgentEvent::Finished { session_id, ok: true, .. } if SessionService::new(&self.db).get(session_id)?.is_some() => lifecycle.turn_succeeded(session_id)?,
             _ => {}
         }
         self.apply_rest(event).map(|_| None)
+    }
+
+    /// A payload the adapter could not decode is logged, not dropped.
+    fn log_decode_errors(&self, session_id: &str, errors: &[String]) {
+        for e in errors {
+            self.db.log_error("agents.event.decode", &format!("session {session_id}: {e}"));
+        }
     }
 
     fn apply_rest(&self, event: &AgentEvent) -> Result<()> {
@@ -1123,7 +1135,7 @@ mod tests {
         let path = project.join(format!("{id}.jsonl"));
         SessionService::new(&db).seen(&SessionSeen { id: &id, harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Idle, cwd: Some("/work/app"), transcript_path: None }).unwrap();
         let assistant = |uuid: &str| AgentEvent::Message { session_id: id.clone(), message: Message { id: Some(uuid.into()), session_id: id.clone(), role: Role::Assistant, blocks: vec![crate::types::Block::Text { text: "x".into() }], timestamp: None } };
-        let finished = AgentEvent::Finished { session_id: id.clone(), harness: Harness::ClaudeCode, ok: true, result: Some("The hook failure is unrelated.".into()), error: None, failure: None };
+        let finished = AgentEvent::Finished { session_id: id.clone(), harness: Harness::ClaudeCode, ok: true, result: Some("The hook failure is unrelated.".into()), error: None, failure: None, decode_errors: Vec::new() };
         let summary = || SessionService::new(&db).get(&id).unwrap().unwrap().summary;
 
         // The transcript is not flushed yet (it still ends with the previous turn): the turn's own result, never the previous turn's reply.

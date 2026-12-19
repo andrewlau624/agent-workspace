@@ -470,7 +470,7 @@ impl Inner {
             self.emit(AgentEvent::RequestCancelled { session_id: text_of(&request.params, "threadId").unwrap_or_default(), request_id });
         }
         for (thread, _) in turns {
-            self.emit(AgentEvent::Finished { session_id: thread.clone(), harness: HARNESS, ok: false, result: None, error: Some("the Codex app-server exited".into()), failure: None });
+            self.emit(AgentEvent::Finished { session_id: thread.clone(), harness: HARNESS, ok: false, result: None, error: Some("the Codex app-server exited".into()), failure: None, decode_errors: Vec::new() });
             self.state(&thread, SessionState::Idle);
         }
     }
@@ -511,7 +511,7 @@ impl Inner {
                 let status = turn.get("status").and_then(Value::as_str).unwrap_or("completed");
                 let ok = status == "completed";
                 let error = (!ok).then(|| turn.pointer("/error/message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| status.to_owned()));
-                self.emit(AgentEvent::Finished { session_id: thread.clone(), harness: HARNESS, ok, result: if ok { result } else { None }, error, failure: None });
+                self.emit(AgentEvent::Finished { session_id: thread.clone(), harness: HARNESS, ok, result: if ok { result } else { None }, error, failure: None, decode_errors: Vec::new() });
                 self.state(&thread, SessionState::Idle);
             }
             "item/started" => {
@@ -961,12 +961,12 @@ mod tests {
         let usage: Vec<&UsageEvent> = got.iter().filter_map(|e| if let AgentEvent::Usage(u) = e { Some(u) } else { None }).collect();
         assert_eq!((usage[0].kind, usage[0].input_tokens, usage[0].cache_read_tokens, usage[0].output_tokens), (Some(UsageKind::Message), 40, 60, 30));
         assert_eq!((usage[1].kind, usage[1].duration_ms, usage[1].context_tokens, usage[1].context_window), (Some(UsageKind::Turn), Some(900), Some(130), Some(272000)));
-        assert!(got.contains(&AgentEvent::Finished { session_id: THREAD.into(), harness: HARNESS, ok: true, result: Some("ok".into()), error: None, failure: None }));
+        assert!(got.contains(&AgentEvent::Finished { session_id: THREAD.into(), harness: HARNESS, ok: true, result: Some("ok".into()), error: None, failure: None, decode_errors: Vec::new() }));
         assert_eq!(got.last(), Some(&AgentEvent::StateChanged { session_id: THREAD.into(), harness: HARNESS, state: SessionState::Idle }));
         assert!(adapter.inner.tracker.lock().unwrap().active_turns.is_empty());
 
         notify(&adapter, "turn/completed", json!({"threadId": THREAD, "turn": {"id": "turn2", "items": [], "status": "failed", "error": {"message": "usage limit reached", "codexErrorInfo": null, "additionalDetails": null}}}));
-        assert!(drain(&mut events).await.contains(&AgentEvent::Finished { session_id: THREAD.into(), harness: HARNESS, ok: false, result: None, error: Some("usage limit reached".into()), failure: None }));
+        assert!(drain(&mut events).await.contains(&AgentEvent::Finished { session_id: THREAD.into(), harness: HARNESS, ok: false, result: None, error: Some("usage limit reached".into()), failure: None, decode_errors: Vec::new() }));
     }
 
     #[tokio::test]
