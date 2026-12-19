@@ -270,7 +270,7 @@ const auto = (name: string, description: string, trigger: Workflow["trigger"], o
   return {
     name, description, library: true, installed: on, enabled: on, error: null, workflow,
     autonomy: workflow.step.type === "shell" ? "shell" : workflow.publish ? "publishes" : workflow.edits ? "edits" : "reads",
-    state: on ? { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null, consecutive_failures: 0, paused_reason: null } : null,
+    state: on ? { name, next_run: nextMin === null ? null : ahead(nextMin), event_cursor: 0, trigger_sig: null, running_run_id: last_run?.status === "running" ? last_run.id : null, consecutive_failures: 0, paused_reason: null, pause_kind: null } : null,
     last_run, week: { runs: runs.length, ok: runs.filter((r) => r.status === "succeeded").length, cost_usd: runs.reduce((sum, r) => sum + r.cost_usd, 0) }, cost: costSeries(runs), path: `~/.cockpit/workflows/${name}.yaml`,
     ...more,
   };
@@ -290,7 +290,7 @@ export const automations: Automation[] = [
 ];
 // ci-fix failed three times in a row and paused itself.
 const paused = automations.find((a) => a.name === "ci-fix");
-if (paused?.state) Object.assign(paused.state, { consecutive_failures: 3, paused_reason: "3 failures in a row" });
+if (paused?.state) Object.assign(paused.state, { consecutive_failures: 3, paused_reason: "3 failures in a row", pause_kind: "failure_streak" });
 
 /** The Events tab: each run's event, plus what did not start a run (cockpit_ops::workflows::AutomationEvent). */
 const event = (workflow: string, source_key: string, title: string, outcome: AutomationEvent["outcome"], minutes: number, more: Partial<AutomationEvent> = {}): AutomationEvent => ({

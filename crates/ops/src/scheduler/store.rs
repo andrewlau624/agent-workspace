@@ -1,4 +1,4 @@
-use super::types::WorkflowState;
+use super::types::{PauseKind, WorkflowState};
 use anyhow::Result;
 use cockpit_core::Db;
 use rusqlite::{params, OptionalExtension};
@@ -7,10 +7,10 @@ pub struct SchedulerStore<'a> {
     pub db: &'a Db,
 }
 
-const COLS: &str = "name, next_run, event_cursor, trigger_sig, (SELECT run_id FROM workflow_locks l WHERE l.workflow = workflow_state.name LIMIT 1), consecutive_failures, paused_reason";
+const COLS: &str = "name, next_run, event_cursor, trigger_sig, (SELECT run_id FROM workflow_locks l WHERE l.workflow = workflow_state.name LIMIT 1), consecutive_failures, paused_reason, pause_kind";
 
 fn from_row(r: &rusqlite::Row) -> rusqlite::Result<WorkflowState> {
-    Ok(WorkflowState { name: r.get(0)?, next_run: r.get(1)?, event_cursor: r.get(2)?, trigger_sig: r.get(3)?, running_run_id: r.get(4)?, consecutive_failures: r.get(5)?, paused_reason: r.get(6)? })
+    Ok(WorkflowState { name: r.get(0)?, next_run: r.get(1)?, event_cursor: r.get(2)?, trigger_sig: r.get(3)?, running_run_id: r.get(4)?, consecutive_failures: r.get(5)?, paused_reason: r.get(6)?, pause_kind: r.get(7)? })
 }
 
 impl SchedulerStore<'_> {
@@ -93,11 +93,12 @@ impl SchedulerStore<'_> {
         Ok(conn.query_row("SELECT consecutive_failures FROM workflow_state WHERE name = ?1", [name], |r| r.get(0)).optional()?.unwrap_or(0))
     }
 
-    /// `Some(reason)` pauses; `None` resumes and clears the failure streak.
-    pub fn set_paused(&self, name: &str, reason: Option<&str>) -> Result<()> {
+    /// `Some((kind, reason))` pauses; `None` resumes and clears the failure streak.
+    pub fn set_paused(&self, name: &str, pause: Option<(PauseKind, &str)>) -> Result<()> {
+        let (kind, reason) = pause.unzip();
         self.db.conn()?.execute(
-            "UPDATE workflow_state SET paused_reason = ?2, consecutive_failures = CASE WHEN ?2 IS NULL THEN 0 ELSE consecutive_failures END, updated_at = ?3 WHERE name = ?1",
-            params![name, reason, cockpit_core::now()],
+            "UPDATE workflow_state SET paused_reason = ?2, pause_kind = ?3, consecutive_failures = CASE WHEN ?2 IS NULL THEN 0 ELSE consecutive_failures END, updated_at = ?4 WHERE name = ?1",
+            params![name, reason, kind, cockpit_core::now()],
         )?;
         Ok(())
     }

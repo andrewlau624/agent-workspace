@@ -3,9 +3,9 @@
 //! cheapest model, only that connector's read tools, no built-in tools, a JSON list for an answer.
 //! The ids it returns are compared with `trigger_seen`; new ones start the automation's real run.
 use super::WorkflowService;
-use crate::scheduler::types::{DueReason, Trigger, MIN_CONNECTOR_EVERY_SECONDS};
+use crate::scheduler::types::{DueReason, PauseKind, Trigger, MIN_CONNECTOR_EVERY_SECONDS};
 use crate::workflows::store::EventNote;
-use crate::workflows::types::{EventOutcome, EventReason, EventSource, RunStatus, Workflow, WorkflowRun};
+use crate::workflows::types::{PauseNotice, EventOutcome, EventReason, EventSource, RunStatus, Workflow, WorkflowRun};
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::inbox::{InboxService, NewInboxItem};
 use cockpit_core::types::InboxKind;
@@ -255,10 +255,10 @@ impl<'a> WorkflowService<'a> {
                     self.record_check(&workflow.name, index, &checked_at, 0, 0, Some(&error), failures)?;
                     let paused = self.scheduler().state(&workflow.name)?.is_some_and(|s| s.paused_reason.is_some());
                     if failures >= workflow.pause_after && !paused {
-                        self.scheduler().pause(&workflow.name, &format!("{failures} failed {} checks in a row", parts.connector))?;
+                        self.scheduler().pause(&workflow.name, PauseKind::ConnectorChecks, &format!("{failures} failed {} checks in a row", parts.connector))?;
                         InboxService::new(self.db).create(NewInboxItem {
                             kind: InboxKind::Notice, session_id: None, work_item_id: None, title: format!("{} paused: {} could not be checked", workflow.name, parts.connector),
-                            body: format!("Last failure: {error}\n\nResume it from Automations."), payload: json!({ "source": "automation_paused", "workflow": workflow.name, "connector": parts.connector }),
+                            body: format!("Last failure: {error}\n\nResume it from Automations."), payload: PauseNotice::payload(&workflow.name, Some(&parts.connector)),
                         })?;
                     }
                 }

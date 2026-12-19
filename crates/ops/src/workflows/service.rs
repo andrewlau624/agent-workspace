@@ -1,13 +1,13 @@
 use super::publish::{self, GhPrHost, PrHost, PrRequest};
 use super::runner::{mcp_config, MCP_SERVER};
 use super::store::RunStore;
-use super::types::{placeholders, Action, AgentOutcome, AgentRequest, AgentRunner, BuiltinCheck, Checkin, EnvironmentError, EventOutcome, EventReason, FailureKind, Preflight, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode, EVENT_VARS, GLOBAL_VARS, OUTCOME_SCHEMA, PARK_SECONDS, PREFLIGHT_TIMEOUT_SECONDS};
+use super::types::{placeholders, PauseNotice, Action, AgentOutcome, AgentRequest, AgentRunner, BuiltinCheck, Checkin, EnvironmentError, EventOutcome, EventReason, FailureKind, Preflight, Published, RunOutcome, RunStage, RunStatus, Step, TickReport, Workflow, WorkflowRun, WorkspaceMode, EVENT_VARS, GLOBAL_VARS, OUTCOME_SCHEMA, PARK_SECONDS, PREFLIGHT_TIMEOUT_SECONDS};
 use crate::config::{expand_tilde, Config};
 use crate::exec;
 use crate::github::store::GithubStore;
 use crate::github::types::{GithubEvent, AGENT_MARKER};
 use crate::scheduler::service::scope_of;
-use crate::scheduler::types::{DropCause, Due, DueReason};
+use crate::scheduler::types::{DropCause, Due, DueReason, PauseKind};
 use crate::scheduler::SchedulerService;
 use crate::work_items::{CheckOutcome, ProjectNotes, SessionMessenger, WorkItemService};
 use crate::repos::RepoService;
@@ -572,12 +572,12 @@ impl<'a> WorkflowService<'a> {
                 let streak = scheduler.record_result(&workflow.name, true)?;
                 let paused = scheduler.state(&workflow.name)?.is_some_and(|s| s.paused_reason.is_some());
                 if streak >= workflow.pause_after && !paused {
-                    scheduler.pause(&workflow.name, &format!("{streak} failures in a row"))?;
+                    scheduler.pause(&workflow.name, PauseKind::FailureStreak, &format!("{streak} failures in a row"))?;
                     InboxService::new(self.db).create(NewInboxItem {
                         kind: InboxKind::Notice, session_id: run.session_id.clone(), work_item_id: run.work_item_id.clone(),
                         title: format!("{} paused after {streak} failures", workflow.name),
                         body: format!("Last failure: {}\n\nResume it from Automations.", run.error.as_deref().unwrap_or_default()),
-                        payload: json!({ "source": "automation_paused", "workflow": workflow.name }),
+                        payload: PauseNotice::payload(&workflow.name, None),
                     })?;
                 }
             }
@@ -617,7 +617,7 @@ impl<'a> WorkflowService<'a> {
     pub fn close_pause_notices(&self, name: &str) -> Result<()> {
         let inbox = InboxService::new(self.db);
         for notice in inbox.list(Some(InboxState::Open), Some(InboxKind::Notice))? {
-            if notice.payload["source"] == "automation_paused" && notice.payload["workflow"] == name {
+            if PauseNotice::is_for(&notice.payload, name) {
                 inbox.dismiss(&notice.id)?;
             }
         }
@@ -632,8 +632,8 @@ impl<'a> WorkflowService<'a> {
         let mut resumed = vec![];
         for state in self.scheduler().states()?.into_iter().filter(|s| s.paused_reason.is_some()) {
             let Ok(workflow) = self.load(&state.name) else { continue };
-            // A pause that was not the failure streak's (a connector's checks failing) has no streak to re-count.
-            if state.consecutive_failures < workflow.pause_after {
+            // Only the failure streak's pause has a streak to re-count; a connector's checks failing is not decided by runs.
+            if state.pause_kind != Some(PauseKind::FailureStreak) {
                 continue;
             }
             let mut streak = 0;
@@ -1469,7 +1469,7 @@ mod tests {
         write(&wf_dir, "ci", "trigger: { github: ci_failed }\ncheckin: never\nprompt: Fix {{pr.url}}\n");
         let runner = FakeAgentRunner::default();
         let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
-        let notice = |workflow: &str| NewInboxItem { kind: InboxKind::Notice, session_id: None, work_item_id: None, title: format!("{workflow} paused after 3 failures"), body: String::new(), payload: json!({ "source": "automation_paused", "workflow": workflow }) };
+        let notice = |workflow: &str| NewInboxItem { kind: InboxKind::Notice, session_id: None, work_item_id: None, title: format!("{workflow} paused after 3 failures"), body: String::new(), payload: PauseNotice::payload(workflow, None) };
         InboxService::new(&db).create(notice("ci")).unwrap();
         InboxService::new(&db).create(notice("other")).unwrap();
         svc.enable("ci", false, &EnableOptions::default()).unwrap();
@@ -1500,8 +1500,28 @@ mod tests {
         // The rules changed: two of the three failed for the machine's setup, which no longer counts.
         db.conn().unwrap().execute("UPDATE workflow_runs SET failure = 'missing_clone' WHERE id IN (SELECT id FROM workflow_runs ORDER BY started_at, rowid LIMIT 2)", []).unwrap();
         assert_eq!(svc.reevaluate_pauses().unwrap(), ["ci"]);
-        assert_eq!((state().paused_reason, state().consecutive_failures), (None, 0));
+        assert_eq!((state().paused_reason, state().pause_kind, state().consecutive_failures), (None, None, 0));
         assert!(InboxService::new(&db).list(Some(InboxState::Open), Some(InboxKind::Notice)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pause_by_a_connectors_checks_is_not_decided_by_the_run_history() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "ci", "trigger: { github: ci_failed }\ncheckin: never\nprompt: Fix {{pr.url}}\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        svc.due(&Utc::now()).unwrap();
+        // Paused by the connector's checks, with a failure count that would pass for a streak but runs that do not count.
+        let scheduler = SchedulerService::new(&db);
+        scheduler.pause("ci", PauseKind::ConnectorChecks, "3 failed linear checks in a row").unwrap();
+        for _ in 0..3 {
+            scheduler.record_result("ci", true).unwrap();
+        }
+        assert!(svc.reevaluate_pauses().unwrap().is_empty());
+        assert_eq!(scheduler.state("ci").unwrap().unwrap().pause_kind, Some(PauseKind::ConnectorChecks));
+        // Nothing resumed means nothing to pause again: the same answer on every pass.
+        assert!(svc.reevaluate_pauses().unwrap().is_empty());
     }
 
     #[test]

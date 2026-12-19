@@ -8,6 +8,32 @@ use std::time::Duration;
 use strum::{Display, EnumString};
 
 cockpit_core::text_enum!(
+    /// What an inbox notice from the automations is about, in its payload's `source`.
+    PauseNoticeSource { AutomationPaused }
+);
+
+/// The payload of the notice that an automation paused itself, found again through this type, never by its words.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PauseNotice {
+    pub source: PauseNoticeSource,
+    pub workflow: String,
+    /// The connector whose checks failed, for a pause by `PauseKind::ConnectorChecks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<String>,
+}
+
+impl PauseNotice {
+    pub fn payload(workflow: &str, connector: Option<&str>) -> serde_json::Value {
+        serde_json::to_value(PauseNotice { source: PauseNoticeSource::AutomationPaused, workflow: workflow.to_owned(), connector: connector.map(str::to_owned) }).expect("a pause notice serializes")
+    }
+
+    /// Whether `payload` is the pause notice of `workflow`. A payload of any other notice is not one.
+    pub fn is_for(payload: &serde_json::Value, workflow: &str) -> bool {
+        serde_json::from_value::<PauseNotice>(payload.clone()).is_ok_and(|n| n.workflow == workflow)
+    }
+}
+
+cockpit_core::text_enum!(
     /// Where a run's process starts.
     WorkspaceMode { ItemWorktree, Folder, None }
 );

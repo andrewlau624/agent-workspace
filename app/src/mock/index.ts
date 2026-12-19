@@ -868,14 +868,14 @@ export const mock: Backend = {
       if (options?.repos && a.workflow.trigger.type === "github") a.workflow.trigger.repos = options.repos;
       if (options?.folder) a.workflow.folder = options.folder;
     }
-    a.state ??= { name, next_run: null, event_cursor: 0, trigger_sig: null, running_run_id: null, consecutive_failures: 0, paused_reason: null };
-    if (on) Object.assign(a.state, { paused_reason: null, consecutive_failures: 0 });
+    a.state ??= { name, next_run: null, event_cursor: 0, trigger_sig: null, running_run_id: null, consecutive_failures: 0, paused_reason: null, pause_kind: null };
+    if (on) Object.assign(a.state, { paused_reason: null, pause_kind: null, consecutive_failures: 0 });
     changed();
     return delay(state.automations);
   },
   automationResume: (name) => {
     const a = need(state.automations.find((x) => x.name === name), `automation ${name}`);
-    if (a.state) Object.assign(a.state, { paused_reason: null, consecutive_failures: 0 });
+    if (a.state) Object.assign(a.state, { paused_reason: null, pause_kind: null, consecutive_failures: 0 });
     changed();
     return delay(state.automations);
   },

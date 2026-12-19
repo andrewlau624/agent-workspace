@@ -7,6 +7,10 @@ cockpit_core::text_enum!(
     /// What to do with scheduled runs that came due while the Mac was asleep or cockpit was not running.
     Missed { Skip, RunOnce, RunAll }
 );
+cockpit_core::text_enum!(
+    /// Why an automation paused itself: what decides whether the pause still holds.
+    PauseKind { FailureStreak, ConnectorChecks }
+);
 cockpit_core::text_enum!(Day { Mon, Tue, Wed, Thu, Fri, Sat, Sun });
 
 impl Day {
@@ -580,6 +584,8 @@ pub struct WorkflowState {
     pub consecutive_failures: u32,
     /// Why the automation paused itself. `None`: not paused.
     pub paused_reason: Option<String>,
+    /// The kind of that pause. `None` exactly when `paused_reason` is.
+    pub pause_kind: Option<PauseKind>,
 }
 
 #[cfg(test)]

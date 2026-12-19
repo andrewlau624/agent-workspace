@@ -786,6 +786,7 @@ export interface WorkflowState {
   running_run_id: string | null;
   consecutive_failures: number;
   paused_reason: string | null; // why it paused itself; null = not paused
+  pause_kind: "failure_streak" | "connector_checks" | null; // what kind of pause; null = not paused
 }
 /** One row of the Automations screen (cockpit_ops::workflows::Automation): a library entry, installed or not, or a file of the user's own. */
 export interface Automation {

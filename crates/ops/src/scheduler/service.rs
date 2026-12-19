@@ -1,5 +1,5 @@
 use super::store::SchedulerStore;
-use super::types::{Clock, Day, DropCause, Due, DueReason, Missed, Recurrence, Schedule, SchedulerTick, Trigger, WorkflowState};
+use super::types::{PauseKind, Clock, Day, DropCause, Due, DueReason, Missed, Recurrence, Schedule, SchedulerTick, Trigger, WorkflowState};
 use crate::github::store::GithubStore;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
@@ -234,8 +234,8 @@ impl<'a> SchedulerService<'a> {
         self.store.record_result(name, failed)
     }
 
-    pub fn pause(&self, name: &str, reason: &str) -> Result<()> {
-        self.store.set_paused(name, Some(reason))
+    pub fn pause(&self, name: &str, kind: PauseKind, reason: &str) -> Result<()> {
+        self.store.set_paused(name, Some((kind, reason)))
     }
 
     /// Un-pauses and forgets events that queued up meanwhile, so resuming does not start a burst.
@@ -442,7 +442,7 @@ mod tests {
 
         // Health: three failures in a row are counted, a success resets, pause and resume are explicit.
         assert_eq!([svc.record_result("fb", true).unwrap(), svc.record_result("fb", true).unwrap(), svc.record_result("fb", false).unwrap()], [1, 2, 0]);
-        svc.pause("fb", "3 failures in a row").unwrap();
+        svc.pause("fb", PauseKind::FailureStreak, "3 failures in a row").unwrap();
         assert_eq!(svc.state("fb").unwrap().unwrap().paused_reason.as_deref(), Some("3 failures in a row"));
         add("f", GithubEventKind::PrReview, 9, "");
         svc.resume("fb").unwrap();
