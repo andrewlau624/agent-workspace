@@ -605,12 +605,25 @@ impl<'a> GithubService<'a> {
                 let head_sha = pr["headRefOid"].as_str().map(str::to_owned);
                 let body = json!({ "decision": decision, "unresolved": unresolved, "draft": is_draft, "mergeable": mergeable, "merge_state": merge_state, "head_sha": head_sha }).to_string();
                 // The poll interval marks `fetched_at` as the freshness this row is trusted by, so it is kept current.
-                let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) });
+                if let Err(e) = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) }) {
+                    self.fail(repo, number, &format!("could not keep the review state: {e:#}"));
+                }
                 Some(ReviewState { decision, unresolved, merge: Some(PrMerge { is_draft, mergeable, merge_state, head_sha }) })
             }
             // The review state may be old, the merge state is dropped: it is only worth something fresh.
-            Err(_) => cached.and_then(|row| parse(&row.body)).map(|state| ReviewState { merge: None, ..state }),
+            Err(e) => {
+                self.fail(repo, number, &format!("could not read the review state from GitHub: {e:#}"));
+                cached.and_then(|row| parse(&row.body)).map(|state| ReviewState { merge: None, ..state })
+            }
         }
+    }
+
+    /// A step of the pass for one pull request failed and the pass goes on without it: said in the report and in the
+    /// errors the attention feed shows, so the user is not left to guess why its merge state never arrives.
+    fn fail(&self, repo: &str, number: i64, why: &str) {
+        let message = format!("{repo}#{number}: {why}");
+        self.db.log_error("github.sync", &message);
+        self.report.borrow_mut().errors.push(message);
     }
 
     /// Makes an issue and the pull request that closes it one project: a pull request whose text
@@ -731,6 +744,19 @@ mod tests {
     }
 
     #[test]
+    fn a_review_state_github_could_not_give_is_reported() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        api.set_pull_request_graph("o/n", 9, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        let report = GithubService::new(&db, &api, &config()).sync(at("2026-02-01T00:00:00Z")).unwrap();
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].starts_with("o/n#5: could not read the review state from GitHub") && report.errors[0].contains("no GraphQL answer"), "{:?}", report.errors);
+        let logged: String = db.conn().unwrap().query_row("SELECT message FROM errors WHERE origin = 'github.sync'", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, report.errors[0]);
+    }
+
+    #[test]
     fn open_pull_requests_past_the_first_page_are_read_too() {
         let (_dir, db) = test_db();
         let api = FakeGithub::default();
@@ -748,6 +774,9 @@ mod tests {
         page1.extend((100..199).map(|n| other(n, json!([]))));
         assert_eq!(page1.len(), PER_PAGE);
         api.set(PULLS, json!(page1));
+        for number in [5, 300] {
+            api.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
         api.set(&format!("{PULLS}&page=2"), json!([other(300, json!([{ "login": "me" }]))]));
         api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [] }));
         let svc = GithubService::new(&db, &api, &config());
@@ -762,6 +791,9 @@ mod tests {
         let (_dir, db) = test_db();
         let api = FakeGithub::default();
         seed(&api);
+        for number in [5, 9] {
+            api.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
         api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [
             { "id": 30, "name": "build", "status": "completed", "conclusion": "success", "html_url": "u30", "started_at": "2026-01-02T00:00:00Z", "completed_at": "2026-01-02T00:05:00Z", "app": { "slug": "github-actions" } }
         ] }));
@@ -787,7 +819,7 @@ mod tests {
         assert_eq!(items.pull_requests(&by(3).id).unwrap().iter().map(|p| p.number).collect::<Vec<_>>(), [Some(5)]);
 
         let second = svc.sync(at("2026-02-01T00:01:00Z")).unwrap();
-        assert_eq!(second.requests, first.requests - 1, "the reviews of #5 are not asked for again: neither its updated_at nor its head moved");
+        assert_eq!(second.requests, first.requests - 3, "the reviews of #5 and the GraphQL answers of both pull requests are not asked for again: nothing moved");
         assert!(!api.calls.borrow().iter().skip(first.requests).any(|(path, _)| path.contains("/reviews")));
         assert_eq!(second.not_modified, second.requests, "every repeat request must be a 304");
         assert_eq!((second.new_events, second.work_items), (0, 3));
@@ -1032,9 +1064,15 @@ mod tests {
                 }
                 self.0.get(path, etag)
             }
+            fn graphql(&self, query: &str, vars: &[(&str, String)]) -> Result<Value> {
+                self.0.graphql(query, vars)
+            }
         }
         let broken = OneBroken(FakeGithub::default());
         seed(&broken.0);
+        for number in [5, 9] {
+            broken.0.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
         let mut both = config();
         both.github.repos = vec!["gone/repo".into(), "o/n".into()];
         let report = GithubService::new(&db, &broken, &both).sync(at("2026-03-01T00:00:00Z")).unwrap();
