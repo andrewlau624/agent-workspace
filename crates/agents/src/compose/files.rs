@@ -63,7 +63,10 @@ fn listing(cwd: &Path) -> Result<Listing> {
         entries.insert(file);
     }
     let listing: Listing = Arc::new(entries.into_iter().collect());
-    cache().lock().unwrap().insert(cwd.to_path_buf(), (Instant::now(), listing.clone()));
+    let mut cache = cache().lock().unwrap();
+    // A folder asked about once would otherwise stay listed for as long as the app runs.
+    cache.retain(|_, (at, _)| at.elapsed() < LISTING_TTL);
+    cache.insert(cwd.to_path_buf(), (Instant::now(), listing.clone()));
     Ok(listing)
 }
 
@@ -130,6 +133,16 @@ mod tests {
 
     fn paths(found: &[FileSuggestion]) -> Vec<&str> {
         found.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    #[test]
+    fn a_listing_that_has_expired_leaves_the_cache_when_another_folder_is_listed() {
+        let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let long_ago = Instant::now().checked_sub(LISTING_TTL * 2).expect("the machine has been up for a few seconds");
+        cache().lock().unwrap().insert(old.path().to_path_buf(), (long_ago, Arc::default()));
+        listing(new.path()).unwrap();
+        let cache = cache().lock().unwrap();
+        assert!(!cache.contains_key(old.path()) && cache.contains_key(new.path()));
     }
 
     #[test]
