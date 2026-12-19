@@ -3,7 +3,7 @@
 // connector that needs sign-in has Sign in at every level (lib/connectorSignIn.ts). Rows
 // and switches are lib/connectorPicker.ts; this file asks the backend and writes. See WIRING.md "Connector controls".
 import { useEffect, useState } from "react";
-import type { Session } from "../../types";
+import type { Session, Topic } from "../../types";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { BrandMark } from "../../components/BrandMark";
@@ -39,6 +39,8 @@ function request(target: Exclude<PickerTarget, { kind: "session" }>): ResolveReq
 
 /** The session's connectors, shared by its header chip and the picker it opens. */
 const sessionKey = (sessionId: string) => `session-connectors:${sessionId}`;
+/** What a session's connector list reads. Not `connector_tools` / `connector_memory`: listing the connectors writes those, so reloading on them never ends. */
+const SESSION_CONNECTOR_TOPICS: readonly Topic[] = ["sessions", "connector_names", "connector_policy", "connector_calls"];
 
 const usageText = (u: ConnectorUsage | undefined) => (u && u.calls > 0 ? `Used ${u.calls} ${u.calls === 1 ? "time" : "times"} in 30 days` : u ? "Not used in 30 days" : null);
 
@@ -47,7 +49,7 @@ export function ConnectorPicker({ target }: { target: PickerTarget }) {
   const live = target.kind === "session";
   const id = target.kind === "session" ? target.sessionId : target.kind === "project" ? target.workItemId : target.kind === "draft" ? `${target.cwd}|${target.workItemId}|${target.profileId}` : "";
   // A session's list is shared with its header chip (same key, same raw shape); the rows are made here.
-  const query = useQuery<SessionConnector[] | ResolvedConnectors>(() => (target.kind === "session" ? api.sessionConnectors(target.sessionId) : api.connectorsResolve(request(target))), [target.kind, id], live ? sessionKey(id) : undefined);
+  const query = useQuery<SessionConnector[] | ResolvedConnectors>(() => (target.kind === "session" ? api.sessionConnectors(target.sessionId) : api.connectorsResolve(request(target))), [target.kind, id], live ? sessionKey(id) : undefined, live ? SESSION_CONNECTOR_TOPICS : undefined);
   const base = query.data === undefined ? undefined : Array.isArray(query.data) ? sessionRows(query.data) : target.kind === "profile" ? profileRows(query.data, null) : resolvedRows(query.data, target.kind === "draft" ? "session" : target.kind === "project" ? "project" : "global");
   // What was switched here since the list was read: the list itself takes seconds (`claude mcp list`), so it is not asked again.
   const [switched, setSwitched] = useState<Record<string, boolean>>({});
@@ -168,7 +170,7 @@ export function ConnectorDialog({ target, title, onClose }: { target: PickerTarg
  *  words. Either opens the session's picker, where the switch and Reconnect are. */
 export function SessionConnectorsChip({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
-  const list = useQuery(() => api.sessionConnectors(session.id), [session.id, session.state], sessionKey(session.id));
+  const list = useQuery(() => api.sessionConnectors(session.id), [session.id, session.state], sessionKey(session.id), SESSION_CONNECTOR_TOPICS);
   // Used ones first, most recent first; then the rest. The cockpit's own connector is not shown.
   const rows = (list.data ?? []).filter((c) => c.state !== "off" && !isOwnServer(c.name)).sort((a, b) => (b.last_used_at ?? "").localeCompare(a.last_used_at ?? ""));
   const problems = list.data ? sessionProblems(list.data) : [];

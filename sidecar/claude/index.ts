@@ -38,7 +38,7 @@ import { StreamState } from "./stream.ts";
 import { type ModelTotals, ToolClock, turnModels } from "./measure.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
-import { type CloseReason, type Json, type SessionState, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type CloseReason, type Json, type SessionState, type Tracked, atRest, canHibernate, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 import { type Attachment, type StartParams, parseAttachments, sessionOptions, userMessage } from "./options.ts";
 import { query as sessionQuery, forkSession } from "./query.ts";
 
@@ -258,11 +258,6 @@ function setState(session: Live, state: SessionState): void {
   }
 }
 
-/** Nothing runs: idle, or a turn that failed. Background work is not rest. */
-function atRest(session: Live): boolean {
-  return session.state === "idle" || session.state === "failed";
-}
-
 /** Tells the app the main thread's foreground call (`tool_running`) when it changed, and wakes when the next one is due. */
 function reportCall(session: Live): void {
   if (session.callTimer) clearTimeout(session.callTimer);
@@ -286,23 +281,25 @@ function armIdleTimer(session: Live): void {
   session.idleTimer = undefined;
   if (!atRest(session) || idleCloseMs <= 0) return;
   const wait = Math.max(0, session.idleSince + idleCloseMs - Date.now());
-  session.idleTimer = setTimeout(() => hibernate(session.sessionId, "idle"), wait);
+  session.idleTimer = setTimeout(() => hibernate(session, "idle"), wait);
 }
 
-/** Closes an idle session's process (`closed` says so); its transcript stays and `send` resumes it. */
-function hibernate(sessionId: string, reason: "idle" | "cap"): void {
-  closeSession(sessionId, reason);
+/**
+ * Closes an idle session's process (`closed` says so); its transcript stays and `send` resumes it. Only this
+ * very session: the timer of one that was closed and reopened under the same id must not close the new one.
+ */
+function hibernate(session: Live, reason: "idle" | "cap"): void {
+  if (live.get(session.sessionId) !== session || !canHibernate(session)) return;
+  closeSession(session.sessionId, reason);
 }
 
 /** Hibernates idle sessions, longest idle first, until at most `maxLive` are live. `keep` is the one being opened. */
 function enforceCap(keep?: string): void {
-  const candidates = [...live.values()].map((s) => ({
-    sessionId: s.sessionId,
-    idleSince: s.idleSince,
-    // Nothing running, nothing queued, no answer awaited, no background task that closing would kill.
-    idle: atRest(s) && !s.busy && s.queue.length === 0 && runningTasks(s).length === 0 && s.sessionId !== keep,
-  }));
-  for (const sessionId of overCap(candidates, maxLive)) hibernate(sessionId, "cap");
+  const candidates = [...live.values()].map((s) => ({ sessionId: s.sessionId, idleSince: s.idleSince, idle: canHibernate(s) && s.sessionId !== keep }));
+  for (const sessionId of overCap(candidates, maxLive)) {
+    const session = live.get(sessionId);
+    if (session) hibernate(session, "cap");
+  }
 }
 
 /**
@@ -315,14 +312,19 @@ function closeSession(sessionId: string, reason: CloseReason): boolean {
   const session = live.get(sessionId);
   if (!session) return false;
   emit("closed", sessionId, closedEvent(session, reason, pendingOf(sessionId)));
+  release(session, "session closed");
+  return true;
+}
+
+/** Forgets a session and ends its process: its timers, streamed text and open requests with it. */
+function release(session: Live, why: string): void {
   if (session.idleTimer) clearTimeout(session.idleTimer);
   if (session.callTimer) clearTimeout(session.callTimer);
-  live.delete(sessionId);
+  live.delete(session.sessionId);
   session.stream.reset();
-  releasePending(sessionId, "session closed");
+  releasePending(session.sessionId, why);
   session.end();
   session.query.close();
-  return true;
 }
 
 function pendingOf(sessionId: string): string[] {
@@ -475,18 +477,15 @@ async function pump(session: Live): Promise<void> {
     // One at a time: a turn's end waits a moment for the context size, and nothing may overtake it.
     for await (const message of session.query) await forward(session, message);
     if (live.get(sessionId) === session) {
-      live.delete(sessionId);
       emit("state", sessionId, { state: "done" });
+      release(session, "session ended");
     }
   } catch (error) {
-    // The Claude Code process died under a session nobody closed: the app records the stop from `closed`.
+    // The Claude Code process died under a session nobody closed, or handling its output threw: either way the
+    // session is gone from here, so its process is ended too (a survivor would run beside the one `send` reopens).
     if (live.get(sessionId) !== session) return;
     emit("closed", sessionId, closedEvent(session, "process_exit", pendingOf(sessionId), String((error as Error)?.message ?? error)));
-    live.delete(sessionId);
-    if (session.idleTimer) clearTimeout(session.idleTimer);
-    if (session.callTimer) clearTimeout(session.callTimer);
-    session.stream.reset();
-    releasePending(sessionId, "session failed");
+    release(session, "session failed");
   }
 }
 
@@ -969,7 +968,9 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const current = live.get(sessionId);
       if (current && (current.busy || current.state === "waiting")) throw new Error("the conversation can be rewound once this turn has ended");
       closeSession(sessionId, "rewind");
-      open(sessionId, params as unknown as StartParams, true);
+      const reopened = open(sessionId, params as unknown as StartParams, true);
+      // After the `closed` above: the app takes the session as hosted again from this, whichever of the two it handles last.
+      emit("state", sessionId, { state: reopened.state });
       return { sessionId };
     }
     case "models":

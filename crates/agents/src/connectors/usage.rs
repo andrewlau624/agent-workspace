@@ -62,7 +62,8 @@ pub fn server_key(name: &str) -> String {
     mcp_tool_prefix(name).trim_start_matches("mcp__").to_owned()
 }
 
-/// Stores the tools of every connected server in an `mcpServerStatus()` answer (the raw SDK shape).
+/// Stores the tools of every connected server in an `mcpServerStatus()` answer (the raw SDK shape). An answer that
+/// changes nothing writes nothing (`seen_at` is when the list last changed): this runs whenever a session's connectors are listed.
 pub fn record_tools(db: &Db, session_id: &str, servers: &Value) -> Result<()> {
     for server in servers.as_array().into_iter().flatten() {
         let (Some(name), Some("connected"), Some(tools)) = (server.get("name").and_then(Value::as_str), server.get("status").and_then(Value::as_str), server.get("tools").and_then(Value::as_array)) else { continue };
@@ -87,7 +88,8 @@ pub fn record_tools(db: &Db, session_id: &str, servers: &Value) -> Result<()> {
         };
         db.conn()?.execute(
             "INSERT INTO connector_tools (name, tools, seen_at, session_id, added, removed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(name) DO UPDATE SET tools = excluded.tools, seen_at = excluded.seen_at, session_id = excluded.session_id, added = excluded.added, removed = excluded.removed",
+             ON CONFLICT(name) DO UPDATE SET tools = excluded.tools, seen_at = excluded.seen_at, session_id = excluded.session_id, added = excluded.added, removed = excluded.removed
+             WHERE tools IS NOT excluded.tools OR session_id IS NOT excluded.session_id OR added IS NOT excluded.added OR removed IS NOT excluded.removed",
             params![name, serde_json::to_string(&tools)?, cockpit_core::now(), session_id, serde_json::to_string(&added)?, serde_json::to_string(&removed)?],
         )?;
     }

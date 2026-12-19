@@ -100,13 +100,19 @@ pub fn session_pid(procs: &[Proc], session_id: &str) -> Option<u32> {
     procs.iter().find(|p| p.command.contains(session_id) && p.command.contains("claude")).map(|p| p.pid)
 }
 
+/// How long a measurement stands before a smaller or equal one may replace it: resident size drifts by the second,
+/// and every write bumps the table's change topic, which makes each open view read again.
+const REMEASURE_AFTER: chrono::Duration = chrono::Duration::minutes(10);
+
 /// Keeps a measurement of one copy. A look across every session only ever raises the figure
 /// (idle copies read low); a session's own copy, measured right after it worked, replaces it.
+/// Either way a figure that is not larger than the stored one waits `REMEASURE_AFTER` before it is stored.
 pub fn record(db: &Db, name: &str, mb: f64, replace: bool) -> Result<()> {
     let keep = if replace { "excluded.per_session_mb" } else { "MAX(per_session_mb, excluded.per_session_mb)" };
+    let stale_before = (chrono::Utc::now() - REMEASURE_AFTER).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     db.conn()?.execute(
-        &format!("INSERT INTO connector_memory (name, per_session_mb, measured_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET per_session_mb = {keep}, measured_at = excluded.measured_at"),
-        params![name, mb, cockpit_core::now()],
+        &format!("INSERT INTO connector_memory (name, per_session_mb, measured_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET per_session_mb = {keep}, measured_at = excluded.measured_at WHERE excluded.per_session_mb > per_session_mb OR measured_at < ?4"),
+        params![name, mb, cockpit_core::now(), stale_before],
     )?;
     Ok(())
 }

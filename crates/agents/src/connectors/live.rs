@@ -161,6 +161,25 @@ mod tests {
     }
 
     #[test]
+    fn listing_a_session_connectors_again_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        db.conn().unwrap().execute("INSERT INTO connector_names (name, seen_at, target, transport) VALUES ('context7', 'now', 'npx -y @upstash/context7-mcp', 'stdio')", []).unwrap();
+        let status = json!([{ "name": "context7", "status": "connected", "tools": [{ "name": "query-docs" }] }]);
+        // The copy's resident size moves a little between two looks.
+        let procs = |kb: u64| Fixed(vec![Proc { pid: 10, ppid: 1, rss_kb: 1, command: "claude --session-id s1".into() }, Proc { pid: 11, ppid: 10, rss_kb: kb, command: "npm exec @upstash/context7-mcp".into() }]);
+        let list = |kb: u64| {
+            record_tools(&db, "s1", &status).unwrap();
+            shape(&db, "s1", Some(&status), &procs(kb)).unwrap();
+        };
+        list(102_400);
+        let before = cockpit_core::changes::versions(&db.conn().unwrap()).unwrap();
+        list(101_376);
+        assert_eq!(cockpit_core::changes::changed(&before, &cockpit_core::changes::versions(&db.conn().unwrap()).unwrap()), Vec::<String>::new(), "a read that changes nothing must not bump a topic, or every view refetches in a loop");
+    }
+
+    #[test]
     fn a_live_session_lists_what_it_has_with_its_own_copy_measured_and_a_closed_one_what_it_will_get() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();

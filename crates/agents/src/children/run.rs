@@ -35,13 +35,20 @@ fn child_prompt(task: &str, branch: &str) -> String {
     format!("{task}\n\n(You are a child session started by another agent session. You work in your own git worktree on branch `{branch}`; the parent's uncommitted changes are not here. Stay in this folder. When you are done, end with a short summary of the result: your last message is what the parent reads.)")
 }
 
+/// A child works in its own git worktree, cut from the parent's folder, so that folder has to be in a git repository.
+/// `spawn_session` checks this before it asks the user; the start checks it again, as the folder may have changed.
+pub fn ensure_repo(cwd: &Path) -> Result<()> {
+    anyhow::ensure!(cwd.is_dir(), "the parent session's folder {} is gone", cwd.display());
+    git(cwd, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not in a git repository; a child session needs one to make its worktree from", cwd.display()))?;
+    Ok(())
+}
+
 /// Makes the worktree and starts the session of a child that was claimed (`Starting`).
 async fn start_claimed(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktrees>, child: &ChildSession) -> Result<ChildSession> {
     let sessions = SessionService::new(db);
     let parent = sessions.get(&child.parent_session_id)?.with_context(|| format!("no session {}", child.parent_session_id))?;
     let cwd = PathBuf::from(parent.cwd.clone().context("the parent session has no folder")?);
-    anyhow::ensure!(cwd.is_dir(), "the parent session's folder {} is gone", cwd.display());
-    git(&cwd, &["rev-parse", "--show-toplevel"]).with_context(|| format!("{} is not in a git repository; a child session needs one to make its worktree from", cwd.display()))?;
+    ensure_repo(&cwd)?;
     // Cut from where the parent is now, not from the default branch. A detached head is named by its commit.
     let base = match git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.as_str() {
         "HEAD" => git(&cwd, &["rev-parse", "HEAD"])?,
@@ -143,6 +150,10 @@ pub async fn cleanup(db: &Db, worktrees: Arc<dyn Worktrees>) -> Result<Vec<Child
     let children = ChildService::new(db);
     let mut touched = Vec::new();
     for child in children.to_clean()? {
+        // The list was read before the removals began: one the user restored since is theirs again.
+        if !children.get(&child.id)?.archived {
+            continue;
+        }
         touched.push(remove_worktree(db, worktrees.clone(), &child.id, false).await.or_else(|_| children.get(&child.id))?);
     }
     Ok(touched)
@@ -154,7 +165,14 @@ pub async fn remove_worktree(db: &Db, worktrees: Arc<dyn Worktrees>, child_id: &
     let child = children.get(child_id)?;
     let workspace = child.workspace_id.clone().with_context(|| format!("child session {child_id} has no worktree"))?;
     anyhow::ensure!(!child.worktree_removed, "the worktree of child session {child_id} is already removed");
-    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting)), "child session {child_id} is still working in its worktree; stop it first");
+    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting | SessionState::Background)), "child session {child_id} is still working in its worktree; stop it first");
+    if !force {
+        // A fork or another chat opened in the same folder keeps working there after the child is archived.
+        let shared = SessionService::new(db).list(None, u32::MAX)?.into_iter().find(|s| s.workspace_id.as_deref() == Some(workspace.as_str()) && Some(&s.id) != child.session_id.as_ref());
+        if let Some(other) = shared {
+            anyhow::bail!("session {} also works in the worktree of child session {child_id}; archive it first", other.id);
+        }
+    }
     match tokio::task::spawn_blocking(move || worktrees.remove(&workspace, force)).await.context("worktree task")? {
         Ok(()) => children.cleaned(child_id)?,
         Err(e) => {
@@ -179,8 +197,10 @@ pub async fn stop_children(agents: &AgentService, db: &Db, parent: &str) -> Resu
     let mut stopped = Vec::new();
     for child in ChildService::new(db).list(parent)? {
         if let (Some(id), Some(SessionState::Working | SessionState::Waiting)) = (&child.session_id, child.session_state) {
-            if agents.interrupt(id).await.is_ok() {
-                stopped.push(id.clone());
+            match agents.interrupt(id).await {
+                Ok(()) => stopped.push(id.clone()),
+                // One child that cannot be reached does not keep the others running.
+                Err(e) => db.log_error("agents.children.stop", &format!("{id}: {e:#}")),
             }
         }
     }
@@ -360,8 +380,15 @@ mod tests {
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
         let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
         assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"));
+        session(&db, "child-1", SessionState::Background, None);
+        assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"), "background tasks run in the worktree");
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         session(&db, "child-1", SessionState::Idle, None);
+        // A fork opened in the same folder is still there after the child is archived.
+        session(&db, "fork", SessionState::Idle, None);
+        SessionService::new(&db).set_field("fork", "workspace_id", child.workspace_id.as_deref()).unwrap();
+        assert!(cleanup(&db, worktrees.clone()).await.unwrap()[0].error.is_none() && fake.removed.lock().unwrap().is_empty(), "nothing removed under the fork");
+        SessionService::new(&db).set_field("fork", "workspace_id", None).unwrap();
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((kept[0].worktree_removed, kept[0].error.as_deref()), (false, Some("worktree has uncommitted changes: notes.txt")));
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");

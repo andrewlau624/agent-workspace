@@ -84,6 +84,7 @@ pub fn spawn(app: AppHandle, db: Db) {
     let mut jobs = {
         let (tick_app, tick_db, github_db, drain_db, collect_db, prune_db, retry_app, github_app) = (app.clone(), db.clone(), db.clone(), db.clone(), db.clone(), db.clone(), app.clone(), app.clone());
         let warmed = AtomicBool::new(false);
+        let unlocated = cockpit_agents::session_pr::UnlocatedTranscripts::default();
         let sweeps = cockpit_ops::chat_tidy::SweepSchedule::default();
         let (setup_db, setup_started) = (db.clone(), AtomicBool::new(false));
         [
@@ -98,7 +99,7 @@ pub fn spawn(app: AppHandle, db: Db) {
                         github_db.log_error("app.work_rows.warm", &format!("{e:#}"));
                     }
                 }
-                if let Err(e) = crate::chat_links::refresh(&github_db) {
+                if let Err(e) = crate::chat_links::refresh(&github_db, &unlocated) {
                     github_db.log_error("app.chat_links", &format!("{e:#}"));
                 }
                 let synced = crate::ops::github_poll(&github_db)?;

@@ -560,6 +560,9 @@ pub enum AgentEvent {
         error: Option<String>,
         #[serde(default)]
         failure: Option<crate::lifecycle::TurnFailure>,
+        /// Parts of the harness's payload that had an unexpected shape and were not kept (the bridge logs them).
+        #[serde(default)]
+        decode_errors: Vec<String>,
     },
     /// The harness closed the session's process (hibernated, reopened, the app quit, the process
     /// died). `state`: what it was doing then. `queue`/`tasks`: what it held, which outlive it here.
@@ -575,6 +578,10 @@ pub enum AgentEvent {
         queue: Vec<crate::live::QueuedMessage>,
         #[serde(default)]
         tasks: Vec<cockpit_core::lifecycle::RunningTask>,
+        /// Parts of the harness's payload that had an unexpected shape and were not kept (the bridge logs them).
+        /// While there are any, `queue` and `tasks` are not what the session held, and the saved ones stay.
+        #[serde(default)]
+        decode_errors: Vec<String>,
     },
     /// Token usage of one response, or of the turn that just ended (sent before its `Finished`).
     Usage(UsageEvent),

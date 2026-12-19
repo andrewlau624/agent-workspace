@@ -5,7 +5,7 @@
 //! (polled, its clone found among the folders the app knows) so the automations get its events without the user linking
 //! it by hand; and finding the Linear tickets of chats outside projects.
 use cockpit_agents::claude::transcript::default_projects_root;
-use cockpit_agents::session_pr::SessionPrService;
+use cockpit_agents::session_pr::{SessionPrService, UnlocatedTranscripts};
 use cockpit_core::attention::record_problem;
 use cockpit_core::remedy::Problem;
 use cockpit_core::session_links::SessionLinkService;
@@ -28,8 +28,8 @@ const TICKET_SESSIONS: u32 = 50;
 
 /// One pass on the background thread, before the GitHub poll (`background.rs`): reads new `pr-link` records, then
 /// follows their repos.
-pub fn refresh(db: &Db) -> anyhow::Result<()> {
-    SessionPrService::new(db).scan(&default_projects_root())?;
+pub fn refresh(db: &Db, unlocated: &UnlocatedTranscripts) -> anyhow::Result<()> {
+    SessionPrService::new(db).scan(&default_projects_root(), unlocated)?;
     follow_linked_repos(db, &cockpit_core::paths::scratch())
 }
 
@@ -157,7 +157,7 @@ mod tests {
         RepoService::new(&db).remove("acme/old").unwrap();
         SessionLinkService::new(&db).record("chat", "https://github.com/acme/old/pull/1", cockpit_core::session_links::LinkSource::Transcript, None).unwrap();
 
-        SessionPrService::new(&db).scan(&dir.path().join("projects")).unwrap();
+        SessionPrService::new(&db).scan(&dir.path().join("projects"), &UnlocatedTranscripts::default()).unwrap();
         follow_linked_repos(&db, &scratch).unwrap();
         let repos = RepoService::new(&db);
         assert_eq!(repos.path("acme/web").unwrap(), Some(clone.canonicalize().unwrap()));

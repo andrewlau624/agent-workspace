@@ -48,7 +48,7 @@ export interface Control {
  */
 export function useModelControl({ sessionId, inspection, choice, onChoice }: { sessionId?: string; inspection?: SessionInspection; choice?: Choice; onChoice?: (next: Choice) => void }): Control & { effort: string | null } {
   const app = useApp();
-  const models = useQuery(() => api.modelsList(), []);
+  const models = useQuery(() => api.modelsList(), [], undefined, []);
   const list: ModelInfo[] = models.data ?? [];
   // What each model was measured at (speed, all-in cost), found by the id its name resolves to.
   const facts = useQuery(() => api.modelFacts(), [], "model-facts").data;

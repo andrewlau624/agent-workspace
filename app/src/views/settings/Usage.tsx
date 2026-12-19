@@ -24,7 +24,7 @@ function status(now: RoutingState, threshold: number): string {
 export function UsageSection({ popup, fail }: { popup: (value: ReactNode) => ReactNode; fail: (e: unknown) => void }) {
   const state = useQuery(() => api.routingState(), [], "routing-state");
   const facts = useQuery(() => api.modelFacts(), [], "model-facts");
-  const opencode = useQuery(() => api.opencodeModels(), [], "opencode-models");
+  const opencode = useQuery(() => api.opencodeModels(), [], "opencode-models", []);
   const codex = useQuery(() => api.codexModels(), [], "codex-models");
   if (state.error) return <QueryError error={state.error} retry={state.reload} />;
   const listError = opencode.error ? `Could not list OpenCode models: ${opencode.error}` : codex.error ? `Could not list Codex models: ${codex.error}` : null;

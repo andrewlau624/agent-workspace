@@ -85,7 +85,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
   };
   // OpenCode's models are `providerID/modelID`; null = OpenCode's own default.
   const [opencodeModel, setOpencodeModel] = useState<string | null>(null);
-  const opencodeModels = useQuery(() => (harness === "opencode" ? api.opencodeModels() : Promise.resolve([])), [harness]);
+  const opencodeModels = useQuery(() => (harness === "opencode" ? api.opencodeModels() : Promise.resolve([])), [harness], undefined, []);
   const opencodeControl: Control = {
     label: opencodeModel ? modelLabel({ harness: "opencode", model: opencodeModel }) : "OpenCode default",
     items: [
