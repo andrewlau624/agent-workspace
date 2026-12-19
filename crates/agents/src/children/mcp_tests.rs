@@ -14,11 +14,24 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// A folder in a git repository, which `spawn_session` needs from the parent's folder.
-const REPO: &str = env!("CARGO_MANIFEST_DIR");
+/// A folder in a git repository, which `spawn_session` needs from the parent's folder: a repository of its own, made once
+/// per test process, so the tests do not depend on the source sitting in a checkout (a source tarball, a worktree).
+fn repo() -> &'static str {
+    static REPO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| {
+        let dir = tempfile::Builder::new().prefix("cockpit-mcp-test-repo-").tempdir().expect("create the test repository").keep();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().expect("run git");
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        dir.to_string_lossy().into_owned()
+    })
+}
 
 fn tools(db: &Db, session_id: Option<&str>) -> Tools {
-    Tools::new(db.clone(), PathBuf::from(REPO), session_id.map(str::to_owned), PathBuf::from("/nonexistent/cockpit"))
+    Tools::new(db.clone(), PathBuf::from(repo()), session_id.map(str::to_owned), PathBuf::from("/nonexistent/cockpit"))
 }
 
 fn params(prompt: &str, profile: Option<&str>, harness: Option<&str>, model: Option<&str>, images: &[String]) -> SpawnSessionParams {
@@ -53,7 +66,7 @@ async fn start_queued(db: &Db) {
 async fn spawn_session_asks_first_and_starts_only_when_approved() {
     let (_dir, db) = db();
     crate::profiles::ProfileService::new(&db).seed().unwrap();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     let children = ChildService::new(&db);
     let nowhere = Tools::new(db.clone(), PathBuf::from("/elsewhere"), None, PathBuf::from("/nonexistent/cockpit"));
     assert!(nowhere.spawn_session(&params("x", None, None, None, &[])).await.is_err(), "needs a session");
@@ -102,7 +115,7 @@ async fn spawn_session_asks_first_and_starts_only_when_approved() {
 #[tokio::test]
 async fn spawn_session_refuses_past_the_cap_before_asking_and_can_skip_the_card() {
     let (_dir, db) = db();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     let children = ChildService::new(&db);
     children.set_settings(ChildSettings { max_children: 1, require_approval: false, default_profile: None }).unwrap();
     // Approval off: queued at once, started by the app, no card.
@@ -140,7 +153,7 @@ async fn spawn_session_refuses_past_the_cap_before_asking_and_can_skip_the_card(
 #[tokio::test]
 async fn spawn_session_records_the_harness_and_model_and_shows_them_on_the_card() {
     let (_dir, db) = db();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     let children = ChildService::new(&db);
     let task = tokio::spawn({
         let db = db.clone();
@@ -184,7 +197,7 @@ async fn spawn_session_checks_harness_model_and_images_before_asking() {
     // No model of its own (the Reviewer starter names a Claude model), so asking for claude_code runs it.
     input.model = None;
     profiles.create(&input).unwrap();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     let png = dir.path().join("shot.png");
     std::fs::write(&png, b"png").unwrap();
     let txt = dir.path().join("notes.txt");
@@ -301,7 +314,7 @@ async fn the_default_child_agent_is_used_only_when_nothing_is_named() {
     input.harness = Harness::Opencode;
     input.model = Some("opencode-go/deepseek-v4.1".into());
     let cheap = profiles.create(&input).unwrap();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     let children = ChildService::new(&db);
     // Persisted; an unknown profile is refused; None clears it.
     assert!(children.set_settings(ChildSettings { default_profile: Some("nobody".into()), ..ChildSettings::default() }).is_err());
@@ -348,7 +361,7 @@ async fn parent_images_passes_on_what_the_user_pasted() {
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
     let transcript_path = transcript.to_string_lossy().into_owned();
     cockpit_core::sessions::SessionService::new(&db)
-        .seen(&cockpit_core::sessions::SessionSeen { id: "parent", harness: Harness::ClaudeCode, origin: cockpit_core::types::SessionOrigin::App, state: SessionState::Working, cwd: Some(REPO), transcript_path: Some(&transcript_path) })
+        .seen(&cockpit_core::sessions::SessionSeen { id: "parent", harness: Harness::ClaudeCode, origin: cockpit_core::types::SessionOrigin::App, state: SessionState::Working, cwd: Some(repo()), transcript_path: Some(&transcript_path) })
         .unwrap();
     let home = dir.path().join("home");
     let tools_home = |db: &Db| tools(db, Some("parent")).with_home(home.clone());
@@ -398,7 +411,7 @@ fn with_cheap() -> (tempfile::TempDir, Db, String) {
     input.harness = Harness::Opencode;
     input.model = Some("opencode-go/deepseek-v4.1".into());
     let cheap = profiles.create(&input).unwrap().id;
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     (dir, db, cheap)
 }
 
@@ -460,7 +473,7 @@ async fn the_user_can_pick_another_model_on_the_card_and_it_is_recorded_as_their
 async fn a_routed_child_records_the_usage_that_routed_it() {
     let (_dir, db) = db();
     crate::profiles::ProfileService::new(&db).seed().unwrap();
-    session(&db, "parent", SessionState::Working, Some(REPO));
+    session(&db, "parent", SessionState::Working, Some(repo()));
     ChildService::new(&db).set_settings(ChildSettings { require_approval: false, max_children: 8, default_profile: None }).unwrap();
     // A Claude fallback, so the test does not depend on what is installed on this machine.
     let haiku = ModelRef { harness: Harness::ClaudeCode, model: "claude-haiku-5".into() };
