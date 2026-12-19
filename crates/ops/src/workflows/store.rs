@@ -74,6 +74,14 @@ impl RunStore<'_> {
         Ok(rows)
     }
 
+    /// The runs going on in `cwd` (running, or parked and waiting to pick up there).
+    pub fn active_in(&self, cwd: &str) -> Result<Vec<WorkflowRun>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM workflow_runs WHERE cwd = ?1 AND status IN (?2, ?3) ORDER BY started_at DESC, rowid DESC"))?;
+        let rows = stmt.query_map(params![cwd, RunStatus::Running, RunStatus::Waiting], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// A project's runs, newest first.
     pub fn of_work_item(&self, work_item_id: &str, limit: u32) -> Result<Vec<WorkflowRun>> {
         let conn = self.db.conn()?;

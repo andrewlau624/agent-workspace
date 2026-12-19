@@ -202,6 +202,15 @@ impl<'a> SessionService<'a> {
         Ok(rows)
     }
 
+    /// The sessions of any origin and archive state that are at work in a worktree right now (working, waiting or running
+    /// background tasks), found by its workspace row or its folder. A resting session (idle, done, failed) is not at work.
+    pub fn active_in(&self, workspace_id: &str, path: Option<&str>) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND state IN (?3, ?4, ?5) ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map(params![workspace_id, path, SessionState::Working, SessionState::Waiting, SessionState::Background], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Sessions that have a child session (a spawn or a fork) at work, waiting or running background tasks.
     pub fn with_active_child(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self.db.conn()?;

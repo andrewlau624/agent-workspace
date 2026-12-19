@@ -16,7 +16,7 @@ use cockpit_core::project::{SessionBrief, SessionPlace, SessionStarter, StartReq
 use cockpit_core::refs::{self, Ref};
 use cockpit_core::remedy::Problem;
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::{InboxKind, SessionOrigin, SessionState, WorkItemSource};
+use cockpit_core::types::{InboxKind, SessionOrigin, WorkItemSource};
 use cockpit_core::Db;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -730,7 +730,7 @@ impl<'a> WorkItemService<'a> {
     }
 
     /// Removes every worktree of the project (after a merge, say). One with uncommitted work is
-    /// kept and reported, unless `force`; so is one a session is working in right now.
+    /// kept and reported, unless `force`; so is one a session or an automation run is at work in right now (`force` never overrides that).
     pub fn cleanup(&self, config: &Config, id: &str, force: bool) -> Result<Cleanup> {
         let project = self.store.project_of(id)?;
         let workspaces = WorkspaceService::new(self.db, config.worktree_root());
@@ -739,10 +739,6 @@ impl<'a> WorkItemService<'a> {
             // The user's own worktree, picked up because the branch was checked out there: forgotten, never removed.
             if !workspaces.is_ours(&workspace)? {
                 workspaces.forget(&workspace)?;
-                continue;
-            }
-            if let Some(working) = workspaces.live_sessions(&workspace)?.into_iter().find(|s| s.state == SessionState::Working) {
-                out.kept.push(KeptWorktree { workspace, reason: format!("session \"{}\" is working in it", working.title.as_deref().unwrap_or(&working.id)) });
                 continue;
             }
             match workspaces.remove(&workspace.id, force) {
@@ -1130,7 +1126,7 @@ pub(crate) mod tests {
         let finished = svc.finish(&config, "pr7").unwrap();
         assert!(svc.list().unwrap().is_empty() && svc.list_archived().unwrap().iter().any(|w| w.id == "pr7"));
         assert_eq!((finished.removed.len(), finished.kept.len()), (0, 1));
-        assert!(finished.kept[0].reason.contains("is working in it"), "{}", finished.kept[0].reason);
+        assert!(finished.kept[0].reason.contains("(working) is in it"), "{}", finished.kept[0].reason);
         let notices = InboxService::new(&db).list(None, Some(InboxKind::Notice)).unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!((notices[0].work_item_id.as_deref(), notices[0].payload["source"].as_str()), (Some("pr7"), Some("work_item_cleanup")));
