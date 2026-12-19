@@ -201,6 +201,7 @@ pub fn tick(app: &tauri::AppHandle, db: &Db) -> anyhow::Result<()> {
 fn start_due(db: &Db, host: Option<AppMessenger>) -> anyhow::Result<()> {
     let due = with_workflows(db, |svc| {
         svc.recover_stale()?;
+        svc.reevaluate_pauses()?;
         let (due, errors) = svc.due(&Local::now())?;
         for error in errors {
             db.log_error("workflow.tick", &error);

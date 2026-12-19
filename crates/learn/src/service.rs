@@ -264,6 +264,33 @@ impl<'a> LearnService<'a> {
         self.store.save_candidate(c)
     }
 
+    /// The active rule an earlier correction turned into. A closed candidate names its rule only when it was a repeat
+    /// (`rule_id`); an accepted one is closed as `Proposed` and reaches its rule through its approved proposal. A rule
+    /// since replaced (prose taken out when a check enforces it, a line edited in place) is followed to the one that
+    /// replaced it. `None` when the correction never became a rule or the rule is gone.
+    fn rule_behind(&self, prior: &Candidate, active: &[Rule]) -> Result<Option<Rule>> {
+        let approved = self.store.proposals(Some(ProposalState::Approved))?;
+        let written = |p: &Proposal| p.undo.as_ref().and_then(|u| u.rule_id.clone());
+        let mut id = match &prior.rule_id {
+            Some(id) => id.clone(),
+            None => match approved.iter().find(|p| p.candidate_id.as_deref() == Some(prior.id.as_str())).and_then(written) {
+                Some(id) => id,
+                None => return Ok(None),
+            },
+        };
+        for _ in 0..=approved.len() {
+            if let Some(rule) = active.iter().find(|r| r.id == id) {
+                return Ok(Some(rule.clone()));
+            }
+            let replaced_by = approved.iter().filter(|p| p.prose_rule_id.as_deref() == Some(id.as_str()) || p.rule_ids.contains(&id)).find_map(written);
+            match replaced_by {
+                Some(next) => id = next,
+                None => return Ok(None),
+            }
+        }
+        anyhow::bail!("rules replace each other in a loop from candidate {}", prior.id)
+    }
+
     /// A correction the distiller confirmed repeats `rule`. A rule above prose that is still in force was not held by
     /// what is written, so the repeat is answered with an enforcement proposal and closed as escalated (after the
     /// proposal exists, so a failure leaves the candidate queued to retry). A prose (judgment) rule has nothing
@@ -345,18 +372,30 @@ impl<'a> LearnService<'a> {
         Ok(())
     }
 
+    /// Routes one waiting proposal again; `None` while its session still has no repo.
+    fn reroute(&self, mut p: Proposal, candidates: &[Candidate]) -> Result<Option<String>> {
+        let c = candidates.iter().find(|c| Some(&c.id) == p.candidate_id.as_ref()).with_context(|| format!("proposal {} waits for a repo but has no candidate", p.id))?;
+        let Some(repo) = self.repo_of(c) else { return Ok(None) };
+        let draft = p.rule.clone().with_context(|| format!("proposal {} waits for a repo but has no rule", p.id))?;
+        let routed = route::route(&self.paths, c, Some(&repo), &draft, &[], &p.id, self.automation_of(c).as_ref()).map_err(|n| anyhow::anyhow!(n.why))?;
+        self.place(&mut p, routed, None, Some(&repo), c.cwd.as_deref(), &draft)?;
+        Ok(Some(self.propose(p)?.id))
+    }
+
     /// Routes again the proposals that wait for a repo, now that a session may be linked to a project (or the
     /// folder may have become a repo). Returns the ids of the ones that moved on.
     fn reroute_waiting(&self) -> Result<Vec<String>> {
         let mut moved = Vec::new();
         let candidates = self.store.candidates(None)?;
-        for mut p in self.store.proposals(Some(ProposalState::Pending))?.into_iter().filter(|p| p.needs_repo) {
-            let c = candidates.iter().find(|c| Some(&c.id) == p.candidate_id.as_ref()).with_context(|| format!("proposal {} waits for a repo but has no candidate", p.id))?;
-            let Some(repo) = self.repo_of(c) else { continue };
-            let draft = p.rule.clone().with_context(|| format!("proposal {} waits for a repo but has no rule", p.id))?;
-            let routed = route::route(&self.paths, c, Some(&repo), &draft, &[], &p.id, self.automation_of(c).as_ref()).map_err(|n| anyhow::anyhow!(n.why))?;
-            self.place(&mut p, routed, None, Some(&repo), c.cwd.as_deref(), &draft)?;
-            moved.push(self.propose(p)?.id);
+        for p in self.store.proposals(Some(ProposalState::Pending))?.into_iter().filter(|p| p.needs_repo) {
+            let id = p.id.clone();
+            // One that cannot be placed (a repo with no commit to key a scope on) keeps waiting, with the reason
+            // logged; it does not hold up the rest of the queue.
+            match self.reroute(p, &candidates) {
+                Ok(Some(proposal)) => moved.push(proposal),
+                Ok(None) => {}
+                Err(e) => self.db.log_error("learn", &format!("proposal {id}: still waiting for a repo: {e:#}")),
+            }
         }
         Ok(moved)
     }
@@ -378,9 +417,9 @@ impl<'a> LearnService<'a> {
             }
             let seen = self.store.candidates(None)?;
             if let Some(prior) = seen.iter().find(|o| o.id != c.id && o.state != CandidateState::Queued && similar(&c.quote, &o.quote)) {
-                let active_rule = prior.rule_id.as_deref().and_then(|id| rules.iter().find(|r| r.id == id));
-                if active_rule.is_none_or(|r| judgment(&r)) {
-                    self.confirmed_repeat(&mut c, active_rule, &format!("same correction as candidate {}", &prior.id[..8]), &mut report)?;
+                let active_rule = self.rule_behind(prior, &rules)?;
+                if active_rule.as_ref().is_none_or(|r| judgment(&r)) {
+                    self.confirmed_repeat(&mut c, active_rule.as_ref(), &format!("same correction as candidate {}", &prior.id[..8]), &mut report)?;
                     continue;
                 }
             }
@@ -588,7 +627,14 @@ impl<'a> LearnService<'a> {
         p.quote = enforcement.quote.clone();
         p.diff = apply::preview(&p)?;
         self.store.save_proposal(&p)?;
-        self.approve(&p.id, None).map(|done| Some(done.id))
+        match self.approve(&p.id, None) {
+            Ok(done) => Ok(Some(done.id)),
+            Err(e) => {
+                // Not left pending: each retry of the enforcement would add another delete nobody asked for.
+                self.reject(&p.id)?;
+                Err(e)
+            }
+        }
     }
 
     /// Takes an applied change back out of its target (`apply::undo`) and out of the registry: the
@@ -598,6 +644,13 @@ impl<'a> LearnService<'a> {
         let mut p = self.store.proposal(id)?;
         ensure!(p.state == ProposalState::Approved, "proposal {} is {}; only an applied change can be undone", p.id, p.state);
         let info = p.undo.clone().unwrap_or_default();
+        // The prose line that enforcing the rule removed comes back with it. First, so a failure leaves nothing
+        // half undone, and skipped when it was already undone on its own.
+        if let Some(removal) = &info.retired {
+            if self.store.proposal(removal)?.state == ProposalState::Approved {
+                self.undo(removal)?;
+            }
+        }
         let written = info.rule_id.as_deref().map(|id| self.store.rule(id)).transpose()?;
         let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref()), self.automations).with_context(|| format!("undo proposal {}", p.id))?;
         if let Some(mut rule) = written {
@@ -612,15 +665,21 @@ impl<'a> LearnService<'a> {
             old.updated_at = now();
             self.store.save_rule(&old)?;
         }
-        // The prose line that enforcing the rule removed comes back with it.
-        if let Some(removal) = &info.retired {
-            self.undo(removal)?;
-        }
         p.state = ProposalState::Undone;
         p.commit = undone.commit.or(p.commit);
         p.decided_at = Some(now());
         self.store.save_proposal(&p)?;
         Ok(p)
+    }
+
+    /// What undoing `p` did not take back, for the one who undid it: cockpit never writes or deletes a registry rule
+    /// file, so the rule keeps blocking until its file and fixtures are removed by hand.
+    pub fn undo_notice(p: &Proposal) -> Option<String> {
+        if !(p.target_kind.is_rule_file() && p.branch.is_none()) {
+            return None;
+        }
+        let id = Path::new(&p.target_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(format!("cockpit does not delete registry rules: remove {} and rules/fixtures/{id} yourself, or the rule keeps blocking", p.target_path))
     }
 
     /// The Learnings page: what waits for a decision (oldest first) and what was applied (newest first).

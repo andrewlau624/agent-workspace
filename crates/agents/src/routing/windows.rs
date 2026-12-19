@@ -2,7 +2,7 @@
 //! `rate_limit_event` or the plan usage is read.
 use super::store;
 use super::types::{LimitStatus, UsageWindow, UsageWindowKind};
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
 use cockpit_core::Db;
 use serde::Deserialize;
@@ -27,6 +27,8 @@ struct PlanLimits {
 
 #[derive(Debug, Deserialize)]
 struct PlanUsage {
+    /// False when plan limits do not apply (an API key, Bedrock, Vertex): then `rate_limits` is null.
+    rate_limits_available: Option<bool>,
     rate_limits: Option<PlanLimits>,
 }
 
@@ -66,7 +68,11 @@ impl<'a> UsageWindowService<'a> {
     /// Keeps the windows of a plan usage answer (`usage()`). One with no share reported is left as it was.
     pub fn record_plan(&self, usage: &serde_json::Value) -> Result<()> {
         let usage: PlanUsage = serde_json::from_value(usage.clone()).map_err(|e| anyhow::anyhow!("the plan usage answer has an unexpected shape: {e}"))?;
-        let Some(limits) = usage.rate_limits else { return Ok(()) };
+        let Some(limits) = usage.rate_limits else {
+            // Plan windows do not exist for this account: nothing to keep. Any other answer without them is not one this reads.
+            ensure!(usage.rate_limits_available == Some(false), "the plan usage answer has no rate_limits and does not say plan limits are unavailable (rate_limits_available: {:?})", usage.rate_limits_available);
+            return Ok(());
+        };
         let windows = [
             (UsageWindowKind::FiveHour, limits.five_hour),
             (UsageWindowKind::SevenDay, limits.seven_day),
@@ -147,5 +153,31 @@ mod tests {
         let later = svc.current(at("2026-12-08T16:00:00Z")).unwrap();
         assert_eq!(later.iter().map(|w| (w.kind, w.used_percent, w.status, w.resets_at.is_some())).collect::<Vec<_>>(), [(UsageWindowKind::SevenDay, Some(31.5), None, true), (UsageWindowKind::FiveHour, Some(0.0), None, false)]);
         assert!(svc.record_plan(&json!({"rate_limits": {"five_hour": {"utilization": "lots"}}})).is_err());
+    }
+
+    #[test]
+    fn plan_usage_without_windows_is_an_error_unless_the_account_has_none() {
+        let (_dir, db) = db();
+        let svc = UsageWindowService::new(&db);
+        // An API-key or third-party account: the SDK says so, and there is nothing to keep.
+        svc.record_plan(&json!({"rate_limits_available": false, "rate_limits": null})).unwrap();
+        // Anything else without windows is an answer this does not read, not an empty meter.
+        let err = svc.record_plan(&json!({"rate_limits_available": true, "rate_limits": null})).unwrap_err();
+        assert!(err.to_string().contains("rate_limits"), "{err}");
+        assert!(svc.record_plan(&json!({"session": {}})).is_err());
+        assert!(svc.current(Utc::now()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_sdk_answer_of_a_max_plan_between_five_hour_windows_keeps_the_weekly_one() {
+        // What `usage()` answered live for a Max account with no five-hour window open (other windows and their extra keys elided).
+        let (_dir, db) = db();
+        let svc = UsageWindowService::new(&db);
+        svc.record_plan(&json!({
+            "session": {"total_cost_usd": 0}, "subscription_type": "max", "rate_limits_available": true,
+            "rate_limits": {"five_hour": null, "seven_day": {"utilization": 32, "utilization_precise": 31.4, "resets_at": "2026-12-22T02:00:00+00:00", "limit_dollars": null, "locked_reason": null}, "seven_day_oauth_apps": null, "pace": null, "extra_usage": {"is_enabled": false}}
+        })).unwrap();
+        let kept = svc.current(at("2026-12-19T00:00:00Z")).unwrap();
+        assert_eq!(kept.iter().map(|w| (w.kind, w.used_percent, w.resets_at.as_deref())).collect::<Vec<_>>(), [(UsageWindowKind::SevenDay, Some(32.0), Some("2026-12-22T02:00:00Z"))]);
     }
 }

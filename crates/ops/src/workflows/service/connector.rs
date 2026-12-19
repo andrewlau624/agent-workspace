@@ -129,6 +129,7 @@ impl ConnectorChecker for ClaudeCliChecker {
         let mut command = Command::new(&claude);
         command
             .current_dir(&request.cwd)
+            .envs(crate::headless::internal_env())
             .args(["-p", &check_prompt(request), "--model", CHECK_MODEL, "--output-format", "json", "--max-turns", &CHECK_MAX_TURNS.to_string(), "--tools", ""])
             .arg("--allowedTools")
             .args(&request.allowed_tools)

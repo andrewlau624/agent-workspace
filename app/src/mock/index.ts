@@ -942,6 +942,7 @@ export const mock: Backend = {
     need(state.learnings.applied.find((x) => x.id === cid), `proposal ${cid}`);
     state.learnings.applied = state.learnings.applied.filter((x) => x.id !== cid);
     changed();
+    return null;
   },
 
   skillsReport: () =>

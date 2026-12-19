@@ -349,7 +349,8 @@ export interface Backend {
   /** Drops a proposal that waits. */
   learnDismiss(id: string): Promise<void>;
   /** Takes an applied change back out of its target. */
-  learnUndo(id: string): Promise<void>;
+  /** What the undo left in place (a registry rule file), or null. */
+  learnUndo(id: string): Promise<string | null>;
 
   skillsReport(): Promise<SkillsReport>;
   /** Recent invocations, newest first. */

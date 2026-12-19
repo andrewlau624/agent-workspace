@@ -2,7 +2,8 @@
 use super::types::*;
 use crate::transcript::Tokens;
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Two records of the same thing from different sources (hook now, transcript later) land
 /// within this many seconds of each other.
@@ -156,6 +157,12 @@ pub fn file_state(conn: &Connection, path: &str) -> Result<Option<(i64, i64)>> {
     Ok(conn.query_row("SELECT mtime, size FROM transcript_files WHERE path = ?1", [path], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
+/// A transaction that reads, then writes, takes the write lock when it begins. A deferred one reads from a snapshot
+/// and fails with `BUSY_SNAPSHOT` when another writer commits first, which `busy_timeout` cannot wait out.
+pub fn begin_write(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
 pub fn record_file(conn: &Connection, path: &str, session_id: &str, is_subagent: bool, mtime: i64, size: i64, t: &Tokens) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO transcript_files (path, session_id, is_subagent, mtime, size, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, ingested_at)
@@ -266,6 +273,18 @@ pub struct SessionPr {
     pub session_id: String,
     pub pr_url: String,
     pub invocations: Vec<(String, String)>,
+}
+
+/// Pull requests whose outcome is settled.
+pub fn settled_prs(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT pr_url FROM skill_pr_outcomes")?;
+    let urls = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+    Ok(urls)
+}
+
+pub fn settle_pr(conn: &Connection, url: &str, verdict: PrVerdict) -> Result<()> {
+    conn.execute("INSERT INTO skill_pr_outcomes (pr_url, verdict, checked_at) VALUES (?1, ?2, ?3) ON CONFLICT(pr_url) DO UPDATE SET verdict = ?2, checked_at = ?3", params![url, verdict, cockpit_core::now()])?;
+    Ok(())
 }
 
 pub fn sessions_with_pr(conn: &Connection) -> Result<Vec<SessionPr>> {

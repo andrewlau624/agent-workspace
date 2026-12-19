@@ -699,6 +699,31 @@ fn structural_apply_retires_a_skill_on_a_branch() {
 }
 
 #[test]
+fn undoing_a_structural_change_never_deletes_commits_made_on_its_branch_since() {
+    let e = env();
+    let svc = e.svc();
+    let claude = e.paths.claude_dir.clone();
+    e.skill("dusty", "---\nname: dusty\ndescription: d\n---\n");
+    git(&claude, &["init", "-q", "-b", "main"]);
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    skill_use(&e, "other", "2026-01-01T00:00:00Z");
+    let ids = svc.review_structure(&FakeDistiller::default(), &evaluator(true)).unwrap().proposed;
+    let retire = svc.approve(&ids[0], None).unwrap();
+    let branch = retire.branch.unwrap();
+
+    // The user keeps working on the learn branch.
+    std::fs::write(claude.join("notes.md"), "mine").unwrap();
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "my work"]);
+    let err = format!("{:#}", svc.undo(&ids[0]).unwrap_err());
+    assert!(err.contains("has commits since") && err.contains(&branch), "{err}");
+    assert_eq!(git(&claude, &["branch", "--list", "learn/*"]).trim_start_matches("* ").trim(), branch);
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().state, ProposalState::Approved);
+    assert!(git(&claude, &["log", "--format=%s", "-1"]).contains("my work"));
+}
+
+#[test]
 fn telemetry_prefers_the_insight_tables_when_they_exist() {
     let e = env();
     let conn = e.db.conn().unwrap();
@@ -997,10 +1022,51 @@ fn undoing_an_enforcement_brings_the_prose_line_back() {
 
     let undone = svc.undo(&hook.id).unwrap();
     assert_eq!(undone.state, ProposalState::Undone);
+    let notice = LearnService::undo_notice(&undone).expect("the registry rule file stays, and the user is told");
+    assert!(notice.contains(&hook.target_path) && notice.contains("keeps blocking"), "{notice}");
+    assert_eq!(LearnService::undo_notice(&svc.store().proposals(None).unwrap()[0]), None, "a lesson leaves nothing behind");
     assert_eq!(e.lessons_calls()[2][0], "add", "the lesson is written again");
     let active = svc.store().rules(Some(RuleState::Active)).unwrap();
     assert_eq!(active.iter().map(|r| (r.target_kind, r.id.as_str())).collect::<Vec<_>>(), [(TargetKind::Lessons, rule.id.as_str())]);
     assert!(!std::path::Path::new(&hook.target_path).exists(), "cockpit never wrote the registry file, and does not delete one");
+}
+
+#[test]
+fn undoing_an_enforcement_whose_prose_removal_was_already_undone_still_completes() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
+    let hook = enforced(&e, &svc, &rule);
+    let removal = hook.undo.clone().unwrap().retired.unwrap();
+
+    // The user undid the prose removal on its own first; undoing the enforcement must not trip over it.
+    svc.undo(&removal).unwrap();
+    let undone = svc.undo(&hook.id).unwrap();
+    assert_eq!(undone.state, ProposalState::Undone);
+    let active = svc.store().rules(Some(RuleState::Active)).unwrap();
+    assert_eq!(active.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [rule.id.as_str()]);
+}
+
+#[test]
+fn a_failed_prose_removal_leaves_no_pending_delete_behind() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
+    let hook = repeat(&e, &svc, "use pnpm not npm for installs again!", "s2", &rule.id).proposed.remove(0);
+    // The lessons tool now refuses, so the prose line cannot be taken out.
+    std::fs::write(&e.paths.lessons_py, "import sys\nsys.exit(1)\n").unwrap();
+    assert!(svc.approve(&hook, None).is_err());
+    let pending_deletes = svc.store().proposals(Some(ProposalState::Pending)).unwrap().into_iter().filter(|p| p.op == Op::Delete).count();
+    assert_eq!(pending_deletes, 0);
+}
+
+#[test]
+fn proving_with_no_rules_script_is_an_error_not_a_missing_rule() {
+    let e = env();
+    let err = crate::evaluate::CliEvaluator { claude_bin: "false".into() }.prove(&e.paths.rules_dir, &e.root().join("absent.py"), "L1-x").unwrap_err();
+    assert!(err.to_string().contains("absent.py does not exist"), "{err}");
 }
 
 #[test]
@@ -1037,6 +1103,31 @@ fn a_tightened_check_needs_the_rule_or_its_fixtures_to_have_changed() {
     std::fs::create_dir_all(&fixtures).unwrap();
     std::fs::write(fixtures.join("violation.event.json"), "{\"session\": \"s4\"}").unwrap();
     assert_eq!(svc.approve(&tighten.id, None).unwrap().state, ProposalState::Approved);
+}
+
+#[test]
+fn a_near_verbatim_repeat_of_an_accepted_correction_reaches_the_rule_it_became() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    // The accepted correction is closed as `Proposed` with no rule id; the rule is found through its proposal.
+    let rule = prose_lesson_above_prose(&e);
+    e.note("no, use pnpm not npm!", None, false);
+    let distiller = fake(vec![covered_by(&rule.id)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((distiller.calls.get(), report.escalated, report.duplicate, report.proposed.len()), (1, 1, 0, 1), "asked, then escalated, not closed as a plain duplicate");
+
+    // Once the check is enforced the prose rule is Deleted; a lookalike of the original quote still reaches the check.
+    let hook = svc.approve(&report.proposed[0], None).unwrap();
+    std::fs::create_dir_all(&e.paths.rules_dir).unwrap();
+    std::fs::write(&hook.target_path, "{}").unwrap();
+    let registry_rule = svc.store().rules(Some(RuleState::Active)).unwrap().remove(0);
+    e.note("no, use pnpm not npm!!", None, false);
+    let distiller = fake(vec![covered_by(&registry_rule.id)]);
+    let report = svc.process(&distiller, 10).unwrap();
+    assert_eq!((distiller.calls.get(), report.escalated), (1, 1));
+    let tighten = svc.store().proposal(&report.proposed[0]).unwrap();
+    assert_eq!(tighten.structural, Some(StructuralKind::TightenCheck));
 }
 
 #[test]
@@ -1106,6 +1197,17 @@ fn a_project_repo_lint_with_no_repo_waits_and_is_routed_again_once_its_session_h
         id: "s1", harness: Harness::ClaudeCode, origin: SessionOrigin::App, state: SessionState::Working, cwd: &scratch.display().to_string(), model: None, title: None,
         work_item_id: Some("wi-1"), workspace_id: None, repo: None, branch: None, parent_session_id: None, started_by: StartedBy::User,
     }).unwrap();
+    // A repo with no commit cannot key a scope: that proposal keeps waiting and says why; the run does not fail.
+    let bare = e.root().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "-b", "main"]);
+    let unplaceable = FakeProjects { cwd: bare.display().to_string() };
+    let report = e.svc().with_projects(&unplaceable).with_evaluator(&ev).process(&fake(vec![]), 10).unwrap();
+    assert_eq!(report.proposed.len(), 0);
+    assert!(e.svc().store().proposal(&id).unwrap().needs_repo);
+    let logged: i64 = e.db.conn().unwrap().query_row("SELECT COUNT(*) FROM errors WHERE origin = 'learn' AND message LIKE '%proposal%'", [], |r| r.get(0)).unwrap();
+    assert!(logged >= 1);
+
     let report = e.svc().with_projects(&projects).with_evaluator(&ev).process(&fake(vec![]), 10).unwrap();
     assert_eq!(report.proposed, [id.clone()]);
     let moved = e.svc().store().proposal(&id).unwrap();

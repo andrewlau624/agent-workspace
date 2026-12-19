@@ -10,6 +10,13 @@ use strum::{Display, EnumString};
 cockpit_core::text_enum!(PrState { Open, Closed, Merged });
 cockpit_core::text_enum!(CiState { Green, Failed, Pending, None });
 
+/// GitHub answered 404 for the pull request: it does not exist, or this login cannot see it. No later answer will differ.
+#[derive(Debug, thiserror::Error)]
+#[error("{url} does not exist, or the gh login cannot see it")]
+pub struct PrNotFound {
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GhPr {
     pub repo: String,
@@ -85,6 +92,14 @@ fn gh(args: &[&str]) -> Result<Value> {
         bail!("gh {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
     serde_json::from_slice(&out.stdout).with_context(|| format!("gh {} did not print JSON", args.join(" ")))
+}
+
+/// The HTTP status GitHub gives the pull request's REST resource: the one typed answer that tells a pull request that
+/// is not there from a network or rate-limit failure. `None` when the probe itself got no status line.
+fn pr_http_status(repo: &str, number: i64) -> Option<u16> {
+    let out = Command::new("gh").args(["api", "--include", &format!("repos/{repo}/pulls/{number}")]).output().ok()?;
+    let head = String::from_utf8_lossy(&out.stdout);
+    head.lines().next()?.split_whitespace().nth(1)?.parse().ok()
 }
 
 fn s(v: &Value, key: &str) -> String {
@@ -197,7 +212,10 @@ impl GitHub for GhCli {
 
     fn pr_outcome(&self, url: &str) -> Result<PrOutcome> {
         let Some(Ref::GithubPr { repo, number }) = refs::parse(url) else { bail!("not a GitHub PR URL: {url}") };
-        let v = gh(&["pr", "view", url, "--json", "state,title,statusCheckRollup,reviews"])?;
+        let v = gh(&["pr", "view", url, "--json", "state,title,statusCheckRollup,reviews"]).map_err(|e| match pr_http_status(&repo, number) {
+            Some(404) => PrNotFound { url: url.to_owned() }.into(),
+            _ => e,
+        })?;
         let title = s(&v, "title");
         let state: PrState = s(&v, "state").to_lowercase().parse().context("unknown PR state")?;
         let checks = v.get("statusCheckRollup").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -242,6 +260,8 @@ pub mod fake {
         pub issues: Vec<GhIssue>,
         pub releases: Vec<GhRelease>,
         pub outcomes: HashMap<String, PrOutcome>,
+        /// Pull requests GitHub answers 404 for.
+        pub missing: Vec<String>,
     }
 
     pub fn pr(repo: &str, number: u64, title: &str, state: PrState) -> GhPr {
@@ -273,6 +293,9 @@ pub mod fake {
             Ok(self.releases.iter().filter(|r| r.repo == repo).cloned().collect())
         }
         fn pr_outcome(&self, url: &str) -> Result<PrOutcome> {
+            if self.missing.iter().any(|m| m == url) {
+                return Err(PrNotFound { url: url.to_owned() }.into());
+            }
             self.outcomes.get(url).cloned().with_context(|| format!("no PR {url}"))
         }
     }

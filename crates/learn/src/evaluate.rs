@@ -1,5 +1,5 @@
 //! Evaluator: validation and eval runs for structural proposals, behind a trait so tests fake it.
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::text_enum;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
@@ -78,6 +78,8 @@ impl Evaluator for CliEvaluator {
 
     fn prove(&self, rules_dir: &Path, rules_py: &Path, rule_id: &str) -> Result<Proof> {
         // rules.py reads `<root>/rules`; cockpit's rules dir is that directory.
+        // python exits 2 for a script it cannot open too, which is not the registry's "no such rule".
+        ensure!(rules_py.is_file(), "{} does not exist, so no rule can be proved", rules_py.display());
         let root = rules_dir.parent().with_context(|| format!("{} has no parent: the registry root", rules_dir.display()))?;
         let status = Command::new("python3").arg(rules_py).args(["prove", rule_id]).env("AGENTMAXX_RULES_ROOT", root).status().with_context(|| format!("run {}", prove_command(rules_py, rule_id)))?;
         match status.code() {

@@ -431,21 +431,25 @@ pub fn run(db: &Db, host: &Host, cmd: Cmd) -> Result<()> {
     }
 }
 
+/// The totals of a timing report. The model's API time is the harness's own figure for the turn, which counts every
+/// subagent's calls too, and those run at the same time as the main thread: it can exceed the turn's length, so it is
+/// given in seconds and never as a share of the turn. Tool time is the main thread's only (`main_thread_tool_ms`).
+fn timing_totals(r: &crate::timing::types::TimingReport, hours: u32) -> String {
+    let secs = |ms: u64| ms as f64 / 1000.0;
+    let share = if r.duration_ms == 0 { 0.0 } else { 100.0 * r.tool_ms as f64 / r.duration_ms as f64 };
+    format!(
+        "{} turns in the last {hours}h ({} interrupted), {:.0}s in all\n  tools  {:>8.0}s {:>4.0}%\n  model  {:>8.0}s       API time over the turn's agents, subagents included and running at once ({} responses, {:.1}s each)",
+        r.turns, r.interrupted_turns, secs(r.duration_ms), secs(r.tool_ms), share, secs(r.api_ms), r.model_calls, if r.model_calls == 0 { 0.0 } else { secs(r.api_ms) / r.model_calls as f64 }
+    )
+}
+
 fn print_timings(r: &crate::timing::types::TimingReport, hours: u32) {
     if r.turns == 0 {
         println!("no turns timed in the last {hours}h (only sessions the app hosts are timed)");
         return;
     }
     let secs = |ms: u64| ms as f64 / 1000.0;
-    let share = |ms: u64| if r.duration_ms == 0 { 0.0 } else { 100.0 * ms as f64 / r.duration_ms as f64 };
-    let other = r.duration_ms.saturating_sub(r.api_ms + r.tool_ms);
-    println!("{} turns in the last {hours}h ({} interrupted), {:.0}s in all", r.turns, r.interrupted_turns, secs(r.duration_ms));
-    println!("  model  {:>8.0}s {:>4.0}%  ({} responses, {:.1}s each)", secs(r.api_ms), share(r.api_ms), r.model_calls, if r.model_calls == 0 { 0.0 } else { secs(r.api_ms) / r.model_calls as f64 });
-    println!("  tools  {:>8.0}s {:>4.0}%", secs(r.tool_ms), share(r.tool_ms));
-    println!("  other  {:>8.0}s {:>4.0}%  (hooks, startup, between calls)", secs(other), share(other));
-    if r.api_ms > r.duration_ms {
-        println!("  (Claude Code reports more API time than turn time here: read the model share as approximate)");
-    }
+    println!("{}", timing_totals(r, hours));
     println!("\nby tool                          calls    total      avg      max  unfinished  errors");
     for t in &r.by_tool {
         println!("  {:<30} {:>5} {:>7.0}s {:>7.1}s {:>7.0}s {:>11} {:>7}", t.tool, t.calls, secs(t.total_ms), secs(t.total_ms) / t.calls.max(1) as f64, secs(t.max_ms), t.unfinished, t.errors);
@@ -1021,6 +1025,16 @@ mod tests {
     use cockpit_core::inbox::NewInboxItem;
     use cockpit_core::types::InboxKind;
     use serde_json::json;
+
+    #[test]
+    fn model_time_is_never_given_as_a_share_of_turn_time() {
+        // The report the live database gave: 682044s of API time (subagents included) over 30570s of turns.
+        let report = crate::timing::types::TimingReport { since: String::new(), turns: 40, interrupted_turns: 1, duration_ms: 30_570_000, api_ms: 682_044_000, tool_ms: 9_000_000, model_calls: 1000, by_tool: vec![], slowest_calls: vec![], slowest_turns: vec![] };
+        let text = timing_totals(&report, 48);
+        let model = text.lines().find(|l| l.trim_start().starts_with("model")).unwrap();
+        assert!(!model.contains('%') && model.contains("682044s") && model.contains("subagents"), "{model}");
+        assert!(text.lines().any(|l| l.trim_start().starts_with("tools") && l.contains("29%")), "{text}");
+    }
 
     #[derive(Parser)]
     struct Cli {

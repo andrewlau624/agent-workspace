@@ -609,7 +609,47 @@ impl<'a> WorkflowService<'a> {
         for d in self.scheduler().resume(name)? {
             self.note_due(&d, EventOutcome::Dropped, EventReason::Paused, Some("Waited through the pause; resuming does not replay it".to_owned()))?;
         }
+        self.close_pause_notices(name)
+    }
+
+    /// Closes the "paused after N failures" notices of `name`: no notice outlives the pause it reports (it is resumed or
+    /// turned off).
+    pub fn close_pause_notices(&self, name: &str) -> Result<()> {
+        let inbox = InboxService::new(self.db);
+        for notice in inbox.list(Some(InboxState::Open), Some(InboxKind::Notice))? {
+            if notice.payload["source"] == "automation_paused" && notice.payload["workflow"] == name {
+                inbox.dismiss(&notice.id)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Resumes the automations whose pause the failure streak caused but whose failures no longer add up to it:
+    /// `FailureKind::counts_toward_pause` decides what counts, and it can change after an automation paused (a failure
+    /// of the machine's setup stopped counting). The streak is the newest run of counting failures; runs that fail for
+    /// a reason that does not count neither add to it nor end it, and a success does. Returns the names resumed.
+    pub fn reevaluate_pauses(&self) -> Result<Vec<String>> {
+        let mut resumed = vec![];
+        for state in self.scheduler().states()?.into_iter().filter(|s| s.paused_reason.is_some()) {
+            let Ok(workflow) = self.load(&state.name) else { continue };
+            // A pause that was not the failure streak's (a connector's checks failing) has no streak to re-count.
+            if state.consecutive_failures < workflow.pause_after {
+                continue;
+            }
+            let mut streak = 0;
+            for run in self.store().list(Some(&state.name), None, workflow.pause_after.saturating_mul(4).max(20))? {
+                match run.status {
+                    RunStatus::Succeeded => break,
+                    RunStatus::Failed if run.failure.is_none_or(FailureKind::counts_toward_pause) => streak += 1,
+                    _ => {}
+                }
+            }
+            if streak < workflow.pause_after {
+                self.resume_automation(&state.name)?;
+                resumed.push(state.name);
+            }
+        }
+        Ok(resumed)
     }
 
     fn place(&self, workflow: &Workflow, event: Option<&GithubEvent>) -> Result<Place> {
@@ -1409,8 +1449,51 @@ mod tests {
         assert!(state().paused_reason.is_some(), "a manual success does not un-pause by itself");
         svc.resume_automation("ci").unwrap();
         assert_eq!((state().paused_reason, state().consecutive_failures), (None, 0));
+        assert!(InboxService::new(&db).list(Some(InboxState::Open), Some(InboxKind::Notice)).unwrap().is_empty(), "the notice goes with the pause");
         event(&db, "pr1", 1, GithubEventKind::CiFailed);
         assert_eq!(svc.tick(&now).unwrap().runs.len(), 1);
+    }
+
+    #[test]
+    fn turning_a_paused_automation_off_closes_its_pause_notice() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "ci", "trigger: { github: ci_failed }\ncheckin: never\nprompt: Fix {{pr.url}}\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        let notice = |workflow: &str| NewInboxItem { kind: InboxKind::Notice, session_id: None, work_item_id: None, title: format!("{workflow} paused after 3 failures"), body: String::new(), payload: json!({ "source": "automation_paused", "workflow": workflow }) };
+        InboxService::new(&db).create(notice("ci")).unwrap();
+        InboxService::new(&db).create(notice("other")).unwrap();
+        svc.enable("ci", false, &EnableOptions::default()).unwrap();
+        let open = InboxService::new(&db).list(Some(InboxState::Open), Some(InboxKind::Notice)).unwrap();
+        assert_eq!(open.iter().map(|n| n.payload["workflow"].as_str().unwrap()).collect::<Vec<_>>(), ["other"]);
+    }
+
+    #[test]
+    fn a_pause_whose_failures_no_longer_count_is_lifted_and_its_notice_closed() {
+        let (dir, db) = test_db();
+        let wf_dir = dir.path().join("workflows");
+        write(&wf_dir, "ci", "trigger: { github: ci_failed }\ncheckin: never\nprompt: Fix {{pr.url}}\n");
+        let runner = FakeAgentRunner::default();
+        let svc = WorkflowService::new(&db, wf_dir, Config::default(), &runner).with_cockpit_bin(None);
+        let now = Utc::now();
+        svc.due(&now).unwrap();
+        item(&db, "pr1", 1);
+        for _ in 0..3 {
+            *runner.outcomes.lock().unwrap() = vec![fail("boom", "")];
+            event(&db, "pr1", 1, GithubEventKind::CiFailed);
+            svc.tick(&now).unwrap();
+        }
+        let state = || SchedulerService::new(&db).state("ci").unwrap().unwrap();
+        assert!(state().paused_reason.is_some());
+        assert!(svc.reevaluate_pauses().unwrap().is_empty(), "three failures that count keep it paused");
+        assert!(state().paused_reason.is_some());
+
+        // The rules changed: two of the three failed for the machine's setup, which no longer counts.
+        db.conn().unwrap().execute("UPDATE workflow_runs SET failure = 'missing_clone' WHERE id IN (SELECT id FROM workflow_runs ORDER BY started_at, rowid LIMIT 2)", []).unwrap();
+        assert_eq!(svc.reevaluate_pauses().unwrap(), ["ci"]);
+        assert_eq!((state().paused_reason, state().consecutive_failures), (None, 0));
+        assert!(InboxService::new(&db).list(Some(InboxState::Open), Some(InboxKind::Notice)).unwrap().is_empty());
     }
 
     #[test]

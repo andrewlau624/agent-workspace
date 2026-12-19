@@ -23,6 +23,10 @@ cockpit_core::text_enum!(SignalKind {
 });
 cockpit_core::text_enum!(SkillSource { Project, User, Synced, Plugin });
 cockpit_core::text_enum!(Rating { Up, Down });
+cockpit_core::text_enum!(
+    /// What `skills outcomes` knows for good about a pull request: it is not asked about it again.
+    PrVerdict { Merged, Closed, Missing }
+);
 
 /// An installed skill.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

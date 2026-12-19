@@ -89,10 +89,10 @@ pub async fn learn_dismiss(db: State<'_, Db>, id: String) -> CmdResult<()> {
     blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.reject(&id).map(|_| ())).await
 }
 
-/// Takes an applied change back out of its target.
+/// Takes an applied change back out of its target. The answer is what the undo left in place, when something is.
 #[tauri::command]
-pub async fn learn_undo(db: State<'_, Db>, id: String) -> CmdResult<()> {
-    blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.undo(&id).map(|_| ())).await
+pub async fn learn_undo(db: State<'_, Db>, id: String) -> CmdResult<Option<String>> {
+    blocking(db, move |db| service(db, &automations(db), &evaluator()?)?.undo(&id).map(|p| LearnService::undo_notice(&p))).await
 }
 
 #[cfg(test)]

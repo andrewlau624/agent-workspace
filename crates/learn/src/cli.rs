@@ -211,8 +211,8 @@ pub fn run(db: &Db, cmd: Cmd, automations: &dyn Automations, projects: &dyn Proj
             let p = svc.undo(&id)?;
             let commit = p.commit.as_deref().map(|c| format!(", commit {c}")).unwrap_or_default();
             println!("undone {}: restored {}{commit}", &p.id[..8], p.target_path);
-            if p.target_kind.is_rule_file() && p.branch.is_none() {
-                println!("cockpit does not delete registry rules: remove {} and rules/fixtures/{} yourself, or the rule keeps blocking", p.target_path, std::path::Path::new(&p.target_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            if let Some(notice) = LearnService::undo_notice(&p) {
+                println!("{notice}");
             }
         }
         LearnCmd::Rules => {
