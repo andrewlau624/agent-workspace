@@ -304,6 +304,11 @@ fn undo_structural(p: &Proposal, kind: StructuralKind, info: &UndoInfo) -> Resul
     let target = target.canonicalize().unwrap_or(target);
     let repo = git_toplevel(target.parent().context("target has no parent directory")?).with_context(|| format!("{} is no longer inside a git repo", target.display()))?;
     ensure!(git(&repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok(), "branch {branch} is gone; revert the change by hand");
+    // Only the change's own commit may go with the branch: anything the user committed on it since is theirs.
+    let recorded = p.commit.as_deref().context("the change has no commit recorded; delete its branch by hand")?;
+    let tip = git(&repo, &["rev-parse", &format!("refs/heads/{branch}")])?;
+    let own = git(&repo, &["rev-parse", "--verify", "-q", &format!("{recorded}^{{commit}}")])?;
+    ensure!(tip == own, "branch {branch} has commits since the change was applied ({recorded}); merge or move them, or delete the branch by hand");
     // A repo without a commit when the change was applied: its branch was never born.
     let unborn = git(&repo, &["rev-parse", "--verify", "-q", base]).is_err();
     ensure!(unborn || git(&repo, &["merge-base", "--is-ancestor", branch, base]).is_err(), "branch {branch} is already merged into {base}; revert the merge by hand");

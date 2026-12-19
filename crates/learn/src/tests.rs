@@ -699,6 +699,31 @@ fn structural_apply_retires_a_skill_on_a_branch() {
 }
 
 #[test]
+fn undoing_a_structural_change_never_deletes_commits_made_on_its_branch_since() {
+    let e = env();
+    let svc = e.svc();
+    let claude = e.paths.claude_dir.clone();
+    let dusty = e.skill("dusty", "---\nname: dusty\ndescription: d\n---\n");
+    git(&claude, &["init", "-q", "-b", "main"]);
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    skill_use(&e, "other", "2026-01-01T00:00:00Z");
+    let ids = svc.review_structure(&FakeDistiller::default(), &evaluator(true)).unwrap().proposed;
+    let retire = svc.approve(&ids[0], None).unwrap();
+    let branch = retire.branch.unwrap();
+
+    // The user keeps working on the learn branch.
+    std::fs::write(claude.join("notes.md"), "mine").unwrap();
+    git(&claude, &["add", "-A"]);
+    git(&claude, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "my work"]);
+    let err = format!("{:#}", svc.undo(&ids[0]).unwrap_err());
+    assert!(err.contains("has commits since") && err.contains(&branch), "{err}");
+    assert_eq!(git(&claude, &["branch", "--list", "learn/*"]).trim_start_matches("* ").trim(), branch);
+    assert_eq!(svc.store().proposal(&ids[0]).unwrap().state, ProposalState::Approved);
+    assert!(git(&claude, &["log", "--format=%s", "-1"]).contains("my work"));
+}
+
+#[test]
 fn telemetry_prefers_the_insight_tables_when_they_exist() {
     let e = env();
     let conn = e.db.conn().unwrap();
