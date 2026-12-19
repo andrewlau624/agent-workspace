@@ -30,6 +30,10 @@ const REVIEW_COMMENTS: u32 = 40;
 
 /// How long after the last check finished a watch still waits for GitHub's merge state of an all-green pull request.
 const MERGE_STATE_WAIT_SECS: i64 = 600;
+/// A pull request with no check reported this long after the wait began has none (or CI never started on it).
+const NO_CHECKS_WAIT_SECS: i64 = 900;
+/// The longest a GitHub Actions job may run (six hours); a check still pending after that is stuck, not slow.
+const PENDING_CHECKS_WAIT_SECS: i64 = 6 * 3600;
 
 pub struct WorkItemService<'a> {
     db: &'a Db,
@@ -160,6 +164,11 @@ impl<'a> WorkItemService<'a> {
     /// Only a sync of the repository that started after `since` counts, so checks of the commit before a push
     /// are never taken for the new one's.
     pub fn checks_outcome(&self, repo: &str, number: i64, since: &str) -> Result<ChecksOutcome> {
+        self.checks_outcome_at(repo, number, since, chrono::Utc::now())
+    }
+
+    /// `checks_outcome` as of `now`.
+    pub fn checks_outcome_at(&self, repo: &str, number: i64, since: &str, now: chrono::DateTime<chrono::Utc>) -> Result<ChecksOutcome> {
         let Some(linked) = RepoService::new(self.db).get(repo)? else { return Ok(ChecksOutcome::NotFollowed) };
         if !linked.last_ok_at.as_deref().is_some_and(|at| at > since) {
             return Ok(ChecksOutcome::NotReadYet);
@@ -169,10 +178,21 @@ impl<'a> WorkItemService<'a> {
             UpstreamState::Open => {}
             state @ (UpstreamState::Closed | UpstreamState::Merged) => return Ok(ChecksOutcome::Ended { state }),
         }
-        if pr.checks_total == 0 || pr.checks_running > 0 {
-            return Ok(ChecksOutcome::Running);
+        let waited = || -> Result<chrono::Duration> {
+            let began = since.parse::<chrono::DateTime<chrono::Utc>>().with_context(|| format!("the wait began at `{since}`, which is not a time"))?;
+            Ok(now - began)
+        };
+        if pr.checks_total == 0 {
+            // No check may ever come: the branch has no CI, or none of it started. The wait ends, and says so.
+            return Ok(if waited()? > chrono::Duration::seconds(NO_CHECKS_WAIT_SECS) { ChecksOutcome::NoChecks } else { ChecksOutcome::Running });
         }
         let checks: Vec<Check> = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id).collect();
+        if pr.checks_running > 0 {
+            if waited()? > chrono::Duration::seconds(PENDING_CHECKS_WAIT_SECS) {
+                return Ok(ChecksOutcome::StillRunning { running: ChecksSummary::new(&checks, pr.merge_state).running });
+            }
+            return Ok(ChecksOutcome::Running);
+        }
         let summary = ChecksSummary::new(&checks, pr.merge_state);
         // GitHub computes the merge state in the background and the sync reads it again: wait rather than call it a pass.
         // ...but not for ever: GitHub may never say, and the agent is told what is and is not known.
@@ -937,7 +957,9 @@ pub(crate) mod tests {
         let (_dir, db) = test_db();
         let svc = WorkItemService::new(&db);
         let url = "https://github.com/acme/web/pull/7";
-        let since = "2026-03-01T04:00:00Z";
+        let minutes_ago = |m: i64| (chrono::Utc::now() - chrono::Duration::minutes(m)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let since = minutes_ago(2);
+        let since = since.as_str();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotFollowed, "repository not linked");
         let repos = RepoService::new(&db);
         db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at) VALUES ('acme/web', '2026-01-01T00:00:00Z')", []).unwrap();
@@ -947,7 +969,7 @@ pub(crate) mod tests {
         conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1), ('pr7', 2, 'lint', 'completed', 'success', 'passed', 0), ('pr7', 3, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotReadYet, "the last sync started when the wait did: maybe the commit before the push");
 
-        repos.record_sync("acme/web", "2026-03-01T04:01:30Z", None).unwrap();
+        repos.record_sync("acme/web", &minutes_ago(1), None).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
         assert_eq!((outcome.clone(), outcome.news(url)), (ChecksOutcome::Running, None), "one check still runs");
         assert_eq!(svc.checks_outcome("acme/web", 8, since).unwrap(), ChecksOutcome::NotFollowed, "synced since, and not tracked");
@@ -1016,6 +1038,16 @@ pub(crate) mod tests {
 
         conn.execute("DELETE FROM pr_checks", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "no check reported yet");
+
+        // A pull request that never gets a check, or whose checks never finish, is not waited on for ever.
+        let long_ago = minutes_ago(20);
+        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::NoChecks);
+        assert!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap().news(url).unwrap().starts_with("No CI check was reported on https://github.com/acme/web/pull/7 in the 15 minutes"));
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::Running, "twenty minutes is not long for a running check");
+        let stuck = svc.checks_outcome("acme/web", 7, &minutes_ago(7 * 60)).unwrap();
+        assert_eq!(stuck.news(url).as_deref(), Some("These CI checks of https://github.com/acme/web/pull/7 were still queued or running 6 hours after the wait began, so Agent Cockpit stops waiting: deploy. Confirm with `gh pr checks`."));
+        conn.execute("DELETE FROM pr_checks", []).unwrap();
 
         conn.execute("UPDATE work_items SET upstream_state = 'merged' WHERE id = 'pr7'", []).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();

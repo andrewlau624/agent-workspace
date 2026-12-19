@@ -1186,7 +1186,7 @@ mod tests {
         let items = WorkItemService::new(&db);
         let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
         assert_eq!(items.checks(&pr.id).unwrap().iter().map(|c| (c.name.as_str(), c.outcome)).collect::<Vec<_>>(), [("build", CheckOutcome::Unrecognized), ("lint", CheckOutcome::Passed)]);
-        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5").unwrap();
+        let news = items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap().news("https://github.com/o/n/pull/5").unwrap();
         assert_eq!(news, "The CI checks of https://github.com/o/n/pull/5 finished: 1 with a status Agent Cockpit does not recognise: build (completed surprise); 1 passed.");
     }
 
@@ -1205,11 +1205,11 @@ mod tests {
         let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
         let rows = |items: &WorkItemService| items.checks(&pr.id).unwrap().iter().map(|c| (c.name.clone(), c.status.clone(), c.outcome)).collect::<Vec<_>>();
         assert_eq!(rows(&items), [("build".into(), "completed".into(), CheckOutcome::Passed), ("buildkite".into(), "pending".into(), CheckOutcome::Running), ("jenkins".into(), "completed".into(), CheckOutcome::Passed), ("vercel".into(), "completed".into(), CheckOutcome::Failed)]);
-        assert_eq!(items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap(), ChecksOutcome::Running, "a pending status is a check still running");
+        assert_eq!(items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap(), ChecksOutcome::Running, "a pending status is a check still running");
 
         api.set("repos/o/n/commits/abc/status?per_page=100", json!({ "state": "failure", "total_count": 3, "statuses": [status(7, "vercel", "failure"), status(8, "buildkite", "success"), status(9, "jenkins", "success")] }));
         GithubService::new(&db, &api, &config()).sync(at("2026-03-01T01:00:00Z")).unwrap();
-        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5");
+        let news = items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap().news("https://github.com/o/n/pull/5");
         assert_eq!(news.as_deref(), Some("The CI checks of https://github.com/o/n/pull/5 finished: 1 of 4 failed: vercel; 3 passed."));
     }
 
@@ -1224,7 +1224,7 @@ mod tests {
         let api = FakeGithub::default();
         seed(&api);
         let items = WorkItemService::new(&db);
-        let outcome = || items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap();
+        let outcome = || items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap();
         // The checks just finished, so the watch is still inside its wait for the merge state.
         let fresh = || {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
