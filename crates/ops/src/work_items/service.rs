@@ -713,9 +713,7 @@ impl<'a> WorkItemService<'a> {
         }
         let intent = intent.unwrap_or(Self::default_intent(&project));
         // Two clicks on Start must not start two sessions.
-        let lock = format!("work_item_start:{}", project.id);
-        let taken = self.db.conn()?.execute("INSERT INTO kv (k, v) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM kv WHERE k = ?1 AND v > ?3)", params![lock, cockpit_core::now(), (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)]);
-        ensure!(matches!(taken, Ok(1)), "work on \"{}\" is already being started", project.title);
+        ensure!(self.take_start_lock(&project.id)?, "work on \"{}\" is already being started", project.title);
         let outcome = (|| {
             let workspaces = self.ensure_worktrees(config, &project.id)?;
             // The host's launcher puts the session where the project works (the worktrees just
@@ -725,8 +723,19 @@ impl<'a> WorkItemService<'a> {
             let place = self.place(config, &project.id, false)?;
             Ok(StartedWork { work_item: project.clone(), session_id, workspaces, place, created_session: true, intent, prompted: true })
         })();
-        self.db.conn()?.execute("DELETE FROM kv WHERE k = ?1", [&lock])?;
+        // A lock that cannot be dropped expires on its own (`START_LOCK_SECS`); it must not hide how the start went.
+        if let Err(e) = self.db.conn().and_then(|c| Ok(c.execute("DELETE FROM kv WHERE k = ?1", [start_lock_key(&project.id)])?)) {
+            self.db.log_error("work_items.start_unlock", &format!("{}: {e:#}", project.id));
+        }
         outcome
+    }
+
+    /// Takes the project's start lock in one statement: a free lock or one older than `START_LOCK_SECS` (a start that
+    /// died) is taken, a live one is not. `false`: another start holds it. A database error is an error, not "held".
+    fn take_start_lock(&self, project_id: &str) -> Result<bool> {
+        let stale = (chrono::Utc::now() - chrono::Duration::seconds(START_LOCK_SECS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let taken = self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE kv.v <= ?3", params![start_lock_key(project_id), cockpit_core::now(), stale])?;
+        Ok(taken == 1)
     }
 
     /// Removes every worktree of the project (after a merge, say). One with uncommitted work is
@@ -785,6 +794,13 @@ impl<'a> WorkItemService<'a> {
 struct IntentAsk {
     opening: Vec<String>,
     closing: String,
+}
+
+/// A start that dies leaves its lock; one this old is not a start in progress.
+const START_LOCK_SECS: i64 = 120;
+
+fn start_lock_key(project_id: &str) -> String {
+    format!("work_item_start:{project_id}")
 }
 
 fn db_text(db: &Db, sql: &str, id: &str) -> Result<Option<String>> {
@@ -1369,6 +1385,18 @@ pub(crate) mod tests {
         assert!(cleaned.kept[0].reason.contains("uncommitted"));
         assert_eq!(svc.cleanup(&config, "pr7", true).unwrap().removed.len(), 1);
         assert!(!worktree.exists() && WorkspaceService::new(&db, config.worktree_root()).list(Some("pr7")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dead_start_does_not_lock_the_project_forever() {
+        let (_dir, db) = test_db();
+        let svc = WorkItemService::new(&db);
+        assert!(svc.take_start_lock("p1").unwrap());
+        assert!(!svc.take_start_lock("p1").unwrap(), "a start in progress holds it");
+        assert!(svc.take_start_lock("p2").unwrap(), "another project is free");
+        db.conn().unwrap().execute("UPDATE kv SET v = '2020-01-01T00:00:00Z' WHERE k = ?1", [start_lock_key("p1")]).unwrap();
+        assert!(svc.take_start_lock("p1").unwrap(), "a lock older than two minutes is a start that died");
+        assert!(!svc.take_start_lock("p1").unwrap());
     }
 
     #[test]
