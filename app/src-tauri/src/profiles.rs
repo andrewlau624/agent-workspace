@@ -13,11 +13,6 @@ pub async fn profiles_list(db: State<'_, Db>) -> CmdResult<Vec<ProfileEntry>> {
 }
 
 #[tauri::command]
-pub async fn profile_get(db: State<'_, Db>, id: String) -> CmdResult<Profile> {
-    shape(ProfileService::new(&db).get(&id))
-}
-
-#[tauri::command]
 pub async fn profile_create(db: State<'_, Db>, input: ProfileInput) -> CmdResult<Profile> {
     shape(ProfileService::new(&db).create(&input))
 }

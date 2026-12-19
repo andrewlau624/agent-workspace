@@ -14,11 +14,6 @@ pub async fn routing_state(db: State<'_, Db>) -> CmdResult<RoutingState> {
 }
 
 #[tauri::command]
-pub async fn routing_settings(db: State<'_, Db>) -> CmdResult<RoutingSettings> {
-    shape(RoutingService::new(&db).settings())
-}
-
-#[tauri::command]
 pub async fn routing_set_settings(db: State<'_, Db>, settings: RoutingSettings) -> CmdResult<RoutingSettings> {
     shape(RoutingService::new(&db).set_settings(&settings))
 }

@@ -14,7 +14,7 @@ Commands are thin (parse → service → shape) and live in one module per backe
 
 ## Commands
 
-Some Tauri commands have no `api` function any more (no screen called them): `recents_hidden`, `recent_hide`, `work_item_mark_seen`, `session_resume`, `session_places`, `session_queue`, `session_account`, `session_mcp_servers`, `workflows_list`, `workflows_validate`, `workspace_create`, `workspace_remove`, `work_item_create_worktree`, `profile_get`, `connector_get`, `connectors_catalog`, `connector_github`, `child_spawn`, `routing_settings`, `connector_users`, `session_source`, `session_sources`, `wiki_search`. The CLI and MCP tools reach their services without them.
+Some Tauri commands have no `api` function any more (no screen called them): `connector_users`, `session_source`, `session_sources`, `wiki_search`. The CLI and MCP tools reach their services without them.
 
 | Module | api.ts → Tauri command | Service |
 |---|---|---|
@@ -592,7 +592,6 @@ Code only as Agent SDK options of the session it starts.
 
 ```ts
 profilesList(): Promise<ProfileEntry[]>                    // profiles_list: user order; each with last_session + session_count
-profileGet(id: string): Promise<Profile>                   // profile_get
 profileCreate(input: ProfileInput): Promise<Profile>       // profile_create: appended last; rejects a blank name
 profileUpdate(id: string, input: ProfileInput): Promise<Profile>   // profile_update: replaces every editable field
 profileDuplicate(id: string): Promise<Profile>             // profile_duplicate: "<name> copy", right after the original, builtin_key null
@@ -636,8 +635,6 @@ called. The app never reads or writes `~/.claude.json`, `~/.claude/*` or `.mcp.j
 connectorsList(cwd?: string | null, scopes?: boolean): Promise<ConnectorList>   // connectors_list; scopes default true
 connectorsCached(): Promise<ConnectorList | null>                               // connectors_cached: last cwd=null list, a file read
 connectorPause(name: string, paused: boolean): Promise<ConnectorPolicy>         // connector_pause (connectorControlsApi.ts)
-connectorGet(name: string, cwd?: string | null): Promise<ConnectorDetail>       // connector_get
-connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>                 // connectors_catalog
 connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChange>          // connector_add
 connectorAddKnown(id: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_add_known
 connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_remove

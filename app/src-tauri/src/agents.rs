@@ -5,7 +5,7 @@ use cockpit_agents::claude::owner::SessionOwner;
 use cockpit_agents::claude::transcript::FollowFrom;
 use cockpit_agents::claude::transcript::Checkpoint;
 use cockpit_agents::compose::{FileSuggestion, PromptEntry};
-use cockpit_agents::live::{AccountInfo, CommandList, LiveEvent, LiveState, McpServerDetail, QueuedMessage, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
+use cockpit_agents::live::{CommandList, LiveEvent, LiveState, RewindOptions, RewindOutcome, RewindPreview, TaskOutput};
 use cockpit_agents::launch::{LaunchDefaults, LaunchSpec, SessionLauncher};
 use cockpit_agents::routing::types::UsageWindow;
 use cockpit_agents::types::{AgentEvent, Attachment, Message, SendOutcome, TodoItem};
@@ -227,11 +227,6 @@ pub async fn session_live_state(agents: State<'_, Agents>, session_id: String) -
 }
 
 #[tauri::command]
-pub async fn session_queue(agents: State<'_, Agents>, session_id: String) -> CmdResult<Vec<QueuedMessage>> {
-    shape(agents.queue(&session_id).await)
-}
-
-#[tauri::command]
 pub async fn session_queue_remove(agents: State<'_, Agents>, session_id: String, queue_id: String) -> CmdResult<bool> {
     shape(agents.queue_remove(&session_id, &queue_id).await)
 }
@@ -249,16 +244,6 @@ pub async fn session_commands(agents: State<'_, Agents>, session_id: Option<Stri
         None => None,
     };
     shape(agents.commands(session_id.as_deref(), dir.as_deref()).await)
-}
-
-#[tauri::command]
-pub async fn session_account(agents: State<'_, Agents>, session_id: Option<String>) -> CmdResult<AccountInfo> {
-    shape(agents.account(session_id.as_deref()).await)
-}
-
-#[tauri::command]
-pub async fn session_mcp_servers(agents: State<'_, Agents>, session_id: String) -> CmdResult<Option<Vec<McpServerDetail>>> {
-    shape(agents.mcp_servers(&session_id).await)
 }
 
 #[tauri::command]
@@ -328,12 +313,6 @@ pub async fn file_suggest(agents: State<'_, Agents>, cwd: String, query: String,
 pub async fn prompt_history(agents: State<'_, Agents>, cwd: String, query: Option<String>, limit: Option<usize>) -> CmdResult<Vec<PromptEntry>> {
     let dir = shape(session_dir(Some(&cwd)))?;
     shape(agents.prompt_history(&dir.to_string_lossy(), query.as_deref(), limit.unwrap_or(PROMPT_HISTORY_LIMIT)))
-}
-
-/// Reopens a session the sidecar is not hosting (after an app restart, or one that ended in a terminal).
-#[tauri::command]
-pub async fn session_resume(agents: State<'_, Agents>, session_id: String) -> CmdResult<()> {
-    shape(agents.resume(&session_id).await)
 }
 
 /// What the session's working folder has changed, from git. No folder or no repository is an empty answer.

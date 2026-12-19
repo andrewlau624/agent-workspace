@@ -5,7 +5,7 @@ use crate::types::CmdError;
 use cockpit_ops::chat_tidy::ChatTidyService;
 use cockpit_ops::config::{expand_tilde, Config};
 use cockpit_ops::github::{GhCli, GithubService, SyncReport};
-use cockpit_ops::scheduler::{DueReason, SchedulerService, WorkflowState};
+use cockpit_ops::scheduler::DueReason;
 use cockpit_ops::terminals::{Attached, OpenTerminal, RepoCommands, TerminalCommandService, TerminalEvent, TerminalInfo, TerminalService};
 use cockpit_agents::launch::BlockingLauncher;
 use cockpit_core::project::SessionPlace;
@@ -15,9 +15,9 @@ use cockpit_ops::repo_setup::{RepoSetup, RepoSetupService, SetupStep, WorktreeSe
 use cockpit_ops::repos::{GithubStatus, LinkedRepo, RepoService};
 use cockpit_ops::reviews::{Gh, ReviewService};
 use cockpit_ops::work_items::{Cleanup, NewProject, ProjectPatch, ProjectResource, ResourceKind, SessionMessenger, StartedWork, WorkIntent, WorkItem, WorkItemService};
-use cockpit_ops::workflows::{Automation, AutomationEvent, CliAgentRunner, EnableOptions, Job, Proposal, Workflow, WorkflowRun, WorkflowService};
-use cockpit_ops::workspaces::{CreateWorktree, Workspace, WorkspaceService};
-use serde::{Deserialize, Serialize};
+use cockpit_ops::workflows::{Automation, AutomationEvent, CliAgentRunner, EnableOptions, Job, Proposal, WorkflowRun, WorkflowService};
+use cockpit_ops::workspaces::{Workspace, WorkspaceService};
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -342,47 +342,6 @@ pub async fn terminal_detach(state: State<'_, OpsState>, attachment: u64) -> Cmd
 
 // ───────── workflows ─────────
 
-/// One file in the workflows directory: the parsed workflow, or why it is invalid.
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkflowEntry {
-    pub path: String,
-    pub workflow: Option<Workflow>,
-    pub error: Option<String>,
-    /// Scheduler state; absent until the first tick saw the workflow.
-    pub state: Option<WorkflowState>,
-    pub last_run: Option<WorkflowRun>,
-}
-
-fn workflow_entries(db: &Db, with_history: bool) -> anyhow::Result<Vec<WorkflowEntry>> {
-    with_workflows(db, |svc| {
-        let mut states: HashMap<String, WorkflowState> = SchedulerService::new(db).states()?.into_iter().map(|s| (s.name.clone(), s)).collect();
-        svc.load_all()?
-            .into_iter()
-            .map(|(path, loaded)| {
-                let path = path.to_string_lossy().into_owned();
-                Ok(match loaded {
-                    Ok(workflow) => {
-                        let last_run = if with_history { svc.runs(Some(&workflow.name), 1)?.pop() } else { None };
-                        WorkflowEntry { path, state: states.remove(&workflow.name), last_run, workflow: Some(workflow), error: None }
-                    }
-                    Err(e) => WorkflowEntry { path, workflow: None, error: Some(format!("{e:#}")), state: None, last_run: None },
-                })
-            })
-            .collect()
-    })
-}
-
-#[tauri::command]
-pub async fn workflows_list(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntry>> {
-    shape(workflow_entries(&db, true))
-}
-
-/// Re-reads every workflow file; invalid ones carry their error.
-#[tauri::command]
-pub async fn workflows_validate(db: State<'_, Db>) -> CmdResult<Vec<WorkflowEntry>> {
-    shape(workflow_entries(&db, false))
-}
-
 /// "Run now": resolves when the run has finished. The run row exists (status `running`) from the start.
 /// With `work_item_id` the workflow runs on that project, issue or pull request: what a
 /// GitHub-triggered workflow needs when no new event is there to start it.
@@ -529,37 +488,9 @@ fn repos(db: &Db) -> anyhow::Result<RepoService<'_>> {
 
 // ───────── workspaces ─────────
 
-/// `cockpit_ops::workspaces::CreateWorktree` as the UI sends it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct CreateWorktreeRequest {
-    /// Any path inside the local clone.
-    pub repo_path: String,
-    pub work_item_id: Option<String>,
-    pub branch: Option<String>,
-    pub base: Option<String>,
-    pub fetch: bool,
-}
-
 #[tauri::command]
 pub async fn workspaces_list(db: State<'_, Db>, work_item_id: Option<String>) -> CmdResult<Vec<Workspace>> {
     shape(Config::load().and_then(|config| WorkspaceService::new(&db, config.worktree_root()).list(work_item_id.as_deref())))
-}
-
-#[tauri::command]
-pub async fn workspace_create(db: State<'_, Db>, request: CreateWorktreeRequest) -> CmdResult<Workspace> {
-    let db = db.inner().clone();
-    blocking(move || {
-        let CreateWorktreeRequest { repo_path, work_item_id, branch, base, fetch } = request;
-        WorkspaceService::new(&db, Config::load()?.worktree_root()).create(&CreateWorktree { repo_path: expand_tilde(&repo_path), work_item_id, branch, base, fetch, fetch_pull: None })
-    })
-    .await
-}
-
-/// Refuses a worktree with uncommitted work unless `force`.
-#[tauri::command]
-pub async fn workspace_remove(db: State<'_, Db>, id_or_path: String, force: bool) -> CmdResult<Workspace> {
-    let db = db.inner().clone();
-    blocking(move || WorkspaceService::new(&db, Config::load()?.worktree_root()).remove(&id_or_path, force)).await
 }
 
 // ───────── work items ─────────
@@ -573,15 +504,6 @@ pub struct PromoteRequest {
     /// An existing project to put the session in.
     #[serde(default)]
     pub work_item_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ItemWorktreeRequest {
-    pub work_item_id: String,
-    /// A path inside the clone; absent: the clone config.toml maps the item's repo to.
-    pub repo_path: Option<String>,
-    /// Absent: a pull request's head branch, else a branch named after the item.
-    pub branch: Option<String>,
 }
 
 #[tauri::command]
@@ -599,13 +521,6 @@ pub async fn session_promote(db: State<'_, Db>, request: PromoteRequest) -> CmdR
 #[tauri::command]
 pub async fn archived_work_items(db: State<'_, Db>) -> CmdResult<Vec<WorkItem>> {
     shape(WorkItemService::new(&db).list_archived())
-}
-
-/// Creates the item's worktree, or returns the one it already has.
-#[tauri::command]
-pub async fn work_item_create_worktree(db: State<'_, Db>, request: ItemWorktreeRequest) -> CmdResult<Workspace> {
-    let db = db.inner().clone();
-    blocking(move || WorkItemService::new(&db).create_worktree(&Config::load()?, &request.work_item_id, request.repo_path.as_deref().map(expand_tilde), request.branch)).await
 }
 
 // ───────── projects ─────────
@@ -760,14 +675,6 @@ pub async fn project_places(db: State<'_, Db>, work_item_id: String) -> CmdResul
     blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_project(&work_item_id)).await
 }
 
-/// The session's own places (`PlaceService::for_session`): its own folder first, then its project's, the folders of
-/// the sessions it started, and their repos' main checkouts; not the other worktrees git lists for those repos.
-#[tauri::command]
-pub async fn session_places(db: State<'_, Db>, session_id: String) -> CmdResult<Vec<Place>> {
-    let db = db.inner().clone();
-    blocking(move || PlaceService::new(&db, cockpit_core::paths::scratch()).for_session(&session_id)).await
-}
-
 /// Where a terminal of the session can open: `session_places` plus its pull requests' clones and the worktree on each
 /// one's head branch, marked with it; its own folder first, then its pull requests' places.
 #[tauri::command]
@@ -831,12 +738,6 @@ pub async fn work_item_start(db: State<'_, Db>, agents: State<'_, crate::agents:
     .await
 }
 
-/// The user looked at the project: what was said on it so far stops asking for attention.
-#[tauri::command]
-pub async fn work_item_mark_seen(db: State<'_, Db>, work_item_id: String) -> CmdResult<()> {
-    shape(WorkItemService::new(&db).mark_seen(&work_item_id))
-}
-
 /// Removes every worktree of the project. One with uncommitted work is kept and reported, unless `force`.
 #[tauri::command]
 pub async fn work_item_cleanup(db: State<'_, Db>, work_item_id: String, force: bool) -> CmdResult<Cleanup> {
@@ -847,6 +748,7 @@ pub async fn work_item_cleanup(db: State<'_, Db>, work_item_id: String, force: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cockpit_ops::scheduler::SchedulerService;
     use cockpit_ops::workflows::RunStatus;
     use std::time::Instant;
 
@@ -953,12 +855,12 @@ mod tests {
         github_poll(&db).unwrap();
         // The first tick only schedules a new workflow; once its time has passed, the next one runs it.
         start_due(&db, None).unwrap();
-        assert!(workflow_entries(&db, true).unwrap()[0].state.as_ref().unwrap().next_run.is_some());
+        assert!(SchedulerService::new(&db).states().unwrap()[0].next_run.is_some());
         db.conn().unwrap().execute("UPDATE workflow_state SET next_run = '2020-01-01T00:00:00Z' WHERE name = 'beat'", []).unwrap();
         let started = Instant::now();
         start_due(&db, None).unwrap();
         assert!(started.elapsed() < Duration::from_millis(900), "tick waited for the run");
-        let last = || workflow_entries(&db, true).unwrap().remove(0).last_run;
+        let last = || with_workflows(&db, |svc| svc.runs(Some("beat"), 1)).unwrap().pop();
         wait_for("the run to finish", || last().is_some_and(|r| r.status == RunStatus::Succeeded && r.output_tail.contains("beat-ran")));
         // A tick while nothing is due starts nothing.
         start_due(&db, None).unwrap();

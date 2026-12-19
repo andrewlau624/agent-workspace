@@ -5,7 +5,7 @@
 use crate::agents::Agents;
 use crate::commands::{shape, CmdResult};
 use cockpit_agents::children::run;
-use cockpit_agents::children::types::{ChildSession, ChildSettings, NewChild, SessionLink};
+use cockpit_agents::children::types::{ChildSession, ChildSettings, SessionLink};
 use cockpit_agents::children::ChildService;
 use cockpit_core::Db;
 use cockpit_core::project::Worktrees;
@@ -35,13 +35,6 @@ pub fn init(app: &mut tauri::App, db: &Db) {
             }
         }
     });
-}
-
-/// Starts a child of `request.parent_session_id` now (the user asked: no decision card). Fails with
-/// the limit in its message when the parent has no free slot.
-#[tauri::command]
-pub async fn child_spawn(db: State<'_, Db>, agents: State<'_, Agents>, request: NewChild) -> CmdResult<ChildSession> {
-    shape(run::spawn_now(&agents, &db, worktrees(&db), &request).await)
 }
 
 /// A session's children, oldest first, each with its state and result.

@@ -4,7 +4,7 @@
 use crate::agents::{session_dir, Agents};
 use crate::commands::{shape, CmdResult};
 use cockpit_agents::connectors::signin::{ConnectorSignIn, SignInService, SignInState, SIGN_IN_TIMEOUT};
-use cockpit_agents::connectors::types::{AddConnector, CatalogStatus, ConnectorChange, ConnectorDetail, ConnectorHealth, ConnectorList, ConnectorScope, GithubConnector};
+use cockpit_agents::connectors::types::{AddConnector, ConnectorChange, ConnectorHealth, ConnectorList, ConnectorScope};
 use cockpit_agents::connectors::service::{catalog_connector, load_cache, save_cache};
 use cockpit_agents::connectors::{ConnectorService, SystemCli};
 use cockpit_core::Db;
@@ -58,21 +58,6 @@ pub fn connectors_cached(db: State<'_, Db>) -> CmdResult<Option<ConnectorList>> 
     })
 }
 
-#[tauri::command]
-pub async fn connector_get(db: State<'_, Db>, name: String, cwd: Option<String>) -> CmdResult<ConnectorDetail> {
-    blocking(db, cwd, move |svc, dir| svc.get(&name, dir)).await
-}
-
-/// The well-known connectors, each marked when the user has it (one `claude mcp list` and one `gh auth status`).
-#[tauri::command]
-pub async fn connectors_catalog(db: State<'_, Db>, cwd: Option<String>) -> CmdResult<Vec<CatalogStatus>> {
-    blocking(db, cwd, |svc, dir| {
-        let list = svc.list(dir, false)?;
-        Ok(svc.catalog(&list.connectors, &list.github))
-    })
-    .await
-}
-
 /// Runs `claude mcp add`. Project scope unless `request.scope` says otherwise; project and local scope need `cwd`.
 #[tauri::command]
 pub async fn connector_add(db: State<'_, Db>, request: AddConnector, cwd: Option<String>) -> CmdResult<ConnectorChange> {
@@ -89,12 +74,6 @@ pub async fn connector_add_known(db: State<'_, Db>, id: String, scope: Option<Co
 #[tauri::command]
 pub async fn connector_remove(db: State<'_, Db>, name: String, scope: Option<ConnectorScope>, cwd: Option<String>) -> CmdResult<ConnectorChange> {
     blocking(db, cwd, move |svc, dir| svc.remove(&name, scope, dir)).await
-}
-
-/// `gh auth status` as the GitHub connector.
-#[tauri::command]
-pub async fn connector_github(db: State<'_, Db>) -> CmdResult<GithubConnector> {
-    blocking(db, None, |svc, _| Ok(svc.github())).await
 }
 
 /// Signs `name` in from the app: `claude mcp login` runs in the background (the browser opens; up to

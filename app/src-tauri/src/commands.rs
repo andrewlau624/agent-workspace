@@ -206,14 +206,3 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
 pub async fn archived_sessions(db: State<'_, Db>) -> CmdResult<Vec<Session>> {
     shape(SessionService::new(&db).list_archived())
 }
-
-/// Rows hidden from "Recent": key → when it was hidden.
-#[tauri::command]
-pub async fn recents_hidden(db: State<'_, Db>) -> CmdResult<std::collections::BTreeMap<String, String>> {
-    shape(cockpit_core::archive::ArchiveService::new(&db).hidden_recents())
-}
-
-#[tauri::command]
-pub async fn recent_hide(db: State<'_, Db>, key: String) -> CmdResult<()> {
-    shape(cockpit_core::archive::ArchiveService::new(&db).hide_recent(&key))
-}
