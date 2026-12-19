@@ -342,8 +342,12 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
         }
         "state" => {
             let Some(state) = text("state").and_then(|s| s.parse::<SessionState>().ok()) else { return Vec::new() };
+            // A state comes from a session the sidecar hosts: that is also how a rewound session, closed and reopened
+            // under its id, becomes live again whichever of the `closed` and this reaches the pump last.
             if matches!(state, SessionState::Done | SessionState::Failed) {
                 live.lock().unwrap().remove(&session_id);
+            } else {
+                live.lock().unwrap().insert(session_id.clone());
             }
             vec![AgentEvent::StateChanged { session_id, harness, state }]
         }
@@ -879,6 +883,15 @@ mod tests {
         assert!(matches!(&events[2], AgentEvent::Live { event: LiveEvent::ToolRunning { call: Some(call) }, .. } if call.tool_use_id == "t1"));
         assert!(matches!(&events[3], AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::Lost, .. } if session_id == "gone"));
         assert_eq!(*live.lock().unwrap(), HashSet::from(["s1".to_string()]));
+    }
+
+    #[test]
+    fn a_rewound_session_is_live_again_after_its_close() {
+        let live = Mutex::new(HashSet::from(["s1".to_string()]));
+        translate(&json!({"type": "closed", "sessionId": "s1", "reason": "rewind", "state": "idle", "queue": [], "tasks": [], "pending": []}), &live);
+        assert!(live.lock().unwrap().is_empty());
+        translate(&json!({"type": "state", "sessionId": "s1", "state": "idle"}), &live);
+        assert!(live.lock().unwrap().contains("s1"));
     }
 
     #[test]

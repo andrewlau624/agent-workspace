@@ -968,7 +968,9 @@ async function handle(method: string, params: Json): Promise<unknown> {
       const current = live.get(sessionId);
       if (current && (current.busy || current.state === "waiting")) throw new Error("the conversation can be rewound once this turn has ended");
       closeSession(sessionId, "rewind");
-      open(sessionId, params as unknown as StartParams, true);
+      const reopened = open(sessionId, params as unknown as StartParams, true);
+      // After the `closed` above: the app takes the session as hosted again from this, whichever of the two it handles last.
+      emit("state", sessionId, { state: reopened.state });
       return { sessionId };
     }
     case "models":
