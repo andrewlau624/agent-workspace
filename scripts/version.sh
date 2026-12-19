@@ -3,7 +3,10 @@
 # creates the local annotated tag vX.Y.Z. Pushing the tag (`git push origin HEAD:main vX.Y.Z`) starts the
 # release build (.github/workflows/release.yml).
 #
-#   scripts/version.sh patch | minor | major | X.Y.Z
+#   scripts/version.sh [--skip-ci-check] patch | minor | major | X.Y.Z
+#
+# Refuses to tag unless the latest ci.yml run on origin/main is a completed success for origin/main's head commit:
+# a release built from a red main fails the same checks again. `--skip-ci-check` releases anyway.
 #
 # The version lives in Cargo.toml ([workspace.package], inherited by every crate, the `cockpit` CLI and
 # the app; tauri.conf.json has none, so Tauri reads it from there) and in the two package.json files.
@@ -11,11 +14,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-[ $# -eq 1 ] || { echo "usage: scripts/version.sh patch|minor|major|X.Y.Z" >&2; exit 2; }
+skip_ci=""
+if [ "${1:-}" = "--skip-ci-check" ]; then skip_ci=1; shift; fi
+[ $# -eq 1 ] || { echo "usage: scripts/version.sh [--skip-ci-check] patch|minor|major|X.Y.Z" >&2; exit 2; }
 [ -z "$(git status --porcelain)" ] || { echo "version.sh: commit or stash your changes first" >&2; exit 1; }
 # Every tool the script runs, checked before any file is edited: a missing cargo used to leave a
 # half-bumped tree (versions edited, Cargo.lock not).
-for tool in git sed cargo; do
+tools="git sed cargo"; [ -n "$skip_ci" ] || tools="$tools ${GH:-gh}"
+for tool in $tools; do
   command -v "$tool" >/dev/null || { echo "version.sh: $tool is not on PATH (see CLAUDE.md for the PATH setup)" >&2; exit 1; }
 done
 # The release commit must land on main as a fast-forward: refuse if HEAD is behind or has diverged from origin/main,
@@ -25,6 +31,22 @@ if ! git merge-base --is-ancestor origin/main HEAD; then
   if git merge-base --is-ancestor HEAD origin/main; then why="HEAD is behind origin/main"; else why="HEAD has diverged from origin/main"; fi
   echo "version.sh: $why; rebase onto origin/main first so the release fast-forwards main" >&2
   exit 1
+fi
+
+# CI gate: `gh` is $GH when set (the test stubs it).
+if [ -z "$skip_ci" ]; then
+  main_sha="$(git rev-parse origin/main)"
+  run="$("${GH:-gh}" run list --branch main --workflow ci.yml --limit 1 --json status,conclusion,headSha,url --jq '.[0] | "\(.status) \(.conclusion) \(.headSha) \(.url)"')" \
+    || { echo "version.sh: could not read the CI runs with gh (signed in? or pass --skip-ci-check)" >&2; exit 1; }
+  read -r ci_status ci_conclusion ci_sha ci_url <<<"$run"
+  if [ -z "${ci_status:-}" ] || [ "$ci_status" = null ]; then
+    echo "version.sh: no ci.yml run found on main; wait for CI or pass --skip-ci-check" >&2; exit 1
+  fi
+  if [ "$ci_status" != completed ] || [ "$ci_conclusion" != success ] || [ "$ci_sha" != "$main_sha" ]; then
+    echo "version.sh: CI on main is not green for origin/main (${main_sha:0:7}): latest run is $ci_status/$ci_conclusion on ${ci_sha:0:7} $ci_url" >&2
+    echo "version.sh: fix main first, or pass --skip-ci-check to release anyway" >&2
+    exit 1
+  fi
 fi
 
 current="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
