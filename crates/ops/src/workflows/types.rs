@@ -601,6 +601,8 @@ pub struct AgentOutcome {
     pub budget_exceeded: bool,
     /// The call failed on the account's rate limit (the harness's API error status was 429).
     pub rate_limited: bool,
+    /// A resumed call found no conversation to continue (history cleared, another machine): nothing ran.
+    pub conversation_missing: bool,
 }
 
 /// Runs one headless agent session to completion.
