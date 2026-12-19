@@ -144,6 +144,11 @@ pub async fn spawn_now(agents: &AgentService, db: &Db, worktrees: Arc<dyn Worktr
     }
 }
 
+/// A session is still at work in the worktree, so it cannot be removed yet (not `force`).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct WorktreeBusy(String);
+
 /// Removes the worktrees of archived children. One with uncommitted work is kept and the reason
 /// recorded on the child (`error`); `remove_worktree(.., force)` is the user's way past that.
 pub async fn cleanup(db: &Db, worktrees: Arc<dyn Worktrees>) -> Result<Vec<ChildSession>> {
@@ -154,7 +159,17 @@ pub async fn cleanup(db: &Db, worktrees: Arc<dyn Worktrees>) -> Result<Vec<Child
         if !children.get(&child.id)?.archived {
             continue;
         }
-        touched.push(remove_worktree(db, worktrees.clone(), &child.id, false).await.or_else(|_| children.get(&child.id))?);
+        match remove_worktree(db, worktrees.clone(), &child.id, false).await {
+            Ok(cleaned) => touched.push(cleaned),
+            // A session still at work in it is for the next sweep to find resting: nothing is wrong, so nothing is recorded.
+            Err(e) if e.downcast_ref::<WorktreeBusy>().is_some() => touched.push(children.get(&child.id)?),
+            // Kept, and said on the child: a worktree with uncommitted work is recorded by `remove_worktree`, any other reason here.
+            Err(e) => {
+                db.log_error("agents.children.cleanup", &format!("{}: {e:#}", child.id));
+                children.clean_failed(&child.id, &format!("{e:#}"))?;
+                touched.push(children.get(&child.id)?);
+            }
+        }
     }
     Ok(touched)
 }
@@ -165,12 +180,15 @@ pub async fn remove_worktree(db: &Db, worktrees: Arc<dyn Worktrees>, child_id: &
     let child = children.get(child_id)?;
     let workspace = child.workspace_id.clone().with_context(|| format!("child session {child_id} has no worktree"))?;
     anyhow::ensure!(!child.worktree_removed, "the worktree of child session {child_id} is already removed");
-    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting | SessionState::Background)), "child session {child_id} is still working in its worktree; stop it first");
+    if !force && matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting | SessionState::Background)) {
+        return Err(WorktreeBusy(format!("child session {child_id} is still working in its worktree; stop it first")).into());
+    }
     if !force {
-        // A fork or another chat opened in the same folder keeps working there after the child is archived.
-        let shared = SessionService::new(db).list(None, u32::MAX)?.into_iter().find(|s| s.workspace_id.as_deref() == Some(workspace.as_str()) && Some(&s.id) != child.session_id.as_ref());
-        if let Some(other) = shared {
-            anyhow::bail!("session {} also works in the worktree of child session {child_id}; archive it first", other.id);
+        // A fork or another chat at work in the same folder keeps working there after the child is archived: found by the
+        // worktree or its folder. One that is idle or done is not in the way.
+        let at_work = SessionService::new(db).active_in(&workspace, child.worktree_path.as_deref())?.into_iter().find(|s| Some(&s.id) != child.session_id.as_ref());
+        if let Some(other) = at_work {
+            return Err(WorktreeBusy(format!("session {} is at work in the worktree of child session {child_id}; wait for it or stop it first", other.id)).into());
         }
     }
     match tokio::task::spawn_blocking(move || worktrees.remove(&workspace, force)).await.context("worktree task")? {
@@ -385,13 +403,14 @@ mod tests {
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         session(&db, "child-1", SessionState::Idle, None);
         // A fork opened in the same folder is still there after the child is archived.
-        session(&db, "fork", SessionState::Idle, None);
+        session(&db, "fork", SessionState::Idle, child.worktree_path.as_deref());
         SessionService::new(&db).set_field("fork", "workspace_id", child.workspace_id.as_deref()).unwrap();
-        assert!(cleanup(&db, worktrees.clone()).await.unwrap()[0].error.is_none() && fake.removed.lock().unwrap().is_empty(), "nothing removed under the fork");
-        SessionService::new(&db).set_field("fork", "workspace_id", None).unwrap();
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((kept[0].worktree_removed, kept[0].error.as_deref()), (false, Some("worktree has uncommitted changes: notes.txt")));
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");
+        // A fork at work in the folder (it has no workspace row, only the folder) keeps the worktree, and the child says why.
+        session(&db, "busy-fork", SessionState::Working, child.worktree_path.as_deref());
+        assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("session busy-fork is at work"));
         assert!(remove_worktree(&db, worktrees, &child.id, true).await.unwrap().worktree_removed);
         assert_eq!(fake.removed.lock().unwrap().last().unwrap().1, true);
     }
