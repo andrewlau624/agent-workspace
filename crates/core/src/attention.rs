@@ -185,8 +185,12 @@ impl<'a> AttentionService<'a> {
         let seen = self.seen()?;
         let dismissed = self.dismissed()?;
         let mut items = vec![];
-        for source in self.sources {
-            items.extend(source.items(self.db)?);
+        // One source that cannot be read must not blank the feed (a question waiting on the user is in another one).
+        for (index, source) in self.sources.iter().enumerate() {
+            match source.items(self.db) {
+                Ok(news) => items.extend(news),
+                Err(e) => self.db.log_error("attention.source", &format!("source {index} could not be read: {e:#}")),
+            }
         }
         items.retain(|item| !dismissed.get(&item.key).is_some_and(|at| *at >= item.created_at));
         for item in &mut items {
@@ -552,6 +556,23 @@ mod tests {
         assert!(items.iter().any(|i| i.key == "problem:build::p1:3"));
         let place = items.iter().find(|i| i.key == "problem:session.place:s1::4").unwrap();
         assert_eq!((&place.subject, place.remedy.as_ref()), (&Subject::Session { id: "s1".into() }, Some(&link)));
+    }
+
+    #[test]
+    fn a_source_that_fails_does_not_blank_the_feed() {
+        struct Broken;
+        impl AttentionSource for Broken {
+            fn items(&self, _: &Db) -> Result<Vec<AttentionItem>> {
+                anyhow::bail!("table gone")
+            }
+        }
+        let (_dir, db) = db();
+        inbox(&db, InboxKind::Decision, Some("s1"), "Pick one", json!({}));
+        let sources: [&dyn AttentionSource; 2] = [&Broken, &InboxSource];
+        let items = AttentionService::new(&db, &sources).list().unwrap();
+        assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Decision needed: Pick one"]);
+        let logged: String = db.conn().unwrap().query_row("SELECT message FROM errors WHERE origin = 'attention.source'", [], |r| r.get(0)).unwrap();
+        assert!(logged.contains("table gone"), "{logged}");
     }
 
     #[test]
