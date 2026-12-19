@@ -132,6 +132,14 @@ function ended(s: Tracked, taskId: string): boolean {
   return a || b;
 }
 
+/**
+ * Whether `session` is still the one hosted under its id. A session that was closed (or replaced by a reopen under the
+ * same id) is not, and must not report a state: the app would take it for live again after its `closed`.
+ */
+export function isHosted(hosted: ReadonlyMap<string, object>, session: Pick<Tracked, "sessionId">): boolean {
+  return hosted.get(session.sessionId) === session;
+}
+
 /** Where a session rests once its turn is over: `background` while something it started still runs. */
 export function restingState(s: Tracked): SessionState {
   return runningTasks(s).length > 0 ? "background" : "idle";

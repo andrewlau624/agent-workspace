@@ -38,7 +38,7 @@ import { StreamState } from "./stream.ts";
 import { type ModelTotals, ToolClock, turnModels } from "./measure.ts";
 import { overCap, singleFlight } from "./limits.ts";
 import { Vault, mask, maskLine, redactMessage, reveal } from "./secrets.ts";
-import { type CloseReason, type Json, type SessionState, type Tracked, atRest, canHibernate, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type CloseReason, type Json, type SessionState, type Tracked, atRest, canHibernate, closedEvent, isHosted, newTurnSignals, nextAfterTurn, noteSignal, queueItems, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 import { type Attachment, type StartParams, parseAttachments, sessionOptions, userMessage } from "./options.ts";
 import { query as sessionQuery, forkSession } from "./query.ts";
 
@@ -247,7 +247,8 @@ function deliverQueued(session: Live, ok: boolean): void {
 }
 
 function setState(session: Live, state: SessionState): void {
-  if (session.state === state) return;
+  // A closed session's pump can still report after `closed` went out: the app would read that as the session live again.
+  if (!isHosted(live, session) || session.state === state) return;
   session.state = state;
   emit("state", session.sessionId, { state });
   if (session.idleTimer) clearTimeout(session.idleTimer);

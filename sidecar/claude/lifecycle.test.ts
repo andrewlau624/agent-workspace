@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type QueuedItem, type Tracked, canHibernate, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type QueuedItem, type Tracked, canHibernate, closedEvent, isHosted, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 
 function session(): Tracked {
   return { sessionId: "s1", state: "working", busy: true, queue: [], holdQueue: false, tasks: new Map(), background: new Map(), turn: newTurnSignals() };
@@ -134,5 +134,19 @@ describe("hibernation", () => {
     expect(canHibernate(s)).toBe(true);
     s.state = "background";
     expect(canHibernate(s)).toBe(false);
+  });
+});
+
+describe("hosting", () => {
+  test("a closed session, or one replaced by a reopen under its id, is no longer hosted and reports no state", () => {
+    const first = session();
+    const hosted = new Map<string, Tracked>([["s1", first]]);
+    expect(isHosted(hosted, first)).toBe(true);
+    hosted.delete("s1");
+    expect(isHosted(hosted, first)).toBe(false);
+    const reopened = session();
+    hosted.set("s1", reopened);
+    expect(isHosted(hosted, first)).toBe(false);
+    expect(isHosted(hosted, reopened)).toBe(true);
   });
 });
