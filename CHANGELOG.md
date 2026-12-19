@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.7.0 (2026-12-18)
+
+### Changes
+
+- Make the spawn_session tests use a repository of their own
+- Take the prose line out again when an undo fails after it came back
+- Wait 30 minutes for a first CI check before deciding a pull request has none
+- Take an attached item's own status back with its state when a sync step fails
+- Keep the dedupe keys of GitHub events: prune only merged pull requests' events
+- Judge a child's worktree removal by sessions at work in its folder, and say why one is kept
+- Give an automation's pause a typed kind and find its notice by a typed payload
+- Find Claude Code's project folder from one place in cockpit_core, and say when an automation's conversation is gone
+- Take a pending retry for Resume now without a year-ahead claim
+- Stop a closed session's late state event from marking it live again
+- Bound what a subscriber that is not reading can queue, except closes and state changes
+- Keep reading merged pull requests for a revert and retry a 404 later
+- Remove the clean, fully pushed clones of an archived chat's scratch folder
+- Make version.sh refuse to tag when main's CI is not green
+- Remove the Tauri commands no screen, CLI or MCP tool reaches
+- Log swallowed cleanup and cache failures, and decide opencode 404 by status
+- Read a worktree's open sessions through SessionService
+- Index the GitHub event log by item and prune what only logs and read news
+- Ask gh for the login once, not on every change of the database
+- Keep the attention feed when one of its sources cannot be read
+- Read a GitHub remote by its host, in one place with the other link parsing
+- Lift pauses whose failures no longer count and close pause notices with the pause
+- Report a plan usage answer that has no windows, and a failed usage read
+- Stop showing subagent-inflated API time as a share of turn time
+- Keep the connector service's claude calls out of the session list and brag queue
+- Stop asking GitHub again about settled and missing pull requests
+- Take the write lock first when ingesting transcripts
+- Fix the learn undo, reroute, retire and prove failure paths
+- Stop swallowing errors where a failure means data is wrong or left behind
+- Check clickable rows, floating questions and field focus in ui-check, and test the sidebar's chat cap
+- Declare the stop record on the app's child session type
+- Declare the stop record on a child session in the UI types
+- Count a restore from the Archive as the user touching the chat
+- Do not search for the same missing transcript on every pass
+- Drop expired file listings from the @-mention cache
+- Pass the sidecar's secrets notice on to the chat
+- Keep the rest of the GitHub job and the drain jobs going when one step fails, and report all failures
+- Redo the steps of a state change that failed instead of losing them
+- Report what a sidecar event says that cannot be read
+- Delete api functions and types no screen calls
+- End a CI watch that has nothing to wait for
+- Report a review state GitHub could not give instead of swallowing it
+- Let every row take the keyboard, say which learnings wait, and tidy automations, connectors and the wiki
+- Keep Home to your own work, make New work on Home, and call chats chats
+- Refuse spawn_session before the decision card when there is no repository
+- Keep a child's worktree while anything else still uses it
+- Do not revive a child whose start was given up
+- Take the retry before resuming on Resume now
+- Read every page of open issues and pull requests during sync
+- Keep a rewound session live after its close
+- Close a sidecar session's process whenever the session leaves the map
+- Stop a review that has no base to diff against
+- Resume an automation's conversation by checking it exists, not by reading claude's error text
+- Make the sidebar say what is new: one unread colour, new and needs-you chats always listed, plain row notes
+- Put a pending question in the transcript under the answer, and open an archived chat read-only with a Restore bar
+- Deliver every session close to every event stream
+- Take the write lock first in every read-then-write transaction
+- Read and update a synced item's state in one write transaction
+- Stop model and connector lists from writing on every read
+- Let a start lock that outlived its start be taken again
+- Keep a worktree that any agent or automation run is at work in
+- Refuse to undo a learn branch that has commits of the user's
+- Make a repeat of an accepted correction reach the rule it became
+
 ## 0.6.0 (2026-12-18)
 
 ### Changes
