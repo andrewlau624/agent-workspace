@@ -99,7 +99,7 @@ export function LearningsView() {
   const act = (fn: (id: string) => Promise<void>) => (id: string) => (setBusyId(id), run(() => fn(id).then(learnings.reload)).finally(() => setBusyId((b) => (b === id ? null : b))));
   const apply = act(api.learnApply);
   const dismiss = act(api.learnDismiss);
-  const undo = act(api.learnUndo);
+  const undo = act((id) => api.learnUndo(id).then((left) => { if (left) app.notify(left); }));
 
   const row = (c: LearnChange, i: number, isWaitingRow: boolean) => (
     <ChangeRow key={c.id} change={c} waiting={isWaitingRow} selected={i === selected} open={open === c.id} busy={busyId === c.id} onToggle={() => (setSelected(i), toggle(c.id))} onApply={() => apply(c.id)} onDismiss={() => dismiss(c.id)} onUndo={() => undo(c.id)} />

@@ -372,18 +372,30 @@ impl<'a> LearnService<'a> {
         Ok(())
     }
 
+    /// Routes one waiting proposal again; `None` while its session still has no repo.
+    fn reroute(&self, mut p: Proposal, candidates: &[Candidate]) -> Result<Option<String>> {
+        let c = candidates.iter().find(|c| Some(&c.id) == p.candidate_id.as_ref()).with_context(|| format!("proposal {} waits for a repo but has no candidate", p.id))?;
+        let Some(repo) = self.repo_of(c) else { return Ok(None) };
+        let draft = p.rule.clone().with_context(|| format!("proposal {} waits for a repo but has no rule", p.id))?;
+        let routed = route::route(&self.paths, c, Some(&repo), &draft, &[], &p.id, self.automation_of(c).as_ref()).map_err(|n| anyhow::anyhow!(n.why))?;
+        self.place(&mut p, routed, None, Some(&repo), c.cwd.as_deref(), &draft)?;
+        Ok(Some(self.propose(p)?.id))
+    }
+
     /// Routes again the proposals that wait for a repo, now that a session may be linked to a project (or the
     /// folder may have become a repo). Returns the ids of the ones that moved on.
     fn reroute_waiting(&self) -> Result<Vec<String>> {
         let mut moved = Vec::new();
         let candidates = self.store.candidates(None)?;
-        for mut p in self.store.proposals(Some(ProposalState::Pending))?.into_iter().filter(|p| p.needs_repo) {
-            let c = candidates.iter().find(|c| Some(&c.id) == p.candidate_id.as_ref()).with_context(|| format!("proposal {} waits for a repo but has no candidate", p.id))?;
-            let Some(repo) = self.repo_of(c) else { continue };
-            let draft = p.rule.clone().with_context(|| format!("proposal {} waits for a repo but has no rule", p.id))?;
-            let routed = route::route(&self.paths, c, Some(&repo), &draft, &[], &p.id, self.automation_of(c).as_ref()).map_err(|n| anyhow::anyhow!(n.why))?;
-            self.place(&mut p, routed, None, Some(&repo), c.cwd.as_deref(), &draft)?;
-            moved.push(self.propose(p)?.id);
+        for p in self.store.proposals(Some(ProposalState::Pending))?.into_iter().filter(|p| p.needs_repo) {
+            let id = p.id.clone();
+            // One that cannot be placed (a repo with no commit to key a scope on) keeps waiting, with the reason
+            // logged; it does not hold up the rest of the queue.
+            match self.reroute(p, &candidates) {
+                Ok(Some(proposal)) => moved.push(proposal),
+                Ok(None) => {}
+                Err(e) => self.db.log_error("learn", &format!("proposal {id}: still waiting for a repo: {e:#}")),
+            }
         }
         Ok(moved)
     }
@@ -615,7 +627,14 @@ impl<'a> LearnService<'a> {
         p.quote = enforcement.quote.clone();
         p.diff = apply::preview(&p)?;
         self.store.save_proposal(&p)?;
-        self.approve(&p.id, None).map(|done| Some(done.id))
+        match self.approve(&p.id, None) {
+            Ok(done) => Ok(Some(done.id)),
+            Err(e) => {
+                // Not left pending: each retry of the enforcement would add another delete nobody asked for.
+                self.reject(&p.id)?;
+                Err(e)
+            }
+        }
     }
 
     /// Takes an applied change back out of its target (`apply::undo`) and out of the registry: the
@@ -625,6 +644,13 @@ impl<'a> LearnService<'a> {
         let mut p = self.store.proposal(id)?;
         ensure!(p.state == ProposalState::Approved, "proposal {} is {}; only an applied change can be undone", p.id, p.state);
         let info = p.undo.clone().unwrap_or_default();
+        // The prose line that enforcing the rule removed comes back with it. First, so a failure leaves nothing
+        // half undone, and skipped when it was already undone on its own.
+        if let Some(removal) = &info.retired {
+            if self.store.proposal(removal)?.state == ProposalState::Approved {
+                self.undo(removal)?;
+            }
+        }
         let written = info.rule_id.as_deref().map(|id| self.store.rule(id)).transpose()?;
         let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref()), self.automations).with_context(|| format!("undo proposal {}", p.id))?;
         if let Some(mut rule) = written {
@@ -639,15 +665,21 @@ impl<'a> LearnService<'a> {
             old.updated_at = now();
             self.store.save_rule(&old)?;
         }
-        // The prose line that enforcing the rule removed comes back with it.
-        if let Some(removal) = &info.retired {
-            self.undo(removal)?;
-        }
         p.state = ProposalState::Undone;
         p.commit = undone.commit.or(p.commit);
         p.decided_at = Some(now());
         self.store.save_proposal(&p)?;
         Ok(p)
+    }
+
+    /// What undoing `p` did not take back, for the one who undid it: cockpit never writes or deletes a registry rule
+    /// file, so the rule keeps blocking until its file and fixtures are removed by hand.
+    pub fn undo_notice(p: &Proposal) -> Option<String> {
+        if !(p.target_kind.is_rule_file() && p.branch.is_none()) {
+            return None;
+        }
+        let id = Path::new(&p.target_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(format!("cockpit does not delete registry rules: remove {} and rules/fixtures/{id} yourself, or the rule keeps blocking", p.target_path))
     }
 
     /// The Learnings page: what waits for a decision (oldest first) and what was applied (newest first).
