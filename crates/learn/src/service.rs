@@ -644,15 +644,31 @@ impl<'a> LearnService<'a> {
         let mut p = self.store.proposal(id)?;
         ensure!(p.state == ProposalState::Approved, "proposal {} is {}; only an applied change can be undone", p.id, p.state);
         let info = p.undo.clone().unwrap_or_default();
-        // The prose line that enforcing the rule removed comes back with it. First, so a failure leaves nothing
-        // half undone, and skipped when it was already undone on its own.
+        // The prose line that enforcing the rule removed comes back with it. First, so a failure to do that leaves
+        // nothing half undone, and skipped when it was already undone on its own.
+        let mut restored = None;
         if let Some(removal) = &info.retired {
             if self.store.proposal(removal)?.state == ProposalState::Approved {
-                self.undo(removal)?;
+                restored = Some(self.undo(removal)?);
             }
         }
+        match self.take_out(&mut p, &info) {
+            Ok(()) => Ok(p),
+            // The prose line is back but the change is not undone: take the line out again, so the two agree.
+            Err(e) => match restored {
+                Some(removal) => match self.retire_again(&mut p, &removal) {
+                    Ok(()) => Err(e),
+                    Err(again) => Err(again.context(format!("{e:#}"))),
+                },
+                None => Err(e),
+            },
+        }
+    }
+
+    /// Takes `p` out of its target and the registry (the part of `undo` that follows the prose line's return).
+    fn take_out(&self, p: &mut Proposal, info: &UndoInfo) -> Result<()> {
         let written = info.rule_id.as_deref().map(|id| self.store.rule(id)).transpose()?;
-        let undone = apply::undo(&self.paths, &p, &info, written.as_ref().and_then(|r| r.target_ref.as_deref()), self.automations).with_context(|| format!("undo proposal {}", p.id))?;
+        let undone = apply::undo(&self.paths, p, info, written.as_ref().and_then(|r| r.target_ref.as_deref()), self.automations).with_context(|| format!("undo proposal {}", p.id))?;
         if let Some(mut rule) = written {
             rule.state = RuleState::Deleted;
             rule.updated_at = now();
@@ -666,10 +682,20 @@ impl<'a> LearnService<'a> {
             self.store.save_rule(&old)?;
         }
         p.state = ProposalState::Undone;
-        p.commit = undone.commit.or(p.commit);
+        p.commit = undone.commit.or(p.commit.take());
         p.decided_at = Some(now());
-        self.store.save_proposal(&p)?;
-        Ok(p)
+        self.store.save_proposal(p)
+    }
+
+    /// Removes the prose line again after an undo of `p` failed once the line was back, and points `p` at the new
+    /// removal, so a later undo of `p` brings the line back again. `Err`: this failed too, and the two disagree.
+    fn retire_again(&self, p: &mut Proposal, removal: &Proposal) -> Result<()> {
+        let rule_id = removal.rule_ids.first().with_context(|| format!("removal {} names no rule", removal.id))?;
+        let again = self.retire_prose(rule_id, p).context("the prose line is back but could not be taken out again; undo the change again, or remove the line by hand")?;
+        if let Some(info) = p.undo.as_mut() {
+            info.retired = again;
+        }
+        self.store.save_proposal(p)
     }
 
     /// What undoing `p` did not take back, for the one who undid it: cockpit never writes or deletes a registry rule

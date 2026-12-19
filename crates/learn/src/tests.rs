@@ -1049,6 +1049,29 @@ fn undoing_an_enforcement_whose_prose_removal_was_already_undone_still_completes
 }
 
 #[test]
+fn an_undo_that_fails_after_the_prose_line_came_back_takes_the_line_out_again() {
+    let e = env();
+    let ev = evaluator(true);
+    let svc = e.svc().with_evaluator(&ev);
+    let rule = prose_lesson_above_prose(&e);
+    let hook = enforced(&e, &svc, &rule);
+    let first_removal = hook.undo.clone().unwrap().retired.unwrap();
+    // The registry row the enforcement wrote is gone, so its undo cannot complete.
+    let written = hook.undo.clone().unwrap().rule_id.unwrap();
+    e.db.conn().unwrap().execute("DELETE FROM learn_rules WHERE id = ?1", [&written]).unwrap();
+
+    assert!(svc.undo(&hook.id).is_err());
+    let calls: Vec<String> = e.lessons_calls().iter().map(|c| c[0].clone()).collect();
+    assert_eq!(calls, ["add", "rm", "add", "rm"], "written, removed by the enforcement, back by the undo, removed again by the rollback");
+    let after = svc.store().proposal(&hook.id).unwrap();
+    assert_eq!(after.state, ProposalState::Approved, "still enforced, and the prose line is out: they agree");
+    let retired = after.undo.unwrap().retired.unwrap();
+    assert_ne!(retired, first_removal);
+    assert_eq!(svc.store().proposal(&retired).unwrap().state, ProposalState::Approved);
+    assert_eq!(svc.store().proposal(&first_removal).unwrap().state, ProposalState::Undone);
+}
+
+#[test]
 fn a_failed_prose_removal_leaves_no_pending_delete_behind() {
     let e = env();
     let ev = evaluator(true);
