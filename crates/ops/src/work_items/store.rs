@@ -264,7 +264,11 @@ impl WorkItemStore<'_> {
         ensure!(n == 1, "no work item {id}");
         tx.commit()?;
         for file in files {
-            let _ = std::fs::remove_file(file);
+            if let Err(e) = std::fs::remove_file(&file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    self.db.log_error("work_items.remove_file", &format!("{file}: {e}"));
+                }
+            }
         }
         Ok(())
     }

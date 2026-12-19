@@ -2,7 +2,7 @@
 //! Archived rows keep everything; the default lists (`SessionService::list`, the work item list) skip them.
 use crate::types::{ArchiveReason, ArchivedBy, SessionState};
 use crate::Db;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 
@@ -69,7 +69,7 @@ impl<'a> ArchiveService<'a> {
     /// The UI shows a row again once it has changed after that time. Hiding does not archive.
     pub fn hidden_recents(&self) -> Result<BTreeMap<String, String>> {
         let raw: Option<String> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [HIDDEN_RECENTS], |r| r.get(0)).optional()?;
-        Ok(raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+        raw.map(|v| serde_json::from_str(&v).with_context(|| format!("kv `{HIDDEN_RECENTS}` is not a JSON map"))).transpose().map(Option::unwrap_or_default)
     }
 
     pub fn hide_recent(&self, key: &str) -> Result<()> {
@@ -88,6 +88,18 @@ mod tests {
     use super::*;
     use crate::sessions::{SessionSeen, SessionService};
     use crate::types::{ArchiveReason, Harness, SessionOrigin, SessionState};
+
+    #[test]
+    fn a_corrupt_hidden_recents_list_is_an_error_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let archive = ArchiveService::new(&db);
+        assert!(archive.hidden_recents().unwrap().is_empty());
+        archive.hide_recent("session:a").unwrap();
+        assert_eq!(archive.hidden_recents().unwrap().keys().collect::<Vec<_>>(), ["session:a"]);
+        db.conn().unwrap().execute("UPDATE kv SET v = 'not json' WHERE k = ?1", [HIDDEN_RECENTS]).unwrap();
+        assert!(format!("{:#}", archive.hidden_recents().unwrap_err()).contains("is not a JSON map"));
+    }
 
     #[test]
     fn archived_things_leave_the_default_list_and_come_back() {
