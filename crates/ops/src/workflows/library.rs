@@ -280,6 +280,8 @@ impl WorkflowService<'_> {
         std::fs::write(&path, &text).with_context(|| format!("write {}", path.display()))?;
         if on && SchedulerService::new(self.db).state(name)?.is_some_and(|s| s.paused_reason.is_some()) {
             self.resume_automation(name)?;
+        } else if !on {
+            self.close_pause_notices(name)?;
         }
         Ok(workflow)
     }
