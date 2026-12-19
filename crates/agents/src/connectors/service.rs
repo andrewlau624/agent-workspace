@@ -42,6 +42,10 @@ pub struct CliTimedOut {
     pub seconds: u64,
 }
 
+/// Set on every `claude` the connector service runs. `claude mcp list` ends a session like any other, so it fires the
+/// user's Claude Code hooks; `cockpit hook` sees this and records nothing, instead of a chat that never was.
+pub const INTERNAL_ENV: &str = "COCKPIT_CONNECTORS_INTERNAL";
+
 /// The real `claude` and `gh` on PATH (`$COCKPIT_CLAUDE_PATH` names another `claude`), with a time limit:
 /// `claude mcp list` waits on every server's health check.
 pub struct SystemCli {
@@ -61,7 +65,7 @@ impl CliRunner for SystemCli {
             _ => PathBuf::from(program),
         };
         let mut command = Command::new(&program);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(args).env(INTERNAL_ENV, "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
@@ -517,6 +521,12 @@ mod tests {
     const LIST: &str = "Checking MCP server health…\n\nclaude.ai Claude Docs: https://api.anthropic.com/v1/pages/mcp - ✔ Connected\ncontext7: npx -y @upstash/context7-mcp - - Not checked (folder not trusted; run `claude` here)\nunframer: npx -y mcp-remote@latest https://mcp.unframer.co/mcp?id=abc123&secret=s3cr3t - ✗ Failed to connect\nsentry: https://mcp.sentry.dev/mcp (HTTP) - ! Needs authentication\nlocal-thing: node ./a - b.js - ⏸ Pending approval\n";
     const GET: &str = "sentry:\n  Scope: Local config (private to you in this project)\n  Status: ! Needs authentication\n  Type: http\n  URL: https://mcp.sentry.dev/mcp\n  Headers:\n    Authorization: Bearer abc.def\n\nTo remove this server, run: claude mcp remove sentry -s local\n";
     const GH: &str = "github.com\n  ✓ Logged in to github.com account octo (keyring)\n  - Active account: false\n  - Token: gho_************\n  - Token scopes: 'gist'\n\n  ✓ Logged in to github.com account hubber (keyring)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: gho_************\n  - Token scopes: 'gist', 'read:org', 'repo'\n";
+
+    #[test]
+    fn every_command_the_service_runs_carries_the_marker_that_keeps_hooks_from_recording_it() {
+        let out = SystemCli::default().run("sh", &["-c".to_owned(), format!("printf %s \"${INTERNAL_ENV}\"")], None).unwrap();
+        assert_eq!(out.stdout, "1");
+    }
 
     impl CliRunner for FakeCli {
         fn run(&self, program: &str, args: &[String], cwd: Option<&Path>) -> Result<CliOutput> {
