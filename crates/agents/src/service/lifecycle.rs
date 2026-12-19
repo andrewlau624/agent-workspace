@@ -31,6 +31,9 @@ const CHECKS_NEWS_TEXT: &str = "News about the CI checks you are watching (see t
 const UNFINISHED_TOOL_TAIL: u64 = 256 * 1024;
 /// A child left `Starting` this long was being started by a process that is gone.
 const STALE_START_MINUTES: i64 = 10;
+/// `claim_retry` takes a retry that is due at the instant it is given. "Resume now" takes one that is not due yet, so it
+/// asks as of this far ahead, which is past any backoff.
+const RETRY_HORIZON: chrono::Duration = chrono::Duration::days(365);
 /// How much of a child's last message its parent is told.
 const CHILD_RESULT_CHARS: usize = 1500;
 
@@ -164,9 +167,9 @@ impl AgentService {
 
     /// The user's "Resume now" on a session with a retry pending: the retry is taken and the session resumed.
     pub async fn retry_now(&self, id: &str) -> Result<Session> {
-        let session = SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))?;
-        anyhow::ensure!(session.stop.as_ref().is_some_and(|s| s.retry_at.is_some()), "session {id} has no retry pending");
-        SessionLifecycle::new(&self.db).cancel_retry(id)?;
+        SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))?;
+        // Taken the way the retry pass takes it, so a click that races the pass (or a second click) resumes the session once.
+        anyhow::ensure!(SessionLifecycle::new(&self.db).claim_retry(id, chrono::Utc::now() + RETRY_HORIZON)?, "session {id} has no retry pending");
         self.resume_turn(id).await?;
         SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))
     }
@@ -490,6 +493,19 @@ mod tests {
         assert!(note.contains("The user answered: Which db? → SQLite. Their note: use WAL mode") && note.contains("quit while you were working"), "{note}");
         assert_eq!(inbox.get(&question).unwrap().unwrap().state, InboxState::Answered);
         assert!(service.retry_now("resting").await.unwrap_err().to_string().contains("no retry pending"));
+    }
+
+    #[tokio::test]
+    async fn resume_now_on_a_pending_retry_resumes_the_session_once() {
+        let (service, mut peer, dir, db) = service();
+        transcript(dir.path(), "waiting");
+        put(&db, "waiting", SessionOrigin::App, SessionState::Idle);
+        SessionLifecycle::new(&db).stop("waiting", &Stop { cause: cockpit_core::types::StopCause::TurnFailed, detail: None, retry: cockpit_core::lifecycle::Retry::Backoff }).unwrap();
+        assert!(row(&db, "waiting").stop.unwrap().retry_at.is_some());
+        let (a, b) = tokio::join!(service.retry_now("waiting"), service.retry_now("waiting"));
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} {b:?}");
+        assert_eq!(next(&mut peer, "send").await["sessionId"], "waiting");
+        assert!(peer.requests.try_recv().is_err(), "one resume, not two");
     }
 
     #[tokio::test]
