@@ -7,7 +7,8 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use cockpit_core::inbox::InboxService;
 use cockpit_core::Db;
 
-/// Events of closed, merged or untracked items: their activity is history once the item is.
+/// Events of merged pull requests: their activity is history once the item cannot come back. Other events keep their
+/// `key`, which is what stops sync from recording them as new again.
 const GITHUB_EVENT_DAYS: i64 = 180;
 /// A failed connector check is one log line each, repeated while the connector is down.
 const CHECK_FAILURE_DAYS: i64 = 30;
@@ -65,9 +66,9 @@ mod tests {
         }
         db.conn().unwrap().execute("UPDATE inbox_items SET answered_at = ?1, created_at = ?1 WHERE id IN (?2, ?3)", rusqlite::params![old, ids[0], ids[2]]).unwrap();
 
-        assert_eq!(prune(&db, Utc::now()).unwrap(), Pruned { github_events: 2, failed_checks: 1, closed_news: 1 });
+        assert_eq!(prune(&db, Utc::now()).unwrap(), Pruned { github_events: 1, failed_checks: 1, closed_news: 1 });
         let names = |sql: &str| -> Vec<String> { db.conn().unwrap().prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
-        assert_eq!(names("SELECT key FROM github_events ORDER BY key"), ["a", "c"]);
+        assert_eq!(names("SELECT key FROM github_events ORDER BY key"), ["a", "c", "d"], "an event of an open or untracked item keeps its key, so sync cannot see it as new again");
         assert_eq!(names("SELECT id FROM automation_events ORDER BY id"), ["check:new", "event:old"]);
         assert_eq!(names("SELECT kind FROM inbox_items ORDER BY kind"), ["digest", "notice", "question"], "an old closed question stays; an open digest is not news that was read");
         assert_eq!(prune(&db, Utc::now()).unwrap(), Pruned::default());

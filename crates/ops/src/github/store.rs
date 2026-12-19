@@ -263,12 +263,14 @@ impl GithubStore<'_> {
         Ok(n == 1)
     }
 
-    /// Removes events that happened before `before` on items that are no longer open (or on none): the activity
-    /// of an open pull request or issue is what a view and the automations still read. Returns how many went.
+    /// Removes events that happened before `before` on merged pull requests, the one state that cannot come back. An
+    /// event's `key` is what stops sync from recording it again as new (and triggering automations a second time), so
+    /// the events of anything that is still listed, reopenable (closed) or not tied to an item are kept with their keys.
+    /// Returns how many went.
     pub fn prune_events(&self, before: &str) -> Result<usize> {
         Ok(self.db.conn()?.execute(
-            "DELETE FROM github_events WHERE occurred_at < ?1 AND (work_item_id IS NULL OR work_item_id NOT IN (SELECT id FROM work_items WHERE upstream_state = ?2))",
-            params![before, UpstreamState::Open],
+            "DELETE FROM github_events WHERE occurred_at < ?1 AND work_item_id IN (SELECT id FROM work_items WHERE upstream_state = ?2)",
+            params![before, UpstreamState::Merged],
         )?)
     }
 
