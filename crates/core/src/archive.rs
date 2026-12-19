@@ -2,7 +2,7 @@
 //! Archived rows keep everything; the default lists (`SessionService::list`, the work item list) skip them.
 use crate::types::{ArchiveReason, ArchivedBy, SessionState};
 use crate::Db;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 
@@ -37,10 +37,10 @@ impl<'a> ArchiveService<'a> {
     }
 
     /// The rule's archive: puts a session away only if it still rests (idle or done), is not archived, and, for
-    /// `MergedUntouched`, the user has still not written to it. All of that is decided in the one UPDATE, so a chat the
+    /// `MergedUntouched`, the user has still not written to it or restored it. All of that is decided in the one UPDATE, so a chat the
     /// user archived or wrote to after the sweep read it stays as it is. Returns whether the session was archived.
     pub fn archive_by_rule(&self, session_id: &str, reason: ArchiveReason) -> Result<bool> {
-        let untouched = if reason == ArchiveReason::MergedUntouched { "AND user_sent_at IS NULL" } else { "" };
+        let untouched = if reason == ArchiveReason::MergedUntouched { "AND user_sent_at IS NULL AND restored_at IS NULL" } else { "" };
         let n = self.db.conn()?.execute(
             &format!("UPDATE sessions SET archived_at = ?2, archived_by = ?3, archive_reason = ?4 WHERE id = ?1 AND archived_at IS NULL AND state IN (?5, ?6) {untouched}"),
             params![session_id, crate::now(), ArchivedBy::Rule, reason, SessionState::Idle, SessionState::Done],
@@ -50,7 +50,8 @@ impl<'a> ArchiveService<'a> {
 
     pub fn unarchive(&self, kind: Archivable, id: &str) -> Result<()> {
         let n = match kind {
-            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL WHERE id = ?1", [id])?,
+            // The user bringing a chat back is the user touching it: `restored_at` keeps the sweep from archiving it again.
+            Archivable::Session => self.db.conn()?.execute("UPDATE sessions SET archived_at = NULL, archived_by = NULL, archive_reason = NULL, restored_at = ?2 WHERE id = ?1", params![id, crate::now()])?,
             Archivable::WorkItem => self.db.conn()?.execute("UPDATE work_items SET archived_at = NULL WHERE id = ?1", [id])?,
         };
         anyhow::ensure!(n == 1, "nothing to archive with id {id}");
@@ -68,7 +69,7 @@ impl<'a> ArchiveService<'a> {
     /// The UI shows a row again once it has changed after that time. Hiding does not archive.
     pub fn hidden_recents(&self) -> Result<BTreeMap<String, String>> {
         let raw: Option<String> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [HIDDEN_RECENTS], |r| r.get(0)).optional()?;
-        Ok(raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+        raw.map(|v| serde_json::from_str(&v).with_context(|| format!("kv `{HIDDEN_RECENTS}` is not a JSON map"))).transpose().map(Option::unwrap_or_default)
     }
 
     pub fn hide_recent(&self, key: &str) -> Result<()> {
@@ -87,6 +88,18 @@ mod tests {
     use super::*;
     use crate::sessions::{SessionSeen, SessionService};
     use crate::types::{ArchiveReason, Harness, SessionOrigin, SessionState};
+
+    #[test]
+    fn a_corrupt_hidden_recents_list_is_an_error_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let archive = ArchiveService::new(&db);
+        assert!(archive.hidden_recents().unwrap().is_empty());
+        archive.hide_recent("session:a").unwrap();
+        assert_eq!(archive.hidden_recents().unwrap().keys().collect::<Vec<_>>(), ["session:a"]);
+        db.conn().unwrap().execute("UPDATE kv SET v = 'not json' WHERE k = ?1", [HIDDEN_RECENTS]).unwrap();
+        assert!(format!("{:#}", archive.hidden_recents().unwrap_err()).contains("is not a JSON map"));
+    }
 
     #[test]
     fn archived_things_leave_the_default_list_and_come_back() {

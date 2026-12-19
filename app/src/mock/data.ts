@@ -64,7 +64,7 @@ export const workspaces: Workspace[] = [
 const s = (p: Partial<Session> & Pick<Session, "id" | "state">): Session => ({
   title: null,
   harness: "claude_code", origin: "app", cwd: null, repo: null, branch: null, model: "claude-sonnet-4-5", transcript_path: null,
-  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null, user_sent_at: null, archive: null, ...p,
+  work_item_id: null, workspace_id: null, summary: null, started_at: ago(3 * H), updated_at: ago(5), ended_at: null, changed_since_seen: false, stop: null, background_tasks: [], running_call: null, started_by: "user", sleep: null, user_sent_at: null, archive: null, parent_session_id: null, restored_at: null, ...p,
 });
 
 export const sessions: Session[] = [

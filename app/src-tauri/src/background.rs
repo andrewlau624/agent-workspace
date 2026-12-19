@@ -102,21 +102,27 @@ pub fn spawn(app: AppHandle, db: Db) {
                 if let Err(e) = crate::chat_links::refresh(&github_db, &unlocated) {
                     github_db.log_error("app.chat_links", &format!("{e:#}"));
                 }
-                let synced = crate::ops::github_poll(&github_db)?;
+                // A poll that fails (no `gh` login, an unreadable config) does not stop the rest: the sweep and the watches
+                // read what the earlier polls stored, and the watches wait for a poll that succeeded after they began.
+                let polled = crate::ops::github_poll(&github_db);
                 // Their pull requests' states are fresh now: archive the chats that are finished, when one changed state
                 // (and once an hour, for the chats that only went quiet), not on every tick.
+                let synced = polled.as_ref().map(Clone::clone).unwrap_or_default();
                 if sweeps.due(&synced, std::time::Instant::now()) {
                     if let Err(e) = crate::ops::chat_tidy(&github_db) {
                         github_db.log_error("app.chat_tidy", &format!("{e:#}"));
                     }
                 }
-                crate::check_watches::settle_now(&github_app, &github_db)
+                let settled = crate::check_watches::settle_now(&github_app, &github_db);
+                crate::insight::all(vec![("github", polled.map(drop)), ("check watches", settled)])
             }),
             Job::new("drain", DRAIN_EVERY, FIRST_DRAIN_AFTER, move || {
-                let learn = crate::learn::process(&drain_db);
-                let insight = crate::insight::process(&drain_db);
-                let tickets = crate::chat_links::find_tickets(&drain_db);
-                learn.and(insight).and(tickets)
+                // Each drain runs, and every one that failed is reported (not only the first).
+                crate::insight::all(vec![
+                    ("learn", crate::learn::process(&drain_db)),
+                    ("insight", crate::insight::process(&drain_db)),
+                    ("tickets", crate::chat_links::find_tickets(&drain_db)),
+                ])
             }),
             Job::new("collect", COLLECT_EVERY, FIRST_COLLECT_AFTER, move || crate::insight::collect(&collect_db)),
             // A worktree's setup recipe (install dependencies) runs soon after the worktree is made; one at a time.

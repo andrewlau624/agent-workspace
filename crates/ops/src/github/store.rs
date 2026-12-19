@@ -125,29 +125,40 @@ impl GithubStore<'_> {
     /// Inserts or refreshes the work item for a GitHub URL. A title the user set is kept. The
     /// project's own `status` is set only for a new row; the caller recomputes it on a state change.
     pub fn upsert_work_item(&self, item: &ItemUpsert) -> Result<Upserted> {
-        let conn = self.db.conn()?;
-        let existing: Option<(String, Option<UpstreamState>, Option<WorkItemRole>)> = conn.prepare_cached("SELECT id, upstream_state, role FROM work_items WHERE url = ?1")?.query_row([item.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        // Immediate: it reads the stored state, then writes the new one. Two syncs (the background pass and Settings'
+        // button) that both read `open` would both report the merge, and complete the project twice.
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<(String, Option<UpstreamState>, Option<WorkItemRole>)> = tx.prepare_cached("SELECT id, upstream_state, role FROM work_items WHERE url = ?1")?.query_row([item.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
         match existing {
             Some((id, previous, stored)) => {
                 let role = if rank(item.role) < rank(stored) { item.role } else { stored };
                 // Only when GitHub says something new: an unchanged item writes nothing.
-                conn.prepare_cached(
+                tx.prepare_cached(
                     "UPDATE work_items SET title = CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END, upstream_state = ?3, updated_at = MAX(updated_at, ?4), closed_at = ?5, body = ?6, author = ?7, role = ?8, kind = ?9 WHERE id = ?1
                        AND (CASE WHEN title_edited_at IS NULL THEN ?2 ELSE title END IS NOT title OR upstream_state IS NOT ?3 OR MAX(updated_at, ?4) IS NOT updated_at OR closed_at IS NOT ?5
                             OR body IS NOT ?6 OR author IS NOT ?7 OR role IS NOT ?8 OR kind IS NOT ?9)",
                 )?
                 .execute(params![id, item.title, item.state, item.updated_at, item.closed_at, item.body, item.author, role, item.kind])?;
+                tx.commit()?;
                 Ok(Upserted { id, previous: Some(previous.unwrap_or(UpstreamState::Open)), role })
             }
             None => {
                 let id = cockpit_core::new_id();
-                conn.execute(
+                tx.execute(
                     "INSERT INTO work_items (id, source, kind, title, url, repo, number, status, upstream_state, created_at, updated_at, closed_at, body, author, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![id, WorkItemSource::Github, item.kind, item.title, item.url, item.repo, item.number, item.state, item.created_at, item.updated_at, item.closed_at, item.body, item.author, item.role],
                 )?;
+                tx.commit()?;
                 Ok(Upserted { id, previous: None, role: item.role })
             }
         }
+    }
+
+    /// Puts back the state a transition started from, so the next sync finds the same change again and redoes what failed.
+    pub fn set_upstream_state(&self, id: &str, state: UpstreamState) -> Result<()> {
+        self.db.conn()?.execute("UPDATE work_items SET upstream_state = ?2 WHERE id = ?1", params![id, state])?;
+        Ok(())
     }
 
     /// Open issues and pull requests tracked in the repo: `(id, number, is a pull request)`.
@@ -208,7 +219,7 @@ impl GithubStore<'_> {
             return Ok(());
         }
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM pr_checks WHERE work_item_id = ?1", [id])?;
         for c in &wanted {
             tx.execute(
@@ -250,6 +261,15 @@ impl GithubStore<'_> {
             params![e.key, e.kind, e.repo, e.number, e.work_item_id, e.url, e.author, e.title, e.body, e.payload.to_string(), e.occurred_at, cockpit_core::now()],
         )?;
         Ok(n == 1)
+    }
+
+    /// Removes events that happened before `before` on items that are no longer open (or on none): the activity
+    /// of an open pull request or issue is what a view and the automations still read. Returns how many went.
+    pub fn prune_events(&self, before: &str) -> Result<usize> {
+        Ok(self.db.conn()?.execute(
+            "DELETE FROM github_events WHERE occurred_at < ?1 AND (work_item_id IS NULL OR work_item_id NOT IN (SELECT id FROM work_items WHERE upstream_state = ?2))",
+            params![before, UpstreamState::Open],
+        )?)
     }
 
     /// Events with an id above `after`, oldest first.

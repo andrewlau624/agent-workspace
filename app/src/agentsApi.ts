@@ -252,8 +252,8 @@ export interface ChildSession {
   title: string | null;
   /** The child's last message: its result once `session_state` is idle or done. */
   result: string | null;
-  /** How its session last stopped on its own (cause, detail, retry); null when it has not. A failed child's result is this. */
-  stop?: SessionStop | null;
+  /** How its session last stopped on its own (cause, detail, retry); null if it never did. A failed child's result is this. */
+  stop: SessionStop | null;
   archived: boolean;
   created_at: string;
   updated_at: string;

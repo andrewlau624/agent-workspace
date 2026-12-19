@@ -263,6 +263,10 @@ pub enum ChecksOutcome {
     Finished(ChecksSummary),
     /// Closed or merged: there is nothing left to wait for.
     Ended { state: UpstreamState },
+    /// The wait has gone on long enough (`NO_CHECKS_WAIT_SECS`) and no check was ever reported.
+    NoChecks,
+    /// Checks were reported and some are still queued or running after the longest a job may run (`PENDING_CHECKS_WAIT_SECS`).
+    StillRunning { running: Vec<String> },
 }
 
 impl ChecksOutcome {
@@ -276,6 +280,8 @@ impl ChecksOutcome {
             ChecksOutcome::Finished(summary) if summary.all_passed() => Some(format!("The CI checks of {url} finished and passed ({total} of {total}).", total = summary.total)),
             ChecksOutcome::Finished(summary) => Some(format!("The CI checks of {url} finished: {}.", summary.describe())),
             ChecksOutcome::Ended { state } => Some(format!("{url} was {state}; its checks are no longer watched.")),
+            ChecksOutcome::NoChecks => Some(format!("No CI check was reported on {url} in the 15 minutes since the wait began, so Agent Cockpit stops waiting. The branch may have no CI, or it did not start; confirm with `gh pr checks`.")),
+            ChecksOutcome::StillRunning { running } => Some(format!("These CI checks of {url} were still queued or running 6 hours after the wait began, so Agent Cockpit stops waiting: {}. Confirm with `gh pr checks`.", running.join(", "))),
         }
     }
 }

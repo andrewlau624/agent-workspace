@@ -23,7 +23,7 @@ export interface DbChanged {
   topics: string[];
 }
 /** The tables views declare they read (useQuery), so a change to any other table does not reload them. */
-export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources" | "session_pr_links" | "session_tickets" | "github_repos" | "worktree_setups" | "connector_names" | "connector_policy" | "connector_calls";
+export type Topic = "sessions" | "work_items" | "inbox_items" | "github_events" | "pr_checks" | "workspaces" | "project_resources" | "session_pr_links" | "session_tickets" | "github_repos" | "worktree_setups" | "connector_names" | "connector_policy" | "connector_calls" | "kv";
 
 // cockpit_core::remedy
 /** What the user can do about a failure (`Remedy`); `lib/remedy.ts` turns it into a button. */
@@ -121,8 +121,8 @@ export interface Session {
   background_tasks: RunningTask[];
   /** The tool call its turn waits on, once it has run a few seconds; null when none does. */
   running_call: RunningCall | null;
-  /** The session this one was started from (a fork, a child). The list pane nests it under that row. Optional until the backend sends it. */
-  parent_session_id?: string | null;
+  /** The session this one was started from (a fork, a child). The list pane nests it under that row. */
+  parent_session_id: string | null;
   /** What started it; null: unknown (a session recorded before the app kept it). */
   started_by: StartedBy | null;
   /** The app closed its process to save memory; non-null only while it is closed, cleared once it works again. */
@@ -131,6 +131,8 @@ export interface Session {
   user_sent_at: string | null;
   /** Non-null while archived (the Archive view). */
   archive: SessionArchive | null;
+  /** When the user last brought it back from the Archive; the chat tidy sweep counts that as the user touching it. */
+  restored_at: string | null;
 }
 
 /** Who archived a session (cockpit_core::types::ArchivedBy). rule: the chat tidy sweep, undone when the user writes to it or a linked PR reopens. */

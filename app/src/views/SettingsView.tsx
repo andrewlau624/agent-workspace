@@ -268,7 +268,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
   /** "Default" in either menu goes back to Claude Code's own. */
   const setStart = (next: { model: string | null; mode: PermissionMode | null }) =>
     void api.launchDefaultsSet("claude_code", { model: next.model === "default" ? null : next.model, permission_mode: next.mode === "default" ? null : next.mode }).then(launch.reload, app.fail);
-  const status = useQuery(() => api.githubStatus(), []);
+  const status = useQuery(() => api.githubStatus(), [], undefined, ["github_repos", "kv"]);
   const [syncing, setSyncing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [recipe, setRecipe] = useState<string | null>(null);

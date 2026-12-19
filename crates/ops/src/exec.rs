@@ -98,6 +98,15 @@ pub fn tail(text: &str, max: usize) -> String {
     text.chars().skip(skip).collect()
 }
 
+/// Removes a scratch folder after use. A folder that cannot be removed is left behind, and said so in `errors`.
+pub fn remove_scratch(db: &cockpit_core::Db, dir: &std::path::Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            db.log_error("scratch.remove", &format!("{}: {e}", dir.display()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +121,17 @@ mod tests {
         assert_eq!(echoed.stdout, "- starts like a flag");
         assert!(run_ok(Command::new("sh").args(["-c", "exit 1"])).is_err());
         assert_eq!(tail("héllo", 3), "llo");
+    }
+
+    #[test]
+    fn a_scratch_folder_that_cannot_be_removed_is_reported_and_a_missing_one_is_not() {
+        let (dir, db) = crate::test_db();
+        remove_scratch(&db, &dir.path().join("gone"));
+        let not_a_folder = dir.path().join("file");
+        std::fs::write(&not_a_folder, "x").unwrap();
+        remove_scratch(&db, &not_a_folder);
+        let logged: Vec<String> = db.conn().unwrap().prepare("SELECT message FROM errors WHERE origin = 'scratch.remove'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].contains("file"));
     }
 }

@@ -48,6 +48,12 @@ pub struct Session {
     /// Set while it is archived: when, by whom and (a rule) why. `None` in every default list.
     #[serde(default)]
     pub archive: Option<SessionArchive>,
+    /// When the user last brought it back from the Archive; the chat tidy sweep counts that as the user touching it.
+    #[serde(default)]
+    pub restored_at: Option<String>,
+    /// The session this one was started from (a fork, a child); the list nests it under that row.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,7 +95,7 @@ pub struct LaunchedRow<'a> {
 }
 
 pub(crate) const COLS: &str = "id, harness, origin, state, cwd, repo, branch, title, model, transcript_path, work_item_id, workspace_id, summary, started_at, updated_at, ended_at, (changed_at IS NOT NULL AND changed_at > COALESCE(seen_at, '')) AS changed_since_seen,
-    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at, user_sent_at, archived_at, archived_by, archive_reason";
+    stop_cause, stop_detail, stopped_at, retry_at, stop_acknowledged_at, background_tasks, running_call, started_by, sleep_cause, slept_at, user_sent_at, archived_at, archived_by, archive_reason, restored_at, parent_session_id";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
     let stop = match (r.get(17)?, r.get::<_, Option<String>>(19)?) {
@@ -113,7 +119,7 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Session> {
         id: r.get(0)?, harness: r.get(1)?, origin: r.get(2)?, state: r.get(3)?, cwd: r.get(4)?, repo: r.get(5)?,
         branch: r.get(6)?, title: r.get(7)?, model: r.get(8)?, transcript_path: r.get(9)?, work_item_id: r.get(10)?,
         workspace_id: r.get(11)?, summary: r.get(12)?, started_at: r.get(13)?, updated_at: r.get(14)?, ended_at: r.get(15)?,
-        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep, user_sent_at: r.get(27)?, archive,
+        changed_since_seen: r.get(16)?, stop, background_tasks, running_call, started_by: r.get(24)?, sleep, user_sent_at: r.get(27)?, archive, restored_at: r.get(31)?, parent_session_id: r.get(32)?,
     })
 }
 
@@ -202,6 +208,24 @@ impl<'a> SessionService<'a> {
         Ok(rows)
     }
 
+    /// The sessions a user has going in a worktree: started there or in its folder, not ended (done, failed), not
+    /// archived, and not an automation run's own. Most recently active first.
+    pub fn open_in(&self, workspace_id: &str, path: Option<&str>) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND origin <> ?3 AND state NOT IN (?4, ?5) AND archived_at IS NULL ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map(params![workspace_id, path, SessionOrigin::Workflow, SessionState::Done, SessionState::Failed], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The sessions of any origin and archive state that are at work in a worktree right now (working, waiting or running
+    /// background tasks), found by its workspace row or its folder. A resting session (idle, done, failed) is not at work.
+    pub fn active_in(&self, workspace_id: &str, path: Option<&str>) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND state IN (?3, ?4, ?5) ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map(params![workspace_id, path, SessionState::Working, SessionState::Waiting, SessionState::Background], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Sessions that have a child session (a spawn or a fork) at work, waiting or running background tasks.
     pub fn with_active_child(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self.db.conn()?;
@@ -247,7 +271,7 @@ impl<'a> SessionService<'a> {
     /// The artifacts the session produced go with it.
     pub fn set_work_item(&self, id: &str, work_item_id: Option<&str>) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(item) = work_item_id {
             let known: i64 = tx.query_row("SELECT COUNT(*) FROM work_items WHERE id = ?1", [item], |r| r.get(0))?;
             anyhow::ensure!(known == 1, "no work item {item}");

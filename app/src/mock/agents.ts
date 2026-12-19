@@ -108,7 +108,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
   // Two children of ses-retry: one the app routed to DeepSeek near the 5-hour limit, one whose model the agent named.
   const kid = (id: string, task: string, more: Partial<ChildSession>): ChildSession => ({
     id, parent_session_id: "ses-retry", session_id: null, task, profile_id: null, profile_name: null, state: "started", workspace_id: `ws-${id}`, worktree_path: `~/.cockpit/worktrees/ledger-api/child-${id}`, branch: `child/${id}`,
-    error: null, worktree_removed: false, session_state: "working", title: null, result: null, archived: false, created_at: host.now(), updated_at: host.now(), ...more,
+    error: null, worktree_removed: false, session_state: "working", title: null, result: null, stop: null, archived: false, created_at: host.now(), updated_at: host.now(), ...more,
   });
   let children: ChildSession[] = [
     kid("c-scan", "Find every caller of listInvoices and say which pass an offset", { profile_id: "prof-scout", profile_name: "Scout", harness: "opencode", model: "opencode-go/deepseek-v4.1-flash", model_choice: { source: "routed", window: "five_hour", used_percent: 86 } }),
@@ -284,7 +284,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       Object.assign(need(sessionOf(ses.id)), { branch, repo: parent.repo });
       const child: ChildSession = {
         id: cid, parent_session_id: parent.id, session_id: ses.id, task: request.task.trim(), profile_id: p?.id ?? null, profile_name: p?.name ?? null, state: "started", workspace_id: ses.workspace_id, worktree_path: worktree, branch,
-        error: null, worktree_removed: false, session_state: "working", title: null, result: null, archived: false, created_at: host.now(), updated_at: host.now(),
+        error: null, worktree_removed: false, session_state: "working", title: null, result: null, stop: null, archived: false, created_at: host.now(), updated_at: host.now(),
       };
       children.push(child);
       host.changed();

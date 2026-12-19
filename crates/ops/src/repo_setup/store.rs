@@ -24,7 +24,7 @@ impl RepoSetupStore<'_> {
     /// Replaces the repo's steps with `steps`, in order.
     pub fn set_recipe(&self, repo: &str, steps: &[SetupStep]) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM repo_setup_steps WHERE repo = ?1", [repo])?;
         for (position, step) in steps.iter().enumerate() {
             tx.execute("INSERT INTO repo_setup_steps (repo, position, kind, text) VALUES (?1, ?2, ?3, ?4)", params![repo, position as i64, step.kind, step.text])?;

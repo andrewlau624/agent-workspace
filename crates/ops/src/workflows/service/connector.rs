@@ -180,7 +180,7 @@ impl<'a> WorkflowService<'a> {
             return Ok(vec![]);
         }
         let Some(tools) = conn.query_row("SELECT tools FROM connector_tools WHERE name = ?1", [connector], |r| r.get::<_, String>(0)).optional()? else { return Ok(vec![]) };
-        let tools: Vec<Value> = serde_json::from_str(&tools).unwrap_or_default();
+        let tools: Vec<Value> = serde_json::from_str(&tools).with_context(|| format!("the stored tools of connector {connector} are not JSON"))?;
         let prefix = tool_prefix(connector);
         Ok(tools
             .iter()

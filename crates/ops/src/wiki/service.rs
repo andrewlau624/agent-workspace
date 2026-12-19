@@ -252,6 +252,13 @@ impl<'a> WikiService<'a> {
         ArtifactService::new(self.db, self.home.clone())
     }
 
+    /// A dropped page's artifact. The plan is already replaced, so a failure here leaves an orphan artifact: said, not fatal.
+    fn delete_artifact(&self, id: &str) {
+        if let Err(e) = self.artifacts().delete(id) {
+            self.db.log_error("wiki.artifact_delete", &format!("{id}: {e:#}"));
+        }
+    }
+
     /// The project a session works in: the session's own, else the project whose folder, repo
     /// or worktree `cwd` is (or is inside). This is how `wiki_search` scopes itself.
     pub fn project_for(&self, session_id: Option<&str>, cwd: Option<&Path>) -> Result<Option<String>> {
@@ -513,7 +520,7 @@ impl<'a> WikiService<'a> {
         let dropped = self.store().replace_plan(&inv.project.id, &pages)?;
         for (_, artifact) in &dropped {
             if let Some(id) = artifact {
-                let _ = self.artifacts().delete(id);
+                self.delete_artifact(id);
             }
         }
         Ok((dropped.into_iter().map(|(slug, _)| slug).collect(), cost))
@@ -638,7 +645,7 @@ impl<'a> WikiService<'a> {
         let _busy = Busy::take(work_item_id)?;
         for (_, artifact) in self.store().replace_plan(work_item_id, &[])? {
             if let Some(id) = artifact {
-                let _ = self.artifacts().delete(&id);
+                self.delete_artifact(&id);
             }
         }
         self.db.conn()?.execute("DELETE FROM wikis WHERE work_item_id = ?1", [work_item_id])?;

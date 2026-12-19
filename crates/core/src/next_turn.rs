@@ -87,7 +87,7 @@ impl<'a> NextTurnService<'a> {
     /// Replaces the mirror of the session's queue with `items` (the sidecar's whole queue, oldest first).
     pub fn set_queue(&self, session_id: &str, items: &[QueuedText]) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM session_queue WHERE session_id = ?1", [session_id])?;
         for (position, item) in items.iter().enumerate() {
             tx.execute(
@@ -157,7 +157,7 @@ impl<'a> NextTurnService<'a> {
         let now = crate::now();
         {
             let mut conn = self.db.conn()?;
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for id in &turn.note_ids {
                 tx.execute("UPDATE session_notes SET delivered_at = ?2 WHERE id = ?1", params![id, now])?;
             }

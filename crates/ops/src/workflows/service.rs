@@ -710,7 +710,7 @@ impl<'a> WorkflowService<'a> {
                     None => self.agent_call(workflow, run, &place, &prompt, &uuid::Uuid::new_v4().to_string(), false)?,
                 };
                 // The earlier conversation is gone (cleared history, another machine): start a new one.
-                if known.is_some() && !outcome.success && outcome.error.as_deref().is_some_and(|e| e.contains("No conversation found")) {
+                if known.is_some() && outcome.conversation_missing {
                     outcome = self.agent_call(workflow, run, &place, &prompt, &uuid::Uuid::new_v4().to_string(), false)?;
                 }
                 self.after_agent(workflow, run, &place, outcome, true).map(|_| Delivery::Own)
@@ -1912,6 +1912,12 @@ mod tests {
         assert_eq!((on_item.status, on_item.reason.clone(), on_item.event_id, on_item.cwd.map(PathBuf::from)), (RunStatus::Succeeded, DueReason::Manual, Some(event_id), Some(cwd)));
         assert!(runner.requests.lock().unwrap().last().unwrap().prompt.ends_with("Fix https://github.com/o/n/pull/5"));
         assert!(svc.run_on_item(&wf, "nope", &[]).is_err());
+        // The earlier conversation is gone: the run starts a new one instead of failing.
+        runner.outcomes.lock().unwrap().push(Ok(AgentOutcome { conversation_missing: true, ..Default::default() }));
+        let before = runner.requests.lock().unwrap().len();
+        let fresh = svc.run(&wf, DueReason::Github { event_id }, &[]).unwrap();
+        let asked = runner.requests.lock().unwrap()[before..].iter().map(|r| r.resume).collect::<Vec<_>>();
+        assert_eq!((fresh.status, asked), (RunStatus::Succeeded, vec![true, false]), "{:?}", fresh.error);
 
         // The user's own session works in that worktree: no second agent goes in. The run's task
         // goes to that session, or, with no way to reach it, the run is skipped and says why.

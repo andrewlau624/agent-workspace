@@ -63,7 +63,7 @@ impl WorkspaceStore<'_> {
     /// Deletes the row. Sessions that ran there keep their history but lose the link.
     pub fn delete(&self, id: &str) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET workspace_id = NULL WHERE workspace_id = ?1", [id])?;
         tx.execute("DELETE FROM workspaces WHERE id = ?1", [id])?;
         tx.commit()?;

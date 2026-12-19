@@ -136,7 +136,8 @@ mod tests {
         let db = Db::open(&dir.path().join("cockpit.db")).unwrap();
         cockpit_agents::init(&db).unwrap();
         cockpit_ops::init(&db).unwrap();
-        // The "GitHub" origin is a local repo whose path reads as github.com/acme/web, so fetches work offline.
+        // The "GitHub" origin is a local repo under github.com/acme/web, reached as git@github.com:acme/web through an ssh
+        // stand-in that runs the command where that folder is, so fetches work offline.
         let origin = dir.path().join("github.com").join("acme").join("web");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "-q", "-b", "main"]);
@@ -144,6 +145,10 @@ mod tests {
         git(&origin, &["branch", "fix-ci"]);
         let clone = dir.path().join("code").join("web");
         exec::run_ok(Command::new("git").args(["clone", "-q"]).arg(&origin).arg(&clone)).unwrap();
+        let shim = dir.path().join("ssh-shim.sh");
+        std::fs::write(&shim, "#!/bin/sh\n# The last argument is the command ssh would run on the host: run it where the repos are.\nfor command; do :; done\ncd \"$(dirname \"$0\")/github.com\" && eval \"$command\"\n").unwrap();
+        git(&clone, &["config", "core.sshCommand", &format!("sh {}", shim.display())]);
+        git(&clone, &["remote", "set-url", "origin", "git@github.com:acme/web"]);
 
         let scratch = dir.path().join("scratch");
         let transcript = dir.path().join("projects").join("chat.jsonl");

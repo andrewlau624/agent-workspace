@@ -16,7 +16,7 @@ use cockpit_core::project::{SessionBrief, SessionPlace, SessionStarter, StartReq
 use cockpit_core::refs::{self, Ref};
 use cockpit_core::remedy::Problem;
 use cockpit_core::sessions::SessionService;
-use cockpit_core::types::{InboxKind, SessionOrigin, SessionState, WorkItemSource};
+use cockpit_core::types::{InboxKind, SessionOrigin, WorkItemSource};
 use cockpit_core::Db;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,10 @@ const REVIEW_COMMENTS: u32 = 40;
 
 /// How long after the last check finished a watch still waits for GitHub's merge state of an all-green pull request.
 const MERGE_STATE_WAIT_SECS: i64 = 600;
+/// A pull request with no check reported this long after the wait began has none (or CI never started on it).
+const NO_CHECKS_WAIT_SECS: i64 = 900;
+/// The longest a GitHub Actions job may run (six hours); a check still pending after that is stuck, not slow.
+const PENDING_CHECKS_WAIT_SECS: i64 = 6 * 3600;
 
 pub struct WorkItemService<'a> {
     db: &'a Db,
@@ -160,6 +164,11 @@ impl<'a> WorkItemService<'a> {
     /// Only a sync of the repository that started after `since` counts, so checks of the commit before a push
     /// are never taken for the new one's.
     pub fn checks_outcome(&self, repo: &str, number: i64, since: &str) -> Result<ChecksOutcome> {
+        self.checks_outcome_at(repo, number, since, chrono::Utc::now())
+    }
+
+    /// `checks_outcome` as of `now`.
+    pub fn checks_outcome_at(&self, repo: &str, number: i64, since: &str, now: chrono::DateTime<chrono::Utc>) -> Result<ChecksOutcome> {
         let Some(linked) = RepoService::new(self.db).get(repo)? else { return Ok(ChecksOutcome::NotFollowed) };
         if !linked.last_ok_at.as_deref().is_some_and(|at| at > since) {
             return Ok(ChecksOutcome::NotReadYet);
@@ -169,10 +178,21 @@ impl<'a> WorkItemService<'a> {
             UpstreamState::Open => {}
             state @ (UpstreamState::Closed | UpstreamState::Merged) => return Ok(ChecksOutcome::Ended { state }),
         }
-        if pr.checks_total == 0 || pr.checks_running > 0 {
-            return Ok(ChecksOutcome::Running);
+        let waited = || -> Result<chrono::Duration> {
+            let began = since.parse::<chrono::DateTime<chrono::Utc>>().with_context(|| format!("the wait began at `{since}`, which is not a time"))?;
+            Ok(now - began)
+        };
+        if pr.checks_total == 0 {
+            // No check may ever come: the branch has no CI, or none of it started. The wait ends, and says so.
+            return Ok(if waited()? > chrono::Duration::seconds(NO_CHECKS_WAIT_SECS) { ChecksOutcome::NoChecks } else { ChecksOutcome::Running });
         }
         let checks: Vec<Check> = self.store.checks(&pr.id)?.into_iter().filter(|c| c.work_item_id == pr.id).collect();
+        if pr.checks_running > 0 {
+            if waited()? > chrono::Duration::seconds(PENDING_CHECKS_WAIT_SECS) {
+                return Ok(ChecksOutcome::StillRunning { running: ChecksSummary::new(&checks, pr.merge_state).running });
+            }
+            return Ok(ChecksOutcome::Running);
+        }
         let summary = ChecksSummary::new(&checks, pr.merge_state);
         // GitHub computes the merge state in the background and the sync reads it again: wait rather than call it a pass.
         // ...but not for ever: GitHub may never say, and the agent is told what is and is not known.
@@ -713,9 +733,7 @@ impl<'a> WorkItemService<'a> {
         }
         let intent = intent.unwrap_or(Self::default_intent(&project));
         // Two clicks on Start must not start two sessions.
-        let lock = format!("work_item_start:{}", project.id);
-        let taken = self.db.conn()?.execute("INSERT INTO kv (k, v) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM kv WHERE k = ?1 AND v > ?3)", params![lock, cockpit_core::now(), (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)]);
-        ensure!(matches!(taken, Ok(1)), "work on \"{}\" is already being started", project.title);
+        ensure!(self.take_start_lock(&project.id)?, "work on \"{}\" is already being started", project.title);
         let outcome = (|| {
             let workspaces = self.ensure_worktrees(config, &project.id)?;
             // The host's launcher puts the session where the project works (the worktrees just
@@ -725,12 +743,23 @@ impl<'a> WorkItemService<'a> {
             let place = self.place(config, &project.id, false)?;
             Ok(StartedWork { work_item: project.clone(), session_id, workspaces, place, created_session: true, intent, prompted: true })
         })();
-        self.db.conn()?.execute("DELETE FROM kv WHERE k = ?1", [&lock])?;
+        // A lock that cannot be dropped expires on its own (`START_LOCK_SECS`); it must not hide how the start went.
+        if let Err(e) = self.db.conn().and_then(|c| Ok(c.execute("DELETE FROM kv WHERE k = ?1", [start_lock_key(&project.id)])?)) {
+            self.db.log_error("work_items.start_unlock", &format!("{}: {e:#}", project.id));
+        }
         outcome
     }
 
+    /// Takes the project's start lock in one statement: a free lock or one older than `START_LOCK_SECS` (a start that
+    /// died) is taken, a live one is not. `false`: another start holds it. A database error is an error, not "held".
+    fn take_start_lock(&self, project_id: &str) -> Result<bool> {
+        let stale = (chrono::Utc::now() - chrono::Duration::seconds(START_LOCK_SECS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let taken = self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE kv.v <= ?3", params![start_lock_key(project_id), cockpit_core::now(), stale])?;
+        Ok(taken == 1)
+    }
+
     /// Removes every worktree of the project (after a merge, say). One with uncommitted work is
-    /// kept and reported, unless `force`; so is one a session is working in right now.
+    /// kept and reported, unless `force`; so is one a session or an automation run is at work in right now (`force` never overrides that).
     pub fn cleanup(&self, config: &Config, id: &str, force: bool) -> Result<Cleanup> {
         let project = self.store.project_of(id)?;
         let workspaces = WorkspaceService::new(self.db, config.worktree_root());
@@ -739,10 +768,6 @@ impl<'a> WorkItemService<'a> {
             // The user's own worktree, picked up because the branch was checked out there: forgotten, never removed.
             if !workspaces.is_ours(&workspace)? {
                 workspaces.forget(&workspace)?;
-                continue;
-            }
-            if let Some(working) = workspaces.live_sessions(&workspace)?.into_iter().find(|s| s.state == SessionState::Working) {
-                out.kept.push(KeptWorktree { workspace, reason: format!("session \"{}\" is working in it", working.title.as_deref().unwrap_or(&working.id)) });
                 continue;
             }
             match workspaces.remove(&workspace.id, force) {
@@ -789,6 +814,13 @@ impl<'a> WorkItemService<'a> {
 struct IntentAsk {
     opening: Vec<String>,
     closing: String,
+}
+
+/// A start that dies leaves its lock; one this old is not a start in progress.
+const START_LOCK_SECS: i64 = 120;
+
+fn start_lock_key(project_id: &str) -> String {
+    format!("work_item_start:{project_id}")
 }
 
 fn db_text(db: &Db, sql: &str, id: &str) -> Result<Option<String>> {
@@ -857,8 +889,8 @@ pub(crate) mod tests {
         crate::exec::run_ok(Command::new("git").arg("-C").arg(dir).args(args)).unwrap()
     }
 
-    /// A clone whose origin looks like GitHub's `owner/name` (a bare repo under a `github.com` folder),
-    /// with `branches` pushed to origin and absent locally.
+    /// A clone whose origin is `git@github.com:owner/name.git`, served from a bare repo under a `github.com` folder by an ssh
+    /// stand-in (`core.sshCommand`), so nothing leaves the machine; `branches` are pushed to origin and absent locally.
     pub(crate) fn github_clone(dir: &Path, repo: &str, branches: &[&str]) -> PathBuf {
         let name = repo.split('/').next_back().unwrap();
         let work = dir.join(format!("{name}-tmp"));
@@ -868,7 +900,10 @@ pub(crate) mod tests {
         let bare = dir.join("github.com").join(format!("{repo}.git"));
         std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
         git(&clone, &["clone", "-q", "--bare", ".", &bare.to_string_lossy()]);
-        git(&clone, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        let shim = dir.join("ssh-shim.sh");
+        std::fs::write(&shim, "#!/bin/sh\n# The last argument is the command ssh would run on the host: run it where the repos are.\nfor command; do :; done\ncd \"$(dirname \"$0\")/github.com\" && eval \"$command\"\n").unwrap();
+        git(&clone, &["config", "core.sshCommand", &format!("sh {}", shim.display())]);
+        git(&clone, &["remote", "add", "origin", &format!("git@github.com:{repo}.git")]);
         for branch in branches {
             git(&clone, &["branch", branch]);
             git(&clone, &["push", "-q", "origin", branch]);
@@ -925,7 +960,9 @@ pub(crate) mod tests {
         let (_dir, db) = test_db();
         let svc = WorkItemService::new(&db);
         let url = "https://github.com/acme/web/pull/7";
-        let since = "2026-03-01T04:00:00Z";
+        let minutes_ago = |m: i64| (chrono::Utc::now() - chrono::Duration::minutes(m)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let since = minutes_ago(2);
+        let since = since.as_str();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotFollowed, "repository not linked");
         let repos = RepoService::new(&db);
         db.conn().unwrap().execute("INSERT INTO github_repos (repo, first_synced_at) VALUES ('acme/web', '2026-01-01T00:00:00Z')", []).unwrap();
@@ -935,7 +972,7 @@ pub(crate) mod tests {
         conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'test', 'completed', 'failure', 'failed', 1), ('pr7', 2, 'lint', 'completed', 'success', 'passed', 0), ('pr7', 3, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::NotReadYet, "the last sync started when the wait did: maybe the commit before the push");
 
-        repos.record_sync("acme/web", "2026-03-01T04:01:30Z", None).unwrap();
+        repos.record_sync("acme/web", &minutes_ago(1), None).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
         assert_eq!((outcome.clone(), outcome.news(url)), (ChecksOutcome::Running, None), "one check still runs");
         assert_eq!(svc.checks_outcome("acme/web", 8, since).unwrap(), ChecksOutcome::NotFollowed, "synced since, and not tracked");
@@ -1004,6 +1041,16 @@ pub(crate) mod tests {
 
         conn.execute("DELETE FROM pr_checks", []).unwrap();
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "no check reported yet");
+
+        // A pull request that never gets a check, or whose checks never finish, is not waited on for ever.
+        let long_ago = minutes_ago(20);
+        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::NoChecks);
+        assert!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap().news(url).unwrap().starts_with("No CI check was reported on https://github.com/acme/web/pull/7 in the 15 minutes"));
+        conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
+        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::Running, "twenty minutes is not long for a running check");
+        let stuck = svc.checks_outcome("acme/web", 7, &minutes_ago(7 * 60)).unwrap();
+        assert_eq!(stuck.news(url).as_deref(), Some("These CI checks of https://github.com/acme/web/pull/7 were still queued or running 6 hours after the wait began, so Agent Cockpit stops waiting: deploy. Confirm with `gh pr checks`."));
+        conn.execute("DELETE FROM pr_checks", []).unwrap();
 
         conn.execute("UPDATE work_items SET upstream_state = 'merged' WHERE id = 'pr7'", []).unwrap();
         let outcome = svc.checks_outcome("acme/web", 7, since).unwrap();
@@ -1130,7 +1177,7 @@ pub(crate) mod tests {
         let finished = svc.finish(&config, "pr7").unwrap();
         assert!(svc.list().unwrap().is_empty() && svc.list_archived().unwrap().iter().any(|w| w.id == "pr7"));
         assert_eq!((finished.removed.len(), finished.kept.len()), (0, 1));
-        assert!(finished.kept[0].reason.contains("is working in it"), "{}", finished.kept[0].reason);
+        assert!(finished.kept[0].reason.contains("(working) is in it"), "{}", finished.kept[0].reason);
         let notices = InboxService::new(&db).list(None, Some(InboxKind::Notice)).unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!((notices[0].work_item_id.as_deref(), notices[0].payload["source"].as_str()), (Some("pr7"), Some("work_item_cleanup")));
@@ -1373,6 +1420,18 @@ pub(crate) mod tests {
         assert!(cleaned.kept[0].reason.contains("uncommitted"));
         assert_eq!(svc.cleanup(&config, "pr7", true).unwrap().removed.len(), 1);
         assert!(!worktree.exists() && WorkspaceService::new(&db, config.worktree_root()).list(Some("pr7")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dead_start_does_not_lock_the_project_forever() {
+        let (_dir, db) = test_db();
+        let svc = WorkItemService::new(&db);
+        assert!(svc.take_start_lock("p1").unwrap());
+        assert!(!svc.take_start_lock("p1").unwrap(), "a start in progress holds it");
+        assert!(svc.take_start_lock("p2").unwrap(), "another project is free");
+        db.conn().unwrap().execute("UPDATE kv SET v = '2020-01-01T00:00:00Z' WHERE k = ?1", [start_lock_key("p1")]).unwrap();
+        assert!(svc.take_start_lock("p1").unwrap(), "a lock older than two minutes is a start that died");
+        assert!(!svc.take_start_lock("p1").unwrap());
     }
 
     #[test]

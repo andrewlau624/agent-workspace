@@ -2,6 +2,7 @@ use super::store::WorkspaceStore;
 use super::types::{CreateWorktree, WorkItemRef, Workspace};
 use crate::exec;
 use crate::repo_setup::RepoSetupService;
+use crate::workflows::store::RunStore;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::sessions::{Session, SessionService};
 use cockpit_core::types::{SessionOrigin, SessionState, WorkspaceKind};
@@ -51,13 +52,6 @@ pub fn branch_for(item: &WorkItemRef) -> String {
         None if words.is_empty() => format!("cockpit/{}", &item.id[..item.id.len().min(8)]),
         None => format!("cockpit/{words}"),
     }
-}
-
-/// `owner/name` from a GitHub remote URL (ssh or https).
-pub fn repo_slug(remote_url: &str) -> Option<String> {
-    let rest = remote_url.trim().split("github.com").nth(1)?;
-    let rest = rest.trim_start_matches([':', '/']).trim_end_matches('/').trim_end_matches(".git");
-    (rest.split('/').count() == 2).then(|| rest.to_owned())
 }
 
 /// The base a new branch starts from: origin's default branch, else `main`/`master`, else HEAD's branch.
@@ -156,21 +150,23 @@ impl<'a> WorkspaceService<'a> {
     /// archived; automation runs' own sessions left out. Most recently active first. Two agents
     /// must not edit one worktree, so whatever else would work in it defers to these.
     pub fn live_sessions(&self, workspace: &Workspace) -> Result<Vec<Session>> {
-        let ids: Vec<String> = {
-            let conn = self.store.db.conn()?;
-            let mut stmt = conn.prepare(
-                "SELECT id FROM sessions WHERE (workspace_id = ?1 OR (?2 IS NOT NULL AND cwd = ?2)) AND origin <> ?3 AND state NOT IN (?4, ?5) AND archived_at IS NULL ORDER BY updated_at DESC, id",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![workspace.id, workspace.path, SessionOrigin::Workflow, SessionState::Done, SessionState::Failed], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let sessions = SessionService::new(self.store.db);
-        ids.iter().map(|id| sessions.get(id)?.with_context(|| format!("session {id} disappeared"))).collect()
+        SessionService::new(self.store.db).open_in(&workspace.id, workspace.path.as_deref())
+    }
+
+    /// Why the worktree must stay now, when a session (any origin) or an automation run is at work in it.
+    pub fn in_use(&self, workspace: &Workspace) -> Result<Option<String>> {
+        if let Some(session) = SessionService::new(self.store.db).active_in(&workspace.id, workspace.path.as_deref())?.into_iter().next() {
+            return Ok(Some(format!("session \"{}\" ({}) is in it", session.title.as_deref().unwrap_or(&session.id), session.state)));
+        }
+        if let Some(run) = workspace.path.as_deref().map(|p| RunStore { db: self.store.db }.active_in(p)).transpose()?.and_then(|runs| runs.into_iter().next()) {
+            return Ok(Some(format!("automation \"{}\" has a run ({}) in it", run.workflow, run.status)));
+        }
+        Ok(None)
     }
 
     /// What `Workspace::repo` holds for a clone: `owner/name` of its GitHub origin, else its directory name.
     pub fn repo_label(repo_root: &Path) -> String {
-        git(repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| repo_slug(&u)).unwrap_or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        git(repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| cockpit_core::refs::github_remote(&u)).unwrap_or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
     /// Creates a worktree and records it, or returns the one the work item already has in this
@@ -302,6 +298,11 @@ impl<'a> WorkspaceService<'a> {
                 bail!("{} has uncommitted changes ({}{}); commit them or pass --force", path.display(), dirty.iter().take(5).cloned().collect::<Vec<_>>().join(", "), if dirty.len() > 5 { ", ..." } else { "" });
             }
             let (_, common) = main_checkout(&path)?;
+            // Last gate, right before git removes it (the status scan above can take a while, and an agent that starts
+            // meanwhile writes files that scan did not see). `force` overrides uncommitted work, never an agent at work.
+            if let Some(why) = self.in_use(&workspace)? {
+                bail!("{why}");
+            }
             // Our own check passed (or was overridden); --force lets git drop the provisioned untracked files.
             exec::run_ok(Command::new("git").arg("--git-dir").arg(&common).args(["worktree", "remove", "--force"]).arg(&path))?;
             // The repo's folder under the worktree root goes with its last worktree.
@@ -343,6 +344,8 @@ fn remove_if_empty(dir: &Path) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
     use crate::test_db;
+    use crate::scheduler::types::DueReason;
+    use crate::workflows::types::{RunStatus, WorkflowRun};
 
     pub(crate) fn temp_repo(dir: &Path) -> PathBuf {
         let repo = dir.join("repo");
@@ -370,9 +373,6 @@ pub(crate) mod tests {
         assert_eq!(slug("Fix: the  Login/redirect bug!"), "fix-the-login-redirect-bug");
         assert_eq!(branch_for(&WorkItemRef { id: "abc".into(), title: "Add CI".into(), number: Some(12) }), "cockpit/12-add-ci");
         assert_eq!(branch_for(&WorkItemRef { id: "abcdefghij".into(), title: "".into(), number: None }), "cockpit/abcdefgh");
-        assert_eq!(repo_slug("git@github.com:o/n.git").as_deref(), Some("o/n"));
-        assert_eq!(repo_slug("https://github.com/o/n").as_deref(), Some("o/n"));
-        assert_eq!(repo_slug("/tmp/x"), None);
     }
 
     #[test]
@@ -417,6 +417,44 @@ pub(crate) mod tests {
         assert!(svc.create(&CreateWorktree { repo_path: repo.clone(), work_item_id: Some("w2".into()), base: Some("no-such-branch".into()), ..Default::default() }).is_err());
         assert!(!dir.path().join("worktrees/repo").exists());
         assert!(repo.join("node_modules/pkg").exists(), "the shared node_modules must survive");
+    }
+
+    #[test]
+    fn a_worktree_an_agent_is_at_work_in_is_never_removed_even_forced() {
+        use cockpit_core::sessions::SessionSeen;
+        use cockpit_core::types::Harness;
+        let (dir, db) = test_db();
+        let repo = temp_repo(dir.path());
+        add_item(&db, "w1", "Fix login", Some(7));
+        let svc = WorkspaceService::new(&db, dir.path().join("worktrees"));
+        let ws = svc.create(&CreateWorktree { repo_path: repo, work_item_id: Some("w1".into()), ..Default::default() }).unwrap();
+        let path = PathBuf::from(ws.path.clone().unwrap());
+        let sessions = SessionService::new(&db);
+
+        // Waiting, background and an automation's own session count, not only a working chat of the user's.
+        for (id, origin, state) in [("asks", SessionOrigin::App, SessionState::Waiting), ("tasks", SessionOrigin::App, SessionState::Background), ("auto", SessionOrigin::Workflow, SessionState::Working)] {
+            sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin, state, cwd: None, transcript_path: None }).unwrap();
+            sessions.set_field(id, "workspace_id", Some(&ws.id)).unwrap();
+            let err = svc.remove(&ws.id, true).unwrap_err().to_string();
+            assert!(err.contains(id) && err.contains("is in it"), "{err}");
+            assert!(path.exists());
+            sessions.seen(&SessionSeen { id, harness: Harness::ClaudeCode, origin, state: SessionState::Idle, cwd: None, transcript_path: None }).unwrap();
+        }
+
+        // A run of an automation that is parked or going in the folder holds it too, before it has a session.
+        let run = |status: RunStatus| WorkflowRun {
+            id: "r1".into(), workflow: "fix".into(), reason: DueReason::Manual, status, pid: None, session_id: None, event_id: None, cwd: Some(ws.path.clone().unwrap()), output_tail: String::new(),
+            error: None, started_at: cockpit_core::now(), finished_at: None, scope_key: String::new(), work_item_id: None, outcome: None, summary: None, cost_usd: 0.0, turns: 0, inbox_item_id: None, stage: None,
+            published: None, failure: None, skipped_because: None,
+        };
+        let runs = RunStore { db: &db };
+        runs.insert(&run(RunStatus::Waiting)).unwrap();
+        assert!(svc.remove(&ws.id, true).unwrap_err().to_string().contains("automation \"fix\""));
+        runs.update(&run(RunStatus::Succeeded)).unwrap();
+
+        // Everything at rest: it goes.
+        svc.remove(&ws.id, false).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

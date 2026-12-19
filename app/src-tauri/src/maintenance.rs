@@ -1,5 +1,5 @@
 //! Retention for the tables that only ever grew (docs/audit/memory.md, "Database"): raw hook events,
-//! logged errors and GitHub's conditional-request cache. Run once a day by `background.rs`.
+//! logged errors, GitHub's conditional-request cache, turn timings and what `cockpit_ops::retention` prunes. Run once a day by `background.rs`.
 //! Deleted pages are reused by SQLite, so the database file stops growing once it has reached a
 //! steady state; nothing here rewrites the file.
 use chrono::{Duration, SecondsFormat, Utc};
@@ -23,6 +23,7 @@ pub struct Pruned {
     pub errors: usize,
     pub github_cache: usize,
     pub turn_timings: usize,
+    pub ops: cockpit_ops::retention::Pruned,
 }
 
 /// Timestamps are `cockpit_core::now()`: RFC3339 UTC text, which sorts as text.
@@ -38,7 +39,8 @@ pub fn prune(db: &Db) -> anyhow::Result<Pruned> {
     let has_cache: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'github_cache')", [], |r| r.get(0))?;
     let github_cache = if has_cache { conn.execute("DELETE FROM github_cache WHERE fetched_at < ?1", [days_ago(GITHUB_CACHE_DAYS)])? } else { 0 };
     let turn_timings = cockpit_agents::timing::TurnTimingService::new(db).prune(&days_ago(TIMING_DAYS))?;
-    Ok(Pruned { events, errors, github_cache, turn_timings })
+    let ops = cockpit_ops::retention::prune(db, Utc::now())?;
+    Ok(Pruned { events, errors, github_cache, turn_timings, ops })
 }
 
 #[cfg(test)]
@@ -51,8 +53,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("cockpit.db")).unwrap();
         cockpit_agents::init(&db).unwrap();
+        cockpit_ops::init(&db).unwrap();
         let conn = db.conn().unwrap();
-        conn.execute_batch("CREATE TABLE github_cache (url TEXT PRIMARY KEY, etag TEXT, body TEXT NOT NULL, poll_interval INTEGER, fetched_at TEXT NOT NULL)").unwrap();
         for (ts, name) in [(days_ago(EVENT_DAYS + 1), "old"), (days_ago(EVENT_DAYS - 1), "recent"), (cockpit_core::now(), "now")] {
             conn.execute("INSERT INTO events (ts, harness, session_id, name, payload) VALUES (?1, 'claude_code', 's', ?2, '{}')", [&ts, name]).unwrap();
             conn.execute("INSERT INTO github_cache (url, body, fetched_at) VALUES (?1, '{}', ?2)", [name, &ts]).unwrap();
@@ -65,7 +67,7 @@ mod tests {
             conn.execute("INSERT INTO errors (ts, origin, message) VALUES (?1, 'now', 'x')", [cockpit_core::now()]).unwrap();
         }
 
-        assert_eq!(prune(&db).unwrap(), Pruned { events: 1, errors: 11, github_cache: 2, turn_timings: 1 });
+        assert_eq!(prune(&db).unwrap(), Pruned { events: 1, errors: 11, github_cache: 2, turn_timings: 1, ops: Default::default() });
         let names = |sql: &str| -> Vec<String> { conn.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(names("SELECT name FROM events ORDER BY id"), ["recent", "now"]);
         assert_eq!(names("SELECT url FROM github_cache"), ["now"]);

@@ -64,10 +64,9 @@ pub(crate) fn range(cwd: &Path, base_ref: Option<&str>, reviewed: Option<&str>) 
     let origin_head = git(cwd, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok();
     let candidates = [base_ref.map(|b| format!("origin/{b}")), base_ref.map(str::to_owned), origin_head, Some("origin/main".into()), Some("origin/master".into()), Some("main".into()), Some("master".into())];
     let base = candidates.into_iter().flatten().find(|b| git_ok(cwd, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]));
-    let from = match base {
-        Some(base) => git(cwd, &["merge-base", &base, "HEAD"]).unwrap_or_else(|_| head.clone()),
-        None => head.clone(),
-    };
+    // No base is an error: diffing from HEAD would be an empty diff, reported as "No findings".
+    let base = base.with_context(|| format!("cannot tell what to review {branch} against: the pull request's base branch, origin's default branch, main and master are all missing in {}", cwd.display()))?;
+    let from = git(cwd, &["merge-base", &base, "HEAD"]).with_context(|| format!("no common ancestor of {base} and {branch}"))?;
     Ok(Range { from, incremental: false, head, branch })
 }
 
@@ -194,5 +193,23 @@ impl WorkflowService<'_> {
             return Some(Ok(()));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspaces::service::tests::temp_repo;
+
+    #[test]
+    fn a_branch_with_no_base_to_diff_from_is_an_error_not_an_empty_review() {
+        let dir = tempfile::tempdir().unwrap();
+        // The repo's only branch is `trunk`: no origin, no main or master.
+        let repo = temp_repo(dir.path());
+        let err = format!("{:#}", range(&repo, None, None).err().expect("no base to review against"));
+        assert!(err.contains("cannot tell what to review trunk against"), "{err}");
+        git(&repo, &["branch", "main"]).unwrap();
+        let found = range(&repo, None, None).unwrap();
+        assert_eq!((found.from.as_str(), found.incremental), (found.head.as_str(), false));
     }
 }

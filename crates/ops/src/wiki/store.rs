@@ -90,7 +90,7 @@ impl<'a> WikiStore<'a> {
     /// dropped from the table. Returns the dropped pages' `(slug, artifact id)`.
     pub fn replace_plan(&self, work_item_id: &str, plan: &[WikiPage]) -> Result<Vec<(String, Option<String>)>> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare("SELECT slug, artifact_id FROM wiki_pages WHERE work_item_id = ?1")?;
             let rows = stmt.query_map([work_item_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;

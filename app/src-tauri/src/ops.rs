@@ -460,7 +460,9 @@ pub async fn github_sync(db: State<'_, Db>) -> CmdResult<SyncReport> {
     blocking(move || {
         let config = Config::load().inspect_err(|e| {
             // A config.toml that cannot be read stops every sync: say so where the Repositories screen looks.
-            let _ = RepoService::new(&db).record_run(&cockpit_core::now(), None, Some(&format!("{e:#}")));
+            if let Err(recorded) = RepoService::new(&db).record_run(&cockpit_core::now(), None, Some(&format!("{e:#}"))) {
+                db.log_error("app.github_sync", &format!("could not record that the config failed ({e:#}): {recorded:#}"));
+            }
         })?;
         GithubService::new(&db, &GhCli, &config).sync(Utc::now())
     })

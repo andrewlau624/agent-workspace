@@ -35,7 +35,7 @@ fn today() -> NaiveDate {
 }
 
 /// Every step runs even if an earlier one failed; the failures are returned together.
-fn all(steps: Vec<(&str, anyhow::Result<()>)>) -> anyhow::Result<()> {
+pub(crate) fn all(steps: Vec<(&str, anyhow::Result<()>)>) -> anyhow::Result<()> {
     let errors: Vec<String> = steps.into_iter().filter_map(|(name, r)| r.err().map(|e| format!("{name}: {e:#}"))).collect();
     anyhow::ensure!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())

@@ -165,6 +165,21 @@ impl<'a> GithubService<'a> {
         }
     }
 
+    /// Every item of a list: page 1 keeps its plain path (in the usual pass it is the only request and answers 304),
+    /// then `&page=n` is read while a full page came back.
+    fn list_all(&self, path: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
+        let mut all = self.list(path, now)?;
+        let mut page = 1;
+        let mut last_len = all.len();
+        while last_len == PER_PAGE {
+            page += 1;
+            let more = self.list(&format!("{path}&page={page}"), now)?;
+            last_len = more.len();
+            all.extend(more);
+        }
+        Ok(all)
+    }
+
     /// A list sorted newest first by `created_at`, followed page by page while a full page still reaches back to
     /// `cutoff`. Page 1 keeps its plain path, so in the usual pass it is the only request and answers 304.
     fn list_back_to(&self, path: &str, cutoff: &str, now: DateTime<Utc>) -> Result<Vec<Value>> {
@@ -258,6 +273,22 @@ impl<'a> GithubService<'a> {
             closed_at: seen.closed_at.as_deref(), body: &seen.body, author: &seen.author, role,
         })?;
         if let Some(previous) = upserted.previous.filter(|p| *p != seen.state) {
+            // The state is stored already; what follows from the change must not be lost with it. If a step fails, the
+            // state goes back, so the next sync sees the same change and does it again (every step can be redone).
+            if let Err(e) = self.on_state_change(ctx, repo, &seen, &upserted.id, previous) {
+                let undone = self.store.set_upstream_state(&upserted.id, previous).and_then(|()| WorkItemStore { db: self.db }.recompute_status(&WorkItemStore { db: self.db }.project_of(&upserted.id)?));
+                if let Err(undo) = undone {
+                    self.db.log_error("github.sync", &format!("{repo}#{}: could not take back the state after a failed step ({undo:#}); the change is not retried", seen.number));
+                }
+                return Err(e);
+            }
+        }
+        Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
+    }
+
+    /// What a pull request or issue changing state sets off: the event, the project's status and, when its work is over,
+    /// the cleanup of its worktrees; or its return from the archive when it reopened.
+    fn on_state_change(&self, ctx: &RepoCtx, repo: &str, seen: &Seen, id: &str, previous: UpstreamState) -> Result<()> {
             let kind = match seen.state {
                 UpstreamState::Merged => GithubEventKind::Merged,
                 UpstreamState::Closed => GithubEventKind::Closed,
@@ -269,14 +300,14 @@ impl<'a> GithubService<'a> {
             let occurred_at = seen.closed_at.clone().filter(|_| seen.state != UpstreamState::Open).unwrap_or_else(|| seen.updated_at.clone());
             self.emit(ctx, NewGithubEvent {
                 key: format!("state:{repo}:{}:{}:{occurred_at}", seen.number, seen.state),
-                kind, repo: repo.to_owned(), number: Some(seen.number), work_item_id: Some(upserted.id.clone()), url: Some(seen.url.clone()), author: None,
+                kind, repo: repo.to_owned(), number: Some(seen.number), work_item_id: Some(id.to_owned()), url: Some(seen.url.clone()), author: None,
                 title: seen.title.clone(), body: String::new(), payload: json!({ "item_url": seen.url, "from": previous.to_string(), "to": seen.state.to_string() }), occurred_at,
             })?;
             let items = WorkItemStore { db: self.db };
-            let project = items.project_of(&upserted.id)?;
-            if project != upserted.id {
+            let project = items.project_of(&id)?;
+            if project != id {
                 // An attached issue or pull request is not a project: its own status is just GitHub's.
-                self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![upserted.id, seen.state])?;
+                self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![id, seen.state])?;
             }
             let before = items.get(&project)?.map(|p| p.status);
             items.recompute_status(&project)?;
@@ -293,13 +324,12 @@ impl<'a> GithubService<'a> {
             // A chat the chat tidy archived because this pull request was done is back at work (`ChatTidyService`); one the
             // user archived stays archived.
             if seen.is_pr && seen.state == UpstreamState::Open {
-                ChatTidyService::new(self.db, cockpit_core::paths::scratch()).restore_for_reopened(&upserted.id)?;
+                ChatTidyService::new(self.db, cockpit_core::paths::scratch()).restore_for_reopened(&id)?;
             }
             if seen.state != UpstreamState::Open {
-                self.store.replace_checks(&upserted.id, &[]).ok();
+                self.store.replace_checks(id, &[])?;
             }
-        }
-        Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
+        Ok(())
     }
 
     /// `pr_opened`, `issue_assigned` and `label_added`: each once per item (and per label), read
@@ -333,7 +363,7 @@ impl<'a> GithubService<'a> {
         let comment_cutoff = overlap.filter(|t| t.as_str() > since.as_str()).unwrap_or_else(|| since.clone());
         let mut items: HashMap<i64, Item> = HashMap::new();
         for (param, role) in [("creator", WorkItemRole::Author), ("assignee", WorkItemRole::Assignee)] {
-            for issue in self.list(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
+            for issue in self.list_all(&format!("repos/{repo}/issues?state=open&{param}={login}&sort=updated&direction=desc&per_page=100"), now)? {
                 let Some(seen) = Seen::from_issue(&issue) else { bail!("issue without a number in {repo}") };
                 let number = seen.number;
                 if !items.contains_key(&number) {
@@ -345,7 +375,7 @@ impl<'a> GithubService<'a> {
 
         // Every open pull request of the repo: the head of each tracked one, and the ones waiting for the user's review.
         let mut pulls: HashMap<i64, Value> = HashMap::new();
-        for pr in self.list(&format!("repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100"), now)? {
+        for pr in self.list_all(&format!("repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100"), now)? {
             let Some(seen) = Seen::from_pull(&pr) else { continue };
             let number = seen.number;
             let requested = pr["requested_reviewers"].as_array().is_some_and(|r| r.iter().any(|u| text(u, &["login"]).eq_ignore_ascii_case(login)));
@@ -590,12 +620,25 @@ impl<'a> GithubService<'a> {
                 let head_sha = pr["headRefOid"].as_str().map(str::to_owned);
                 let body = json!({ "decision": decision, "unresolved": unresolved, "draft": is_draft, "mergeable": mergeable, "merge_state": merge_state, "head_sha": head_sha }).to_string();
                 // The poll interval marks `fetched_at` as the freshness this row is trusted by, so it is kept current.
-                let _ = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) });
+                if let Err(e) = self.store.cache_put(&key, &CacheRow { etag: None, body, poll_interval: Some(REVIEW_STATE_TTL_SECS as u32), fetched_at: rfc3339(now) }) {
+                    self.fail(repo, number, &format!("could not keep the review state: {e:#}"));
+                }
                 Some(ReviewState { decision, unresolved, merge: Some(PrMerge { is_draft, mergeable, merge_state, head_sha }) })
             }
             // The review state may be old, the merge state is dropped: it is only worth something fresh.
-            Err(_) => cached.and_then(|row| parse(&row.body)).map(|state| ReviewState { merge: None, ..state }),
+            Err(e) => {
+                self.fail(repo, number, &format!("could not read the review state from GitHub: {e:#}"));
+                cached.and_then(|row| parse(&row.body)).map(|state| ReviewState { merge: None, ..state })
+            }
         }
+    }
+
+    /// A step of the pass for one pull request failed and the pass goes on without it: said in the report and in the
+    /// errors the attention feed shows, so the user is not left to guess why its merge state never arrives.
+    fn fail(&self, repo: &str, number: i64, why: &str) {
+        let message = format!("{repo}#{number}: {why}");
+        self.db.log_error("github.sync", &message);
+        self.report.borrow_mut().errors.push(message);
     }
 
     /// Makes an issue and the pull request that closes it one project: a pull request whose text
@@ -716,10 +759,56 @@ mod tests {
     }
 
     #[test]
+    fn a_review_state_github_could_not_give_is_reported() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        api.set_pull_request_graph("o/n", 9, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        let report = GithubService::new(&db, &api, &config()).sync(at("2026-02-01T00:00:00Z")).unwrap();
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].starts_with("o/n#5: could not read the review state from GitHub") && report.errors[0].contains("no GraphQL answer"), "{:?}", report.errors);
+        let logged: String = db.conn().unwrap().query_row("SELECT message FROM errors WHERE origin = 'github.sync'", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, report.errors[0]);
+    }
+
+    #[test]
+    fn open_pull_requests_past_the_first_page_are_read_too() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let mut page1: Vec<Value> = serde_json::from_str(&api.get(PULLS, None).unwrap().body).unwrap();
+        let theirs = page1[1].clone();
+        let other = |number: i64, reviewers: Value| {
+            let mut pr = theirs.clone();
+            pr["number"] = json!(number);
+            pr["html_url"] = json!(format!("https://github.com/o/n/pull/{number}"));
+            pr["requested_reviewers"] = reviewers;
+            pr
+        };
+        page1.truncate(1);
+        page1.extend((100..199).map(|n| other(n, json!([]))));
+        assert_eq!(page1.len(), PER_PAGE);
+        api.set(PULLS, json!(page1));
+        for number in [5, 300] {
+            api.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
+        api.set(&format!("{PULLS}&page=2"), json!([other(300, json!([{ "login": "me" }]))]));
+        api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [] }));
+        let svc = GithubService::new(&db, &api, &config());
+        let report = svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let role: Option<String> = db.conn().unwrap().query_row("SELECT role FROM work_items WHERE number = 300", [], |r| r.get(0)).unwrap();
+        assert_eq!(role.as_deref(), Some("review"), "a review request on page 2 is seen");
+    }
+
+    #[test]
     fn syncs_open_items_with_their_heads_and_uses_etags() {
         let (_dir, db) = test_db();
         let api = FakeGithub::default();
         seed(&api);
+        for number in [5, 9] {
+            api.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
         api.set("repos/o/n/commits/abc/check-runs?per_page=100", json!({ "check_runs": [
             { "id": 30, "name": "build", "status": "completed", "conclusion": "success", "html_url": "u30", "started_at": "2026-01-02T00:00:00Z", "completed_at": "2026-01-02T00:05:00Z", "app": { "slug": "github-actions" } }
         ] }));
@@ -745,7 +834,7 @@ mod tests {
         assert_eq!(items.pull_requests(&by(3).id).unwrap().iter().map(|p| p.number).collect::<Vec<_>>(), [Some(5)]);
 
         let second = svc.sync(at("2026-02-01T00:01:00Z")).unwrap();
-        assert_eq!(second.requests, first.requests - 1, "the reviews of #5 are not asked for again: neither its updated_at nor its head moved");
+        assert_eq!(second.requests, first.requests - 3, "the reviews of #5 and the GraphQL answers of both pull requests are not asked for again: nothing moved");
         assert!(!api.calls.borrow().iter().skip(first.requests).any(|(path, _)| path.contains("/reviews")));
         assert_eq!(second.not_modified, second.requests, "every repeat request must be a 304");
         assert_eq!((second.new_events, second.work_items), (0, 3));
@@ -761,6 +850,36 @@ mod tests {
         api.set(ISSUES, json!([pr5(), renamed]));
         svc.sync(at("2026-02-01T00:02:00Z")).unwrap();
         assert_eq!(items.get(&by(3).id).unwrap().unwrap().title, "Set up CI");
+    }
+
+    #[test]
+    fn a_failed_step_after_a_state_change_is_done_again_by_the_next_sync() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        let state_of_5 = || db.conn().unwrap().query_row("SELECT upstream_state FROM work_items WHERE number = 5", [], |r| r.get::<_, String>(0)).unwrap();
+        api.set(ISSUES, json!([issue3()]));
+        api.set(PULLS, json!([]));
+        let mut merged = pr5();
+        merged["state"] = json!("closed");
+        merged["closed_at"] = json!("2026-02-02T00:00:00Z");
+        merged["pull_request"] = json!({ "merged_at": "2026-02-02T00:00:00Z" });
+        api.set("repos/o/n/issues/5", merged);
+        api.set("repos/o/n/issues/9", json!({ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "user": { "login": "ann" }, "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "pull_request": {} }));
+
+        // The event cannot be written: the merge is not kept as done, so it is not lost.
+        db.conn().unwrap().execute("ALTER TABLE github_events RENAME TO github_events_gone", []).unwrap();
+        let report = svc.sync(at("2026-02-03T00:00:00Z")).unwrap();
+        assert!(report.errors.iter().any(|e| e.starts_with("o/n: ")), "{:?}", report.errors);
+        assert_eq!(state_of_5(), "open");
+
+        db.conn().unwrap().execute("ALTER TABLE github_events_gone RENAME TO github_events", []).unwrap();
+        let report = svc.sync(at("2026-02-03T00:01:00Z")).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(state_of_5(), "merged");
+        assert!(svc.events(None, 10).unwrap().iter().any(|e| e.kind == GithubEventKind::Merged && e.number == Some(5)));
     }
 
     #[test]
@@ -990,9 +1109,15 @@ mod tests {
                 }
                 self.0.get(path, etag)
             }
+            fn graphql(&self, query: &str, vars: &[(&str, String)]) -> Result<Value> {
+                self.0.graphql(query, vars)
+            }
         }
         let broken = OneBroken(FakeGithub::default());
         seed(&broken.0);
+        for number in [5, 9] {
+            broken.0.set_pull_request_graph("o/n", number, json!({ "reviewDecision": null, "reviewThreads": { "nodes": [] } }));
+        }
         let mut both = config();
         both.github.repos = vec!["gone/repo".into(), "o/n".into()];
         let report = GithubService::new(&db, &broken, &both).sync(at("2026-03-01T00:00:00Z")).unwrap();
@@ -1106,7 +1231,7 @@ mod tests {
         let items = WorkItemService::new(&db);
         let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
         assert_eq!(items.checks(&pr.id).unwrap().iter().map(|c| (c.name.as_str(), c.outcome)).collect::<Vec<_>>(), [("build", CheckOutcome::Unrecognized), ("lint", CheckOutcome::Passed)]);
-        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5").unwrap();
+        let news = items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap().news("https://github.com/o/n/pull/5").unwrap();
         assert_eq!(news, "The CI checks of https://github.com/o/n/pull/5 finished: 1 with a status Agent Cockpit does not recognise: build (completed surprise); 1 passed.");
     }
 
@@ -1125,11 +1250,11 @@ mod tests {
         let pr = items.list().unwrap().into_iter().find(|i| i.number == Some(5)).unwrap();
         let rows = |items: &WorkItemService| items.checks(&pr.id).unwrap().iter().map(|c| (c.name.clone(), c.status.clone(), c.outcome)).collect::<Vec<_>>();
         assert_eq!(rows(&items), [("build".into(), "completed".into(), CheckOutcome::Passed), ("buildkite".into(), "pending".into(), CheckOutcome::Running), ("jenkins".into(), "completed".into(), CheckOutcome::Passed), ("vercel".into(), "completed".into(), CheckOutcome::Failed)]);
-        assert_eq!(items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap(), ChecksOutcome::Running, "a pending status is a check still running");
+        assert_eq!(items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap(), ChecksOutcome::Running, "a pending status is a check still running");
 
         api.set("repos/o/n/commits/abc/status?per_page=100", json!({ "state": "failure", "total_count": 3, "statuses": [status(7, "vercel", "failure"), status(8, "buildkite", "success"), status(9, "jenkins", "success")] }));
         GithubService::new(&db, &api, &config()).sync(at("2026-03-01T01:00:00Z")).unwrap();
-        let news = items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap().news("https://github.com/o/n/pull/5");
+        let news = items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap().news("https://github.com/o/n/pull/5");
         assert_eq!(news.as_deref(), Some("The CI checks of https://github.com/o/n/pull/5 finished: 1 of 4 failed: vercel; 3 passed."));
     }
 
@@ -1144,7 +1269,7 @@ mod tests {
         let api = FakeGithub::default();
         seed(&api);
         let items = WorkItemService::new(&db);
-        let outcome = || items.checks_outcome("o/n", 5, "2026-02-01T00:00:00Z").unwrap();
+        let outcome = || items.checks_outcome_at("o/n", 5, "2026-02-28T23:59:00Z", at("2026-03-01T02:00:00Z")).unwrap();
         // The checks just finished, so the watch is still inside its wait for the merge state.
         let fresh = || {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

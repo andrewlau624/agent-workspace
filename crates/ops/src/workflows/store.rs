@@ -74,6 +74,14 @@ impl RunStore<'_> {
         Ok(rows)
     }
 
+    /// The runs going on in `cwd` (running, or parked and waiting to pick up there).
+    pub fn active_in(&self, cwd: &str) -> Result<Vec<WorkflowRun>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM workflow_runs WHERE cwd = ?1 AND status IN (?2, ?3) ORDER BY started_at DESC, rowid DESC"))?;
+        let rows = stmt.query_map(params![cwd, RunStatus::Running, RunStatus::Waiting], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// A project's runs, newest first.
     pub fn of_work_item(&self, work_item_id: &str, limit: u32) -> Result<Vec<WorkflowRun>> {
         let conn = self.db.conn()?;
@@ -180,6 +188,12 @@ impl EventStore<'_> {
         let mut stmt = conn.prepare(&format!("SELECT {EVENT_COLS} FROM automation_events e LEFT JOIN workflow_runs r ON r.id = e.run_id WHERE e.workflow = ?1 ORDER BY e.occurred_at DESC, e.rowid DESC LIMIT ?2"))?;
         let rows = stmt.query_map(params![workflow, limit], event_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Removes the log rows of connector checks that failed before `before` (one per failed check, never tied to a
+    /// run). What became of events that started a run stays. Returns how many went.
+    pub fn prune_failed_checks(&self, before: &str) -> Result<usize> {
+        Ok(self.db.conn()?.execute("DELETE FROM automation_events WHERE reason = ?1 AND run_id IS NULL AND session_id IS NULL AND occurred_at < ?2", params![EventReason::CheckFailed, before])?)
     }
 
     pub fn of_run(&self, run_id: &str) -> Result<Option<AutomationEvent>> {

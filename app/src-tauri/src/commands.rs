@@ -190,8 +190,8 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
     // A project's OpenCode folders likewise; each is kept while a live session still works in it.
     if archived {
         let cwds: Vec<String> = match kind {
-            Archivable::Session => cockpit_core::sessions::SessionService::new(&db).get(&id).ok().flatten().filter(|s| s.harness == cockpit_core::types::Harness::Opencode).and_then(|s| s.cwd).into_iter().collect(),
-            Archivable::WorkItem => opencode_folders_of(&db, &id).unwrap_or_default(),
+            Archivable::Session => shape(cockpit_core::sessions::SessionService::new(&db).get(&id))?.filter(|s| s.harness == cockpit_core::types::Harness::Opencode).and_then(|s| s.cwd).into_iter().collect(),
+            Archivable::WorkItem => shape(opencode_folders_of(&db, &id))?,
         };
         for cwd in cwds {
             if let Err(e) = cockpit_agents::service::release_opencode_mcp(&db, std::path::Path::new(&cwd), None).await {

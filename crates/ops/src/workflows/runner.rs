@@ -36,6 +36,12 @@ impl CliAgentRunner {
     /// overshot by one turn); with `--resume`, `total_cost_usd` is the session's total so far, not
     /// this call's, and the budget is compared against that total.
     fn claude(&self, req: &AgentRequest) -> Result<AgentOutcome> {
+        // `claude --resume` of a conversation it does not have prints a plain-text line and exits: no JSON to read. The
+        // conversation is a transcript file under the project folder of the working directory, so look for that instead.
+        if req.resume && !claude_transcript(&req.cwd, &req.session_id).is_file() {
+            let error = format!("no Claude Code conversation {} for {}", req.session_id, req.cwd.display());
+            return Ok(AgentOutcome { success: false, session_id: Some(req.session_id.clone()), error: Some(error), conversation_missing: true, ..Default::default() });
+        }
         let mut cmd = Command::new("claude");
         // The prompt goes in on stdin: as an argument, a prompt starting with `-` is read as a flag.
         cmd.args(["-p", "--output-format", "json", if req.resume { "--resume" } else { "--session-id" }, &req.session_id, "--permission-mode", req.permission_mode.claude_flag()]);
@@ -106,6 +112,15 @@ impl CliAgentRunner {
     }
 }
 
+/// Where Claude Code keeps a conversation: `<projects>/<cwd with every non-alphanumeric char as '-'>/<id>.jsonl`, the
+/// projects folder being `$COCKPIT_CLAUDE_PROJECTS` or `~/.claude/projects` (`cockpit_agents` reads the same place).
+fn claude_transcript(cwd: &std::path::Path, session_id: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("COCKPIT_CLAUDE_PROJECTS").map(std::path::PathBuf::from).unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".claude").join("projects"));
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let slug: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    root.join(slug).join(format!("{session_id}.jsonl"))
+}
+
 /// What `claude -p --output-format json` answered (`reply`, the SDK's result message), as an outcome.
 fn claude_outcome(reply: &serde_json::Value, exited_ok: bool, session_id: &str) -> AgentOutcome {
     let failed = reply["is_error"].as_bool().unwrap_or(false) || !exited_ok;
@@ -123,6 +138,7 @@ fn claude_outcome(reply: &serde_json::Value, exited_ok: bool, session_id: &str) 
         budget_exceeded: subtype == "error_max_budget_usd",
         // The HTTP status of the API error that ended the run (`SDKResultMessage.api_error_status`).
         rate_limited: failed && reply["api_error_status"].as_u64() == Some(429),
+        conversation_missing: false,
     }
 }
 
