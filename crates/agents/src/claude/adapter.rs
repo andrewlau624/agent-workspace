@@ -16,6 +16,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, Weak};
 use tokio::sync::mpsc;
 use tokio::sync::broadcast;
@@ -33,7 +34,7 @@ pub struct ClaudeAdapter {
     live: Arc<Mutex<HashSet<SessionId>>>,
     /// Everyone who called `subscribe`. One pump task translates the sidecar's events once and hands each result to all
     /// of them, so what changes the shared `live` set (a sidecar exit closing every session) is seen by every stream.
-    subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>,
+    subscribers: Subscribers,
     pump: Once,
     reopen: Option<ReopenParams>,
     /// Where session rows record their transcript path; without it every lookup scans the project folders.
@@ -447,8 +448,7 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
 }
 
 /// Translates the sidecar's events once and hands the result to every subscriber, until the sidecar is gone.
-/// A subscriber's channel is unbounded: a `Closed` that a slow reader lost would leave its session `working` for good.
-async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live: Arc<Mutex<HashSet<SessionId>>>, subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>, db: Option<Db>) {
+async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live: Arc<Mutex<HashSet<SessionId>>>, subscribers: Subscribers, db: Option<Db>) {
     loop {
         let events = match raw.recv().await {
             Ok(raw) => translate(&raw, &live),
@@ -460,13 +460,71 @@ async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live:
             },
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        deliver(&subscribers, &events);
+        deliver(&subscribers, &events, db.as_ref());
+    }
+}
+
+/// Everyone who called `subscribe`.
+type Subscribers = Arc<Mutex<Vec<Subscriber>>>;
+
+/// How many events a subscriber that is not reading may have waiting before the ones that may be lost are dropped.
+const SUBSCRIBER_BACKLOG: usize = 1024;
+
+/// One subscriber's channel. It never refuses a `Closed` or a `StateChanged` (a `Closed` that a slow reader lost would
+/// leave its session `working` for good, and the two are small and only as many as the sessions change); every other
+/// event waits only while fewer than `SUBSCRIBER_BACKLOG` of them are queued, else it is dropped, and the reader
+/// catches up on messages and prompts the way it does after a lagging pump (`messages`, the next resync).
+struct Subscriber {
+    tx: mpsc::UnboundedSender<AgentEvent>,
+    /// Droppable events sent and not yet read.
+    queued: Arc<AtomicUsize>,
+    /// Whether the last droppable event was dropped, so one drop episode is logged once.
+    dropping: bool,
+}
+
+/// Whether the subscriber must get this event whatever it has queued.
+fn guaranteed(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::Closed { .. } | AgentEvent::StateChanged { .. })
+}
+
+impl Subscriber {
+    fn new() -> (Self, BoxStream<'static, AgentEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let read = queued.clone();
+        let stream = UnboundedReceiverStream::new(rx)
+            .inspect(move |event| {
+                if !guaranteed(event) {
+                    read.fetch_sub(1, Ordering::SeqCst);
+                }
+            })
+            .boxed();
+        (Subscriber { tx, queued, dropping: false }, stream)
+    }
+
+    /// `false`: the stream was dropped and nobody is left to tell.
+    fn send(&mut self, event: &AgentEvent, db: Option<&Db>) -> bool {
+        if guaranteed(event) {
+            return self.tx.send(event.clone()).is_ok();
+        }
+        if self.queued.load(Ordering::SeqCst) >= SUBSCRIBER_BACKLOG {
+            if !self.dropping {
+                self.dropping = true;
+                if let Some(db) = db {
+                    db.log_error("agents.sidecar.subscriber", &format!("a subscriber is {SUBSCRIBER_BACKLOG} events behind; dropping what it can catch up on until it reads"));
+                }
+            }
+            return !self.tx.is_closed();
+        }
+        self.dropping = false;
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        self.tx.send(event.clone()).is_ok()
     }
 }
 
 /// Hands events to every subscriber; one whose stream was dropped has nobody to tell and is forgotten.
-fn deliver(subscribers: &Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>, events: &[AgentEvent]) {
-    subscribers.lock().unwrap().retain(|tx| events.iter().all(|event| tx.send(event.clone()).is_ok()));
+fn deliver(subscribers: &Mutex<Vec<Subscriber>>, events: &[AgentEvent], db: Option<&Db>) {
+    subscribers.lock().unwrap().retain_mut(|subscriber| events.iter().all(|event| subscriber.send(event, db)));
 }
 
 /// After lost events: the state and running tasks of every session the sidecar hosts, and a `Lost`
@@ -661,12 +719,12 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn subscribe(&self) -> BoxStream<'static, AgentEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.subscribers.lock().unwrap().push(tx);
+        let (subscriber, stream) = Subscriber::new();
+        self.subscribers.lock().unwrap().push(subscriber);
         self.pump.call_once(|| {
             tokio::spawn(pump(self.sidecar.subscribe(), Arc::downgrade(&self.sidecar), self.live.clone(), self.subscribers.clone(), self.sessions.clone()));
         });
-        UnboundedReceiverStream::new(rx).boxed()
+        stream
     }
 
     async fn start(&self, dir: &Path, prompt: &str, opts: StartOpts) -> Result<SessionId> {
@@ -708,7 +766,7 @@ impl AgentAdapter for ClaudeAdapter {
         // what clears it (the same close as a resync that finds it gone).
         if answer.get("interrupted").and_then(Value::as_bool) != Some(true) && self.live.lock().unwrap().remove(id) {
             let lost = AgentEvent::Closed { session_id: id.clone(), harness: Harness::ClaudeCode, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new(), decode_errors: Vec::new() };
-            deliver(&self.subscribers, &[lost]);
+            deliver(&self.subscribers, &[lost], self.sessions.as_ref());
         }
         Ok(())
     }
@@ -725,6 +783,29 @@ mod tests {
     use super::*;
     use crate::types::Block;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_subscriber_that_is_not_reading_holds_a_bounded_backlog_and_still_gets_every_close() {
+        let subscribers: Subscribers = Arc::default();
+        let (subscriber, mut stream) = Subscriber::new();
+        subscribers.lock().unwrap().push(subscriber);
+        let cancelled = |n: usize| AgentEvent::RequestCancelled { session_id: "s".into(), request_id: format!("r{n}") };
+        for n in 0..SUBSCRIBER_BACKLOG * 3 {
+            deliver(&subscribers, &[cancelled(n)], None);
+        }
+        let closed = AgentEvent::Closed { session_id: "s".into(), harness: Harness::ClaudeCode, reason: crate::lifecycle::CloseReason::SidecarExit, state: None, error: None, queue: Vec::new(), tasks: Vec::new(), decode_errors: Vec::new() };
+        deliver(&subscribers, &[closed], None);
+        assert_eq!(subscribers.lock().unwrap().len(), 1, "a reader that is merely slow stays subscribed");
+        let mut read = Vec::new();
+        while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(20), stream.next()).await {
+            read.push(event);
+        }
+        assert_eq!(read.len(), SUBSCRIBER_BACKLOG + 1, "the backlog and the close, nothing more");
+        assert!(matches!(read.last(), Some(AgentEvent::Closed { .. })));
+        // Once it has read, it gets everything again.
+        deliver(&subscribers, &[cancelled(0)], None);
+        assert!(matches!(stream.next().await, Some(AgentEvent::RequestCancelled { .. })));
+    }
 
     fn adapter_with_fake() -> (ClaudeAdapter, super::super::sidecar::testing::FakePeer, tempfile::TempDir) {
         let (sidecar, peer) = fake_sidecar(|method, params| match method {
