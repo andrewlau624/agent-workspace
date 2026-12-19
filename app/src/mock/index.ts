@@ -329,6 +329,10 @@ const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now
 const archivedByRule = new Map<string, ArchiveReason>([["ses-deps", "merged_untouched"], ["ses-spike", "finished_stale"]]);
 const hiddenRecents: Record<string, string> = {};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
+const archivedRow = (x: Session): Session => {
+  const reason = archivedByRule.get(x.id) ?? null;
+  return { ...x, archive: { at: archived.get(`session:${x.id}`) ?? nowIso(), by: reason ? ("rule" as const) : ("user" as const), reason } };
+};
 
 const liveMock = createLiveMock({
   id,
@@ -368,7 +372,10 @@ export const mock: Backend = {
   appInfo: () => delay({ version: "0.1.0", cockpit_home: "(mock data)", db_path: "(mock data)" }),
 
   sessionsList: (s) => delay(state.sessions.filter((x) => (!s || x.state === s) && live("session", x.id) && (!x.work_item_id || live("item", x.work_item_id))).sort((a, b) => b.updated_at.localeCompare(a.updated_at))),
-  sessionsGet: (sid) => delay(state.sessions.find((x) => x.id === sid) ?? null),
+  sessionsGet: (sid) => {
+    const row = state.sessions.find((x) => x.id === sid);
+    return delay(row ? (live("session", sid) ? row : archivedRow(row)) : null);
+  },
   inboxList: (s, kind) => delay(state.inbox.filter((x) => (!s || x.state === s) && (!kind || x.kind === kind)).sort((a, b) => a.created_at.localeCompare(b.created_at))),
   inboxAnswer: async (iid, answer, note) => {
     const item = need(state.inbox.find((x) => x.id === iid && x.state === "open"), `open inbox item ${iid}`);
@@ -837,10 +844,7 @@ export const mock: Backend = {
     delay(
       state.sessions
         .filter((x) => !live("session", x.id))
-        .map((x) => {
-          const reason = archivedByRule.get(x.id) ?? null;
-          return { ...x, archive: { at: archived.get(`session:${x.id}`) ?? nowIso(), by: reason ? ("rule" as const) : ("user" as const), reason } };
-        }),
+        .map(archivedRow),
     ),
   archiveSet: async (kind, id, on) => {
     archivedByRule.delete(id);
