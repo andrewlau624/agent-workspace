@@ -31,9 +31,6 @@ const CHECKS_NEWS_TEXT: &str = "News about the CI checks you are watching (see t
 const UNFINISHED_TOOL_TAIL: u64 = 256 * 1024;
 /// A child left `Starting` this long was being started by a process that is gone.
 const STALE_START_MINUTES: i64 = 10;
-/// `claim_retry` takes a retry that is due at the instant it is given. "Resume now" takes one that is not due yet, so it
-/// asks as of this far ahead, which is past any backoff.
-const RETRY_HORIZON: chrono::Duration = chrono::Duration::days(365);
 /// How much of a child's last message its parent is told.
 const CHILD_RESULT_CHARS: usize = 1500;
 
@@ -169,8 +166,13 @@ impl AgentService {
     pub async fn retry_now(&self, id: &str) -> Result<Session> {
         SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))?;
         // Taken the way the retry pass takes it, so a click that races the pass (or a second click) resumes the session once.
-        anyhow::ensure!(SessionLifecycle::new(&self.db).claim_retry(id, chrono::Utc::now() + RETRY_HORIZON)?, "session {id} has no retry pending");
-        self.resume_turn(id).await?;
+        let lifecycle = SessionLifecycle::new(&self.db);
+        let retry_at = lifecycle.claim_pending_retry(id)?.with_context(|| format!("session {id} has no retry pending"))?;
+        // A resume that fails leaves the retry as it was, for the next pass or click.
+        if let Err(e) = self.resume_turn(id).await {
+            lifecycle.restore_retry(id, &retry_at)?;
+            return Err(e);
+        }
         SessionService::new(&self.db).get(id)?.with_context(|| format!("no session {id}"))
     }
 
@@ -506,6 +508,18 @@ mod tests {
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} {b:?}");
         assert_eq!(next(&mut peer, "send").await["sessionId"], "waiting");
         assert!(peer.requests.try_recv().is_err(), "one resume, not two");
+    }
+
+    #[tokio::test]
+    async fn resume_now_that_fails_puts_the_retry_back() {
+        let (service, _peer, _dir, db) = service();
+        // No transcript: the resume cannot be sent.
+        put(&db, "nolog", SessionOrigin::App, SessionState::Idle);
+        SessionLifecycle::new(&db).stop("nolog", &Stop { cause: cockpit_core::types::StopCause::TurnFailed, detail: None, retry: cockpit_core::lifecycle::Retry::Backoff }).unwrap();
+        let before = row(&db, "nolog").stop.unwrap().retry_at;
+        assert!(before.is_some());
+        assert!(service.retry_now("nolog").await.is_err());
+        assert_eq!(row(&db, "nolog").stop.unwrap().retry_at, before);
     }
 
     #[tokio::test]

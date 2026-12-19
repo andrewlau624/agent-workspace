@@ -221,6 +221,24 @@ impl<'a> SessionLifecycle<'a> {
         Ok(n == 1)
     }
 
+    /// Takes the session's pending retry whether or not it is due ("Resume now"), so that only one caller resumes it.
+    /// Returns the time it was set for, to put back with `restore_retry` when the resume fails; `None`: none pending
+    /// (or another caller took it).
+    pub fn claim_pending_retry(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.db.conn()?;
+        let pending: Option<String> = conn.query_row("SELECT retry_at FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let Some(pending) = pending else { return Ok(None) };
+        let n = conn.execute("UPDATE sessions SET retry_at = NULL WHERE id = ?1 AND retry_at = ?2", params![id, pending])?;
+        Ok((n == 1).then_some(pending))
+    }
+
+    /// Puts back a retry taken by `claim_pending_retry` whose resume failed. Does nothing for a session that has a retry
+    /// again or no stop to retry.
+    pub fn restore_retry(&self, id: &str, retry_at: &str) -> Result<()> {
+        self.db.conn()?.execute("UPDATE sessions SET retry_at = ?2 WHERE id = ?1 AND retry_at IS NULL AND stop_cause IS NOT NULL", params![id, retry_at])?;
+        Ok(())
+    }
+
     /// Sessions whose retry is due at `now`, oldest stop first. Archived sessions are not retried.
     pub fn due(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
         let conn = self.db.conn()?;
@@ -361,6 +379,11 @@ mod tests {
         // Due retries, claimed once; a session at work again has none pending.
         assert_eq!(life.due(at("2026-12-08T10:00:45Z")).unwrap(), ["failed", "quit"]);
         assert!(life.claim_retry("quit", now).unwrap() && !life.claim_retry("quit", now).unwrap());
+        // "Resume now" takes a retry that is not due yet, once, and can put it back.
+        assert_eq!(life.claim_pending_retry("failed").unwrap().as_deref(), Some("2026-12-08T10:00:30Z"));
+        assert_eq!(life.claim_pending_retry("failed").unwrap(), None);
+        life.restore_retry("failed", "2026-12-08T10:00:30Z").unwrap();
+        assert_eq!(sessions.get("failed").unwrap().unwrap().stop.unwrap().retry_at.as_deref(), Some("2026-12-08T10:00:30Z"));
         put(&db, "failed", SessionState::Working);
         assert!(life.due(at("2026-12-09T00:00:00Z")).unwrap().iter().all(|id| id != "failed"));
         life.acknowledge("limited").unwrap();
