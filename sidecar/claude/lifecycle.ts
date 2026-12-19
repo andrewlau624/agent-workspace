@@ -137,6 +137,16 @@ export function restingState(s: Tracked): SessionState {
   return runningTasks(s).length > 0 ? "background" : "idle";
 }
 
+/** Nothing runs: idle, or a turn that failed. Background work is not rest. */
+export function atRest(s: Tracked): boolean {
+  return s.state === "idle" || s.state === "failed";
+}
+
+/** Closing the process loses nothing: at rest, nothing queued, no task that closing would kill. */
+export function canHibernate(s: Tracked): boolean {
+  return atRest(s) && !s.busy && s.queue.length === 0 && runningTasks(s).length === 0;
+}
+
 /** Notes what an SDK message says about how the turn is going (a failed response, a rate limit). */
 export function noteSignal(s: Tracked, message: Json): void {
   if (message.type === "assistant" && typeof message.error === "string" && message.parent_tool_use_id == null) s.turn.assistantError = message.error;

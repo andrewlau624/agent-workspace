@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type QueuedItem, type Tracked, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
+import { type QueuedItem, type Tracked, canHibernate, closedEvent, newTurnSignals, nextAfterTurn, noteSignal, restingState, runningTasks, startOwnTurn, startTurn, trackTask, turnFailure } from "./lifecycle.ts";
 
 function session(): Tracked {
   return { sessionId: "s1", state: "working", busy: true, queue: [], holdQueue: false, tasks: new Map(), background: new Map(), turn: newTurnSignals() };
@@ -115,5 +115,24 @@ describe("how a turn failed", () => {
     startTurn(s);
     s.turn.interrupted = true;
     expect(turnFailure({ subtype: "error_during_execution" }, s)).toMatchObject({ rateLimited: false, assistantError: null, interrupted: true });
+  });
+});
+
+describe("hibernation", () => {
+  test("only a session that is at rest with nothing queued and no task is closed for being idle", () => {
+    const s = session();
+    s.state = "idle";
+    s.busy = false;
+    expect(canHibernate(s)).toBe(true);
+    s.queue.push(queued("q1", "also lint"));
+    expect(canHibernate(s)).toBe(false);
+    s.queue.length = 0;
+    trackTask(s, started("b1", "make ci-local"), "2026-12-08T10:00:00Z");
+    expect(canHibernate(s)).toBe(false);
+    s.tasks.clear();
+    s.state = "failed";
+    expect(canHibernate(s)).toBe(true);
+    s.state = "background";
+    expect(canHibernate(s)).toBe(false);
   });
 });
