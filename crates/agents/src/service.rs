@@ -1192,6 +1192,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_models_again_writes_nothing() {
+        let (sidecar, _peer) = fake_sidecar(|method, _| match method {
+            "models" => Ok(json!({ "source": "live", "models": [{"value": "sonnet", "displayName": "Sonnet", "resolvedModel": "claude-sonnet-5"}] })),
+            _ => Ok(json!({ "ok": true })),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        crate::init(&db).unwrap();
+        let claude = ClaudeAdapter::new(dir.path().join("projects"), sidecar);
+        let service = AgentService::new(db.clone(), Arc::new(crate::launch::testing::FixedProjects::default()), Some(Arc::new(claude)), vec![]);
+        service.models().await.unwrap();
+        let before = cockpit_core::changes::versions(&db.conn().unwrap()).unwrap();
+        service.models().await.unwrap();
+        assert_eq!(cockpit_core::changes::changed(&before, &cockpit_core::changes::versions(&db.conn().unwrap()).unwrap()), Vec::<String>::new(), "a read that changes nothing must not bump a topic, or every view refetches in a loop");
+    }
+
+    #[tokio::test]
     async fn model_and_mode_apply_live_or_on_the_next_reopen_and_the_inspector_follows() {
         let (sidecar, mut peer) = fake_sidecar(|method, params| match method {
             "start" => Ok(json!({ "sessionId": "s1" })),

@@ -126,6 +126,23 @@ mod tests {
         (dir, db)
     }
 
+    #[test]
+    fn listing_the_same_aliases_and_prices_again_writes_nothing() {
+        let (_dir, db) = db();
+        let svc = ModelFactsService::new(&db);
+        let prices = [("opencode-go/kimi-k3".to_string(), ListPrice { input_per_m: 0.5, output_per_m: 2.0 })];
+        let aliases = [("sonnet".to_string(), "claude-sonnet-5".to_string())];
+        svc.set_list_prices(Harness::Opencode, &prices).unwrap();
+        svc.record_aliases(Harness::ClaudeCode, &aliases).unwrap();
+        let before = cockpit_core::changes::versions(&db.conn().unwrap()).unwrap();
+        svc.set_list_prices(Harness::Opencode, &prices).unwrap();
+        svc.record_aliases(Harness::ClaudeCode, &aliases).unwrap();
+        assert_eq!(cockpit_core::changes::changed(&before, &cockpit_core::changes::versions(&db.conn().unwrap()).unwrap()), Vec::<String>::new());
+        svc.record_aliases(Harness::ClaudeCode, &[("sonnet".into(), "claude-sonnet-6".into())]).unwrap();
+        assert_eq!(svc.claude_models().unwrap(), ["sonnet"]);
+        assert_eq!(store::aliases(&db).unwrap()[0].2, "claude-sonnet-6", "a changed resolution is still stored");
+    }
+
     fn turn(model: &str, output: u64, cost: Option<f64>, timed: u64, ms: Option<u64>) -> ModelTurn {
         ModelTurn { model: model.into(), input_tokens: 1000, output_tokens: output, cost_usd: cost, timed_output_tokens: timed, generation_ms: ms, ..Default::default() }
     }

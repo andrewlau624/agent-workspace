@@ -261,7 +261,7 @@ function AboutSection() {
 /** `repo`: a repository to link, named by the remedy that opened Repositories ("Link repository"). */
 export function SettingsView({ section = "new", repo }: { section?: string; repo?: string }) {
   const [look, setLook] = useState(appearance);
-  const models = useQuery(() => api.modelsList(), []);
+  const models = useQuery(() => api.modelsList(), [], undefined, []);
   const app = useApp();
   const launch = useQuery(() => api.launchDefaults("claude_code"), []);
   const start = { model: launch.data?.model ?? null, mode: launch.data?.permission_mode ?? null };

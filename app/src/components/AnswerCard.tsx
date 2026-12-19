@@ -196,7 +196,7 @@ function RunAsMenu({ item, parent, value, onPick }: { item: InboxItem; parent: H
 /** The models of one harness, with what each was measured at (the composer's list for Claude Code). */
 function useHarnessModels(harness: Harness): { models: { value: string; label: string; hint: string | null }[]; error: string | null } {
   const facts = useQuery(() => api.modelFacts(), [], "model-facts").data;
-  const query = useQuery(() => (harness === "claude_code" ? api.modelsList() : harness === "codex" ? api.codexModels() : api.opencodeModels().then((ids) => ids.map((value) => ({ value, display_name: "", resolved_model: null as string | null })))), [harness]);
+  const query = useQuery(() => (harness === "claude_code" ? api.modelsList() : harness === "codex" ? api.codexModels() : api.opencodeModels().then((ids) => ids.map((value) => ({ value, display_name: "", resolved_model: null as string | null })))), [harness], undefined, []);
   const listed = query.data ?? [];
   const models = listed
     .filter((m) => m.value !== "default")

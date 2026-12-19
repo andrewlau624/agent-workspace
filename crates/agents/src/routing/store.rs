@@ -59,7 +59,15 @@ pub fn turn_totals(db: &Db) -> Result<Vec<TurnTotals>> {
 }
 
 /// Replaces a harness's list prices with `prices` (a provider that dropped a model drops its price).
+/// The same list again writes nothing: this runs on every model list, and a write bumps the table's change topic.
 pub fn set_prices(db: &Db, harness: Harness, prices: &[(String, ListPrice)]) -> Result<()> {
+    let mut stored: Vec<(String, ListPrice)> = self::prices(db)?.into_iter().filter(|(h, _, _)| *h == harness).map(|(_, model, price)| (model, price)).collect();
+    let mut wanted = prices.to_vec();
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    wanted.sort_by(|a, b| a.0.cmp(&b.0));
+    if stored == wanted {
+        return Ok(());
+    }
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM model_prices WHERE harness = ?1", [harness])?;
@@ -78,12 +86,13 @@ pub fn prices(db: &Db) -> Result<Vec<(Harness, String, ListPrice)>> {
     Ok(rows)
 }
 
+/// A name that still resolves to the same model is not written: a write bumps the table's change topic, and this runs on every model list.
 pub fn set_aliases(db: &Db, harness: Harness, aliases: &[(String, String)]) -> Result<()> {
     let conn = db.conn()?;
     let now = cockpit_core::now();
     for (alias, model) in aliases {
         conn.execute(
-            "INSERT INTO model_aliases (harness, alias, model, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(harness, alias) DO UPDATE SET model = excluded.model, updated_at = excluded.updated_at",
+            "INSERT INTO model_aliases (harness, alias, model, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(harness, alias) DO UPDATE SET model = excluded.model, updated_at = excluded.updated_at WHERE model IS NOT excluded.model",
             params![harness, alias, model, now],
         )?;
     }

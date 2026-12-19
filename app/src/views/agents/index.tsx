@@ -127,8 +127,8 @@ function ProfileEditor({ entry, list }: { entry: ProfileEntry; list: ProfileEntr
   const [confirmDelete, setConfirmDelete] = useState(false);
   // The connector list runs `claude mcp list` (seconds): only once the section is opened.
   const [showConnectors, setShowConnectors] = useState(false);
-  const models = useQuery(() => api.modelsList(), []);
-  const ocModels = useQuery(() => (draft.harness === "opencode" ? api.opencodeModels() : Promise.resolve([] as string[])), [draft.harness]);
+  const models = useQuery(() => api.modelsList(), [], undefined, []);
+  const ocModels = useQuery(() => (draft.harness === "opencode" ? api.opencodeModels() : Promise.resolve([] as string[])), [draft.harness], undefined, []);
   const codexModels = useQuery(() => (draft.harness === "codex" ? api.codexModels() : Promise.resolve([] as ModelInfo[])), [draft.harness]);
   const [dirty, setDirty] = useState(false);
   const set = <K extends keyof ProfileInput>(key: K, value: ProfileInput[K]) => {
