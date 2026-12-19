@@ -11,6 +11,9 @@ use std::process::Command;
 
 /// `kv` key holding the state of the last whole sync: `{ at, login, error, failing_since }`.
 const SYNC_STATE: &str = "github.sync";
+/// kv key of when `gh` last had no login to give, and how long that answer is trusted.
+const LOGIN_MISS: &str = "github.login_miss";
+const LOGIN_RETRY_SECS: i64 = 300;
 /// How stale the recorded time of an unchanged sync may get before it is written again.
 const SYNC_HEARTBEAT_SECS: i64 = 60;
 
@@ -199,11 +202,29 @@ impl<'a> RepoService<'a> {
         // nothing linked yet `gh` itself is asked (and the answer kept) rather than reporting it signed out.
         let login = match login {
             Some(login) => Some(login),
-            None => gh_login().inspect(|l| {
-                let _ = self.remember_login(l);
-            }),
+            // `gh` can take seconds to say it is signed out, and the screen asks after every change of the database:
+            // a miss is remembered for `LOGIN_RETRY_SECS`, and asked again after that.
+            None if self.login_asked_recently(chrono::Utc::now())? => None,
+            None => match gh_login() {
+                Some(login) => {
+                    self.remember_login(&login)?;
+                    Some(login)
+                }
+                None => {
+                    self.db.conn()?.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![LOGIN_MISS, cockpit_core::now()])?;
+                    None
+                }
+            },
         };
         Ok(GithubStatus { repos: self.list()?, login, last_synced_at, last_error })
+    }
+
+    /// Whether `gh` was asked for the login within `LOGIN_RETRY_SECS` of `now` and had none to give.
+    fn login_asked_recently(&self, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+        let asked: Option<String> = self.db.conn()?.query_row("SELECT v FROM kv WHERE k = ?1", [LOGIN_MISS], |r| r.get(0)).optional()?;
+        let Some(asked) = asked else { return Ok(false) };
+        let asked = asked.parse::<chrono::DateTime<chrono::Utc>>().with_context(|| format!("kv `{LOGIN_MISS}` is `{asked}`, not a time"))?;
+        Ok(now - asked < chrono::Duration::seconds(LOGIN_RETRY_SECS))
     }
 
     /// Keeps the `gh` login in the sync state without touching when the last sync ran or how it went.
@@ -238,6 +259,17 @@ mod tests {
     use super::*;
     use crate::test_db;
     use crate::workspaces::service::tests::temp_repo;
+
+    #[test]
+    fn a_login_gh_could_not_give_is_not_asked_for_again_at_once() {
+        let (_dir, db) = test_db();
+        let svc = RepoService::new(&db);
+        let now = chrono::Utc::now();
+        assert!(!svc.login_asked_recently(now).unwrap(), "never asked");
+        db.conn().unwrap().execute("INSERT INTO kv (k, v) VALUES (?1, ?2)", [LOGIN_MISS, &cockpit_core::now()]).unwrap();
+        assert!(svc.login_asked_recently(now).unwrap());
+        assert!(!svc.login_asked_recently(now + chrono::Duration::seconds(LOGIN_RETRY_SECS + 1)).unwrap(), "asked again after five minutes");
+    }
 
     #[test]
     fn links_a_clone_by_its_remote_and_keeps_reading_the_old_config() {
