@@ -54,13 +54,6 @@ pub fn branch_for(item: &WorkItemRef) -> String {
     }
 }
 
-/// `owner/name` from a GitHub remote URL (ssh or https).
-pub fn repo_slug(remote_url: &str) -> Option<String> {
-    let rest = remote_url.trim().split("github.com").nth(1)?;
-    let rest = rest.trim_start_matches([':', '/']).trim_end_matches('/').trim_end_matches(".git");
-    (rest.split('/').count() == 2).then(|| rest.to_owned())
-}
-
 /// The base a new branch starts from: origin's default branch, else `main`/`master`, else HEAD's branch.
 pub fn detect_base(repo: &Path) -> Result<String> {
     if let Ok(head) = git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
@@ -182,7 +175,7 @@ impl<'a> WorkspaceService<'a> {
 
     /// What `Workspace::repo` holds for a clone: `owner/name` of its GitHub origin, else its directory name.
     pub fn repo_label(repo_root: &Path) -> String {
-        git(repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| repo_slug(&u)).unwrap_or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        git(repo_root, &["remote", "get-url", "origin"]).ok().and_then(|u| cockpit_core::refs::github_remote(&u)).unwrap_or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
     /// Creates a worktree and records it, or returns the one the work item already has in this
@@ -389,9 +382,6 @@ pub(crate) mod tests {
         assert_eq!(slug("Fix: the  Login/redirect bug!"), "fix-the-login-redirect-bug");
         assert_eq!(branch_for(&WorkItemRef { id: "abc".into(), title: "Add CI".into(), number: Some(12) }), "cockpit/12-add-ci");
         assert_eq!(branch_for(&WorkItemRef { id: "abcdefghij".into(), title: "".into(), number: None }), "cockpit/abcdefgh");
-        assert_eq!(repo_slug("git@github.com:o/n.git").as_deref(), Some("o/n"));
-        assert_eq!(repo_slug("https://github.com/o/n").as_deref(), Some("o/n"));
-        assert_eq!(repo_slug("/tmp/x"), None);
     }
 
     #[test]

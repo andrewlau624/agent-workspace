@@ -889,8 +889,8 @@ pub(crate) mod tests {
         crate::exec::run_ok(Command::new("git").arg("-C").arg(dir).args(args)).unwrap()
     }
 
-    /// A clone whose origin looks like GitHub's `owner/name` (a bare repo under a `github.com` folder),
-    /// with `branches` pushed to origin and absent locally.
+    /// A clone whose origin is `git@github.com:owner/name.git`, served from a bare repo under a `github.com` folder by an ssh
+    /// stand-in (`core.sshCommand`), so nothing leaves the machine; `branches` are pushed to origin and absent locally.
     pub(crate) fn github_clone(dir: &Path, repo: &str, branches: &[&str]) -> PathBuf {
         let name = repo.split('/').next_back().unwrap();
         let work = dir.join(format!("{name}-tmp"));
@@ -900,7 +900,10 @@ pub(crate) mod tests {
         let bare = dir.join("github.com").join(format!("{repo}.git"));
         std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
         git(&clone, &["clone", "-q", "--bare", ".", &bare.to_string_lossy()]);
-        git(&clone, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        let shim = dir.join("ssh-shim.sh");
+        std::fs::write(&shim, "#!/bin/sh\n# The last argument is the command ssh would run on the host: run it where the repos are.\nfor command; do :; done\ncd \"$(dirname \"$0\")/github.com\" && eval \"$command\"\n").unwrap();
+        git(&clone, &["config", "core.sshCommand", &format!("sh {}", shim.display())]);
+        git(&clone, &["remote", "add", "origin", &format!("git@github.com:{repo}.git")]);
         for branch in branches {
             git(&clone, &["branch", branch]);
             git(&clone, &["push", "-q", "origin", branch]);

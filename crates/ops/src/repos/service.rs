@@ -1,7 +1,6 @@
 use super::types::{GithubStatus, LinkOutcome, LinkedRepo};
 use crate::config::{expand_tilde, Config};
 use crate::exec;
-use crate::workspaces::service::repo_slug;
 use anyhow::{bail, ensure, Context, Result};
 use cockpit_core::remedy::{Actionable, Remedy};
 use cockpit_core::Db;
@@ -47,7 +46,7 @@ impl<'a> RepoService<'a> {
         ensure!(folder.is_dir(), "{} is not a folder on this Mac", folder.display());
         let (root, remote) = checkout(&folder)?;
         let Some(remote) = remote else { return Ok(LinkOutcome::NoOrigin { root }) };
-        let Some(repo) = repo_slug(&remote) else { return Ok(LinkOutcome::NotGithub { root, remote }) };
+        let Some(repo) = cockpit_core::refs::github_remote(&remote) else { return Ok(LinkOutcome::NotGithub { root, remote }) };
         let path = root.canonicalize().unwrap_or(root).to_string_lossy().into_owned();
         let now = cockpit_core::now();
         self.db.conn()?.execute(
@@ -86,7 +85,7 @@ impl<'a> RepoService<'a> {
     pub fn find_clone(&self, repo: &str, folders: &[PathBuf]) -> Result<Option<PathBuf>> {
         for folder in folders.iter().filter(|f| f.is_dir()) {
             let Ok((root, Some(remote))) = checkout(folder) else { continue };
-            if repo_slug(&remote).is_some_and(|slug| slug.eq_ignore_ascii_case(repo)) {
+            if cockpit_core::refs::github_remote(&remote).is_some_and(|slug| slug.eq_ignore_ascii_case(repo)) {
                 return Ok(Some(root.canonicalize().with_context(|| format!("clone {}", root.display()))?));
             }
         }

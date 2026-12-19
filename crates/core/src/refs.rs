@@ -44,6 +44,26 @@ pub fn parse(url: &str) -> Option<Ref> {
     Some(known.unwrap_or_else(|| Ref::Web { url: url.to_owned() }))
 }
 
+/// `owner/name` of a git remote on github.com, in the shapes `git remote get-url` gives: `https://github.com/o/n(.git)`,
+/// `ssh://git@github.com/o/n.git` and the scp form `git@github.com:o/n.git`. `None` for another host or shape (the host
+/// is compared whole, not searched for in the text).
+pub fn github_remote(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let host_of = |authority: &str| authority.rsplit('@').next().and_then(|h| h.split(':').next()).map(str::to_owned);
+    let (host, path) = match remote.split_once("://") {
+        Some(("https" | "http" | "ssh" | "git", rest)) => rest.split_once('/')?,
+        Some(_) => return None,
+        None => remote.split_once(':')?,
+    };
+    if host_of(host).as_deref() != Some("github.com") {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then(|| format!("{owner}/{name}"))
+}
+
 fn github(parts: &[&str]) -> Option<Ref> {
     let [owner, name, what, number, ..] = parts else { return None };
     if owner.is_empty() || name.is_empty() {
@@ -72,6 +92,17 @@ pub fn is_linear_identifier(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_github_remote_is_read_by_host_in_every_shape_git_prints() {
+        for remote in ["git@github.com:o/n.git", "https://github.com/o/n", "https://github.com/o/n.git", "https://github.com/o/n/", "ssh://git@github.com/o/n.git", "ssh://git@github.com:22/o/n.git", "https://user:token@github.com/o/n.git", " git@github.com:o/n.git\n"] {
+            assert_eq!(github_remote(remote).as_deref(), Some("o/n"), "{remote}");
+        }
+        // Another host that merely mentions github.com, or something that is not a GitHub repository remote.
+        for remote in ["/tmp/x", "https://gitlab.com/o/github.com", "https://notgithub.com/o/n", "https://github.com.evil.example/o/n", "git@gitlab.com:o/github.com.git", "https://github.com/o", "https://github.com/o/n/pull/3", "file:///github.com/o/n", "git@github.com:n.git", ""] {
+            assert_eq!(github_remote(remote), None, "{remote}");
+        }
+    }
 
     fn pr(repo: &str, number: i64) -> Option<Ref> {
         Some(Ref::GithubPr { repo: repo.into(), number })
