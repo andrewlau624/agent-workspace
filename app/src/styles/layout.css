@@ -21,6 +21,7 @@
 /* ───────── rows: a title plus at most one quiet line, all at --row-h ───────── */
 .list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--row-h-lg); padding: var(--space-1) var(--space-2); border-radius: var(--r-sm); }
+.row[role="button"] { cursor: pointer; }
 .row:hover, .row[aria-selected="true"], .row[aria-current="true"] { background: var(--fill); }
 .row-static:hover { background: none; }
 .row-icon { display: inline-grid; place-items: center; flex: none; color: var(--ink-3); }

@@ -2,7 +2,7 @@ import "../styles/library.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, IconButton, Segmented } from "../components/ui";
+import { Empty, Icon, IconButton, pressable, Segmented } from "../components/ui";
 import { Page } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { pct, relTime, sessionTitle } from "../lib/model";
@@ -47,7 +47,7 @@ function RunRow({ inv }: { inv: SkillInvocation }) {
   const other = inv.signals.filter((k) => k !== "rating_up" && k !== "rating_down").map((k) => SIGNAL_LABEL[k]);
   const set = (rating: SkillRating) => run(() => api.skillsRate(inv.id, rating));
   return (
-    <li className={session ? "row run-row" : "row row-static run-row"} onClick={() => session && app.go({ view: "session", id: session.id })}>
+    <li className={session ? "row run-row" : "row row-static run-row"} {...(session ? pressable(() => app.go({ view: "session", id: session.id })) : {})}>
       <span className="row-main">
         <span className="row-title">{session ? sessionTitle(session, app.prompts) : "Earlier session"}</span>
         <span className="row-meta">{[relTime(inv.started_at), inv.trigger === "slash" ? "you typed it" : "the model chose it", ...other].join(" · ")}</span>

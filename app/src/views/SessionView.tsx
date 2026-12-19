@@ -5,7 +5,7 @@ import { api } from "../api";
 import { Glyph, sessionGlyph } from "../components/glyphs";
 import { Empty, Icon, IconButton, InlineEdit, Menu } from "../components/ui";
 import { useActive, useQuery, useViewCommands } from "../lib/hooks";
-import { backgroundLine, originLine, prTone, routeHash, sessionRoute, sessionTitle, SLEEP_CAUSE_LABEL, sleeping, touchedElsewhere } from "../lib/model";
+import { originLine, prTone, routeHash, sessionRoute, sessionTitle, SLEEP_CAUSE_LABEL, sleeping, touchedElsewhere } from "../lib/model";
 import { prChip, PR_PLACE_TOPICS, sessionLinks } from "../lib/sessionPrs";
 import { reportUsage, usageAge } from "../lib/usage";
 import "../styles/session.css";
@@ -61,7 +61,10 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     "close-tab": () => (ws.open ? setWs({ open: false }) : !app.sessions.find((x) => x.id === sessionId)?.work_item_id && app.go({ view: "home" })),
   });
 
-  const session = app.sessions.find((s) => s.id === sessionId);
+  const listed = app.sessions.find((s) => s.id === sessionId);
+  // An archived chat is not in the list: its row is read once, and the chat opens read-only under it.
+  const [archivedRow, setArchivedRow] = useState<Session | null>(null);
+  const session = listed ?? archivedRow ?? undefined;
   // Tasks the stream left running are stopped once the session is no longer at work (`settleTasks`).
   const streamed = useLive(sessionId);
   const live = useMemo(() => settleTasks(streamed, session), [streamed, session]);
@@ -78,11 +81,14 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   // A session started a moment ago is not in the list until the next reload: ask for the row itself before calling it gone.
   const [gone, setGone] = useState(false);
   useEffect(() => {
-    if (session || !app.loaded) return setGone(false);
+    if (listed || !app.loaded) return (setGone(false), setArchivedRow(null));
     let live = true;
-    void api.sessionsGet(sessionId).then((row) => live && setGone(row === null), () => live && setGone(true));
+    void api.sessionsGet(sessionId).then(
+      (row) => live && (setGone(row === null), setArchivedRow(row?.archive ? row : null)),
+      () => live && setGone(true),
+    );
     return () => void (live = false);
-  }, [session, app.loaded, sessionId]);
+  }, [listed, app.loaded, sessionId]);
   // The plan's usage, for the rail's ring: asked of a session that is already live here, at most every few minutes.
   const isLive = !!inspection?.live && session?.harness === "claude_code";
   useEffect(() => {
@@ -153,7 +159,6 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
   // The context ring is said only once it matters.
   const fuller = (contextUse(inspection)?.ratio ?? 0) >= 0.5;
 
-  const background = backgroundLine(session);
   // Where it came from; a child or fork links the session it was started from.
   const parent = session.parent_session_id ? app.sessions.find((s) => s.id === session.parent_session_id) : undefined;
   const origin = originLine(session, parent ? sessionTitle(parent, app.prompts) : null);
@@ -164,19 +169,10 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
               Sleeping — reopens when you send
             </span>
           )}
-          {background && (
-            <span className="crumb-tag crumb-note" title={session.background_tasks.map((t) => t.description || t.task_type || t.task_id).join("\n")}>
-              {background}
-            </span>
-          )}
-          {parent ? (
+          {parent && (
             <a className="crumb-tag crumb-note" href={routeHash(sessionRoute(parent))} title={origin} data-origin={session.started_by ?? "unknown"}>
               {origin}
             </a>
-          ) : (
-            <span className="crumb-tag crumb-note" title={origin} data-origin={session.started_by ?? "unknown"}>
-              {origin}
-            </span>
           )}
           <span className="crumb-tags">
             {claude && <TagMenu control={model} label="Model" />}
@@ -280,7 +276,7 @@ function Open({ session, live, inspection, inTerminal, ws, setWs, show, toggle, 
           </header>
         )}
 
-        <Transcript key={session.id} session={session} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
+        <Transcript key={session.id} session={session} onRestore={session.archive ? () => void api.archiveSet("session", session.id, false).catch(app.fail) : undefined} live={live} inspection={inspection} inTerminal={inTerminal} onKeep={onKeep} onOpenAgent={openAgent} prs={prs} mode={mode} agentName={agent.data?.profile_name} effort={claude ? model.effort : null} settings={<SettingsMenu model={claude ? model : { label: "", items: [] }} mode={mode} />} />
       </div>
       {ws.open && <Workspace ctx={{ session, inspection, unshaped: live.others, changes, links, live, kids: kids.data ?? [], agentFocus, onAgentFocus: setAgentFocus }} state={ws} onChange={setWs} />}
     </div>

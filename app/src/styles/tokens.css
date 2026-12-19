@@ -132,6 +132,8 @@
 
   --run: #467af6;
   --run-tint: #f0f4fe;
+  /* The one colour for "new since you looked" (the dot on a chat, a project, Home, Settings). Nothing else uses it. */
+  --unread: #467af6;
   --ok: #49a360;
   --needs: #e7934d;
   --danger: #e24c44;
@@ -177,6 +179,7 @@
 
   --run: #6b93f8;
   --run-tint: #1e2a47;
+  --unread: #6b93f8;
   --ok: #5bb873;
   --needs: #eba466;
   --danger: #ec6a62;
@@ -202,3 +205,7 @@
 
 /* The title bar is overlaid on the page (lib/native.ts sets this on macOS, outside full screen). */
 :root[data-chrome="overlay"] { --lights: 68px; }
+/* A wide window has room for longer chat titles: the labelled sidebar grows, nothing inside it changes size. */
+@media (min-width: 1600px) {
+  :root { --side-w: 280px; }
+}

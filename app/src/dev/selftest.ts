@@ -433,11 +433,9 @@ Object.assign(steps, {
 
     const archivedSession = await rowMenu(recentRow("Rebase onto main"), "Archive");
     const sessionGone = await until(() => !recentRow("Rebase onto main") && !cards().includes("Rebase onto main"), 5000);
-    const removed = await rowMenu(recentRow("Bisect flaky upload test"), "Remove from recents");
-    const hiddenOnly = await until(() => !recentRow("Bisect flaky upload test"), 5000) && cards().includes("Bisect flaky upload test");
     const archivedProject = await rowMenu(recentRow(project), "Archive");
     const projectGone = await until(() => !recentRow(project) && !cards().includes(project), 5000);
-    await report("archived", { before, archivedSession, sessionGone, removed, hiddenOnly, hidden: Object.keys(await api.recentsHidden()), archivedProject, projectGone, recent: texts(".pane-row-title"), cards: cards(), sessionsListed: (await api.sessionsList()).length });
+    await report("archived", { before, archivedSession, sessionGone, archivedProject, projectGone, recent: texts(".pane-row-title"), cards: cards(), sessionsListed: (await api.sessionsList()).length });
 
     await go("#/archived");
     await until(() => all(".archived-row").length >= 2, 5000);

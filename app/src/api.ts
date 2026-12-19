@@ -10,7 +10,6 @@ import { mock } from "./mock";
 import { rrwReal, type RrwBackend } from "./rrw/api";
 import type { UsageWindow } from "./agentsApi";
 import type {
-  AccountInfo,
   DbChanged,
   Attachment,
   Checkpoint,
@@ -18,9 +17,7 @@ import type {
   FileSuggestion,
   LiveEvent,
   LiveState,
-  McpServerDetail,
   PromptEntry,
-  QueuedMessage,
   RewindOptions,
   RewindOutcome,
   RewindPreview,
@@ -65,14 +62,12 @@ import type {
   BragPeriod,
   BragStatus,
   BragWeek,
-  CreateWorktreeRequest,
   InboxAnswer,
   InboxItem,
   InboxKind,
   InboxState,
   Learnings,
   Message,
-  ItemWorktreeRequest,
   PromoteRequest,
   Session,
   SessionState,
@@ -86,7 +81,6 @@ import type {
   TerminalEvent,
   TerminalInfo,
   WorkItem,
-  WorkflowEntry,
   WorkflowRun,
   Automation,
   AutomationEvent,
@@ -149,7 +143,6 @@ export interface Backend {
   /** What a new session of `harness` starts with when neither the composer nor its profile chose (Settings). */
   launchDefaults(harness: Harness): Promise<LaunchDefaults>;
   launchDefaultsSet(harness: Harness, defaults: LaunchDefaults): Promise<LaunchDefaults>;
-  sessionResume(sessionId: string): Promise<void>;
   /** A copy of the session; with `upToMessageId` (a `Message.id`, Claude Code) the copy ends at that message. */
   sessionFork(sessionId: string, upToMessageId?: string): Promise<Session>;
   sessionInterrupt(sessionId: string): Promise<void>;
@@ -184,16 +177,12 @@ export interface Backend {
   sessionLiveFollow(sessionId: string, onEvents: (batch: LiveEvent[]) => void): Unsubscribe;
   /** What a view that opens mid-turn missed: the text being streamed, the queue, running tasks. */
   sessionLiveState(sessionId: string): Promise<LiveState>;
-  sessionQueue(sessionId: string): Promise<QueuedMessage[]>;
   /** Takes a queued message back. false: it was already sent. */
   sessionQueueRemove(sessionId: string, queueId: string): Promise<boolean>;
   /** Hands a queued message to Claude Code now. Returns its message id, or null when it was no longer queued. */
   sessionQueueSendNow(sessionId: string, queueId: string): Promise<string | null>;
   /** The slash menu: commands, skills and agents of a session, or of a folder before one exists. */
   sessionCommands(target: { sessionId?: string; cwd?: string }): Promise<CommandList>;
-  sessionAccount(sessionId?: string): Promise<AccountInfo>;
-  /** MCP servers with their tools; null when the session is not open in the app. */
-  sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>;
   /** The plan's usage windows as the SDK reports them (experimental there: the shape may change; rejects when unavailable). */
   /** Reads the plan's usage through a live session, keeps it, and answers every window's current state. */
   sessionPlanUsage(sessionId: string): Promise<UsageWindow[]>;
@@ -227,9 +216,6 @@ export interface Backend {
   archiveSet(kind: "session" | "item", id: string, archived: boolean): Promise<void>;
   archivedSessions(): Promise<Session[]>;
   archivedWorkItems(): Promise<WorkItem[]>;
-  /** Rows removed from "Recent": entry key → when. */
-  recentsHidden(): Promise<Record<string, string>>;
-  recentHide(key: string): Promise<void>;
 
   /** Terminals started in `cwd` (null = the home directory, where a session without a folder gets its terminals). */
   terminalsList(cwd: string | null): Promise<TerminalInfo[]>;
@@ -264,9 +250,7 @@ export interface Backend {
   projectPlace(workItemId: string): Promise<SessionPlace>;
   /** Every folder a new session of the project can run in: its worktrees, folders and repos, its sessions' folders, and every worktree git lists for those repos. */
   projectPlaces(workItemId: string): Promise<Place[]>;
-  /** The session's own places, its own first: its folders, its project's, its child sessions', and their repos' main checkouts. Not the other worktrees git lists for those repos (other chats' checkouts). */
-  sessionPlaces(sessionId: string): Promise<Place[]>;
-  /** Where a terminal of the session can open: `sessionPlaces` plus its pull requests' clones and the worktree on each one's head branch, carrying it; its own first, then its pull requests'. No other worktree. */
+  /** Where a terminal of the session can open: the session's own folders plus its pull requests' clones and the worktree on each one's head branch, carrying it; its own first, then its pull requests'. No other worktree. */
   sessionTerminalPlaces(sessionId: string): Promise<Place[]>;
   /** The session's pull requests: the tracked ones whose head is the branch of one of its places, and its project's. The one on its own folder first, then the most recently updated. */
   sessionPullRequests(sessionId: string): Promise<WorkItem[]>;
@@ -277,8 +261,6 @@ export interface Backend {
   /** Each tracked pull request's and issue's one home row, the other chats that touched it, and the rows' tickets. */
   workRows(): Promise<WorkRows>;
   /** Comments, reviews, bot reviews, check runs and state changes on the project's pull requests and issues, newest first. */
-  /** The user looked at the project: what was said so far stops asking for attention. */
-  projectMarkSeen(workItemId: string): Promise<void>;
   /** The user opened the session: its unseen dot clears. */
   sessionMarkSeen(sessionId: string): Promise<void>;
   /** The "needs attention" feed: what needs the user first, then by weight, newest first. */
@@ -310,26 +292,17 @@ export interface Backend {
   worktreeSetups(workItemId: string): Promise<WorktreeSetup[]>;
   /** Queues a worktree's setup again (refused while it is pending or running). */
   worktreeSetupRetry(workspaceId: string): Promise<WorktreeSetup>;
-  /** Creates the item's worktree, or returns the one it already has. */
-  workItemCreateWorktree(request: ItemWorktreeRequest): Promise<Workspace>;
   /** The current check runs of the project's pull requests, running ones included. */
   /** The project itself when it is a pull request, plus the pull requests on its sessions' branches. */
   githubSync(): Promise<SyncReport>;
   workspacesList(workItemId?: string): Promise<Workspace[]>;
-  workspaceCreate(request: CreateWorktreeRequest): Promise<Workspace>;
-  /** Refuses a worktree with uncommitted work unless `force`. */
-  workspaceRemove(idOrPath: string, force: boolean): Promise<Workspace>;
 
-  workflowsList(): Promise<WorkflowEntry[]>;
-  workflowsValidate(): Promise<WorkflowEntry[]>;
   /** "Run now": resolves when the run has finished; it is listed as running meanwhile. With `workItemId` it runs on that project, issue or pull request. */
   workflowRun(name: string, workItemId?: string): Promise<WorkflowRun>;
   /** Newest first. */
   workflowRuns(name: string): Promise<WorkflowRun[]>;
   /** Runs of every automation, newest first (the Automations screen's "Recent"). */
   runsRecent(limit?: number): Promise<WorkflowRun[]>;
-  /** A project's automation runs, newest first: rows for its Activity. */
-  projectRuns(workItemId: string, limit?: number): Promise<WorkflowRun[]>;
   /** The library that ships with the app (installed or not), then the user's own automations. */
   automationsList(): Promise<Automation[]>;
   /** The switch and the scope chooser. Writes the library file on first use; returns the list again. */
@@ -440,12 +413,9 @@ const real: Backend = {
     return () => void started.finally(() => invoke("session_live_unfollow", { channelId: onEventsChannel.id }));
   },
   sessionLiveState: (sessionId) => invoke("session_live_state", { sessionId }),
-  sessionQueue: (sessionId) => invoke("session_queue", { sessionId }),
   sessionQueueRemove: (sessionId, queueId) => invoke("session_queue_remove", { sessionId, queueId }),
   sessionQueueSendNow: (sessionId, queueId) => invoke("session_queue_send_now", { sessionId, queueId }),
   sessionCommands: (target) => invoke("session_commands", { sessionId: target.sessionId ?? null, cwd: target.cwd ?? null }),
-  sessionAccount: (sessionId) => invoke("session_account", { sessionId: sessionId ?? null }),
-  sessionMcpServers: (sessionId) => invoke("session_mcp_servers", { sessionId }),
   sessionPlanUsage: (sessionId) => invoke("session_plan_usage", { sessionId }),
   sessionStopTask: (sessionId, taskId) => invoke("session_stop_task", { sessionId, taskId }),
   sessionTaskOutput: (sessionId, taskId) => invoke("session_task_output", { sessionId, taskId }),
@@ -479,12 +449,9 @@ const real: Backend = {
   archiveSet: (kind, id, archived) => invoke("archive_set", { kind, id, archived }),
   archivedSessions: () => invoke("archived_sessions"),
   archivedWorkItems: () => invoke("archived_work_items"),
-  recentsHidden: () => invoke("recents_hidden"),
-  recentHide: (key) => invoke("recent_hide", { key }),
   sessionStart: (request) => invoke("session_start", { request }),
   launchDefaults: (harness) => invoke("launch_defaults", { harness }),
   launchDefaultsSet: (harness, defaults) => invoke("launch_defaults_set", { harness, defaults }),
-  sessionResume: (sessionId) => invoke("session_resume", { sessionId }),
   sessionFork: (sessionId, upToMessageId) => invoke("session_fork", { sessionId, upToMessageId: upToMessageId ?? null }),
   sessionInterrupt: (sessionId) => invoke("session_interrupt", { sessionId }),
   sessionRetryNow: (sessionId) => invoke("session_retry_now", { sessionId }),
@@ -536,13 +503,11 @@ const real: Backend = {
   projectAddRepo: (workItemId, folder) => invoke("project_add_repo", { workItemId, folder }),
   projectPlace: (workItemId) => invoke("project_place", { workItemId }),
   projectPlaces: (workItemId) => invoke("project_places", { workItemId }),
-  sessionPlaces: (sessionId) => invoke("session_places", { sessionId }),
   sessionTerminalPlaces: (sessionId) => invoke("session_terminal_places", { sessionId }),
   sessionPullRequests: (sessionId) => invoke("session_pull_requests", { sessionId }),
   sessionsPullRequests: (sessionIds) => invoke("sessions_pull_requests", { sessionIds }),
   sessionsTickets: (sessionIds) => invoke("sessions_tickets", { sessionIds }),
   workRows: () => invoke("work_rows"),
-  projectMarkSeen: (workItemId) => invoke("work_item_mark_seen", { workItemId }),
   sessionMarkSeen: (sessionId) => invoke("session_mark_seen", { sessionId }),
   attentionList: () => invoke("attention_list"),
   attentionMarkSeen: (subject) => invoke("attention_mark_seen", { subject }),
@@ -559,17 +524,11 @@ const real: Backend = {
   repoSetupSet: (repo, steps) => invoke("repo_setup_set", { repo, steps }),
   worktreeSetups: (workItemId) => invoke("worktree_setups", { workItemId }),
   worktreeSetupRetry: (workspaceId) => invoke("worktree_setup_retry", { workspaceId }),
-  workItemCreateWorktree: (request) => invoke("work_item_create_worktree", { request }),
   githubSync: () => invoke("github_sync"),
   workspacesList: (workItemId) => invoke("workspaces_list", { workItemId: workItemId ?? null }),
-  workspaceCreate: (request) => invoke("workspace_create", { request }),
-  workspaceRemove: (idOrPath, force) => invoke("workspace_remove", { idOrPath, force }),
-  workflowsList: () => invoke("workflows_list"),
-  workflowsValidate: () => invoke("workflows_validate"),
   workflowRun: (name, workItemId) => invoke("workflow_run", { name, workItemId: workItemId ?? null }),
   workflowRuns: (name) => invoke("workflow_runs", { name, workItemId: null, limit: null }),
   runsRecent: (limit) => invoke("workflow_runs", { name: null, workItemId: null, limit: limit ?? null }),
-  projectRuns: (workItemId, limit) => invoke("workflow_runs", { name: null, workItemId, limit: limit ?? null }),
   automationsList: () => invoke("automations_list"),
   automationEnable: (name, on, options) => invoke("automation_enable", { name, on, options: options ?? null }),
   automationResume: (name) => invoke("automation_resume", { name }),

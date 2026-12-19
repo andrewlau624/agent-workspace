@@ -1,6 +1,6 @@
 import { useApp } from "../App";
 import { api } from "../api";
-import { Empty, Icon, IconButton } from "../components/ui";
+import { Empty, Icon, IconButton, pressable } from "../components/ui";
 import { Page } from "../components/layout";
 import { useAction, useQuery } from "../lib/hooks";
 import { archiveNote, relTime, sessionTitle } from "../lib/model";
@@ -31,7 +31,7 @@ export function ArchivedView() {
       {items.data && sessions.data && rows.length === 0 && <Empty>Nothing here yet</Empty>}
       <ul className="list">
         {rows.map((r) => (
-          <li key={`${r.kind}:${r.id}`} className="row archived-row" onClick={() => app.go({ view: r.kind, id: r.id })}>
+          <li key={`${r.kind}:${r.id}`} className="row archived-row" {...pressable(() => app.go({ view: r.kind, id: r.id }))}>
             <Icon name={r.kind === "item" ? "layout" : "chat"} />
             <span className="row-main">
               <span className="row-title">{r.title}</span>

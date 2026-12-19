@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
-import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { archiveNote, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import type { Session, WorkItem, WorkRows } from "../types";
+import { archiveNote, chatsShown, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, homeSplit, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -12,22 +12,22 @@ test("a kept worktree is a started child whose removal was refused; a failed sta
   expect(keptWorktree({ ...child, workspace_id: null })).toBe(false);
 });
 
-test("Home's Running adds in-progress automation runs, except a run whose session is already listed", () => {
-  const run = (id: string, status: string, session_id: string | null) => ({ id, workflow: "ci-fix", status, session_id }) as WorkflowRun;
-  const listed = [{ id: "s1" }] as Session[];
-  const runs = [run("a", "running", null), run("b", "running", "s1"), run("c", "running", "s2"), run("d", "waiting", null), run("e", "succeeded", null)];
-  expect(runningRuns(runs, listed).map((r) => r.id)).toEqual(["a", "c"]);
-  expect(runRoute(run("a", "running", null))).toEqual({ view: "automations", name: "ci-fix" });
-  expect(runRoute(run("c", "running", "s2"))).toEqual({ view: "session", id: "s2" });
+test("Home's Running and Finished lists leave out an automation's run", () => {
+  const run = { id: "r", state: "working", started_by: "automation", origin: "workflow", changed_since_seen: false } as Session;
+  const own = { id: "m", state: "working", started_by: "user", origin: "app", changed_since_seen: false } as Session;
+  const done = { ...run, id: "d", state: "idle", changed_since_seen: true } as Session;
+  const split = homeSplit([run, own, done], new Set(), new Set());
+  expect(split.running.map((s) => s.id)).toEqual(["m"]);
+  expect(split.unseen).toEqual([]);
 });
-
-test("a session's line names the call its turn waits on and how long, over its background work and its stop", () => {
+test("a call line names the call a turn waits on and how long; a row's note is its stop or sleep, never the call", () => {
   const now = Date.parse("2026-12-08T10:12:30Z");
   const call = { tool_use_id: "t1", tool: "Bash", summary: "gh run watch 12345678 --exit-status --interval 30", started_at: "2026-12-08T10:00:00Z" };
   const s = { state: "working", running_call: call, background_tasks: [], stop: null } as unknown as Session;
   expect(runningCallLine(s, now)).toBe("Bash · 13m · gh run watch 12345678 --exit-st…");
   expect(runningCallLine({ ...s, running_call: { ...call, summary: "cargo test", started_at: "2026-12-08T10:12:00Z" } }, now)).toBe("Bash · 30s · cargo test");
-  expect(sessionNote({ ...s, stop: { cause: "turn_failed", detail: null, stopped_at: "2026-12-08T09:00:00Z", retry_at: null, acknowledged_at: null } }, now)).toBe("Bash · 13m · gh run watch 12345678 --exit-st…");
+  expect(sessionNote(s)).toBeNull();
+  expect(sessionNote({ ...s, stop: { cause: "turn_failed", detail: null, stopped_at: "2026-12-08T09:00:00Z", retry_at: null, acknowledged_at: null } })).toBe("The turn failed");
   expect(runningCallLine({ ...s, running_call: null }, now)).toBeNull();
 });
 
@@ -112,4 +112,10 @@ test("the Archive view says why a rule archived a chat, and nothing for the user
   // The row's `updated_at` moved on after the archive (a restore and a new archive, a sync): no negative or zero days.
   expect(archiveNote(archived("rule", "finished_stale", "2026-12-06T00:00:00Z"), [])).toBe("Auto-archived: it went quiet");
   expect(() => archiveNote(archived("rule", null), [])).toThrow("without a reason");
+});
+
+test("the sidebar lists the newest chats and always the ones with news, past the cap", () => {
+  const chats = ["a", "b", "c", "d", "old-new", "old-quiet"];
+  expect(chatsShown(chats, 3, (c) => c === "old-new")).toEqual(["a", "b", "c", "old-new"]);
+  expect(chatsShown(chats, 3, () => false)).toEqual(["a", "b", "c"]);
 });

@@ -49,7 +49,7 @@ export function ProjectRow({ entry, current, live, blocked }: { entry: Entry; cu
           isGhost(item.id) ? undefined : (
             <Menu
               items={[
-                { label: "New session", icon: "plus", onSelect: () => app.newChat(item.id) },
+                { label: "New chat", icon: "plus", onSelect: () => app.newChat(item.id) },
                 { label: "Rename", icon: "edit", onSelect: () => setRenaming(true) },
                 item.source === "manual" && { label: entry.done ? "Reopen" : "Mark done", icon: "check", onSelect: () => app.updateProject(item, { done: !entry.done }) },
                 item.url && { label: "Open on GitHub", icon: "external", onSelect: () => window.open(item.url!, "_blank", "noreferrer") },

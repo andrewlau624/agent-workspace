@@ -9,6 +9,7 @@
 .auto-scope:hover, .auto-scope:focus-visible { background: var(--fill-2); color: var(--ink); }
 
 
+.auto-said { padding-inline: var(--space-2); }
 .auto-detail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: 0 var(--space-2) var(--space-4); color: var(--ink-3); font-size: var(--text-sm); }
 .auto-detail .input { width: var(--measure-xs); height: var(--ctl-md); }
 

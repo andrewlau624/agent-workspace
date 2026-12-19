@@ -6,7 +6,7 @@ import { useApp } from "../App";
 import { api } from "../api";
 import { Glyph } from "../components/glyphs";
 import { ListPane, PaneEmpty, PaneRow } from "../components/shell/ListPane";
-import { Button, Empty, Icon, IconButton, Segmented, type IconName } from "../components/ui";
+import { Button, Empty, Icon, IconButton, pressable, Segmented, type IconName } from "../components/ui";
 import { Page, Section } from "../components/layout";
 import { useQuery } from "../lib/hooks";
 import { baseName, relTime, RUN_LABEL, RUN_TONE, triggerText, type Tone } from "../lib/model";
@@ -129,14 +129,12 @@ function Detail({ a, onRun, onOptions }: { a: Automation; onRun: () => void; onO
   const trigger = triggerText(w.trigger.type === "github" ? { ...w.trigger, repos: [] } : w.trigger).replace(" · ", " ");
   const when = w.schedule ? (w.trigger.type === "manual" ? w.schedule.summary : `${trigger}; ${w.schedule.summary.charAt(0).toLowerCase()}${w.schedule.summary.slice(1)}`) : trigger;
   const facts = [
-    when.charAt(0).toUpperCase() + when.slice(1),
+    at ? "" : when.charAt(0).toUpperCase() + when.slice(1),
     w.action.type === "project_session" ? "Messages the project's session" : w.action.type === "session" ? "Messages one session" : "",
     w.preflight ? (w.preflight.type === "shell" ? `Checks \`${w.preflight.run}\` first` : w.preflight.check === "clone" ? "Checks for a clone first" : "Checks the worktree first") : "",
     a.autonomy ? MAY[a.autonomy] : "",
     a.enabled && a.state?.next_run ? `Next ${relTime(a.state.next_run)}` : "",
     w.step.type !== "shell" ? `Up to $${w.max_cost.toFixed(2)} a run` : "",
-    a.week.runs ? `${a.week.runs} ${a.week.runs === 1 ? "run" : "runs"} this week, ${a.week.ok} ok${a.week.cost_usd ? `, ${money(a.week.cost_usd)}` : ""}` : "",
-    a.cost.total_usd > 0 ? `${money(a.cost.total_usd)} in 30 days` : "",
   ].filter(Boolean);
   return (
     <div className="auto-detail">
@@ -181,22 +179,25 @@ function ConnectorCheck({ workflow, connector, folder }: { workflow: string; con
   );
 }
 
-function RunRow({ run }: { run: WorkflowRun }) {
+/** `of`: the automation whose page lists the run, so its name is left out of the row. */
+function RunRow({ run, of }: { run: WorkflowRun; of?: string }) {
   const app = useApp();
   const [open, setOpen] = useState(false);
   const sessionId = run.session_id;
-  const out = [run.error, run.output_tail.trim()].filter(Boolean).join("\n\n");
   // One plain line: the output's last line is often Markdown, which a row title does not render.
-  const said = (run.summary ?? run.error ?? run.output_tail.trim().split("\n").pop() ?? "").replace(/^\s*[-*#>]+\s+/, "").replace(/[`*]/g, "");
+  const plain = (text: string) => text.replace(/^\s*[-*#>]+\s+/, "").replace(/[`*]/g, "");
+  const said = plain(run.summary ?? run.error ?? run.output_tail.trim().split("\n").pop() ?? "");
+  // The error is the row's title when nothing else is: expanding says what the title did not.
+  const out = [run.error && plain(run.error) !== said ? run.error : "", run.output_tail.trim()].filter(Boolean).join("\n\n");
   return (
     <li>
-      <div className="row run-row" aria-expanded={sessionId ? undefined : open} onClick={() => (sessionId ? app.go({ view: "session", id: sessionId }) : setOpen(!open))}>
+      <div className="row run-row" aria-expanded={sessionId ? undefined : open} {...pressable(() => (sessionId ? app.go({ view: "session", id: sessionId }) : setOpen(!open)))}>
         <span className={`row-icon tone-${RUN_TONE[run.status]}`} title={RUN_LABEL[run.status]}>
           <Icon name={RUN_ICON[run.status]} />
         </span>
         <span className="row-main">
           <span className="row-title">{said || RUN_LABEL[run.status]}</span>
-          <span className="row-meta">{[title(run.workflow), relTime(run.started_at), run.published?.draft ? "draft" : "", run.failure && NOT_COUNTED[run.failure] ? `${REASON[run.failure]}, not counted toward pausing` : ""].filter(Boolean).join(" · ")}</span>
+          <span className="row-meta">{[of ? "" : title(run.workflow), relTime(run.started_at), run.published?.draft ? "draft" : "", run.failure && NOT_COUNTED[run.failure] ? `${REASON[run.failure]}, not counted toward pausing` : ""].filter(Boolean).join(" · ")}</span>
         </span>
         <span className="row-end run-cost">{money(run.cost_usd)}</span>
       </div>
@@ -213,7 +214,7 @@ function EventRow({ event }: { event: AutomationEvent }) {
   const why = event.reason ? REASON[event.reason] : "";
   return (
     <li>
-      <div className="row run-row" aria-expanded={session ? undefined : open} onClick={() => (session ? app.go({ view: "session", id: session }) : setOpen(!open))}>
+      <div className="row run-row" aria-expanded={session ? undefined : open} {...pressable(() => (session ? app.go({ view: "session", id: session }) : setOpen(!open)))}>
         <span className={`row-icon tone-${EVENT_TONE[event.outcome]}`} title={EVENT_LABEL[event.outcome]}>
           <Icon name={EVENT_ICON[event.outcome]} />
         </span>
@@ -363,13 +364,13 @@ export function AutomationsMain({ name }: { name?: string }) {
         />
       )}
       {a && tab === "events" ? (
-        <Section className="auto-recent" title="Events">
+        <Section className="auto-recent">
           <Events name={a.name} />
         </Section>
       ) : (
-        <Section className="auto-recent" title="Recent runs">
+        <Section className="auto-recent">
           {runs.error && <p className="inline-error">{runs.error}</p>}
-          {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} />)}</ul>}
+          {runs.data && list.length === 0 ? <Empty>Nothing has run yet</Empty> : <ul className="list">{list.slice(0, shown).map((r) => <RunRow key={r.id} run={r} of={name} />)}</ul>}
           {list.length > shown && (
             <Button variant="ghost" onClick={() => setShown(shown + RUNS)}>
               Show more

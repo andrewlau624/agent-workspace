@@ -18,15 +18,13 @@ import { optimistic } from "../../lib/cache";
 import { byFreshness, cycleLabel, type Freshness } from "../../lib/freshness";
 import { useAction, useQuery } from "../../lib/hooks";
 import { INTENT_LABEL, prIntents, startIntent } from "../../lib/intent";
-import { ago, groupWhere, homeSplit, openStop, prGroups, prTone, routeHash, runningCallLine, runningRuns, runRoute, sessionRoute, sessionTitle, stopLine, touchedBy } from "../../lib/model";
+import { ago, groupWhere, homeSplit, openStop, prGroups, prTone, routeHash, runningCallLine, sessionRoute, sessionTitle, stopLine, touchedBy } from "../../lib/model";
 import { remedyAction, subjectRoute } from "../../lib/remedy";
 import { useNow } from "../session/Work";
 import type { SourceCandidate } from "../../sourcesApi";
-import type { AttentionItem, Severity, Session, WorkItem, WorkflowRun } from "../../types";
+import type { AttentionItem, Severity, Session, WorkItem } from "../../types";
 
 const SHOWN = 5;
-/** How many recent runs Home reads to find the ones in progress. */
-const RUNS = 50;
 const prPhrase = (pr: WorkItem) =>
   pr.review_decision === "changes_requested" ? "Changes requested" : (pr.unresolved_threads ?? 0) > 0 ? (pr.unresolved_threads === 1 ? "1 open thread" : `${pr.unresolved_threads} open threads`) : pr.checks_failed > 0 ? "Checks failed" : pr.merge_state === "blocked" ? "Cannot merge yet" : pr.review_decision === "approved" ? "Approved" : pr.review_decision === "review_required" ? "In review" : "Open";
 
@@ -65,12 +63,6 @@ function SessionHomeRow({ session, blocked, where, end }: { session: Session; bl
     );
   return <Row href={routeHash(sessionRoute(session))} glyph={<Glyph {...sessionGlyph(session, blocked, app.sessionPrs(session.id), app.sessionFeatureBranch(session.id))} />} title={title} where={where} end={runningCallLine(session, now) ?? end} warm={session.id} action={<SessionMenu session={session} onRename={() => setRenaming(true)} />} />;
 }
-/** An automation run in progress: its title is the automation, it opens the run (its session, else the automation); its "…" opens the automation. */
-function RunHomeRow({ run, where }: { run: WorkflowRun; where?: string }) {
-  const app = useApp();
-  const menu = <Menu items={[{ label: "Open automation", onSelect: () => app.go({ view: "automations", name: run.workflow }) }]} />;
-  return <Row href={routeHash(runRoute(run))} glyph={<Glyph kind="working" />} title={run.workflow} where={where} end={ago(run.started_at)} action={menu} />;
-}
 /** `older`: rows that went quiet, folded at the end behind "Older (N)"; counted, never dropped. */
 function Section<T>({ label, rows, render, action, older = [] }: { label: string; rows: T[]; render: (row: T) => ReactNode; action?: ReactNode; older?: T[] }) {
   const [all, setAll] = useState(false);
@@ -86,7 +78,7 @@ function Section<T>({ label, rows, render, action, older = [] }: { label: string
       )}
       {older.length > 0 && (
         <button type="button" className="home-more" aria-expanded={showOlder} onClick={() => setShowOlder(!showOlder)}>
-          {showOlder ? "Hide older" : `Older (${older.length})`}
+          {showOlder ? "Hide older" : `Older ${older.length}`}
         </button>
       )}
       {showOlder && older.map(render)}
@@ -176,7 +168,6 @@ async function loadTodos(projects: WorkItem[]): Promise<Todo[]> {
 export function HomeBoard() {
   const app = useApp();
   const project = (id: string | null) => (id ? app.items.find((i) => i.id === id)?.title : undefined);
-  const runs = useQuery(() => api.runsRecent(RUNS), []);
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const sessionRow = (s: Session, end?: string) => <SessionHomeRow key={s.id} session={s} blocked={blocked.has(s.id)} where={project(s.work_item_id)} end={end} />;
 
@@ -231,7 +222,7 @@ export function HomeBoard() {
         action={
           clearable.length > 0 ? (
             <button type="button" className="home-action" onClick={() => dismiss(clearable, app.fail)}>
-              {clearable.length === app.needsYou.length ? "Clear all" : `Clear ${clearable.length}`}
+              {clearable.length === app.needsYou.length ? "Clear all" : `Clear ${clearable.length} notices`}
             </button>
           ) : undefined
         }
@@ -248,8 +239,8 @@ export function HomeBoard() {
       />
       <Section
         label="Running"
-        rows={[...running.map((session) => ({ session })), ...runningRuns(runs.data ?? [], running).map((run) => ({ run }))]}
-        render={(row) => ("session" in row ? sessionRow(row.session, row.session.state === "background" ? "In the background" : ago(row.session.started_at)) : <RunHomeRow key={row.run.id} run={row.run} where={project(row.run.work_item_id)} />)}
+        rows={running}
+        render={(s) => sessionRow(s, s.state === "background" ? "In the background" : ago(s.started_at))}
       />
       <Section
         label="Pull requests"
@@ -257,13 +248,13 @@ export function HomeBoard() {
         older={olderPrs}
         render={({ entry, prs: parts }) => {
           const pr = parts[0]!.item;
-          // A pull request that is its own row opens on GitHub; a chat's or project's row names them all and opens that.
+          // The row opens the pull request's place in the app, a chat's or project's row the place that names them all; GitHub is in the "…".
           const alone = parts.length === 1 && entry.item?.id === pr.id;
           const latest = parts.map((p) => p.item.activity_at).sort().at(-1);
           return (
             <Row
               key={entry.key}
-              href={alone && pr.url ? pr.url : routeHash(entry.route)}
+              href={routeHash(entry.route)}
               glyph={<Glyph kind="pr" tone={prTone(pr)} />}
               title={alone ? pr.title : entry.title}
               where={groupWhere(entry, parts)}

@@ -86,7 +86,7 @@ const CATALOG: Omit<CatalogEntry, "installed" | "installed_as">[] = [
   { id: "context7", name: "Context7", kind: "mcp", description: "Current documentation and examples for libraries.", unlocks: ["Look up a library's current API"], transport: "stdio", target: "npx", args: ["-y", "@upstash/context7-mcp"], add_command: "claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp", needs: "Node.js.", docs_url: "https://github.com/upstash/context7", verified: true, claude_ai_name: null },
 ];
 
-export function createAgentsMock(host: Host): AgentsBackend & { noteStart(session: Session, request: StartSessionRequest): void } {
+export function createAgentsMock(host: Host): AgentsBackend & { noteStart(session: Session, request: StartSessionRequest): void; catalog(): CatalogEntry[] } {
   const later = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
   let profiles: Profile[] = [...STARTERS, PORTER].map((s, position) => ({ ...s, id: `prof-${s.builtin_key ?? s.name.toLowerCase()}`, position, created_at: host.now(), updated_at: host.now() }));
   const sessionProfiles = new Map<string, SessionProfile>();
@@ -141,7 +141,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
     const ses = sessionOf(c.session_id);
     return { ...c, session_state: ses?.state ?? null, title: ses?.title ?? null, result: ses?.summary ?? null };
   };
-  const running = (parent: string) => children.filter((c) => c.parent_session_id === parent).map(joined).filter((c) => c.state === "started" && (c.session_state === "working" || c.session_state === "waiting")).length;
   const change = (name: string, scope: ConnectorChange["scope"], command: string, message: string): ConnectorChange => ({ name, scope, command, message });
   const catalog = (): CatalogEntry[] =>
     CATALOG.map((entry) => {
@@ -151,6 +150,7 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
   let lastList: ConnectorList | null = null;
 
   return {
+    catalog,
     noteStart(session, request) {
       if (!request.profile_id) return;
       const p = profiles.find((x) => x.id === request.profile_id);
@@ -169,7 +169,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
           return { ...p, session_count: started.length, last_session: last ? { session_id: last.id, state: last.state, title: last.title, line: last.summary, updated_at: last.updated_at } : null };
         }),
       ),
-    profileGet: (id) => later(profile(id)),
     profileCreate: async (input) => {
       const created: Profile = { ...cleaned(input), id: host.id("prof"), builtin_key: null, position: profiles.length, created_at: host.now(), updated_at: host.now() };
       profiles.push(created);
@@ -218,17 +217,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       return later(list, 1500);
     },
     connectorsCached: () => later(lastList),
-    connectorGet: async (name) => {
-      const c = connectors.find((x) => x.name === name);
-      if (!c) throw new Error(`No MCP server named "${name}". Configured servers: ${connectors.map((x) => x.name).join(", ")}`);
-      const http = c.transport !== "stdio";
-      return later({
-        name, scope: c.scope, scope_text: c.scope_text, health: c.health, status_text: c.status_text, transport: c.transport,
-        command: http ? null : (c.target.split(" ")[0] ?? null), args: http ? null : c.target.split(" ").slice(1).join(" "), url: http ? c.target : null,
-        fields: [["Scope", c.scope_text ?? ""], ["Status", c.status_text], ["Type", c.transport]], login_command: `claude mcp login ${name}`,
-      });
-    },
-    connectorsCatalog: () => later(catalog(), 500),
     connectorAdd: async (request, cwd) => {
       const scope = request.scope ?? "project";
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) throw new Error(`a connector name is letters, digits, - and _ (got "${request.name}")`);
@@ -251,7 +239,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       host.changed();
       return later(change(name, scope ?? null, `claude mcp remove ${name}${scope ? ` --scope ${scope}` : ""}`, `Removed MCP server ${name}`));
     },
-    connectorGithub: () => later(github),
     // Sign-in: running for 2 s, then signed in; the connector turns connected.
     connectorSignIn: async (name) => {
       const c = connectors.find((x) => x.name === name);
@@ -269,27 +256,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
     },
     connectorSignInStatus: (name) => later(signIns.get(name) ?? null),
 
-    childSpawn: async (request) => {
-      const parent = sessionOf(request.parent_session_id);
-      if (!parent) throw new Error(`no session ${request.parent_session_id}`);
-      if (!request.task.trim()) throw new Error("a child session needs a task prompt");
-      const p = request.profile ? profiles.find((x) => x.id === request.profile || x.name.toLowerCase() === request.profile?.toLowerCase()) : undefined;
-      if (request.profile && !p) throw new Error(`no profile named "${request.profile}"; the profiles are: ${profiles.map((x) => x.name).join(", ")}`);
-      const busy = running(parent.id);
-      if (busy >= settings.max_children) throw new Error(`this session already has ${busy} child session${busy === 1 ? "" : "s"} running or waiting to start, and the limit is ${settings.max_children}. Wait for one to finish (list_child_sessions shows them), or raise \"Child sessions at once\" in Agent Cockpit's Settings → New sessions.`);
-      const cid = host.id("child");
-      const branch = `child/${request.task.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32)}-${cid.slice(-4)}`;
-      const worktree = `~/.cockpit/worktrees/${(parent.cwd ?? "repo").split("/").pop()}/${branch.replace("/", "-")}`;
-      const ses = await host.start({ harness: p?.harness ?? parent.harness, cwd: worktree, prompt: request.task.trim(), model: null, permission_mode: null, work_item_id: parent.work_item_id, workspace_id: host.id("ws"), profile_id: p?.id ?? null });
-      Object.assign(need(sessionOf(ses.id)), { branch, repo: parent.repo });
-      const child: ChildSession = {
-        id: cid, parent_session_id: parent.id, session_id: ses.id, task: request.task.trim(), profile_id: p?.id ?? null, profile_name: p?.name ?? null, state: "started", workspace_id: ses.workspace_id, worktree_path: worktree, branch,
-        error: null, worktree_removed: false, session_state: "working", title: null, result: null, stop: null, archived: false, created_at: host.now(), updated_at: host.now(),
-      };
-      children.push(child);
-      host.changed();
-      return later(joined(child));
-    },
     childrenList: (parentSessionId) => later(children.filter((c) => c.parent_session_id === parentSessionId).map(joined)),
     sessionLinks: () => {
       const parentOf = new Map(children.filter((c) => c.session_id).map((c) => [c.session_id as string, c.parent_session_id]));
@@ -316,7 +282,6 @@ export function createAgentsMock(host: Host): AgentsBackend & { noteStart(sessio
       return later(joined(child));
     },
     routingState: () => later(routingState()),
-    routingSettings: () => later(routing),
     routingSetSettings: async (next) => {
       if (next.prefer_fallback_at < 1 || next.prefer_fallback_at > 100) throw new Error("the routing threshold is a share used between 1 and 100%");
       routing = { ...next, fallback_models: next.fallback_models.filter((m, i, all) => all.findIndex((o) => o.harness === m.harness && o.model === m.model) === i) };

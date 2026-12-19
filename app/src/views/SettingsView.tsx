@@ -165,7 +165,7 @@ function NotificationsSection({ fail }: { fail: (e: unknown) => void }) {
 const ALL = "*";
 
 export const SECTIONS: [string, string][] = [
-  ["new", "New sessions"],
+  ["new", "New chats"],
   ["appearance", "Appearance"],
   ["notifications", "Notifications"],
   ["repositories", "Repositories"],
@@ -183,7 +183,7 @@ export function SettingsPane() {
     <ListPane title="Settings">
       <div className="pane-list">
         {SECTIONS.map(([id, label]) => (
-          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} unread={id === "about" && offered} />
+          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} unread={id === "about" && offered} end={id === "about" && offered ? <span className="unread-dot" role="img" aria-label="Update available" /> : undefined} />
         ))}
       </div>
     </ListPane>
@@ -315,7 +315,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
   return (
     <Page title={SECTIONS.find(([id]) => id === section)?.[1] ?? "Settings"}>
       {section === "new" && (
-      <section className="set-section set-group" aria-label="New sessions">
+      <section className="set-section set-group" aria-label="New chats">
           <div className="set-row">
             <span>Model</span>
                           <Menu

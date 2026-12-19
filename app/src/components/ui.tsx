@@ -1,9 +1,21 @@
 // Small shared pieces. One icon set (24-unit grid, drawn at --icon-sm/md/lg with a 1.5px stroke at every size), drawn here so nothing is fetched.
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useFocusTrap } from "../lib/hooks";
 import { tokenPx } from "../lib/tokens";
 import type { Mark, Tone } from "../lib/model";
 import { Glyph, markGlyph } from "./glyphs";
+
+/** Props that make a clickable row (a div or li) a keyboard control: focusable, named a button, opened by Enter or Space. */
+export const pressable = (onActivate: () => void) => ({
+  role: "button" as const,
+  tabIndex: 0,
+  onClick: onActivate,
+  onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    onActivate();
+  },
+});
 
 const c = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const ICONS = {

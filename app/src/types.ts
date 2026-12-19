@@ -645,13 +645,6 @@ export interface ItemWorktreeRequest {
   repo_path: string | null; // a path inside the clone; null = the clone config.toml maps the item's repo to
   branch: string | null; // null = a PR's head branch, else a branch named after the item
 }
-export interface CreateWorktreeRequest {
-  repo_path: string;
-  work_item_id: string | null;
-  branch: string | null;
-  base: string | null;
-  fetch: boolean;
-}
 
 // cockpit_ops::terminals
 export interface TerminalInfo {
@@ -864,14 +857,6 @@ export interface AutomationProposal {
   yaml: string;
   summary: string;
   cost_usd: number;
-}
-/** One file in the workflows directory: the parsed workflow, or why it is invalid (cockpit_app::ops::WorkflowEntry). */
-export interface WorkflowEntry {
-  path: string;
-  workflow: Workflow | null;
-  error: string | null;
-  state: WorkflowState | null; // null until the first scheduler tick saw the workflow
-  last_run: WorkflowRun | null; // always null from workflowsValidate
 }
 
 // learn: cockpit_learn::types (serde shapes, do not drift)

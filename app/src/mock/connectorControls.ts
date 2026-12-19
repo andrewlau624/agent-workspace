@@ -1,7 +1,7 @@
 // MOCK: connector controls. In memory, for the browser preview only (see ./index.ts). It resolves
 // the levels the way the backend does (session, profile, project, everywhere; the cockpit's own
 // connector never off). Nothing here runs a CLI, measures a process or runs a model check.
-import type { AgentsBackend, Connector } from "../agentsApi";
+import type { AgentsBackend, CatalogEntry, Connector } from "../agentsApi";
 import type {
   ConnectorControlsBackend,
   ConnectorKind,
@@ -17,7 +17,7 @@ import type { Session, WorkItem } from "../types";
 interface Host {
   now(): string;
   changed(): void;
-  agents: Pick<AgentsBackend, "connectorsList" | "connectorsCatalog" | "profilesList">;
+  agents: Pick<AgentsBackend, "connectorsList" | "profilesList"> & { catalog(): CatalogEntry[] };
   sessions(): Session[];
   workItems(): WorkItem[];
 }
@@ -121,16 +121,6 @@ export function createConnectorControlsMock(host: Host): ConnectorControlsBacken
         by_tool: calls ? [{ tool: name === "github" ? "gh pr view" : "list_issues", calls }] : [],
       });
     },
-    connectorUsers: async (name) => {
-      const profiles = await host.agents.profilesList();
-      const everywhere = policy({ kind: "global" }).off.includes(name);
-      return later({
-        projects: host.workItems().map((w) => ({ work_item_id: w.id, name: w.title, on: !everywhere && !policy({ kind: "project", work_item_id: w.id }).off.includes(name) })),
-        profiles: profiles.map((p) => ({ profile_id: p.id, name: p.name, on: !everywhere && (!p.mcp_servers || p.mcp_servers.includes(name)) && !policy({ kind: "profile", profile_id: p.id }).off.includes(name) })),
-      });
-    },
-    sessionSource: () => later(null),
-    sessionSources: () => later({}),
     connectorsMemory: async () =>
       later(
         (await list()).map((c) => {
@@ -142,7 +132,7 @@ export function createConnectorControlsMock(host: Host): ConnectorControlsBacken
       ),
     connectorsPreflight: async (needs) => {
       const connectors = await list();
-      const catalog = await host.agents.connectorsCatalog();
+      const catalog = host.agents.catalog();
       const off = policy({ kind: "global" }).off;
       const items: PreflightItem[] = needs.map((need) => {
         if (need.toLowerCase() === "github") return { need, name: "github", state: "ready", fix: null };

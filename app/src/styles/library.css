@@ -28,7 +28,7 @@
 .agents-detail { flex: 1; min-width: 0; display: flex; overflow: hidden; }
 .agents-detail > .page { flex: 1; }
 .agent-name { border: 0; outline: none; border-radius: var(--r-sm); }
-.agent-desc { width: 100%; height: var(--row-h-md); margin-top: calc(-1 * var(--space-3)); padding: 0 var(--space-2); border: 0; outline: none; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); }
+.agent-desc { width: 100%; height: var(--row-h-md); margin-top: calc(-1 * var(--space-3)); padding: 0 var(--space-2); border: 0; outline: none; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); text-overflow: ellipsis; }
 .agent-desc:hover, .agent-desc:focus { background: var(--fill); }
 .agent-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding-inline: var(--space-1); }
 .agent-text { padding: var(--space-3); line-height: var(--lh-body); height: auto; }

@@ -17,7 +17,6 @@ import type {
   Message,
   WorkItem,
   Workflow,
-  WorkflowEntry,
   AutomationEvent,
   CostSeries,
   WorkflowRun,
@@ -231,7 +230,7 @@ export const workflowRuns: WorkflowRun[] = [
   run("r-102", "dependency-bumps", "running", 1, null, "", null),
   run("r-100", "pr-feedback", "waiting", 48, null, "Two reviewers disagree about the border token", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.38, inbox_item_id: "in-3", stage: "agent" }),
   run("r-099", "pre-pr-review", "succeeded", 2 * H, 4, "2 findings · 1 dropped", "ses-retry", { work_item_id: "wi-412", scope_key: "wi-412", cost_usd: 0.74 }),
-  run("r-096", "ci-fix", "failed", 3 * H, 2, "Verify failed: `bun run test`", null, { cost_usd: 1.12, published: { branch: "fix/retry-queue", commit: "4395bbc", pr_url: "https://github.com/acme/ledger-api/pull/417", draft: true } }),
+  run("r-096", "ci-fix", "failed", 3 * H, 2, "Verify failed: `bun run test`", null, { cost_usd: 1.12, output_tail: "$ bun run test\n 41 pass\n 1 fail: retry queue re-subscribes after a reconnect", published: { branch: "fix/retry-queue", commit: "4395bbc", pr_url: "https://github.com/acme/ledger-api/pull/417", draft: true } }),
   run("r-095", "ci-fix", "skipped", 3 * H + 20, 0, "Over 3 runs an hour"),
   run("r-090", "morning-brief", "succeeded", 7 * H, 2, "Review Priya's ledger change first; 3 more for today", null, { cost_usd: 0.09 }),
   run("r-080", "pr-feedback", "succeeded", 26 * H, 6, "Renamed the token as Tomás asked; left Priya's comment open", "ses-feedback", { work_item_id: "wi-88", scope_key: "wi-88", cost_usd: 0.52, published: { branch: "88-dark-tokens", commit: "9e1c2aa", pr_url: "https://github.com/acme/console/pull/88", draft: false } }),
@@ -309,7 +308,6 @@ export const automationEvents: AutomationEvent[] = [
     }),
   ),
 ].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-export const workflows: WorkflowEntry[] = automations.filter((a) => a.installed).map((a) => ({ path: a.path, workflow: a.workflow, error: null, state: a.state, last_run: a.last_run }));
 
 export const artifacts: Artifact[] = [
   { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: "~/.cockpit/projects/artifacts/retry-queue.md", origin: "agent", created_at: ago(90), updated_at: ago(90) },

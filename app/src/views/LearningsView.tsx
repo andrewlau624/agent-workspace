@@ -3,8 +3,8 @@ import "../styles/learnings.css";
 import { useEffect, useState } from "react";
 import { useApp } from "../App";
 import { api } from "../api";
-import { Button, Empty, Icon, IconButton } from "../components/ui";
-import { Page } from "../components/layout";
+import { Empty, Icon, IconButton, pressable } from "../components/ui";
+import { Page, Section } from "../components/layout";
 import { useAction, useListNav, useQuery } from "../lib/hooks";
 import { relTime } from "../lib/model";
 import type { LearnChange } from "../types";
@@ -38,7 +38,7 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
   const why = change.quote ? `“${change.quote}”` : (change.rationale ?? "");
   return (
     <li>
-      <div className="row learn-row" aria-selected={selected} aria-expanded={open} onClick={onToggle}>
+      <div className="row learn-row" aria-selected={selected} aria-expanded={open} {...pressable(onToggle)}>
         <span className="row-icon lib-chevron">
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </span>
@@ -51,10 +51,15 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
           )}
         </span>
         <span className="row-end" onClick={(e) => e.stopPropagation()}>
-          {!waiting && (
+          {waiting ? (
+            <>
+              <IconButton icon="check" label="Apply" disabled={busy} onClick={onApply} />
+              <IconButton icon="x" label="Dismiss" disabled={busy} onClick={onDismiss} />
+            </>
+          ) : (
             <>
               {relTime(change.at).replace(" ago", "")}
-              <IconButton icon="restore" label="Undo" disabled={busy} onClick={onUndo} />
+              <IconButton icon="arrow-left" label="Undo" disabled={busy} onClick={onUndo} />
             </>
           )}
         </span>
@@ -67,16 +72,6 @@ function ChangeRow({ change, waiting, selected, open, busy, onToggle, onApply, o
             <span title={change.target_path}>{change.target}</span>
           </p>
           <Diff text={change.diff} />
-          {waiting && (
-            <div className="lib-actions">
-              <Button variant="primary" busy={busy} onClick={onApply}>
-                Apply
-              </Button>
-              <Button variant="ghost" disabled={busy} onClick={onDismiss}>
-                Dismiss
-              </Button>
-            </div>
-          )}
         </div>
       )}
     </li>
@@ -108,8 +103,16 @@ export function LearningsView() {
     <Page title="Learnings">
       {learnings.error && <p className="inline-error">{learnings.error}</p>}
       {learnings.data && rows.length === 0 && <Empty>Nothing learned yet</Empty>}
-      {waiting.length > 0 && <ul className="list learn-waiting">{waiting.map((c, i) => row(c, i, true))}</ul>}
-      {applied.length > 0 && <ul className="list learn-applied">{applied.map((c, i) => row(c, waiting.length + i, false))}</ul>}
+      {waiting.length > 0 && (
+        <Section title="Waiting for you" count={waiting.length}>
+          <ul className="list learn-waiting">{waiting.map((c, i) => row(c, i, true))}</ul>
+        </Section>
+      )}
+      {applied.length > 0 && (
+        <Section title="Applied" count={applied.length}>
+          <ul className="list learn-applied">{applied.map((c, i) => row(c, waiting.length + i, false))}</ul>
+        </Section>
+      )}
     </Page>
   );
 }

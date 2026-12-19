@@ -5,12 +5,11 @@ import { useEffect, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { useQuery, useStored } from "../../lib/hooks";
-import { atWork, listedInChats, ORIGIN_LABEL, originOf, ORIGINS, routeHash, type ChatOrigin, type RailItem, type Route } from "../../lib/model";
+import { atWork, chatsShown, listedInChats, routeHash, type RailItem, type Route } from "../../lib/model";
 import { useUpdate } from "../../lib/update";
 import { useUsage } from "../../lib/usage";
 import { Icon, IconButton, InlineEdit, Menu, type IconName } from "../ui";
 import { SessionRow, useLivePhrases } from "./HomePane";
-import { PaneEmpty } from "./ListPane";
 import { ProjectRow } from "./ProjectsPane";
 
 export const RAIL_META: Record<RailItem, { label: string; icon: IconName }> = {
@@ -26,6 +25,7 @@ const MORE: [Route["view"], string, IconName][] = [
   ["activity", "Activity", "award"],
   ["done", "Archive", "archive"],
 ];
+/** Chats listed before "All chats". A chat that is new or needs you is listed whatever its age. */
 const CHATS = 5;
 
 /** Where ⌘1…⌘3 lead. */
@@ -33,14 +33,14 @@ export function useRailRoute(): (item: RailItem) => Route {
   return (item) => (item === "more" ? { view: "skills" } : { view: item });
 }
 
-/** The week's usage as a small ring. Drawn only once a live session has reported it. */
-function UsageRing({ ratio }: { ratio: number }) {
+/** The most-used window of the plan as a small ring. Drawn only once a live session has reported it. */
+function UsageRing({ ratio }: { ratio: number | null }) {
   const r = 7;
   const len = 2 * Math.PI * r;
   return (
     <svg className="usage-ring size-lg" viewBox="0 0 20 20" aria-hidden="true">
       <circle className="usage-track" cx="10" cy="10" r={r} />
-      <circle className="usage-used" cx="10" cy="10" r={r} strokeDasharray={`${Math.max(0.02, ratio) * len} ${len}`} />
+      {ratio !== null && <circle className="usage-used" cx="10" cy="10" r={r} strokeDasharray={`${Math.max(0.02, ratio) * len} ${len}`} />}
     </svg>
   );
 }
@@ -53,7 +53,8 @@ export function Rail() {
   const current = routeHash(app.route);
   const learnings = useQuery(() => api.learnList(), [], "learnings");
   const usage = useUsage();
-  const week = usage?.week ?? usage?.session ?? null;
+  const reported = [usage?.week, usage?.session].filter((r): r is number => r != null);
+  const used = reported.length > 0 ? Math.max(...reported) : null;
   const [allChats, setAllChats] = useState(false);
   const [, setLast] = useStored<string>("cockpit.more.last", "skills");
   useEffect(() => {
@@ -61,18 +62,14 @@ export function Rail() {
   }, [app.route.view, setLast]);
 
   const projects = app.recent.filter((e) => e.item && e.group !== "pickup");
-  // Chats by what started them: the menu offers the origins the chats have (and the one chosen, so it can be undone).
-  // A choice stored before automations left the list ("automation") is no longer one of the origins: it reads as All.
-  const [stored, setOrigin] = useStored<ChatOrigin | "all">("cockpit.chats.origin", "all");
-  const origin = stored === "all" || ORIGINS.includes(stored) ? stored : "all";
   const blocked = new Set(app.openInbox.flatMap((i) => (i.session_id ? [i.session_id] : [])));
   const asking = new Set(app.needsYou.flatMap((i) => (i.subject.kind === "session" ? [i.subject.id] : [])));
   // The chats you started or were handed; an automation's run is reached from the Automations page and search, and listed here only while it needs you.
   const allChatEntries = app.recent.filter((e) => !e.item && listedInChats(e.sessions[0]!, blocked.has(e.sessions[0]!.id) || asking.has(e.sessions[0]!.id)));
-  const origins = ORIGINS.filter((o) => o === origin || allChatEntries.some((e) => originOf(e.sessions[0]!) === o));
-  const chats = origin === "all" ? allChatEntries : allChatEntries.filter((e) => originOf(e.sessions[0]!) === origin);
+  const chats = allChatEntries;
   const live = useLivePhrases(open ? app.sessions.filter(atWork).map((s) => s.id) : []);
-  const waiting = (learnings.data?.waiting.length ?? 0) > 0;
+  const waiting = learnings.data?.waiting.length ?? 0;
+  const listed = chatsShown(chats, CHATS, (e) => e.sessions[0]!.changed_since_seen || blocked.has(e.sessions[0]!.id) || asking.has(e.sessions[0]!.id));
 
   const entry = (key: string, label: string, icon: IconName, props: { href?: string; onClick?: () => void; active?: boolean; dot?: "needs" | "unread" }) => {
     const inner = (
@@ -105,12 +102,11 @@ export function Rail() {
         <Menu
           align="start"
           label="More"
-          items={MORE.map(([view, label, icon]) => ({ label, icon, checked: app.route.view === view, onSelect: () => app.go({ view } as Route) }))}
+          items={MORE.map(([view, label, icon]) => ({ label, icon, checked: app.route.view === view, hint: view === "learnings" && waiting > 0 ? `${waiting} waiting` : undefined, onSelect: () => app.go({ view } as Route) }))}
           trigger={
             <span className="rail-btn" data-rail="more" aria-current={at === "more" ? "page" : undefined} title={open ? undefined : "More"}>
               <Icon name="more" size="lg" />
               {open && <span className="side-label">More</span>}
-              {waiting && <span className="rail-dot" data-dot="unread" />}
             </span>
           }
         />
@@ -132,20 +128,14 @@ export function Rail() {
           {allChatEntries.length > 0 && (
             <>
               <div className="side-head">
-                <span className="side-title">{origin === "all" ? "Chats" : `Chats · ${ORIGIN_LABEL[origin]}`}</span>
-                <Menu
-                  label="Show chats from"
-                  icon="sliders"
-                  items={[{ label: "All", checked: origin === "all", onSelect: () => setOrigin("all") }, ...origins.map((o, i) => ({ label: ORIGIN_LABEL[o], checked: origin === o, section: i === 0 ? "Started by" : undefined, onSelect: () => setOrigin(o) }))]}
-                />
+                <span className="side-title">Chats</span>
               </div>
-              {origin !== "all" && chats.length === 0 && <PaneEmpty>No chats from {ORIGIN_LABEL[origin]}</PaneEmpty>}
-              {(allChats ? chats : chats.slice(0, CHATS)).map((e) => (
+              {(allChats ? chats : listed).map((e) => (
                 <SessionRow key={e.key} session={e.sessions[0]!} child={false} current={current} blocked={blocked.has(e.sessions[0]!.id)} />
               ))}
-              {chats.length > CHATS && !allChats && (
-                <button type="button" className="pane-row side-all" onClick={() => setAllChats(true)}>
-                  All chats
+              {chats.length > listed.length && (
+                <button type="button" className="pane-row side-all" onClick={() => setAllChats(!allChats)}>
+                  {allChats ? "Fewer chats" : "All chats"}
                 </button>
               )}
             </>
@@ -153,13 +143,11 @@ export function Rail() {
         </div>
       )}
       <div className="rail-group rail-foot">
-        {entry("settings", "Settings", "settings", { href: update.offered ? "#/settings/about" : "#/settings", active: at === "settings", dot: update.offered ? "unread" : undefined })}
-        {week !== null && (
-          <a className="rail-btn" href="#/settings/usage" aria-label={`Usage this week: ${Math.round(week * 100)}%`} title={`Usage this week: ${Math.round(week * 100)}%`} data-rail="usage" data-warn={week >= 0.8 || undefined}>
-            <UsageRing ratio={week} />
-            {open && <span className="side-label">Usage</span>}
-          </a>
-        )}
+        {entry("settings", "Settings", "settings", { href: "#/settings", active: at === "settings", dot: update.offered ? "unread" : undefined })}
+        <a className="rail-btn" href="#/settings/usage" aria-label={used === null ? "Usage" : `Usage: ${Math.round(used * 100)}% of the busiest window`} title={used === null ? "Usage" : `Usage: ${Math.round(used * 100)}% of the busiest window`} data-rail="usage" data-warn={(used ?? 0) >= 0.8 || undefined}>
+          <UsageRing ratio={used} />
+          {open && <span className="side-label">Usage</span>}
+        </a>
       </div>
     </nav>
   );

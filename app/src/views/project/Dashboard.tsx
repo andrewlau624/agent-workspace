@@ -4,7 +4,7 @@ import { api } from "../../api";
 import { Page } from "../../components/layout";
 import { AnswerCard } from "../../components/AnswerCard";
 import { NoteEditor } from "../../components/NoteEditor";
-import { Empty, Icon, InlineEdit, Menu, QueryError, StateMark, type IconName } from "../../components/ui";
+import { Empty, Icon, InlineEdit, Menu, pressable, QueryError, StateMark, type IconName } from "../../components/ui";
 import { optimistic } from "../../lib/cache";
 import { useAction, useQuery } from "../../lib/hooks";
 import { ago, baseName, sessionMark, sessionTitle } from "../../lib/model";
@@ -132,6 +132,8 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
               { label: "Add a folder…", icon: "folder", onSelect: () => addFolder("folder") },
               { label: "Add a repository…", icon: "branch", onSelect: () => addFolder("repo") },
               { label: "Add a file…", icon: "file", onSelect: () => addFolder("file") },
+              { label: "New note", icon: "note", onSelect: () => setComposing(true) },
+              { label: "Connectors…", icon: "plug", onSelect: () => setConnectors(true) },
               item.url && { label: "Open on GitHub", icon: "external", section: "Project", onSelect: () => open(item.url!) },
               { label: project.pinned_at ? "Unpin" : "Pin", section: item.url ? undefined : "Project", icon: "pin", onSelect: () => update({ pinned: !project.pinned_at }) },
               { label: item.status === "done" ? "Reopen" : "Mark done", icon: item.status === "done" ? "restore" : "check", onSelect: () => update({ done: item.status !== "done" }) },
@@ -156,10 +158,10 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
 
         <section className="section">
           <div className="section-head">
-            <h2 className="section-title">Sessions</h2>
+            <h2 className="section-title">Chats</h2>
             <button type="button" className="quiet-add" onClick={() => app.newChat(item.id)}>
               <Icon name="plus" />
-              New session
+              New chat
             </button>
           </div>
           <ul className="list">
@@ -235,66 +237,62 @@ export function Dashboard({ item, sessions, artifacts, onOpen, onCleanup, onDele
         </section>
         )}
 
-        <section className="section" aria-label="Connectors">
-          <div className="section-head">
-            <h2 className="section-title">Connectors</h2>
-            <button type="button" className="quiet-add" onClick={() => setConnectors(true)}>
-              <Icon name="edit" />
-              Edit
-            </button>
-          </div>
-          <QueryError error={connectorPolicy.error} retry={connectorPolicy.reload} />
-          {connectorPolicy.data && <p className="dash-desc">{connectorPolicy.data.off.length ? `Sessions here start without ${connectorPolicy.data.off.map(connectorName).join(", ")}` : "Sessions here start with every connector that is not paused"}</p>}
-          {connectors && <ConnectorDialog title={`Connectors for ${item.title}`} target={{ kind: "project", workItemId: item.id, cwd: places.find((r) => r.is_primary && (r.kind === "folder" || r.kind === "repo"))?.value ?? null }} onClose={() => setConnectors(false)} />}
-        </section>
-
-        <section className="section">
-          <div className="section-head">
-            <h2 className="section-title">Notes and artifacts</h2>
-            {!composing && (
-              <button type="button" className="quiet-add" onClick={() => setComposing(true)}>
-                <Icon name="plus" />
-                New note
+        {connectorPolicy.data && connectorPolicy.data.off.length > 0 && (
+          <section className="section" aria-label="Connectors">
+            <div className="section-head">
+              <h2 className="section-title">Connectors</h2>
+              <button type="button" className="quiet-add" onClick={() => setConnectors(true)}>
+                <Icon name="edit" />
+                Edit
               </button>
-            )}
-          </div>
-          {composing && (
-            <NoteEditor
-              title=""
-              markdown=""
-              busy={busy}
-              onCancel={() => setComposing(false)}
-              onSave={(title, markdown) =>
-                {
-                  // The note is listed before it is stored; it opens once it has its id.
-                  const now = new Date().toISOString();
-                  const row = { id: `new:${now}`, work_item_id: item.id, session_id: null, title: title || "Note", kind: "markdown", path: "", origin: "user", created_at: now, updated_at: now } as Artifact;
-                  setComposing(false);
-                  optimistic<Artifact[], Artifact>(`artifacts:${item.id}`, (list) => [row, ...list], api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown })).then((note) => onOpen(`a:${note.id}`), app.fail);
+            </div>
+            <p className="dash-desc">Chats here start without {connectorPolicy.data.off.map(connectorName).join(", ")}</p>
+          </section>
+        )}
+        <QueryError error={connectorPolicy.error} retry={connectorPolicy.reload} />
+        {connectors && <ConnectorDialog title={`Connectors for ${item.title}`} target={{ kind: "project", workItemId: item.id, cwd: places.find((r) => r.is_primary && (r.kind === "folder" || r.kind === "repo"))?.value ?? null }} onClose={() => setConnectors(false)} />}
+
+        {(notes.length > 0 || composing) && (
+          <section className="section">
+            <div className="section-head">
+              <h2 className="section-title">Notes and artifacts</h2>
+            </div>
+            {composing && (
+              <NoteEditor
+                title=""
+                markdown=""
+                busy={busy}
+                onCancel={() => setComposing(false)}
+                onSave={(title, markdown) =>
+                  {
+                    // The note is listed before it is stored; it opens once it has its id.
+                    const now = new Date().toISOString();
+                    const row = { id: `new:${now}`, work_item_id: item.id, session_id: null, title: title || "Note", kind: "markdown", path: "", origin: "user", created_at: now, updated_at: now } as Artifact;
+                    setComposing(false);
+                    optimistic<Artifact[], Artifact>(`artifacts:${item.id}`, (list) => [row, ...list], api.noteCreate({ work_item_id: item.id, session_id: null, title, markdown })).then((note) => onOpen(`a:${note.id}`), app.fail);
+                  }
                 }
-              }
-            />
-          )}
-          {notes.length > 0 ? (
-            <ul className="list">
-              {notes.map((a) => (
-                <li key={a.id} className="row dash-artifact" onClick={() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`)}>
-                  <span className="row-icon">
-                    <Icon name={a.kind === "wiki" ? "book" : "file"} />
-                  </span>
-                  <span className="row-main">
-                    <span className="row-title">{a.title}</span>
-                    {a.kind === "wiki" && <span className="row-meta">Wiki page</span>}
-                  </span>
-                  <span className="row-end">{ago(a.created_at)}</span>
-                  {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            !composing && <Empty>No notes yet</Empty>
-          )}
-        </section>
+              />
+            )}
+            {notes.length > 0 && (
+              <ul className="list">
+                {notes.map((a) => (
+                  <li key={a.id} className="row dash-artifact" {...pressable(() => !a.id.startsWith("new:") && onOpen(`a:${a.id}`))}>
+                    <span className="row-icon">
+                      <Icon name={a.kind === "wiki" ? "book" : "file"} />
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title">{a.title}</span>
+                      {a.kind === "wiki" && <span className="row-meta">Wiki page</span>}
+                    </span>
+                    <span className="row-end">{ago(a.created_at)}</span>
+                    {others.length > 0 && <Menu items={others.map((p, n) => ({ label: p.title, section: n === 0 ? "Move to" : undefined, onSelect: () => moveArtifact(a, p) }))} />}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         <QueryError error={loadError} retry={resources.reload} />
       </div>

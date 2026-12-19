@@ -168,7 +168,14 @@ export function App() {
   const newChat = useCallback(
     (workItemId?: string) => {
       // In a project it is a new tab of that project; anywhere else it is Home's message box.
+      const atHome = !workItemId && location.hash === routeHash({ view: "home" });
       go(workItemId ? { view: "item", id: workItemId, tab: "new" } : { view: "home" });
+      // Already on Home nothing mounts: bring the message box back into view and put the cursor in it.
+      if (atHome) {
+        const box = document.querySelector<HTMLElement>(".composer-input");
+        box?.scrollIntoView({ block: "start" });
+        box?.focus();
+      }
     },
     [go],
   );

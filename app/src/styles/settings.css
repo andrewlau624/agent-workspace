@@ -27,11 +27,12 @@
 .conn-row { display: flex; align-items: flex-start; gap: var(--space-3); padding-left: var(--space-3); }
 .conn-tile { flex: none; display: grid; place-items: center; width: calc(var(--space-5) + var(--space-1)); height: calc(var(--space-5) + var(--space-1)); margin-block: var(--space-3); border-radius: var(--r-md); background: var(--fill); color: var(--ink); }
 /* The hairline between rows starts at the text, not the edge. */
-.conn-body { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-2); min-height: calc(var(--space-7) + var(--space-1)); padding-right: var(--space-2); }
+.conn-body { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--measure-xs) auto; align-items: center; column-gap: var(--space-2); min-height: calc(var(--space-7) + var(--space-1)); padding-right: var(--space-2); }
 .conn-row + .conn-row .conn-body { border-top: thin solid var(--rule); }
 .conn-main { display: grid; min-width: 0; padding-block: var(--space-2); }
 .conn-name { font-size: var(--text-lg); font-weight: var(--w-medium); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn-purpose { font-size: var(--text-sm); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn-body > :nth-child(2) { justify-self: end; }
 .conn-state { font-size: var(--text-sm); color: var(--ink-3); white-space: nowrap; }
 .conn-state[data-bad] { color: var(--danger-text); }
 .conn-more { display: inline-flex; min-width: calc(var(--space-5) + var(--space-1)); justify-content: center; opacity: 0; }

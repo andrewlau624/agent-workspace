@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Glyph } from "../../components/glyphs";
 import { useApp } from "../../App";
 import { api } from "../../api";
@@ -131,21 +131,25 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
   );
 }
 
-/** A pull request the agent opened or updated. Its button opens it on GitHub. */
+/** A pull request the agent opened or updated: one plain line that opens it on GitHub. */
 function PrCard({ pr }: { pr: WorkItem }) {
-  return (
-    <div className="pr-card" data-pr-card>
-      <span className="pr-card-title">{pr.title}</span>
-      <span className="pr-card-meta">
-        <Glyph kind="pr" tone={prTone(pr)} />
-        {pr.repo} #{pr.number}
+  const line = (
+    <>
+      <Glyph kind="pr" tone={prTone(pr)} />
+      <span className="pr-card-title">
+        PR #{pr.number} {pr.title}
       </span>
-      {pr.url && (
-        <a className="btn btn-primary" href={pr.url} target="_blank" rel="noreferrer">
-          <span className="btn-label">View PR</span>
-        </a>
-      )}
-    </div>
+      {pr.url && <Icon name="external" size="sm" />}
+    </>
+  );
+  return pr.url ? (
+    <a className="pr-card" data-pr-card href={pr.url} target="_blank" rel="noreferrer">
+      {line}
+    </a>
+  ) : (
+    <p className="pr-card" data-pr-card>
+      {line}
+    </p>
   );
 }
 
@@ -157,6 +161,8 @@ interface TranscriptProps {
   inTerminal?: boolean;
   /** "Keep this answer": saves an assistant message as a note. */
   onKeep?: (text: string) => void;
+  /** The session is archived: it reads as it was, and this brings it back (the message box gives way to a bar). */
+  onRestore?: () => void;
   /** Opens a subagent (Agent call id or task id) in the panel's Agents tab. */
   onOpenAgent?: (key: string) => void;
   /** The session's pull requests: one changed during a turn gets a card there. */
@@ -170,7 +176,7 @@ interface TranscriptProps {
   agentName?: string;
 }
 
-export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs, settings, effort, mode, agentName }: TranscriptProps) {
+export function Transcript({ session, live, inTerminal, onKeep, onRestore, onOpenAgent, prs, settings, effort, mode, agentName }: TranscriptProps) {
   const app = useApp();
   const { messages } = live;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -241,7 +247,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
     getItemKey: (i) => rowList[i]?.key ?? i,
     overscan: 6,
     paddingStart: 24,
-    paddingEnd: wrapH + 56,
+    paddingEnd: 24,
   });
   const total = rows.getTotalSize();
 
@@ -257,7 +263,7 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current && count > 0) el.scrollTop = el.scrollHeight;
-  }, [total, count, wrapH]);
+  }, [total, count, wrapH, asks.length]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -476,6 +482,14 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
             );
           })}
         </div>
+        {asks.length > 0 && (
+          <div className="ask-flow">
+            {asks.map((i) => (
+              <AnswerCard key={i.id} item={i} source={false} />
+            ))}
+          </div>
+        )}
+        <div className="composer-room" style={{ "--room": `${wrapH + 56}px` } as CSSProperties} />
         {live.loadError && !live.busy && (
           <p className="load-error" role="alert">
             {live.loadError}
@@ -491,13 +505,6 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
           <button type="button" className="jump" aria-label="Latest" title="Latest" onClick={() => ((stick.current = true), scroller.current && (scroller.current.scrollTop = scroller.current.scrollHeight))}>
             <Icon name="chevron-down" />
           </button>
-        )}
-        {asks.length > 0 && (
-          <div className="ask-stack">
-            {asks.map((i) => (
-              <AnswerCard key={i.id} item={i} source={false} />
-            ))}
-          </div>
         )}
         {rewind && (
           <div className="rewind" role="group" aria-label="Rewind" data-rewind>
@@ -550,27 +557,36 @@ export function Transcript({ session, live, inTerminal, onKeep, onOpenAgent, prs
             </button>
           </p>
         )}
-        <Composer
-          value={draft}
-          onChange={setDraft}
-          onSend={send}
-          placeholder={live.suggestion && !working ? live.suggestion : `Message ${HARNESS_LABEL[session.harness]}`}
-          working={working}
-          onStop={session.origin === "terminal" && !pending && !live.busy ? undefined : stop}
-          blocked={inTerminal ? "Open in a terminal. Exit it there to continue here." : undefined}
-          commands={session.harness === "claude_code" ? (live.commands ?? loadCommands) : undefined}
-          cwd={session.cwd}
-          attachments={session.harness !== "opencode" ? attached : undefined}
-          onAttachments={session.harness !== "opencode" ? setAttached : undefined}
-          onError={app.fail}
-          tools={settings}
-          end={effort}
-          sendMenu={[
-            mode && mode.mode !== "plan" && session.harness === "claude_code" && { label: "Send in plan mode", onSelect: () => (mode.pick("plan"), send()) },
-            session.harness === "claude_code" && { label: "Send as a new child session", onSelect: sendToChild },
-          ].flatMap((i) => (i ? [i] : []))}
-          focusOnMount
-        />
+        {onRestore ? (
+          <div className="archived-bar" data-archived>
+            <span className="archived-bar-what">Archived. Restore it to continue.</span>
+            <Button variant="primary" onClick={onRestore}>
+              Restore
+            </Button>
+          </div>
+        ) : (
+          <Composer
+            value={draft}
+            onChange={setDraft}
+            onSend={send}
+            placeholder={live.suggestion && !working ? live.suggestion : `Message ${HARNESS_LABEL[session.harness]}`}
+            working={working}
+            onStop={session.origin === "terminal" && !pending && !live.busy ? undefined : stop}
+            blocked={inTerminal ? "Open in a terminal. Exit it there to continue here." : undefined}
+            commands={session.harness === "claude_code" ? (live.commands ?? loadCommands) : undefined}
+            cwd={session.cwd}
+            attachments={session.harness !== "opencode" ? attached : undefined}
+            onAttachments={session.harness !== "opencode" ? setAttached : undefined}
+            onError={app.fail}
+            tools={settings}
+            end={effort}
+            sendMenu={[
+              mode && mode.mode !== "plan" && session.harness === "claude_code" && { label: "Send in plan mode", onSelect: () => (mode.pick("plan"), send()) },
+              session.harness === "claude_code" && { label: "Send as a new child session", onSelect: sendToChild },
+            ].flatMap((i) => (i ? [i] : []))}
+            focusOnMount
+          />
+        )}
       </div>
     </>
   );

@@ -78,23 +78,6 @@ export interface ConnectorUsage {
   sessions: { session_id: string; title: string | null; tool: string; at: string }[];
   by_tool: { tool: string; calls: number }[];
 }
-export interface ConnectorUsers {
-  projects: { work_item_id: string; name: string; on: boolean }[];
-  profiles: { profile_id: string; name: string; on: boolean }[];
-}
-
-export interface SessionSource {
-  kind: "automation" | "github" | "connector" | "child";
-  workflow: string | null;
-  run_id: string | null;
-  /** "github", "linear", …; null for a plain schedule or a child session. */
-  connector: string | null;
-  summary: string;
-  url: string | null;
-  at: string;
-  /** kind "child": the session that started it. */
-  parent_session_id: string | null;
-}
 
 export interface ConnectorMemory {
   name: string;
@@ -156,11 +139,6 @@ export interface ConnectorControlsBackend {
   sessionConnectorReconnect(sessionId: string, name: string): Promise<void>;
   /** Calls in the last `days` (30 when omitted). "github" counts `gh` run through Bash. */
   connectorUsage(name: string, days?: number): Promise<ConnectorUsage>;
-  connectorUsers(name: string): Promise<ConnectorUsers>;
-  /** null for a session the owner started. */
-  sessionSource(sessionId: string): Promise<SessionSource | null>;
-  /** Every session that has a source, by session id (the list pane, one call). */
-  sessionSources(): Promise<Record<string, SessionSource>>;
   connectorsMemory(): Promise<ConnectorMemory[]>;
   /** `needs` are catalogue ids or connector names. */
   connectorsPreflight(needs: string[], cwd?: string | null): Promise<Preflight>;
@@ -179,9 +157,6 @@ export const connectorControlsReal: ConnectorControlsBackend = {
   sessionConnectorSet: (sessionId, name, enabled) => invoke("session_connector_set", { sessionId, name, enabled }),
   sessionConnectorReconnect: (sessionId, name) => invoke("session_connector_reconnect", { sessionId, name }),
   connectorUsage: (name, days) => invoke("connector_usage", { name, days: days ?? null }),
-  connectorUsers: (name) => invoke("connector_users", { name }),
-  sessionSource: (sessionId) => invoke("session_source", { sessionId }),
-  sessionSources: () => invoke("session_sources"),
   connectorsMemory: () => invoke("connectors_memory"),
   connectorsPreflight: (needs, cwd) => invoke("connectors_preflight", { needs, cwd: cwd ?? null }),
   triggerSources: (cwd) => invoke("trigger_sources", { cwd: cwd ?? null }),

@@ -1,7 +1,8 @@
 // ui-check: drives the mock preview in WebKit (the engine of the app's window) and fails on layout defect classes the
 // owner has hit: controls wrapping their label or chevron, content clipped without an ellipsis, a hover that hides a
 // row's title or mark, icon and label off-centre, trailing badges off-centre, gradient fills on hover or selection, row
-// heights off their token, page columns off-centre. Run: `bun run ui-check` (add `--quick` for one size and theme).
+// heights off their token, page columns off-centre, clickable regions the keyboard cannot reach, a pending question
+// floating over the transcript, and text fields with no visible focus. Run: `bun run ui-check` (add `--quick` for one size and theme).
 // It starts its own Vite in mock mode on PORT and stops it at the end.
 import { spawn } from "node:child_process";
 import { webkit } from "playwright-core";
@@ -260,6 +261,26 @@ function inspect(phase) {
       if (seen.has(t)) bad("repeat", el, `says "${t.slice(0, 24)}" twice`);
       seen.set(t, el);
     }
+  }
+  // Reachable: a region that shows the pointer cursor (a clickable row) is a link, a button or otherwise focusable, so the
+  // keyboard can open it. Only the region's root is named; what it holds inherits the cursor.
+  const FOCUSABLE = "a[href], button, input, select, textarea, summary, label, [role=button], [role=tab], [role=menuitem], [role=option], [role=checkbox], [role=switch], [tabindex], [inert], [aria-hidden=true]";
+  for (const el of document.querySelectorAll("body *")) {
+    if (!visible(el) || el.closest(FOCUSABLE) || el.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (getComputedStyle(el).cursor === "pointer" && getComputedStyle(el.parentElement).cursor !== "pointer") bad("keyboard", el, "clickable but the keyboard cannot reach it");
+  }
+  // A question waiting for you reads in the transcript, under the answer; it never floats over the text in the message box's layer.
+  for (const card of document.querySelectorAll(".composer-wrap .ask")) if (visible(card)) bad("covered", card, "a pending question floats over the transcript");
+  // A text field or select shows keyboard focus (a thin ring besides its fill).
+  for (const sel of ["input.input", "select"]) {
+    const field = [...document.querySelectorAll(sel)].find(visible);
+    if (!field || field.closest("[inert]")) continue;
+    const before = document.activeElement;
+    field.focus({ focusVisible: true });
+    // A field in a closed disclosure cannot take focus: nothing to check.
+    if (document.activeElement === field && getComputedStyle(field).boxShadow === "none") bad("focus", field, "no visible focus ring");
+    field.blur();
+    if (before instanceof HTMLElement) before.focus();
   }
   return out;
 }

@@ -1,7 +1,7 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
 import { toolLabel } from "./tools";
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, SleepCause, StartedBy, StopCause, WorkItem, WorkflowRun, WorkflowTrigger, WorkRows } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, SleepCause, StartedBy, StopCause, WorkItem, WorkflowTrigger, WorkRows } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
 export type RailItem = "home" | "work" | "automations" | "more";
@@ -92,19 +92,13 @@ export const atWork = (s: Session) => stateAtWork(s.state);
 export const inTurn = (s: Session) => s.state === "working";
 /** A child session that was started and whose agent is at work, by the same rule as `atWork`. */
 export const childAtWork = (k: ChildSession) => k.state === "started" && stateAtWork(k.session_state);
-/** Home's "Running" and "Finished, unseen" lists: a session at work is running, never unseen. Sessions blocked on the user are in neither; unseen ones `flagged` elsewhere are left out. */
+/** Home's "Running" and "Finished, unseen" lists: a session at work is running, never unseen. An automation's run is in neither (the Automations page lists it); sessions blocked on the user are in neither; unseen ones `flagged` elsewhere are left out. */
 export function homeSplit(sessions: readonly Session[], blocked: ReadonlySet<string>, flagged: ReadonlySet<string>): { running: Session[]; unseen: Session[] } {
   return {
-    running: sessions.filter((s) => atWork(s) && !blocked.has(s.id)),
-    unseen: sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id) && !flagged.has(s.id)),
+    running: sessions.filter((s) => atWork(s) && !blocked.has(s.id) && !fromAutomation(s)),
+    unseen: sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id) && !flagged.has(s.id) && !fromAutomation(s)),
   };
 }
-/** Automation runs that join Home's "Running": the ones in progress, except a run whose session is already listed there (said once, as the session). A `waiting` run is not here: it waits on an inbox item, which the attention feed lists. */
-export const runningRuns = (runs: readonly WorkflowRun[], running: readonly Session[]): WorkflowRun[] =>
-  runs.filter((r) => r.status === "running" && !running.some((s) => s.id === r.session_id));
-/** Where a run opens: its session when it has one, else its automation. */
-export const runRoute = (r: WorkflowRun): Route => (r.session_id ? { view: "session", id: r.session_id } : { view: "automations", name: r.workflow });
-
 export const STOP_LABEL: Record<StopCause, string> = { user_interrupt: "Stopped", turn_failed: "The turn failed", rate_limited: "Rate limited", process_lost: "The agent process ended", app_stopped: "Stopped when the app quit" };
 /** The stop to tell the user about: one the session made on its own (not the user's interrupt) that its agent has not been told about yet. */
 export const openStop = (s: Session): SessionStop | null => (s.stop && s.stop.cause !== "user_interrupt" && !s.stop.acknowledged_at ? s.stop : null);
@@ -113,14 +107,6 @@ const clockOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "n
 export const stopLine = (stop: SessionStop) => [STOP_LABEL[stop.cause], stop.retry_at && `retries ${clockOf(stop.retry_at)}`].filter(Boolean).join(" · ");
 /** "Retrying at 15:00", or null when no retry is pending. */
 export const retryLine = (stop: SessionStop) => (stop.retry_at ? `Retrying at ${clockOf(stop.retry_at)}` : null);
-/** "Running in background: make ci-local (12m)", with "and 2 more" when several run; null when nothing does. */
-export function backgroundLine(s: Session, now = Date.now()): string | null {
-  if (s.state !== "background") return null;
-  const [first, ...rest] = [...s.background_tasks].sort((a, b) => a.started_at.localeCompare(b.started_at));
-  if (!first) return "Background work";
-  const since = ago(first.started_at, now);
-  return `Running in background: ${first.description || first.task_type || "a task"}${since === "now" ? "" : ` (${since})`}${rest.length ? ` and ${rest.length} more` : ""}`;
-}
 /** "Bash · 12m · gh run watch 123": the call the session's turn waits on and for how long (before the command, so a narrow row keeps it); null when none does. */
 export function runningCallLine(s: Session, now = Date.now()): string | null {
   const call = s.running_call;
@@ -133,10 +119,10 @@ export function runningCallLine(s: Session, now = Date.now()): string | null {
 const CALL_SUMMARY_CHARS = 32;
 /** The app closed its process to save memory and it reopens when the user sends. Only an idle session reads so: a failed or done one keeps saying that. */
 export const sleeping = (s: Session) => s.sleep != null && s.state === "idle";
-/** The one quiet line a session's row says about it when nothing live does: the call its turn waits on, what still runs in the background, how it stopped, or that it sleeps. */
-export const sessionNote = (s: Session, now = Date.now()): string | null => {
+/** The one plain word a session's row says about it when nothing live does: how it stopped, or that it sleeps. The call it waits on is for Home and the transcript, not the sidebar. */
+export const sessionNote = (s: Session): string | null => {
   const stop = openStop(s);
-  return runningCallLine(s, now) ?? backgroundLine(s, now) ?? (stop ? stopLine(stop) : null) ?? (sleeping(s) ? "Sleeping" : null);
+  return (stop ? stopLine(stop) : null) ?? (sleeping(s) ? "Sleeping" : null);
 };
 
 /** Why it sleeps, for a tooltip. */
@@ -148,12 +134,9 @@ export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
 /** An automation's run: the sidebar does not list it (the Automations page and search do). `origin` is how a workflow's session is recorded; `started_by` is what a user reads. */
 export const fromAutomation = (s: Session) => s.started_by === "automation" || s.origin === "workflow";
 /** Whether the sidebar's Chats lists a chat: all but an automation's run, which is listed only while it needs you (waiting, or an open item or Needs-you entry of its own). */
+/** The chats the sidebar lists before "All chats": the newest `cap`, and any chat that is new or needs you, whatever its age. */
+export const chatsShown = <T,>(chats: readonly T[], cap: number, hasNews: (chat: T) => boolean): T[] => chats.filter((chat, i) => i < cap || hasNews(chat));
 export const listedInChats = (s: Session, needsYou: boolean) => needsYou || s.state === "waiting" || !fromAutomation(s);
-/** The origins the sidebar's Chats filter offers: those of chats the sidebar lists, so not an automation. */
-export type ChatOrigin = Exclude<Origin, "automation">;
-/** The filter menu's names, in its order. */
-export const ORIGIN_LABEL: Record<ChatOrigin, string> = { user: "You", project: "Projects", child: "Children", fork: "Forks", terminal: "Terminal", cli: "CLI", unknown: "Unknown" };
-export const ORIGINS = Object.keys(ORIGIN_LABEL) as ChatOrigin[];
 /** "Started by you": where a session came from, in the header. */
 export const ORIGIN_LINE: Record<Origin, string> = { user: "Started by you", project: "From a project", cli: "From the CLI", child: "Started by another session", fork: "Forked", automation: "From an automation", terminal: "From a terminal", unknown: "Unknown origin" };
 /** The header's origin line; a child or fork names the session it came from (`parent`: its title) when that is known. */
