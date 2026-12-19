@@ -2,7 +2,7 @@
 use super::types::*;
 use crate::transcript::Tokens;
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Two records of the same thing from different sources (hook now, transcript later) land
 /// within this many seconds of each other.
@@ -154,6 +154,12 @@ pub fn prompt_count(conn: &Connection, session_id: &str) -> Result<i64> {
 /// `(mtime, size)` recorded when the file was last ingested.
 pub fn file_state(conn: &Connection, path: &str) -> Result<Option<(i64, i64)>> {
     Ok(conn.query_row("SELECT mtime, size FROM transcript_files WHERE path = ?1", [path], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+/// A transaction that reads, then writes, takes the write lock when it begins. A deferred one reads from a snapshot
+/// and fails with `BUSY_SNAPSHOT` when another writer commits first, which `busy_timeout` cannot wait out.
+pub fn begin_write(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 pub fn record_file(conn: &Connection, path: &str, session_id: &str, is_subagent: bool, mtime: i64, size: i64, t: &Tokens) -> Result<()> {

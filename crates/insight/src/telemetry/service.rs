@@ -325,7 +325,7 @@ impl<'a> TelemetryService<'a> {
     pub fn ingest(&self, projects_dir: &Path, since_days: Option<u32>) -> Result<IngestSummary> {
         ensure!(projects_dir.is_dir(), "no transcripts directory at {}", projects_dir.display());
         let cutoff = since_days.map(|d| (Utc::now() - Duration::days(i64::from(d))).timestamp());
-        let conn = self.db.conn()?;
+        let mut conn = self.db.conn()?;
         let mut summary = IngestSummary::default();
         let mut touched: BTreeSet<String> = BTreeSet::new();
         let mut cwds: BTreeSet<PathBuf> = BTreeSet::new();
@@ -362,7 +362,7 @@ impl<'a> TelemetryService<'a> {
                 Some(cwd) => repos.entry(cwd.clone()).or_insert_with(|| inventory::repo_for_cwd(Path::new(cwd))).clone(),
                 None => None,
             };
-            let tx = conn.unchecked_transaction()?;
+            let tx = store::begin_write(&mut conn)?;
             let (invocations, signals) = apply_transcript(&tx, &session_id, &path_text, &parsed, repo.as_deref())?;
             store::record_file(&tx, &path_text, &session_id, nested, mtime, meta.len() as i64, &parsed.tokens)?;
             tx.commit()?;
@@ -385,8 +385,8 @@ impl<'a> TelemetryService<'a> {
     /// Rescans installed skills, plus the project skills that apply to the given directories.
     pub fn refresh_inventory(&self, project_dirs: &[PathBuf]) -> Result<Vec<SkillInfo>> {
         let skills = inventory::scan(&self.claude_home, project_dirs);
-        let conn = self.db.conn()?;
-        let tx = conn.unchecked_transaction()?;
+        let mut conn = self.db.conn()?;
+        let tx = store::begin_write(&mut conn)?;
         store::replace_inventory(&tx, &skills)?;
         tx.commit()?;
         Ok(skills)
@@ -704,6 +704,21 @@ mod tests {
         let projects = tmp.path().join("projects");
         fs::create_dir_all(projects.join("proj/sess-1/subagents")).unwrap();
         Env { db, home, projects, _tmp: tmp }
+    }
+
+
+    #[test]
+    fn a_transcript_write_takes_the_write_lock_when_it_begins() {
+        let e = env();
+        let mut mine = e.db.conn().unwrap();
+        let tx = store::begin_write(&mut mine).unwrap();
+        // Another writer is kept out from the first statement, so nothing can commit between this one's read and write.
+        let other = e.db.dedicated().unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let err = other.execute("INSERT INTO kv (k, v) VALUES ('x', 'y')", []).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        tx.commit().unwrap();
+        other.execute("INSERT INTO kv (k, v) VALUES ('x', 'y')", []).unwrap();
     }
 
     fn write_fixture(e: &Env) {
