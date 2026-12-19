@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { BrandMark } from "../../components/BrandMark";
 import { LinkList, type LinkRow } from "../../components/LinkList";
-import { Button, Dialog, Empty, Icon, Menu, QueryError, Segmented } from "../../components/ui";
+import { Button, Dialog, Empty, Icon, Menu, pressable, QueryError, Segmented } from "../../components/ui";
 import { humanError } from "../../lib/errors";
 import { useQuery } from "../../lib/hooks";
 import type { SourceCandidate } from "../../sourcesApi";
@@ -104,7 +104,7 @@ export function AddSource({ projectId, linked, onAdded, onClose }: { projectId: 
       {list.length > 0 && (
         <ul className="list source-picks">
           {list.map((c) => (
-            <li key={c.url} className="row" onClick={() => void add(c.url, c)} aria-busy={busy === c.url || undefined}>
+            <li key={c.url} className="row" {...pressable(() => void add(c.url, c))} aria-busy={busy === c.url || undefined}>
               <span className="row-icon">
                 <BrandMark name={c.service} />
               </span>

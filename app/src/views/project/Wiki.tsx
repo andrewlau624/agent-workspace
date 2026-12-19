@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../../App";
 import { api } from "../../api";
 import { Markdown } from "../../components/Markdown";
+import { withoutTitle } from "../../lib/wikiPage";
 import { Glyph } from "../../components/glyphs";
 import { Empty, Icon, Menu, QueryError } from "../../components/ui";
 import { useQuery } from "../../lib/hooks";
@@ -83,6 +84,7 @@ export function Wiki({ item }: { item: WorkItem }) {
             className="wiki-page-row"
             data-child={p.depth > 0 || undefined}
             data-stale={p.stale || undefined}
+            title={p.stale ? "Out of date" : undefined}
             aria-current={p.slug === current ? "page" : undefined}
             style={p.depth > 0 ? ({ "--depth": p.depth } as React.CSSProperties) : undefined}
             onClick={() => setPicked(p.slug)}
@@ -116,7 +118,7 @@ export function Wiki({ item }: { item: WorkItem }) {
                   />
                 </span>
               </header>
-              <Markdown source={page.data.markdown} wiki={titles} />
+              <Markdown source={withoutTitle(page.data.markdown, page.data.title)} wiki={titles} />
             </article>
           ) : (
             <Empty>

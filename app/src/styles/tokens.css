@@ -205,3 +205,7 @@
 
 /* The title bar is overlaid on the page (lib/native.ts sets this on macOS, outside full screen). */
 :root[data-chrome="overlay"] { --lights: 68px; }
+/* A wide window has room for longer chat titles: the labelled sidebar grows, nothing inside it changes size. */
+@media (min-width: 1600px) {
+  :root { --side-w: 280px; }
+}
