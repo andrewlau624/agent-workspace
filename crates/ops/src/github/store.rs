@@ -155,6 +155,12 @@ impl GithubStore<'_> {
         }
     }
 
+    /// Puts back the state a transition started from, so the next sync finds the same change again and redoes what failed.
+    pub fn set_upstream_state(&self, id: &str, state: UpstreamState) -> Result<()> {
+        self.db.conn()?.execute("UPDATE work_items SET upstream_state = ?2 WHERE id = ?1", params![id, state])?;
+        Ok(())
+    }
+
     /// Open issues and pull requests tracked in the repo: `(id, number, is a pull request)`.
     pub fn tracked_open(&self, repo: &str) -> Result<Vec<(String, i64, bool)>> {
         let conn = self.db.conn()?;

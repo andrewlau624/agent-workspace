@@ -273,6 +273,22 @@ impl<'a> GithubService<'a> {
             closed_at: seen.closed_at.as_deref(), body: &seen.body, author: &seen.author, role,
         })?;
         if let Some(previous) = upserted.previous.filter(|p| *p != seen.state) {
+            // The state is stored already; what follows from the change must not be lost with it. If a step fails, the
+            // state goes back, so the next sync sees the same change and does it again (every step can be redone).
+            if let Err(e) = self.on_state_change(ctx, repo, &seen, &upserted.id, previous) {
+                let undone = self.store.set_upstream_state(&upserted.id, previous).and_then(|()| WorkItemStore { db: self.db }.recompute_status(&WorkItemStore { db: self.db }.project_of(&upserted.id)?));
+                if let Err(undo) = undone {
+                    self.db.log_error("github.sync", &format!("{repo}#{}: could not take back the state after a failed step ({undo:#}); the change is not retried", seen.number));
+                }
+                return Err(e);
+            }
+        }
+        Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
+    }
+
+    /// What a pull request or issue changing state sets off: the event, the project's status and, when its work is over,
+    /// the cleanup of its worktrees; or its return from the archive when it reopened.
+    fn on_state_change(&self, ctx: &RepoCtx, repo: &str, seen: &Seen, id: &str, previous: UpstreamState) -> Result<()> {
             let kind = match seen.state {
                 UpstreamState::Merged => GithubEventKind::Merged,
                 UpstreamState::Closed => GithubEventKind::Closed,
@@ -284,14 +300,14 @@ impl<'a> GithubService<'a> {
             let occurred_at = seen.closed_at.clone().filter(|_| seen.state != UpstreamState::Open).unwrap_or_else(|| seen.updated_at.clone());
             self.emit(ctx, NewGithubEvent {
                 key: format!("state:{repo}:{}:{}:{occurred_at}", seen.number, seen.state),
-                kind, repo: repo.to_owned(), number: Some(seen.number), work_item_id: Some(upserted.id.clone()), url: Some(seen.url.clone()), author: None,
+                kind, repo: repo.to_owned(), number: Some(seen.number), work_item_id: Some(id.to_owned()), url: Some(seen.url.clone()), author: None,
                 title: seen.title.clone(), body: String::new(), payload: json!({ "item_url": seen.url, "from": previous.to_string(), "to": seen.state.to_string() }), occurred_at,
             })?;
             let items = WorkItemStore { db: self.db };
-            let project = items.project_of(&upserted.id)?;
-            if project != upserted.id {
+            let project = items.project_of(&id)?;
+            if project != id {
                 // An attached issue or pull request is not a project: its own status is just GitHub's.
-                self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![upserted.id, seen.state])?;
+                self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![id, seen.state])?;
             }
             let before = items.get(&project)?.map(|p| p.status);
             items.recompute_status(&project)?;
@@ -308,13 +324,12 @@ impl<'a> GithubService<'a> {
             // A chat the chat tidy archived because this pull request was done is back at work (`ChatTidyService`); one the
             // user archived stays archived.
             if seen.is_pr && seen.state == UpstreamState::Open {
-                ChatTidyService::new(self.db, cockpit_core::paths::scratch()).restore_for_reopened(&upserted.id)?;
+                ChatTidyService::new(self.db, cockpit_core::paths::scratch()).restore_for_reopened(&id)?;
             }
             if seen.state != UpstreamState::Open {
-                self.store.replace_checks(&upserted.id, &[]).ok();
+                self.store.replace_checks(id, &[])?;
             }
-        }
-        Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
+        Ok(())
     }
 
     /// `pr_opened`, `issue_assigned` and `label_added`: each once per item (and per label), read
@@ -835,6 +850,36 @@ mod tests {
         api.set(ISSUES, json!([pr5(), renamed]));
         svc.sync(at("2026-02-01T00:02:00Z")).unwrap();
         assert_eq!(items.get(&by(3).id).unwrap().unwrap().title, "Set up CI");
+    }
+
+    #[test]
+    fn a_failed_step_after_a_state_change_is_done_again_by_the_next_sync() {
+        let (_dir, db) = test_db();
+        let api = FakeGithub::default();
+        seed(&api);
+        let svc = GithubService::new(&db, &api, &config());
+        svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        let state_of_5 = || db.conn().unwrap().query_row("SELECT upstream_state FROM work_items WHERE number = 5", [], |r| r.get::<_, String>(0)).unwrap();
+        api.set(ISSUES, json!([issue3()]));
+        api.set(PULLS, json!([]));
+        let mut merged = pr5();
+        merged["state"] = json!("closed");
+        merged["closed_at"] = json!("2026-02-02T00:00:00Z");
+        merged["pull_request"] = json!({ "merged_at": "2026-02-02T00:00:00Z" });
+        api.set("repos/o/n/issues/5", merged);
+        api.set("repos/o/n/issues/9", json!({ "number": 9, "title": "Theirs", "state": "open", "html_url": "https://github.com/o/n/pull/9", "user": { "login": "ann" }, "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z", "pull_request": {} }));
+
+        // The event cannot be written: the merge is not kept as done, so it is not lost.
+        db.conn().unwrap().execute("ALTER TABLE github_events RENAME TO github_events_gone", []).unwrap();
+        let report = svc.sync(at("2026-02-03T00:00:00Z")).unwrap();
+        assert!(report.errors.iter().any(|e| e.starts_with("o/n: ")), "{:?}", report.errors);
+        assert_eq!(state_of_5(), "open");
+
+        db.conn().unwrap().execute("ALTER TABLE github_events_gone RENAME TO github_events", []).unwrap();
+        let report = svc.sync(at("2026-02-03T00:01:00Z")).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(state_of_5(), "merged");
+        assert!(svc.events(None, 10).unwrap().iter().any(|e| e.kind == GithubEventKind::Merged && e.number == Some(5)));
     }
 
     #[test]
