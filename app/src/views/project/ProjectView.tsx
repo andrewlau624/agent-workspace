@@ -17,7 +17,7 @@ import { WorktreeSetups } from "./WorktreeSetups";
 import { isGhost } from "../../lib/starting";
 
 export const PROJECT_SHORTCUTS = [
-  { keys: "⌘T", label: "New session in the project" },
+  { keys: "⌘T", label: "New chat in the project" },
   { keys: "⌘W", label: "Back to Home" },
 ];
 
@@ -192,10 +192,10 @@ export function ProjectView({ itemId, tab }: { itemId: string; tab: string }) {
         {tab === "new" && (
           <span role="tab" aria-selected className="tab tab-fixed" data-tab="new">
             <Icon name="chat" />
-            New session
+            New chat
           </span>
         )}
-        <IconButton icon="plus" label="New session" onClick={() => app.newChat(item.id)} />
+        <IconButton icon="plus" label="New chat" onClick={() => app.newChat(item.id)} />
         <span className="tabstrip-session" ref={setSlot} />
         <span className="tabstrip-end">
           {!isGhost(item.id) && <Generate item={item} hasWiki={hasWiki} onWiki={() => (wiki.reload(), go("wiki"))} />}

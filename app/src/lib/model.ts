@@ -1,7 +1,7 @@
 // Pure view-model helpers: grouping, labels, time. No React, no backend calls.
 import type { ChildSession } from "../agentsApi";
 import { toolLabel } from "./tools";
-import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, SleepCause, StartedBy, StopCause, WorkItem, WorkflowRun, WorkflowTrigger, WorkRows } from "../types";
+import type { GithubEventKind, Harness, InboxItem, InboxKind, RowKey, RowTicket, RunStatus, Session, SessionState, SessionStop, SleepCause, StartedBy, StopCause, WorkItem, WorkflowTrigger, WorkRows } from "../types";
 
 /** The rail: one item per destination, in order. ⌘1…⌘7 follow this order. */
 export type RailItem = "home" | "work" | "automations" | "more";
@@ -92,19 +92,13 @@ export const atWork = (s: Session) => stateAtWork(s.state);
 export const inTurn = (s: Session) => s.state === "working";
 /** A child session that was started and whose agent is at work, by the same rule as `atWork`. */
 export const childAtWork = (k: ChildSession) => k.state === "started" && stateAtWork(k.session_state);
-/** Home's "Running" and "Finished, unseen" lists: a session at work is running, never unseen. Sessions blocked on the user are in neither; unseen ones `flagged` elsewhere are left out. */
+/** Home's "Running" and "Finished, unseen" lists: a session at work is running, never unseen. An automation's run is in neither (the Automations page lists it); sessions blocked on the user are in neither; unseen ones `flagged` elsewhere are left out. */
 export function homeSplit(sessions: readonly Session[], blocked: ReadonlySet<string>, flagged: ReadonlySet<string>): { running: Session[]; unseen: Session[] } {
   return {
-    running: sessions.filter((s) => atWork(s) && !blocked.has(s.id)),
-    unseen: sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id) && !flagged.has(s.id)),
+    running: sessions.filter((s) => atWork(s) && !blocked.has(s.id) && !fromAutomation(s)),
+    unseen: sessions.filter((s) => s.changed_since_seen && !atWork(s) && !blocked.has(s.id) && !flagged.has(s.id) && !fromAutomation(s)),
   };
 }
-/** Automation runs that join Home's "Running": the ones in progress, except a run whose session is already listed there (said once, as the session). A `waiting` run is not here: it waits on an inbox item, which the attention feed lists. */
-export const runningRuns = (runs: readonly WorkflowRun[], running: readonly Session[]): WorkflowRun[] =>
-  runs.filter((r) => r.status === "running" && !running.some((s) => s.id === r.session_id));
-/** Where a run opens: its session when it has one, else its automation. */
-export const runRoute = (r: WorkflowRun): Route => (r.session_id ? { view: "session", id: r.session_id } : { view: "automations", name: r.workflow });
-
 export const STOP_LABEL: Record<StopCause, string> = { user_interrupt: "Stopped", turn_failed: "The turn failed", rate_limited: "Rate limited", process_lost: "The agent process ended", app_stopped: "Stopped when the app quit" };
 /** The stop to tell the user about: one the session made on its own (not the user's interrupt) that its agent has not been told about yet. */
 export const openStop = (s: Session): SessionStop | null => (s.stop && s.stop.cause !== "user_interrupt" && !s.stop.acknowledged_at ? s.stop : null);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChildSession } from "../agentsApi";
-import type { Session, WorkItem, WorkflowRun, WorkRows } from "../types";
-import { archiveNote, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, runningRuns, runRoute, sessionNote } from "./model";
+import type { Session, WorkItem, WorkRows } from "../types";
+import { archiveNote, buildEntries, fromAutomation, listedInChats, groupWhere, keptWorktree, originLine, originOf, prGroups, sleeping, touchedBy, touchedElsewhere, runningCallLine, homeSplit, sessionNote } from "./model";
 
 test("a kept worktree is a started child whose removal was refused; a failed start or a removed one is not", () => {
   const child = { id: "c1", state: "started", workspace_id: "w1", worktree_removed: false, error: "worktree has uncommitted changes" } as ChildSession;
@@ -12,15 +12,14 @@ test("a kept worktree is a started child whose removal was refused; a failed sta
   expect(keptWorktree({ ...child, workspace_id: null })).toBe(false);
 });
 
-test("Home's Running adds in-progress automation runs, except a run whose session is already listed", () => {
-  const run = (id: string, status: string, session_id: string | null) => ({ id, workflow: "ci-fix", status, session_id }) as WorkflowRun;
-  const listed = [{ id: "s1" }] as Session[];
-  const runs = [run("a", "running", null), run("b", "running", "s1"), run("c", "running", "s2"), run("d", "waiting", null), run("e", "succeeded", null)];
-  expect(runningRuns(runs, listed).map((r) => r.id)).toEqual(["a", "c"]);
-  expect(runRoute(run("a", "running", null))).toEqual({ view: "automations", name: "ci-fix" });
-  expect(runRoute(run("c", "running", "s2"))).toEqual({ view: "session", id: "s2" });
+test("Home's Running and Finished lists leave out an automation's run", () => {
+  const run = { id: "r", state: "working", started_by: "automation", origin: "workflow", changed_since_seen: false } as Session;
+  const own = { id: "m", state: "working", started_by: "user", origin: "app", changed_since_seen: false } as Session;
+  const done = { ...run, id: "d", state: "idle", changed_since_seen: true } as Session;
+  const split = homeSplit([run, own, done], new Set(), new Set());
+  expect(split.running.map((s) => s.id)).toEqual(["m"]);
+  expect(split.unseen).toEqual([]);
 });
-
 test("a call line names the call a turn waits on and how long; a row's note is its stop or sleep, never the call", () => {
   const now = Date.parse("2026-12-08T10:12:30Z");
   const call = { tool_use_id: "t1", tool: "Bash", summary: "gh run watch 12345678 --exit-status --interval 30", started_at: "2026-12-08T10:00:00Z" };

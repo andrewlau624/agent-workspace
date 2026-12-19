@@ -33,9 +33,12 @@ interface Command {
   stay?: boolean;
 }
 
-const HIT_GROUPS: [SearchHit["kind"], string, IconName][] = [
+/** A search hit's group: a pull request is a work item that is not a project, so it is told apart by its row's kind. */
+type HitGroup = SearchHit["kind"] | "pr";
+const HIT_GROUPS: [HitGroup, string, IconName][] = [
   ["project", "Projects", "layout"],
-  ["session", "Sessions", "chat"],
+  ["pr", "Pull requests", "pr"],
+  ["session", "Chats", "chat"],
   ["artifact", "Notes", "file"],
   ["resource", "Resources", "link"],
 ];
@@ -47,7 +50,7 @@ const TABS: [Route, string, IconName, string][] = [
   [{ view: "skills" }, "Go to Skills", "activity", "g s"],
   [{ view: "learnings" }, "Go to Learnings", "book", "g l"],
   [{ view: "activity" }, "Go to Activity", "award", "g a"],
-  [{ view: "done" }, "Go to Done", "archive", "g d"],
+  [{ view: "done" }, "Go to Archive", "archive", "g d"],
   [{ view: "settings" }, "Go to Settings", "settings", "g ,"],
 ];
 /** Every key the app answers to. This list is the only place they are written down. */
@@ -56,10 +59,10 @@ const SHORTCUTS: [string, { keys: string; label: string }[]][] = [
     "Anywhere",
     [
       { keys: "⌘K / ⌘F", label: "Search and commands" },
-      { keys: "⌘N", label: "New session" },
+      { keys: "⌘N", label: "New chat" },
       { keys: "⌘⇧N", label: "New project" },
-      { keys: "⌘O", label: "New session in a folder" },
-      { keys: "⌘T", label: "New session in the project on screen" },
+      { keys: "⌘O", label: "New chat in a folder" },
+      { keys: "⌘T", label: "New chat in the project on screen" },
       { keys: "⌘W", label: "Close what is open, back to Home" },
       { keys: "⌘[ / ⌘]", label: "Back, forward" },
       { keys: "⌘B", label: "Show or hide the list" },
@@ -115,14 +118,14 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
       session && { id: "terminals", label: "Show or hide terminals", hint: "⌘J", icon: "terminal" as const, run: () => viewCommand("terminals") },
       session && { id: "notes", label: "Show or hide notes", icon: "file" as const, run: () => viewCommand("artifacts") },
       session && { id: "inspector", label: "Show or hide the inspector", icon: "gauge" as const, run: () => viewCommand("inspector") },
-      project && { id: "new-here", label: `New session in ${project.title}`, hint: "⌘T", icon: "plus" as const, run: () => app.newChat(project.id) },
+      project && { id: "new-here", label: `New chat in ${project.title}`, hint: "⌘T", icon: "plus" as const, run: () => app.newChat(project.id) },
       project && { id: "overview", label: `Open the overview of ${project.title}`, icon: "layout" as const, run: () => app.go({ view: "item", id: project.id }) },
       session && { id: "archive", label: `Archive ${sessionTitle(session, app.prompts)}`, icon: "archive" as const, run: () => app.archive({ key: `session:${session.id}`, route: sessionRoute(session), item: null, sessions: [session] }) },
       open?.item && { id: "archive-project", label: `Archive ${open.title}`, icon: "archive" as const, run: () => app.archive(open) },
     ].filter(Boolean) as Command[];
     const general: Command[] = [
-      { id: "new", label: "New session", hint: "⌘N", icon: "chat", run: () => app.newChat() },
-      { id: "open", label: "New session in a folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
+      { id: "new", label: "New chat", hint: "⌘N", icon: "chat", run: () => app.newChat() },
+      { id: "open", label: "New chat in a folder…", hint: "⌘O", icon: "folder", run: app.openFolder },
       { id: "new-project", label: "New project", hint: "⌘⇧N", icon: "layout", run: app.newProject },
       { id: "needs-you", label: "Go to what needs you", hint: "⌘⇧I", icon: "bell", run: () => app.goNeedsYou("top") },
       { id: "needs-you-next", label: "Next place that needs you", hint: "⌥⌘↓", icon: "arrow-down", run: () => app.goNeedsYou("next") },
@@ -140,7 +143,7 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
     for (const i of app.openInbox) work.push({ id: `in:${i.id}`, label: i.title, hint: "Needs you", icon: "inbox", run: () => { const s = app.sessions.find((x) => x.id === i.session_id); app.go(s ? sessionRoute(s) : { view: "home" }); } });
     for (const e of app.entries) work.push({ id: e.key, label: e.title, hint: e.item ? "Project" : e.place, title: e.placeFull, icon: e.item ? "layout" : "chat", run: () => app.go(e.route) });
     for (const s of app.sessions) if (s.work_item_id) work.push({ id: `s:${s.id}`, label: sessionTitle(s, app.prompts), hint: app.items.find((i) => i.id === s.work_item_id)?.title, icon: "chat", run: () => app.go(sessionRoute(s)) });
-    const folders: Command[] = recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New session in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => app.go({ view: "home", folder: path }) }));
+    const folders: Command[] = recentFolders(app.sessions).map((path) => ({ id: `new:${path}`, label: `New chat in ${baseName(path)}`, title: path, icon: "folder" as const, run: () => app.go({ view: "home", folder: path }) }));
     return [...work, ...general, ...folders];
   }, [app, keys, typed]);
 
@@ -152,11 +155,19 @@ export function CommandPalette({ mode, onClose }: { mode: "search" | "keys"; onC
     // Grouped by what they are; what needs you and the commands follow.
     const found: Command[] = [];
     for (const [kind, heading, icon] of HIT_GROUPS) {
-      const of = hits.filter((h) => h.kind === kind).slice(0, 6);
+      const of = hits.filter((h) => (h.kind === "project" && app.items.find((i) => i.id === h.id)?.kind === "pr" ? "pr" : h.kind) === kind).slice(0, 6);
       of.forEach((h, n) => found.push({ id: `hit:${h.kind}:${h.id}`, label: h.title, snippet: h.snippet?.replace(/[#*`>]+/g, "").replace(/\s+/g, " ").trim() || undefined, hint: h.archived ? "Archived" : undefined, icon, group: n === 0 ? heading : undefined, run: () => openTarget(app, h.target) }));
     }
     const rest = local.filter((c) => !/^(session:|item:|s:)/.test(c.id) || found.length === 0).slice(0, 8);
-    if (found.length && rest[0]) rest[0] = { ...rest[0], group: "Commands" };
+    // What needs you leads the rest under its own heading; the commands follow under theirs.
+    if (found.length) {
+      const first = (own: (c: Command) => boolean, group: string) => {
+        const at = rest.findIndex(own);
+        if (at >= 0) rest[at] = { ...rest[at]!, group };
+      };
+      first((c) => c.id.startsWith("in:"), "Needs you");
+      first((c) => !c.id.startsWith("in:"), "Commands");
+    }
     return [...found, ...rest];
   }, [commands, query, keys, hits, app]);
   const active = Math.min(index, Math.max(results.length - 1, 0));

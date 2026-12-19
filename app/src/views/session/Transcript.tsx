@@ -131,21 +131,25 @@ function Now({ live, calls, onStopTask, onOpenAgent, onBackground, working = tru
   );
 }
 
-/** A pull request the agent opened or updated. Its button opens it on GitHub. */
+/** A pull request the agent opened or updated: one plain line that opens it on GitHub. */
 function PrCard({ pr }: { pr: WorkItem }) {
-  return (
-    <div className="pr-card" data-pr-card>
-      <span className="pr-card-title">{pr.title}</span>
-      <span className="pr-card-meta">
-        <Glyph kind="pr" tone={prTone(pr)} />
-        {pr.repo} #{pr.number}
+  const line = (
+    <>
+      <Glyph kind="pr" tone={prTone(pr)} />
+      <span className="pr-card-title">
+        PR #{pr.number} {pr.title}
       </span>
-      {pr.url && (
-        <a className="btn btn-primary" href={pr.url} target="_blank" rel="noreferrer">
-          <span className="btn-label">View PR</span>
-        </a>
-      )}
-    </div>
+      {pr.url && <Icon name="external" size="sm" />}
+    </>
+  );
+  return pr.url ? (
+    <a className="pr-card" data-pr-card href={pr.url} target="_blank" rel="noreferrer">
+      {line}
+    </a>
+  ) : (
+    <p className="pr-card" data-pr-card>
+      {line}
+    </p>
   );
 }
 

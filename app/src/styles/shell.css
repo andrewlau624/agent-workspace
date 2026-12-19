@@ -94,7 +94,8 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .pane-row-end { flex: none; display: inline-flex; align-items: center; color: var(--ink-3); font-size: var(--text-sm); }
 /* A row's "…": at the right end inside the row, no fill of its own; on hover the title makes room for it. */
 .pane-row-wrap > .menu { position: absolute; top: calc((var(--row-h) - var(--ctl-md)) / 2); right: var(--space-1); border-radius: var(--r-sm); opacity: 0; }
-.pane-row-wrap:hover > .pane-row, .pane-row-wrap:focus-within > .pane-row, .pane-row-wrap:has(> .menu[data-open]) > .pane-row { padding-right: calc(var(--ctl-md) + var(--space-1)); }
+/* Room for the "…" only on a row that has one: a row without it keeps its trailing items still. */
+.pane-row-wrap:has(> .menu):hover > .pane-row, .pane-row-wrap:has(> .menu):focus-within > .pane-row, .pane-row-wrap:has(> .menu[data-open]) > .pane-row { padding-right: calc(var(--ctl-md) + var(--space-1)); }
 .pane-row-wrap:hover > .pane-row { background: var(--fill); }
 .side-lists .pane-row-wrap:hover > .pane-row { background: var(--fill-2); }
 .pane-row-wrap:hover > .menu, .pane-row-wrap:focus-within > .menu, .pane-row-wrap > .menu[data-open] { opacity: 1; }
@@ -190,10 +191,9 @@ input.crumb-title { width: var(--measure-xl); height: var(--ctl-sm); }
 .work-result[data-ok] { color: var(--ok); }
 .counts-add { color: var(--ok); }
 .counts-del { color: var(--danger); }
-.pr-card { display: grid; justify-items: start; gap: var(--space-1); margin: var(--space-2) 0; padding: var(--space-5); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-1); }
-.pr-card-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: var(--w-medium); }
-.pr-card-meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--ink-3); font-size: var(--text-sm); }
-.pr-card .btn { margin-top: var(--space-3); }
+.pr-card { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: var(--space-2) 0; color: var(--ink-2); font-size: var(--text-md); }
+a.pr-card:hover { color: var(--ink); }
+.pr-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ───────── the floating panel ───────── */
 /* It floats over the stage, inset on three sides; the conversation keeps clear of it when there is room (SessionView). */
@@ -313,6 +313,8 @@ a.tag:hover { color: var(--ink); }
 .home-where + .home-age, .home-title + .home-age { margin-left: auto; }
 /* A session row's "…" shows on hover or focus, like the sidebar's. */
 .home-row > .menu { flex: none; opacity: 0; }
+/* A row with no "…" keeps its room, so times and states end on one edge down the page. */
+.home-row:not(:has(> .menu)) { padding-right: var(--ctl-md); }
 .home-row:hover > .menu, .home-row:focus-within > .menu, .home-row > .menu[data-open] { opacity: 1; }
 
 /* ───────── the sidebar: labelled, or icons only when collapsed ───────── */

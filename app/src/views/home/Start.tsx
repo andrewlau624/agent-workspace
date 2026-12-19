@@ -143,7 +143,7 @@ export function HomeStart({ folder: presetFolder, project: presetProject, embedd
           value={draft}
           onChange={setDraft}
           onSend={() => send()}
-          placeholder={embedded ? "Start a session in this project" : "Plan a feature, fix a bug, ask a question"}
+          placeholder={embedded ? "Start a chat in this project" : "Plan a feature, fix a bug, ask a question"}
           commands={folder ? commands : undefined}
           cwd={folder ?? undefined}
           onError={app.fail}

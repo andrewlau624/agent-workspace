@@ -165,7 +165,7 @@ function NotificationsSection({ fail }: { fail: (e: unknown) => void }) {
 const ALL = "*";
 
 export const SECTIONS: [string, string][] = [
-  ["new", "New sessions"],
+  ["new", "New chats"],
   ["appearance", "Appearance"],
   ["notifications", "Notifications"],
   ["repositories", "Repositories"],
@@ -315,7 +315,7 @@ export function SettingsView({ section = "new", repo }: { section?: string; repo
   return (
     <Page title={SECTIONS.find(([id]) => id === section)?.[1] ?? "Settings"}>
       {section === "new" && (
-      <section className="set-section set-group" aria-label="New sessions">
+      <section className="set-section set-group" aria-label="New chats">
           <div className="set-row">
             <span>Model</span>
                           <Menu
