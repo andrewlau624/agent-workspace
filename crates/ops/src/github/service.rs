@@ -276,7 +276,7 @@ impl<'a> GithubService<'a> {
             // The state is stored already; what follows from the change must not be lost with it. If a step fails, the
             // state goes back, so the next sync sees the same change and does it again (every step can be redone).
             if let Err(e) = self.on_state_change(ctx, repo, &seen, &upserted.id, previous) {
-                let undone = self.store.set_upstream_state(&upserted.id, previous).and_then(|()| WorkItemStore { db: self.db }.recompute_status(&WorkItemStore { db: self.db }.project_of(&upserted.id)?));
+                let undone = self.take_back_state(&upserted.id, previous);
                 if let Err(undo) = undone {
                     self.db.log_error("github.sync", &format!("{repo}#{}: could not take back the state after a failed step ({undo:#}); the change is not retried", seen.number));
                 }
@@ -284,6 +284,18 @@ impl<'a> GithubService<'a> {
             }
         }
         Ok(Item { work_item_id: upserted.id, title: seen.title, url: seen.url, is_pr: seen.is_pr, open: seen.state == UpstreamState::Open, role: upserted.role, body: seen.body })
+    }
+
+    /// Puts an item back as it was before `on_state_change` began: its GitHub state, its own status when it is attached to
+    /// a project (the step sets it from the new state), and the project's status.
+    fn take_back_state(&self, id: &str, previous: UpstreamState) -> Result<()> {
+        self.store.set_upstream_state(id, previous)?;
+        let items = WorkItemStore { db: self.db };
+        let project = items.project_of(id)?;
+        if project != id {
+            self.db.conn()?.execute("UPDATE work_items SET status = ?2 WHERE id = ?1", rusqlite::params![id, previous])?;
+        }
+        items.recompute_status(&project)
     }
 
     /// What a pull request or issue changing state sets off: the event, the project's status and, when its work is over,
@@ -859,6 +871,13 @@ mod tests {
         seed(&api);
         let svc = GithubService::new(&db, &api, &config());
         svc.sync(at("2026-02-01T00:00:00Z")).unwrap();
+        // The pull request is attached to a project: its own status follows GitHub's, and must go back with the state.
+        let conn = db.conn().unwrap();
+        let attached: String = conn.query_row("SELECT id FROM work_items WHERE number = 5", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO work_items (id, source, title, status, created_at, updated_at) VALUES ('proj', 'manual', 'P', 'open', 't', 't')", []).unwrap();
+        conn.execute("INSERT INTO project_resources (id, work_item_id, kind, value, ref_id, created_at) VALUES ('res', 'proj', 'github', 'https://github.com/o/n/pull/5', ?1, 't')", [&attached]).unwrap();
+        drop(conn);
+        let status_of_5 = || db.conn().unwrap().query_row("SELECT status FROM work_items WHERE number = 5", [], |r| r.get::<_, String>(0)).unwrap();
         let state_of_5 = || db.conn().unwrap().query_row("SELECT upstream_state FROM work_items WHERE number = 5", [], |r| r.get::<_, String>(0)).unwrap();
         api.set(ISSUES, json!([issue3()]));
         api.set(PULLS, json!([]));
@@ -873,7 +892,7 @@ mod tests {
         db.conn().unwrap().execute("ALTER TABLE github_events RENAME TO github_events_gone", []).unwrap();
         let report = svc.sync(at("2026-02-03T00:00:00Z")).unwrap();
         assert!(report.errors.iter().any(|e| e.starts_with("o/n: ")), "{:?}", report.errors);
-        assert_eq!(state_of_5(), "open");
+        assert_eq!((state_of_5(), status_of_5().as_str()), ("open".to_owned(), "open"), "the state and the attached item's own status go back together");
 
         db.conn().unwrap().execute("ALTER TABLE github_events_gone RENAME TO github_events", []).unwrap();
         let report = svc.sync(at("2026-02-03T00:01:00Z")).unwrap();
