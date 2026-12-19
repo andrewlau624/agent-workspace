@@ -87,7 +87,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   const isLive = !!inspection?.live && session?.harness === "claude_code";
   useEffect(() => {
     if (!isLive || usageAge() < 5 * 60_000) return;
-    void api.sessionPlanUsage(sessionId).then(reportUsage, () => {});
+    void api.sessionPlanUsage(sessionId).then(reportUsage, app.fail);
   }, [isLive, sessionId, session?.state]);
 
   if (!session) return <div className="page">{gone && <Empty>This session no longer exists</Empty>}</div>;
