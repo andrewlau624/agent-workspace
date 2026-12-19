@@ -129,22 +129,6 @@ export interface Connector {
   superseded_by: string | null;
 }
 
-export interface ConnectorDetail {
-  name: string;
-  scope: ConnectorScope | null;
-  scope_text: string | null;
-  health: ConnectorHealth;
-  status_text: string;
-  transport: ConnectorTransport | null;
-  command: string | null;
-  args: string | null;
-  url: string | null;
-  /** Every `Key: value` line the CLI printed, secrets masked. */
-  fields: [string, string][];
-  /** What to run in a terminal to sign in. */
-  login_command: string;
-}
-
 export interface GithubConnector {
   installed: boolean;
   authenticated: boolean;
@@ -210,20 +194,6 @@ export interface CatalogEntry {
 // ── children (cockpit_agents::children::types) ──
 
 export type ChildState = "awaiting_approval" | "queued" | "starting" | "started" | "denied" | "failed";
-
-export interface NewChild {
-  parent_session_id: string;
-  /** The child's first prompt. */
-  task: string;
-  /** A profile id or name. */
-  profile?: string | null;
-  /** The agent runtime; null = the profile's, else the parent's. */
-  harness?: Harness | null;
-  /** Claude: a model id; OpenCode: providerID/modelID. null = the profile's, else the default. */
-  model?: string | null;
-  /** Absolute paths of images or PDFs sent with the first prompt (Claude Code only). */
-  images?: string[];
-}
 
 export interface ChildSession {
   id: string;
@@ -358,7 +328,6 @@ export interface AgentsBackend {
   // ── profiles (src-tauri/src/profiles.rs) ──
   /** In the user's order, each with the newest session started from it. */
   profilesList(): Promise<ProfileEntry[]>;
-  profileGet(id: string): Promise<Profile>;
   profileCreate(input: ProfileInput): Promise<Profile>;
   /** Replaces every editable field. Sessions already started keep what they were given. */
   profileUpdate(id: string, input: ProfileInput): Promise<Profile>;
@@ -377,14 +346,11 @@ export interface AgentsBackend {
   connectorsList(cwd?: string | null, scopes?: boolean): Promise<ConnectorList>;
   /** The user's own servers as the last `connectorsList(null)` found them: a file read, no CLI. null before the first list. */
   connectorsCached(): Promise<ConnectorList | null>;
-  connectorGet(name: string, cwd?: string | null): Promise<ConnectorDetail>;
-  connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>;
   /** Runs `claude mcp add`. Project and local scope need `cwd`. Rejects with the CLI's own message. */
   connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChange>;
   connectorAddKnown(id: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>;
   /** Runs `claude mcp remove`. */
   connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>;
-  connectorGithub(): Promise<GithubConnector>;
   /** Runs `claude mcp login <name>` in the background (the browser opens; up to 5 minutes), then reconnects the live
    *  sessions waiting on it. Answers at once with the running job; poll `connectorSignInStatus`. Rejects while one runs. */
   connectorSignIn(name: string, cwd?: string | null): Promise<ConnectorSignIn>;
@@ -392,8 +358,6 @@ export interface AgentsBackend {
   connectorSignInStatus(name: string): Promise<ConnectorSignIn | null>;
 
   // ── children (src-tauri/src/children.rs) ──
-  /** Starts a child now, in its own worktree. Rejects with the limit in the message when the parent has no free slot. */
-  childSpawn(request: NewChild): Promise<ChildSession>;
   childrenList(parentSessionId: string): Promise<ChildSession[]>;
   /** The nesting and profiles, to join with `sessionsList`. */
   sessionLinks(): Promise<SessionLink[]>;
@@ -406,7 +370,6 @@ export interface AgentsBackend {
 
   // ── routing (src-tauri/src/routing.rs) ──
   routingState(): Promise<RoutingState>;
-  routingSettings(): Promise<RoutingSettings>;
   routingSetSettings(settings: RoutingSettings): Promise<RoutingSettings>;
   /** Every model used or priced, cheapest measured first. */
   modelFacts(): Promise<ModelFacts[]>;
@@ -414,7 +377,6 @@ export interface AgentsBackend {
 
 export const agentsReal: AgentsBackend = {
   profilesList: () => invoke("profiles_list"),
-  profileGet: (id) => invoke("profile_get", { id }),
   profileCreate: (input) => invoke("profile_create", { input }),
   profileUpdate: (id, input) => invoke("profile_update", { id, input }),
   profileDuplicate: (id) => invoke("profile_duplicate", { id }),
@@ -425,16 +387,12 @@ export const agentsReal: AgentsBackend = {
 
   connectorsList: (cwd, scopes) => invoke("connectors_list", { cwd: cwd ?? null, scopes: scopes ?? null }),
   connectorsCached: () => invoke("connectors_cached"),
-  connectorGet: (name, cwd) => invoke("connector_get", { name, cwd: cwd ?? null }),
-  connectorsCatalog: (cwd) => invoke("connectors_catalog", { cwd: cwd ?? null }),
   connectorAdd: (request, cwd) => invoke("connector_add", { request, cwd: cwd ?? null }),
   connectorAddKnown: (id, scope, cwd) => invoke("connector_add_known", { id, scope: scope ?? null, cwd: cwd ?? null }),
   connectorRemove: (name, scope, cwd) => invoke("connector_remove", { name, scope: scope ?? null, cwd: cwd ?? null }),
-  connectorGithub: () => invoke("connector_github"),
   connectorSignIn: (name, cwd) => invoke("connector_sign_in", { name, cwd: cwd ?? null }),
   connectorSignInStatus: (name) => invoke("connector_sign_in_status", { name }),
 
-  childSpawn: (request) => invoke("child_spawn", { request }),
   childrenList: (parentSessionId) => invoke("children_list", { parentSessionId }),
   sessionLinks: () => invoke("session_links"),
   childrenStop: (parentSessionId) => invoke("children_stop", { parentSessionId }),
@@ -442,7 +400,6 @@ export const agentsReal: AgentsBackend = {
   childrenSettings: () => invoke("children_settings"),
   childrenSetSettings: (settings) => invoke("children_set_settings", { settings }),
   routingState: () => invoke("routing_state"),
-  routingSettings: () => invoke("routing_settings"),
   routingSetSettings: (settings) => invoke("routing_set_settings", { settings }),
   modelFacts: () => invoke("model_facts"),
 };

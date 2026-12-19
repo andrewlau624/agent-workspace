@@ -1,6 +1,6 @@
 // In-memory wiki for the browser preview (`bun run dev:mock`). Same contract as rrwReal.
 import type { RrwBackend } from "./api";
-import type { WikiPage, WikiProgress, WikiState } from "./types";
+import type { WikiHit, WikiPage, WikiProgress, WikiState } from "./types";
 
 const delay = <T,>(value: T, ms = 60): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(value)), ms));
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -70,6 +70,20 @@ export const wikiArtifacts = (workItemId: string) =>
     : wikiPages.map((p) => ({ id: `wiki-${p.slug}`, work_item_id: WIKI_KEY, session_id: null, title: p.title, kind: "wiki" as const, path: `~/.cockpit/projects/${WIKI_KEY}/wiki/${p.slug}.md`, origin: "agent" as const, created_at: "2026-01-10T09:00:00Z", updated_at: "2026-01-10T09:00:00Z" }));
 export const wikiArtifactBody = (id: string) => wikiPages.find((p) => `wiki-${p.slug}` === id) ?? null;
 
+const searchPages = (projectId: string, query: string, limit: number): Promise<WikiHit[]> => {
+  const terms = words(query);
+  const hits = pagesOf(projectId)
+    .map((p) => {
+      const body = p.markdown.toLowerCase();
+      const score = terms.reduce((n, t) => n + (p.title.toLowerCase().includes(t) ? 6 : 0) + Math.min(body.split(t).length - 1, 8), 0);
+      const at = Math.max(0, Math.min(...terms.map((t) => body.indexOf(t)).filter((i) => i >= 0), body.length) - 80);
+      return { work_item_id: WIKI_KEY, slug: p.slug, title: p.title, artifact_id: p.artifact_id, excerpt: p.markdown.slice(at, at + 400).trim() + "…", score };
+    })
+    .filter((h) => h.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return delay(hits.slice(0, limit));
+};
+
 export const rrwMock: RrwBackend = {
   // ── wiki ──
   wikiGenerate: async (request) => {
@@ -98,23 +112,10 @@ export const rrwMock: RrwBackend = {
     return delay(pages.filter((p) => !p.parent_slug).map(node));
   },
   wikiPage: (projectId, slug) => delay(need(pagesOf(projectId).find((p) => p.slug === slug), `page \`${slug}\``)),
-  wikiSearch: (projectId, query, limit) => {
-    const terms = words(query);
-    const hits = pagesOf(projectId)
-      .map((p) => {
-        const body = p.markdown.toLowerCase();
-        const score = terms.reduce((n, t) => n + (p.title.toLowerCase().includes(t) ? 6 : 0) + Math.min(body.split(t).length - 1, 8), 0);
-        const at = Math.max(0, Math.min(...terms.map((t) => body.indexOf(t)).filter((i) => i >= 0), body.length) - 80);
-        return { work_item_id: WIKI_KEY, slug: p.slug, title: p.title, artifact_id: p.artifact_id, excerpt: p.markdown.slice(at, at + 400).trim() + "…", score };
-      })
-      .filter((h) => h.score > 0)
-      .sort((a, b) => b.score - a.score);
-    return delay(hits.slice(0, limit ?? 5));
-  },
   wikiAsk: async (projectId, question) => {
     if (!question.trim()) throw new Error("the question is empty");
     if (!hasWiki(projectId)) throw new Error("this project has no wiki yet; generate it first");
-    const hits = await rrwMock.wikiSearch(projectId, question, 2);
+    const hits = await searchPages(projectId, question, 2);
     const first = wikiPages.find((p) => p.slug === hits[0]?.slug);
     await delay(null, 900);
     if (!first) return { answer: "Neither the wiki nor the code I read answers that.", citations: [], cost_usd: 0.01 };

@@ -34,8 +34,8 @@ interface Host {
 
 type LiveMethods = Pick<
   Backend,
-  | "sessionSend" | "sessionLiveFollow" | "sessionLiveState" | "sessionQueue" | "sessionQueueRemove" | "sessionQueueSendNow" | "sessionCommands" | "sessionAccount"
-  | "sessionMcpServers" | "sessionPlanUsage" | "sessionStopTask" | "sessionTaskOutput" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionSubagentMessages" | "sessionCheckpoints"
+  | "sessionSend" | "sessionLiveFollow" | "sessionLiveState" | "sessionQueueRemove" | "sessionQueueSendNow" | "sessionCommands"
+  | "sessionPlanUsage" | "sessionStopTask" | "sessionTaskOutput" | "sessionBackgroundTask" | "sessionCompact" | "sessionChecklist" | "sessionSubagentMessages" | "sessionCheckpoints"
   | "sessionRewindPreview" | "sessionRewind" | "fileSuggest" | "promptHistory" | "sessionChanges"
 >;
 
@@ -318,7 +318,6 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       return () => void set.delete(onEvents);
     },
     sessionLiveState: async (sid) => ({ live: true, busy: busy.has(sid), streaming: [], queue: publicQueue(sid), queue_held: false, tasks: [], permission_mode: "default" }),
-    sessionQueue: async (sid) => publicQueue(sid),
     sessionQueueRemove: async (sid, queueId) => {
       const at = queueOf(sid).findIndex((q) => q.id === queueId);
       if (at < 0) return false;
@@ -339,11 +338,6 @@ export function createLiveMock(host: Host): LiveMethods & { interrupt(sessionId:
       return uuid;
     },
     sessionCommands: async () => structuredClone(COMMANDS),
-    sessionAccount: async () => ({ email: "you@example.com", organization: "Example", subscription_type: "max", token_source: "claude.ai", api_key_source: null, api_provider: "firstParty" }),
-    sessionMcpServers: async () => [
-      { name: "cockpit", status: "connected", error: null, scope: "user", tools: [{ name: "publish_artifact", description: "Publish an artifact" }, { name: "notify", description: "Notify the user" }], server_info: { name: "cockpit", version: "0.1.0" } },
-      { name: "context7", status: "needs-auth", error: null, scope: "user", tools: [], server_info: null },
-    ],
     sessionPlanUsage: async () => MOCK_USAGE(),
     sessionStopTask: async (_sid, taskId) => (shells.has(taskId) ? endShell(taskId, "stopped", "Stopped") : true),
     sessionTaskOutput: async (_sid, taskId) => {

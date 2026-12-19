@@ -198,22 +198,6 @@ export interface CommandList {
   skills: string[]; // the names in `commands` that are skills (live sessions only)
   source: "live" | "cached" | "probe";
 }
-export interface AccountInfo {
-  email: string | null;
-  organization: string | null;
-  subscription_type: string | null;
-  token_source: string | null;
-  api_key_source: string | null;
-  api_provider: string | null;
-}
-export interface McpServerDetail {
-  name: string;
-  status: string; // connected | failed | needs-auth | pending | disabled
-  error: string | null;
-  scope: string | null;
-  tools: { name: string; description: string | null }[];
-  server_info: unknown;
-}
 
 // ── composer helpers ──
 export interface FileSuggestion {

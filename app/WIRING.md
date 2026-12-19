@@ -14,6 +14,8 @@ Commands are thin (parse → service → shape) and live in one module per backe
 
 ## Commands
 
+Some Tauri commands have no `api` function any more (no screen called them): `recents_hidden`, `recent_hide`, `work_item_mark_seen`, `session_resume`, `session_places`, `session_queue`, `session_account`, `session_mcp_servers`, `workflows_list`, `workflows_validate`, `workspace_create`, `workspace_remove`, `work_item_create_worktree`, `profile_get`, `connector_get`, `connectors_catalog`, `connector_github`, `child_spawn`, `routing_settings`, `connector_users`, `session_source`, `session_sources`, `wiki_search`. The CLI and MCP tools reach their services without them.
+
 | Module | api.ts → Tauri command | Service |
 |---|---|---|
 | `commands.rs` (core) | `appInfo` → `app_info`; `sessionsList` → `sessions_list`; `sessionsGet` → `sessions_get`; `inboxList` → `inbox_list`; `inboxAnswer` → `inbox_answer`; `inboxDismiss` → `inbox_dismiss` | `SessionService`, `InboxService`; answers go through `AgentService::answer_inbox` (see Inbox) |
@@ -22,21 +24,21 @@ Commands are thin (parse → service → shape) and live in one module per backe
 | `memory.rs` | `memoryUsage` → `memory_usage`; `agentLimitSet` → `agent_limit_set` | Settings → Memory. `memory_usage`: `phys_footprint` of the app, its WebKit helpers (the processes macOS holds the app responsible for), the sidecar, what the sidecar started, and the terminals; one syscall per process. `agent_limit_set` stores the cap on live agent sessions (`kv` key `agents.max_live`, default 4, 0 = none) and sends it to the sidecar (`limits`), which hibernates the session idle longest; `send` resumes it in place. See `docs/audit/memory.md`. |
 | `maintenance.rs` | (none: the `prune` job in `background.rs`, daily) | Deletes `events` older than 90 days, `errors` older than 30 days or beyond the newest 5,000, `github_cache` rows not asked for in 30 days. |
 | `agents.rs` | `transcriptFollow` → `transcript_follow` + `transcript_unfollow`; `transcriptMessages` → `transcript_messages`; `transcriptTail` → `transcript_tail` | `AgentService::follow` (Claude Code transcript tail, so terminal sessions are live too) or `messages` + `subscribe` (OpenCode). One `ipc::Channel` carries the history and then the live tail, in batches of `Message`. The transcript view passes `tail_bytes` (16 MB): a larger file opens at its end and the command answers how many bytes were left out ("Load all" follows from the start). `transcript_tail` reads the last 512 KB only. The file is read in 2 MB pieces, never whole. A Claude Code session the app has (a row, or open in the sidecar) whose transcript Claude Code has not written yet answers `[]` from `transcript_messages`/`transcript_tail` (and the follow waits for the file); only an unknown id fails with "no Claude Code transcript". |
-| | `sessionStart`, `sessionSend`, `sessionResume`, `sessionFork`, `sessionInterrupt` → `session_*` | `session_start` resolves the folder (a workspace, or the project's place via `ops::project_place_for_session`) and the project brief, then calls `cockpit_agents::profiles::start` (the profile's options over `AgentService::start`); the others call `AgentService::{send_message, resume, fork / fork_at, interrupt}`. A fork gets its own row with `parent_session_id`. |
+| | `sessionStart`, `sessionSend`, `sessionFork`, `sessionInterrupt` → `session_*` | `session_start` resolves the folder (a workspace, or the project's place via `ops::project_place_for_session`) and the project brief, then calls `cockpit_agents::profiles::start` (the profile's options over `AgentService::start`); the others call `AgentService::{send_message, resume, fork / fork_at, interrupt}`. A fork gets its own row with `parent_session_id`. |
 | | `sessionRetryNow` → `session_retry_now` | `AgentService::retry_now`: resumes a session whose retry is pending (`Session.stop.retry_at`) now. The background loop resumes due ones every 15 s (`AgentService::retry_due`). |
 | | `sessionPrompts` → `session_prompts` | `AgentService::first_prompt` for every session without a title (Claude Code transcripts; cached in the app). The UI names such a session by it. |
-| | `archiveSet` → `archive_set`; `archivedSessions` → `archived_sessions`; `recentsHidden` / `recentHide` → `recents_hidden` / `recent_hide` | `cockpit_core::archive::ArchiveService` (`archived_at` on sessions and work items, migration 003; `sessions_list` and `work_items_list` leave archived rows out). "Remove from recents" is a `kv` entry (`recents.hidden`: entry key → time); the row returns once it changes after that. Archiving a work item finishes it (`WorkItemService::finish`): its worktrees are removed, ones with uncommitted work or a working session kept and reported as an inbox notice (`payload.source = "work_item_cleanup"`); GitHub sync does the same when all of a project's issues and pull requests merge or close, and unarchives on reopen. A project done for a week is archived by the app (`App.tsx`). A session also records who archived it (`archived_by`: `user` | `rule`) and a rule's `archive_reason` (`merged_untouched` | `finished_stale`; migration 015), returned as `Session.archive`, which the Archive view reads (`archiveNote`); `Session.user_sent_at` is when the user last sent it a message (`SessionService::user_sent`, stamped by `AgentService::send_message`, `send` and an answer's follow-up note). Only a `rule` archive is undone on its own (`ArchiveService::restore_by_rule`): by `user_sent`, or when a pull request the chat is linked to (`session_pr_links`) reopens in GitHub sync. |
+| | `archiveSet` → `archive_set`; `archivedSessions` → `archived_sessions` | `cockpit_core::archive::ArchiveService` (`archived_at` on sessions and work items, migration 003; `sessions_list` and `work_items_list` leave archived rows out). Archiving a work item finishes it (`WorkItemService::finish`): its worktrees are removed, ones with uncommitted work or a working session kept and reported as an inbox notice (`payload.source = "work_item_cleanup"`); GitHub sync does the same when all of a project's issues and pull requests merge or close, and unarchives on reopen. A project done for a week is archived by the app (`App.tsx`). A session also records who archived it (`archived_by`: `user` | `rule`) and a rule's `archive_reason` (`merged_untouched` | `finished_stale`; migration 015), returned as `Session.archive`, which the Archive view reads (`archiveNote`); `Session.user_sent_at` is when the user last sent it a message (`SessionService::user_sent`, stamped by `AgentService::send_message`, `send` and an answer's follow-up note). Only a `rule` archive is undone on its own (`ArchiveService::restore_by_rule`): by `user_sent`, or when a pull request the chat is linked to (`session_pr_links`) reopens in GitHub sync. |
 | | `chatArchiveAfterDays` → `chat_archive_after_days`; `chatArchiveAfterDaysSet` → `chat_archive_after_days_set` | Settings → New sessions → Finished chats. `cockpit_ops::chat_tidy::ChatTidyService` (`kv` `chats.archive_after_days`, default 7, 0 = off, at most 365). `sweep` is the github job's step after a successful sync (`ops::chat_tidy`): it lists idle and done sessions (`SessionService::list`) that are not a project's, have no open inbox item and no retry pending, reads each one's pull requests through `PlaceService::pull_requests`, and archives through `ArchiveService` as `rule`: `merged_untouched` when every linked pull request is merged or closed with one merged, the chat was started by a child spawn, a workflow or a fork, and `user_sent_at` is null; `finished_stale` when no pull request is open and `updated_at` is `chats.archive_after_days` old. It posts no news; an archived child's worktree goes through the existing children sweep (`to_clean`). A chat it fails on is an `errors` row (`chat_tidy.archive`). |
 | | `artifactsList` → `artifacts_list`; `artifactRead` → `artifact_read` | SQL read of core's `artifacts` table (no crate has a reader) + the file. A work item's artifacts include the ones its sessions published. |
 | `ops.rs` | `terminalOpen/List/Write/Resize/Close` → `terminal_*`; `terminalAttach` → `terminal_attach` + `terminal_detach` + `terminal_ack` | `TerminalService` (one, managed). Attach sends the scrollback, then raw bytes over an `ipc::Channel`; a hidden terminal has no subscription. Flow control: the view acknowledges what xterm has drawn, the forwarder sends at most 1 MB ahead of that; a view silent for 2 s is skipped and redrawn from the scrollback when it answers. Terminals belong to a folder, not a session. |
 | | `terminalRun` → `terminal_run`; `terminalCommands` → `terminal_commands` | "Run…" (`views/session/RunInPlaces.tsx`): `TerminalService::run` opens the login shell in the place and types the command into it (output stays in that terminal, the shell stays); `TerminalCommandService` remembers the last command per repo (`terminal_commands`, ops migration 008; key `place.repo`, else the folder's path) and suggests the folder's `package.json` scripts (run by its `packageManager`, else npm) and the targets `make -pRrq` lists. A broken `package.json` or failing `make` is an `errors` row; the rest is still offered. |
 | | `sessionTerminalPlaces` → `session_terminal_places` | `PlaceService::for_terminal`: the chat's own places only. Its folders (own, project's worktrees, folders and repos, child sessions') and their repos' main checkouts, plus the clone of each of its pull requests' repos and the worktree on each PR's head branch (`git worktree list`, so the user's own), carrying `pull_request`; no other worktree git lists for those repos, and no other linked repo. Own folder first, then its PRs'. The Terminal tab's "+" and the session menu's "Open terminal in" list them in sets (this chat, pull requests, folders); tabs are titled by place; two terminals can be shown side by side. |
-| | `workflowsList`, `workflowsValidate`, `workflowRun`, `workflowRuns` | `WorkflowService`, `SchedulerService` |
+| | `workflowRun`, `workflowRuns` | `WorkflowService`, `SchedulerService` |
 | | `automationEvents(name, limit?)` → `automation_events` | `WorkflowService::events` (`service/events.rs`, `automation_events`, ops migration 010): the automation page's Events tab (`views/WorkflowsView.tsx`, a `Segmented` Runs / Events), newest first. One row per (automation, event): a GitHub event, a clock occurrence, a connector item, a run by hand, a failed connector check. `outcome` fired / skipped / queued / dropped / failed / expired with a typed `reason` (`EventReason`) and `detail`; session and cost come from the event's run (or the session a message went to). Written by `due` (paused, not in its projects, hourly cap, daily budget; queued and superseded from `SchedulerService::tick`; missed occurrences as one row), `launch` (fired, or dropped when the item's lock is held), `finish` (the run's end), `answered` (expired / dismissed), `resume_automation` (events that waited through a pause: dropped). |
 | | `automationsList` → `Automation.cost` | `WorkflowService::cost_series`: spend per local day over 30 days from `workflow_runs.cost_usd`; the list pane draws it as a sparkline next to the state word, the page says "$x in 30 days". |
 | | `githubSync` → `github_sync` | `GithubService::sync` |
-| | `workspacesList`, `workspaceCreate`, `workspaceRemove` | `WorkspaceService` |
-| | `workItemsList`, `sessionPromote`, `workItemCreateWorktree` | `cockpit_ops::work_items::WorkItemService` |
+| | `workspacesList` | `WorkspaceService` |
+| | `workItemsList`, `sessionPromote` | `cockpit_ops::work_items::WorkItemService` |
 | | `archivedWorkItems` → `archived_work_items` | `WorkItemService::list_archived` |
 | `learn.rs` | `learnList` → `learn_list`, `learnApply`, `learnDismiss`, `learnUndo`; `learnProposals` (pending proposals in full) | `LearnService::learnings`, `approve`, `reject`, `undo` |
 | `insight.rs` | `skillsReport`, `skillsInvocations`, `skillsRate` | `TelemetryService` |
@@ -179,7 +181,6 @@ All are members of `Backend` in `src/api.ts` (real + mock); types are in `src/ty
 - `projectResourceSetPrimary(resourceId: string): Promise<void>` → `project_resource_set_primary`: the folder or repo new sessions start in.
 - `projectAddRepo(workItemId: string, folder: string): Promise<ProjectResource>` → `project_add_repo`: another repository the project works in; it gets a worktree on the same branch and is passed to sessions as an additional directory.
 - `projectPlace(workItemId: string): Promise<SessionPlace>` → `project_place`: where a new session of the project would run (cwd, additional dirs, branch); creates nothing.
-- `projectMarkSeen(workItemId: string): Promise<void>` → `work_item_mark_seen`: clears "said since you last looked" attention.
 - `workItemStart(workItemId: string, intent?: WorkIntent | null): Promise<StartedWork>` → `work_item_start`: fetch, a worktree per repo (a pull request's on its head branch, an issue's on `cockpit/<n>-<slug>`), then a session whose first prompt is the intent's (`explain`: `/explain <url>`; `review` for a review request). Without an intent, calling it again returns the same session with nothing sent (`created_session: false`, `prompted: false`). With an intent (`fix_checks`, `address_review`, ...; `workItemId` may be a pull request inside the project) the prompt is built from the item's data (failing checks, review state and reviewers' comments) and goes to the project's session on the pull request's branch, else its most recent user session (`SessionMessenger`, queued behind a running turn), else a new session. `AddressAction` is the one button for it; activity rows carry `intent` while unresolved. Workflows with `workspace: item_worktree` whose worktree a live user session holds hand their prompt to that session instead of starting a second agent there.
 - `workItemCleanup(workItemId: string, force: boolean): Promise<Cleanup>` → `work_item_cleanup`: removes all the project's worktrees; ones with uncommitted work are kept and listed with the reason unless `force`.
 - `sessionPromote(request: PromoteRequest)` (changed): `work_item_id` puts the session in an existing project instead of creating one.
@@ -387,8 +388,6 @@ Otherwise label the "always allow" choices from `suggestions[i].label`; show "as
 
 ```ts
 api.sessionCommands(target: { sessionId?: string; cwd?: string }): Promise<CommandList>   // { commands: SlashCommand[], agents: AgentInfo[], skills: string[], source }
-api.sessionAccount(sessionId?: string): Promise<AccountInfo>
-api.sessionMcpServers(sessionId: string): Promise<McpServerDetail[] | null>     // null: session not open in the app
 api.sessionPlanUsage(sessionId: string): Promise<UsageWindow[]>                 // reads usage() through a live session, keeps it app-wide (see Routing); rejects when unavailable
 api.modelsList()                                                                  // unchanged
 { kind: "local_command_output", content /* Markdown */, uuid }
@@ -442,7 +441,6 @@ returns, the turn ends or the session stops): Home's Running row and the sidebar
 ```ts
 api.sessionSend(sessionId: string, text: string, attachments?: Attachment[]): Promise<SendOutcome>   // Attachment { media_type, data /* base64 */, name? }; SendOutcome { queued, queue_id, uuid }
 StartSessionRequest.attachments?: Attachment[]
-api.sessionQueue(sessionId): Promise<QueuedMessage[]>          // { id, text, attachments, queued_at }
 api.sessionQueueRemove(sessionId, queueId): Promise<boolean>
 api.sessionQueueSendNow(sessionId, queueId): Promise<string | null>
 { kind: "queue_changed", items: QueuedMessage[], held }  { kind: "queue_delivered", id, uuid, text }
@@ -556,7 +554,6 @@ Pages are project artifacts. Each written page is an artifact of kind `wiki` (`A
 | `wikiList` | `() => Promise<WikiState[]>` | Every project with a wiki. |
 | `wikiTree` | `(projectId: string) => Promise<WikiNode[]>` | Nested by `parent_slug`, in plan order; no bodies; each node has `artifact_id`. |
 | `wikiPage` | `(projectId: string, slug: string) => Promise<WikiPage>` | Body, `sources`, `source_state`, `artifact_id`, `stale`. |
-| `wikiSearch` | `(projectId: string, query: string, limit?: number) => Promise<WikiHit[]>` | Word matching over stored pages; no model. |
 | `wikiAsk` | `(projectId: string, question: string) => Promise<WikiAnswer>` | One `haiku` call ($0.40 cap) over the best-matching pages, free to read the code and notes; `citations` are wiki pages (`page`, `title`) or sources (`file`: `<label>/<path>` or `note:<slug>`). |
 | `wikiDelete` | `(projectId: string) => Promise<void>` | Removes the wiki: pages, their artifacts and files. |
 | `onWikiProgress` | `(cb: (p: WikiProgress) => void) => Unsubscribe` | Event `cockpit://wiki-progress` (`work_item_id`): "Planning", "Writing 3/12", "Wrote 12 of 12 pages", "Wiki up to date". |
@@ -644,7 +641,6 @@ connectorsCatalog(cwd?: string | null): Promise<CatalogEntry[]>                 
 connectorAdd(request: AddConnector, cwd?: string | null): Promise<ConnectorChange>          // connector_add
 connectorAddKnown(id: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_add_known
 connectorRemove(name: string, scope?: ConnectorScope | null, cwd?: string | null): Promise<ConnectorChange>  // connector_remove
-connectorGithub(): Promise<GithubConnector>                                     // connector_github
 connectorSignIn(name: string, cwd?: string | null): Promise<ConnectorSignIn>   // connector_sign_in
 connectorSignInStatus(name: string): Promise<ConnectorSignIn | null>           // connector_sign_in_status
 ```
@@ -768,7 +764,6 @@ parent's current branch, with `sessions.parent_session_id` set and the parent's 
 are not in the child's worktree.
 
 ```ts
-childSpawn(request: NewChild): Promise<ChildSession>                  // child_spawn: starts now, no decision card
 childrenList(parentSessionId: string): Promise<ChildSession[]>        // children_list: oldest first
 sessionLinks(): Promise<SessionLink[]>                                // session_links: the nesting, to join with sessionsList
 childrenStop(parentSessionId: string): Promise<string[]>              // children_stop: interrupts children at work
@@ -808,12 +803,11 @@ childrenSetSettings(settings: ChildSettings): Promise<ChildSettings>  // childre
 - Cleanup: when a child session is archived (`archiveSet("session", id, true)`), the same loop removes its worktree and
   sets `worktree_removed`. A worktree with uncommitted work is kept and the reason is put in `error`; it is not retried
   until `childRemoveWorktree(id, true)`: the session's Agents panel offers "Remove worktree anyway" (after a confirm) on
-  such a child (`keptWorktree` in `lib/model.ts`). The branch is kept either way. `childSpawn` has no UI: children are
-  started by the agent's `spawn_session`.
+  such a child (`keptWorktree` in `lib/model.ts`). The branch is kept either way. Children are started by the agent's
+  `spawn_session` only.
 - Not built: queueing past the cap (it is an error instead), "only the parent notifies" (children notify like any session),
   and stopping children automatically when the parent is interrupted (call `childrenStop`).
-- Mock: `childSpawn` creates a mock session in a made-up worktree path and enforces the cap with the same message;
-  `sessionLinks`, `childrenList`, `childrenStop`, `childRemoveWorktree` and the settings work in memory. There is no mock of
+- Mock: `sessionLinks`, `childrenList`, `childrenStop`, `childRemoveWorktree` and the settings work in memory. There is no mock of
   the agent calling `spawn_session`.
 
 - Why a child runs its model: `ChildSession.model_choice` `{ source: agent | user | profile | default | routed, window?, used_percent? }`
@@ -828,7 +822,6 @@ Near the plan's usage limit, a child session that nobody chose a model for runs 
 
 ```ts
 routingState(): Promise<RoutingState>                                 // routing_state: usage windows, threshold, active, fallbacks + facts, guidance
-routingSettings(): Promise<RoutingSettings>                           // routing_settings
 routingSetSettings(settings: RoutingSettings): Promise<RoutingSettings>  // routing_set_settings
 modelFacts(): Promise<ModelFacts[]>                                   // model_facts: every model used or priced, cheapest measured first
 ```

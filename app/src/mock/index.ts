@@ -3,7 +3,7 @@
 import { createConnectorControlsMock } from "./connectorControls";
 import type { Backend, SourceCandidate } from "../api";
 import { rrwMock, wikiArtifactBody, wikiArtifacts } from "../rrw/mock";
-import type { ArchiveReason, ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
+import type { ArchiveReason, ItemWorktreeRequest, Workspace, ItemHome, RowKey, WorkRows, AttentionItem, NotificationLevel, Harness, LaunchDefaults, ModelInfo, SessionInspection, SettingChange, Unavailable, Artifact, BragEntry, BragPeriod, InboxAnswer, InboxItem, LinkedRepo, Message, ProjectResource, SearchHit, Session, TerminalInfo, WorkItem, WorkflowRun, DbChanged, Topic, Place, RepoCommands, SetupStep, WorktreeSetup } from "../types";
 import * as data from "./data";
 import { subjectKey } from "../lib/remedy";
 import { toolCapability } from "../lib/tools";
@@ -30,7 +30,6 @@ const state = {
   learnings: structuredClone(data.learnings),
   brag: [...data.bragEntries],
   invocations: [...data.skillInvocations],
-  workflows: [...data.workflows],
   runs: [...data.workflowRuns],
   automations: structuredClone(data.automations),
   artifacts: [...data.artifacts],
@@ -323,11 +322,19 @@ function termReply(line: string): string {
   return `mock terminal: '${cmd}' was not run (PTY arrives with cockpit-ops)\r\n`;
 }
 
-/** Archived ids (sessions and work items) and rows removed from Recent; the first is seeded so the Archived page has content. */
+/** Archived ids (sessions and work items); the first is seeded so the Archived page has content. */
 const archived = new Map<string, string>([["session:ses-deps", new Date(Date.now() - 3 * 86_400_000).toISOString()], ["session:ses-spike", new Date(Date.now() - 86_400_000).toISOString()]]);
 /** The sessions of `archived` a rule put away (the chat tidy), and why; the rest the user archived. */
 const archivedByRule = new Map<string, ArchiveReason>([["ses-deps", "merged_untouched"], ["ses-spike", "finished_stale"]]);
-const hiddenRecents: Record<string, string> = {};
+const createWorktree = async (req: ItemWorktreeRequest): Promise<Workspace> => {
+  const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
+  const existing = state.workspaces.find((w) => w.work_item_id === item.id && w.kind === "worktree");
+  if (existing) return structuredClone(existing);
+  const ws = { id: id("ws"), kind: "worktree" as const, path: `~/.cockpit/worktrees/${item.id}`, repo: item.repo, branch: req.branch ?? `cockpit/${item.number ?? item.id}`, work_item_id: item.id, created_at: nowIso() };
+  state.workspaces.push(ws);
+  changed();
+  return structuredClone(ws);
+};
 const live = (kind: "session" | "item", id: string) => !archived.has(`${kind}:${id}`);
 const archivedRow = (x: Session): Session => {
   const reason = archivedByRule.get(x.id) ?? null;
@@ -528,7 +535,6 @@ export const mock: Backend = {
     });
     return { ...Object.fromEntries(typed), ...data.prompts };
   },
-  sessionResume: async () => {},
   sessionInterrupt: async (sid) => {
     liveMock.interrupt(sid);
     const ses = state.sessions.find((x) => x.id === sid);
@@ -716,20 +722,11 @@ export const mock: Backend = {
   },
   // No git here: the places are the project's worktree rows and the folders its sessions (and a session's children) use.
   projectPlaces: async (wid) => delay(mockPlaces(null, state.sessions.filter((x) => x.work_item_id === wid), wid)),
-  sessionPlaces: async (sid) => {
-    const ses = need(state.sessions.find((x) => x.id === sid), `session ${sid}`);
-    const related = state.sessions.filter((x) => x.id === sid || x.parent_session_id === sid || (ses.work_item_id && x.work_item_id === ses.work_item_id));
-    return delay(mockPlaces(ses.cwd, related, ses.work_item_id));
-  },
   sessionTerminalPlaces: async (sid) => delay(mockTerminalPlaces(sid)),
   sessionPullRequests: async (sid) => delay(mockSessionPrs(sid)),
   sessionsPullRequests: async (ids) => delay(ids.map((session_id) => ({ session_id, pull_request_ids: mockSessionPrs(session_id).map((pr) => pr.id), feature_branch: state.sessions.find((s) => s.id === session_id)?.branch ?? null }))),
   sessionsTickets: async (ids) => delay(data.sessionTickets.filter((t) => ids.includes(t.session_id))),
   workRows: async () => delay(mockWorkRows()),
-  projectMarkSeen: async (wid) => {
-    Object.assign(itemOf(wid), { seen_at: nowIso(), changed_since_seen: false });
-    changed();
-  },
   sessionMarkSeen: async (id) => {
     const x = state.sessions.find((x) => x.id === id);
     if (x?.changed_since_seen) ((x.changed_since_seen = false), changed());
@@ -779,7 +776,9 @@ export const mock: Backend = {
   attentionMarkSeen: async (subject) => {
     attentionSeen.set(subjectKey(subject), nowIso());
     if (subject.kind === "session") await mock.sessionMarkSeen(subject.id);
-    else if (subject.kind === "project") await mock.projectMarkSeen(subject.id);
+    else if (subject.kind === "project") {
+      Object.assign(itemOf(subject.id), { seen_at: nowIso(), changed_since_seen: false });
+    }
     changed();
   },
   notificationLevel: async () => notificationLevel,
@@ -791,7 +790,7 @@ export const mock: Backend = {
     const chosen = intent ?? (item.role === "review" ? "review" : "explain");
     const own = state.sessions.filter((x) => x.work_item_id === item.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     const existing = own.find((x) => given.head_ref && x.branch === given.head_ref) ?? own[0];
-    const ws = await mock.workItemCreateWorktree({ work_item_id: item.id, repo_path: null, branch: given.head_ref });
+    const ws = await createWorktree({ work_item_id: item.id, repo_path: null, branch: given.head_ref });
     const place = { cwd: ws.path, workspace_id: ws.id, repo: ws.repo, branch: ws.branch, additional_dirs: [], warnings: [] };
     const prompt = chosen === "explain" ? `/explain ${item.url ?? item.title}` : chosen === "review" ? `Review ${given.url ?? given.title}` : chosen === "fix_checks" ? `Fix the failing checks on ${given.url ?? given.title}` : `Address the open review on ${given.url ?? given.title}`;
     if (existing) {
@@ -852,41 +851,14 @@ export const mock: Backend = {
     else archived.delete(`${kind}:${id}`);
     changed();
   },
-  recentsHidden: () => delay({ ...hiddenRecents }),
-  recentHide: async (key) => {
-    hiddenRecents[key] = new Date().toISOString();
-    changed();
-  },
-  workItemCreateWorktree: async (req) => {
-    const item = need(state.workItems.find((w) => w.id === req.work_item_id), `work item ${req.work_item_id}`);
-    const existing = state.workspaces.find((w) => w.work_item_id === item.id && w.kind === "worktree");
-    if (existing) return structuredClone(existing);
-    const ws = { id: id("ws"), kind: "worktree" as const, path: `~/.cockpit/worktrees/${item.id}`, repo: item.repo, branch: req.branch ?? `cockpit/${item.number ?? item.id}`, work_item_id: item.id, created_at: nowIso() };
-    state.workspaces.push(ws);
-    changed();
-    return structuredClone(ws);
-  },
   githubSync: async () => {
     await delay(null, 500);
     repos = repos.map((r) => ({ ...r, last_synced_at: nowIso(), last_ok_at: nowIso(), last_error: null }));
     return { repos: repos.length, requests: 6, not_modified: 5, within_poll_interval: 0, work_items: state.workItems.filter((w) => w.source === "github").length, new_events: 0, ignored_own: 0, pr_state_changes: 0, errors: [] };
   },
   workspacesList: (itemId) => delay(state.workspaces.filter((w) => !itemId || w.work_item_id === itemId)),
-  workspaceCreate: async (req) => {
-    const ws = { id: id("ws"), kind: "worktree" as const, path: `~/.cockpit/worktrees/${req.branch ?? req.work_item_id}`, repo: null, branch: req.branch, work_item_id: req.work_item_id, created_at: nowIso() };
-    state.workspaces.push(ws);
-    changed();
-    return structuredClone(ws);
-  },
-  workspaceRemove: async (idOrPath) => {
-    const ws = need(state.workspaces.find((w) => w.id === idOrPath || w.path === idOrPath), `workspace ${idOrPath}`);
-    state.workspaces = state.workspaces.filter((w) => w !== ws);
-    changed();
-    return structuredClone(ws);
-  },
 
   runsRecent: (limit) => delay(state.runs.slice(0, limit ?? 20)),
-  projectRuns: (workItemId, limit) => delay(state.runs.filter((r) => r.work_item_id === workItemId && r.status !== "skipped").slice(0, limit ?? 20)),
   automationsList: () => delay(state.automations),
   automationEnable: (name, on, options) => {
     const a = need(state.automations.find((x) => x.name === name), `automation ${name}`);
@@ -909,8 +881,6 @@ export const mock: Backend = {
   },
   automationEvents: (name, limit) => delay(data.automationEvents.filter((e) => e.workflow === name).slice(0, limit ?? 50)),
   automationPropose: (description) => delay({ inbox_item_id: id("in"), name: "new-automation", yaml: "", summary: description, cost_usd: 0.02 }),
-  workflowsList: () => delay(state.workflows),
-  workflowsValidate: () => delay(state.workflows.map((e) => ({ ...e, last_run: null }))),
   workflowRuns: (name) => delay(state.runs.filter((r) => r.workflow === name)),
   workflowRun: (name, _workItemId) => {
     const entry = need(state.automations.find((e) => e.name === name), `workflow ${name}`);

@@ -17,7 +17,6 @@ import type {
   Message,
   WorkItem,
   Workflow,
-  WorkflowEntry,
   AutomationEvent,
   CostSeries,
   WorkflowRun,
@@ -309,7 +308,6 @@ export const automationEvents: AutomationEvent[] = [
     }),
   ),
 ].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-export const workflows: WorkflowEntry[] = automations.filter((a) => a.installed).map((a) => ({ path: a.path, workflow: a.workflow, error: null, state: a.state, last_run: a.last_run }));
 
 export const artifacts: Artifact[] = [
   { id: "ar-1", work_item_id: "wi-412", session_id: "ses-retry", title: "Why the retry queue drops jobs", kind: "markdown", path: "~/.cockpit/projects/artifacts/retry-queue.md", origin: "agent", created_at: ago(90), updated_at: ago(90) },

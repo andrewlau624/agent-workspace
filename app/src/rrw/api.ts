@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   WikiAnswer,
-  WikiHit,
   WikiNode,
   WikiPage,
   WikiProgress,
@@ -23,8 +22,6 @@ export interface RrwBackend {
   wikiList(): Promise<WikiState[]>;
   wikiTree(projectId: string): Promise<WikiNode[]>;
   wikiPage(projectId: string, slug: string): Promise<WikiPage>;
-  /** Word match over the stored pages; no model call. */
-  wikiSearch(projectId: string, query: string, limit?: number): Promise<WikiHit[]>;
   /** One cheap model call; the answer cites pages and files. */
   wikiAsk(projectId: string, question: string): Promise<WikiAnswer>;
   /** Removes the project's wiki: pages and their artifacts. */
@@ -45,7 +42,6 @@ export const rrwReal: RrwBackend = {
   wikiList: () => invoke("wiki_list"),
   wikiTree: (workItemId) => invoke("wiki_tree", { workItemId }),
   wikiPage: (workItemId, slug) => invoke("wiki_page", { workItemId, slug }),
-  wikiSearch: (workItemId, query, limit) => invoke("wiki_search", { workItemId, query, limit: limit ?? null }),
   wikiAsk: (workItemId, question) => invoke("wiki_ask", { workItemId, question }),
   wikiDelete: (workItemId) => invoke("wiki_delete", { workItemId }),
   onWikiProgress: (callback) => on(WIKI_PROGRESS, callback),
