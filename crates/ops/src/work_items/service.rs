@@ -1,5 +1,5 @@
 use super::store::{github_item, WorkItemStore, CHANGES_REQUESTED};
-use super::types::{ActivityItem, Check, ChecksOutcome, ChecksSummary, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
+use super::types::{ActivityItem, Check, ChecksOutcome, NO_CHECKS_WAIT_SECS, ChecksSummary, LinkedItem, Mergeable, NewProject, ProjectPatch, ProjectResource, ResourceKind, StartedWork, UpstreamState, WorkIntent, WorkItem, WorkItemKind, WorkItemRole};
 use crate::config::{expand_tilde, Config};
 use crate::repo_setup::RepoSetupService;
 use crate::repos::RepoService;
@@ -30,8 +30,6 @@ const REVIEW_COMMENTS: u32 = 40;
 
 /// How long after the last check finished a watch still waits for GitHub's merge state of an all-green pull request.
 const MERGE_STATE_WAIT_SECS: i64 = 600;
-/// A pull request with no check reported this long after the wait began has none (or CI never started on it).
-const NO_CHECKS_WAIT_SECS: i64 = 900;
 /// The longest a GitHub Actions job may run (six hours); a check still pending after that is stuck, not slow.
 const PENDING_CHECKS_WAIT_SECS: i64 = 6 * 3600;
 
@@ -1043,11 +1041,12 @@ pub(crate) mod tests {
         assert_eq!(svc.checks_outcome("acme/web", 7, since).unwrap(), ChecksOutcome::Running, "no check reported yet");
 
         // A pull request that never gets a check, or whose checks never finish, is not waited on for ever.
-        let long_ago = minutes_ago(20);
+        assert_eq!(svc.checks_outcome("acme/web", 7, &minutes_ago(20)).unwrap(), ChecksOutcome::Running, "a queue can take twenty minutes to show the first check");
+        let long_ago = minutes_ago(40);
         assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::NoChecks);
-        assert!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap().news(url).unwrap().starts_with("No CI check was reported on https://github.com/acme/web/pull/7 in the 15 minutes"));
+        assert!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap().news(url).unwrap().starts_with("No CI check was reported on https://github.com/acme/web/pull/7 in the 30 minutes"));
         conn.execute("INSERT INTO pr_checks (work_item_id, check_id, name, status, conclusion, outcome, failed) VALUES ('pr7', 1, 'deploy', 'in_progress', '', 'running', 0)", []).unwrap();
-        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::Running, "twenty minutes is not long for a running check");
+        assert_eq!(svc.checks_outcome("acme/web", 7, &long_ago).unwrap(), ChecksOutcome::Running, "forty minutes is not long for a running check");
         let stuck = svc.checks_outcome("acme/web", 7, &minutes_ago(7 * 60)).unwrap();
         assert_eq!(stuck.news(url).as_deref(), Some("These CI checks of https://github.com/acme/web/pull/7 were still queued or running 6 hours after the wait began, so Agent Cockpit stops waiting: deploy. Confirm with `gh pr checks`."));
         conn.execute("DELETE FROM pr_checks", []).unwrap();

@@ -248,6 +248,11 @@ impl ChecksSummary {
     }
 }
 
+/// A pull request with no check reported this long after the wait began has none (or CI never started on it). CI queues
+/// (shared runners, a busy org) can run past a quarter of an hour before the first check shows; the repo's own start
+/// latency is not recorded anywhere to base this on.
+pub const NO_CHECKS_WAIT_SECS: i64 = 30 * 60;
+
 /// How a pull request's CI checks stand for an agent that started waiting on them at a given time
 /// (`WorkItemService::checks_outcome`; the app bridges it to the agents crate's check watches).
 #[derive(Debug, Clone, PartialEq)]
@@ -280,7 +285,7 @@ impl ChecksOutcome {
             ChecksOutcome::Finished(summary) if summary.all_passed() => Some(format!("The CI checks of {url} finished and passed ({total} of {total}).", total = summary.total)),
             ChecksOutcome::Finished(summary) => Some(format!("The CI checks of {url} finished: {}.", summary.describe())),
             ChecksOutcome::Ended { state } => Some(format!("{url} was {state}; its checks are no longer watched.")),
-            ChecksOutcome::NoChecks => Some(format!("No CI check was reported on {url} in the 15 minutes since the wait began, so Agent Cockpit stops waiting. The branch may have no CI, or it did not start; confirm with `gh pr checks`.")),
+            ChecksOutcome::NoChecks => Some(format!("No CI check was reported on {url} in the {} minutes since the wait began, so Agent Cockpit stops waiting. The branch may have no CI, or it did not start; confirm with `gh pr checks`.", NO_CHECKS_WAIT_SECS / 60)),
             ChecksOutcome::StillRunning { running } => Some(format!("These CI checks of {url} were still queued or running 6 hours after the wait began, so Agent Cockpit stops waiting: {}. Confirm with `gh pr checks`.", running.join(", "))),
         }
     }
