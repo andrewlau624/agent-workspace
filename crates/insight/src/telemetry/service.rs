@@ -175,6 +175,36 @@ impl MissClassifier for ModelClassifier<'_> {
     }
 }
 
+/// How long a merged pull request is read again after it was first seen merged: a revert is opened some days after
+/// the merge, and `PrOutcome::reverted` is only looked up when GitHub is asked.
+const MERGED_RECHECK_DAYS: i64 = 14;
+/// A pull request GitHub answered 404 for is asked again after `2^attempts` days, at most this many.
+const MISSING_RETRY_MAX_DAYS: i64 = 30;
+
+/// What to do about a pull request whose outcome is on record.
+enum Recheck {
+    /// Cannot change any more: use what was read.
+    Kept(PrOutcome),
+    /// Ask GitHub now.
+    Now,
+    /// Asked too recently (a missing one): leave it for a later pass.
+    Later,
+}
+
+fn recheck(row: &store::PrRow, now: DateTime<Utc>) -> Result<Recheck> {
+    let at = |name: &str, text: &str| DateTime::parse_from_rfc3339(text).map(|t| t.with_timezone(&Utc)).with_context(|| format!("{name} `{text}`"));
+    Ok(match (row.verdict, &row.outcome) {
+        (PrVerdict::Closed, Some(outcome)) => Recheck::Kept(outcome.clone()),
+        (PrVerdict::Merged, Some(outcome)) if now - at("settled_at", &row.settled_at)? >= Duration::days(MERGED_RECHECK_DAYS) => Recheck::Kept(outcome.clone()),
+        (PrVerdict::Missing, _) => {
+            let delay = Duration::days(2_i64.saturating_pow(row.attempts).min(MISSING_RETRY_MAX_DAYS));
+            if now - at("checked_at", &row.checked_at)? >= delay { Recheck::Now } else { Recheck::Later }
+        }
+        // Merged inside the window, or a row from before the outcome was kept: ask.
+        (PrVerdict::Merged | PrVerdict::Closed, _) => Recheck::Now,
+    })
+}
+
 pub struct TelemetryService<'a> {
     db: &'a Db,
     claude_home: PathBuf,
@@ -481,37 +511,41 @@ impl<'a> TelemetryService<'a> {
     }
 
     /// Joins sessions to the outcome of their PR (merged, CI, reverted) and records it as
-    /// quality signals on every skill invocation of the session.
+    /// quality signals on every skill invocation of the session. A pull request that cannot change any more
+    /// (closed; merged and past `MERGED_RECHECK_DAYS`) is not asked about again: what was read is kept
+    /// (`store::PrRow::outcome`) and still gives every session that links it its signals.
     pub fn outcomes(&self, gh: &dyn GitHub) -> Result<OutcomeSummary> {
         let conn = self.db.conn()?;
         let sessions = store::sessions_with_pr(&conn)?;
-        let settled = store::settled_prs(&conn)?;
+        let known = store::pr_rows(&conn)?;
+        let now = Utc::now();
         let mut summary = OutcomeSummary { sessions_with_pr: sessions.len() as u32, ..Default::default() };
         let mut cache: HashMap<String, Option<PrOutcome>> = HashMap::new();
         for store::SessionPr { session_id, pr_url: url, invocations } in sessions {
-            // Merged, closed and missing pull requests cannot change: they are not asked about again.
-            if settled.contains(&url) {
-                continue;
-            }
             if !cache.contains_key(&url) {
-                let outcome = match gh.pr_outcome(&url) {
-                    Ok(outcome) => {
-                        match outcome.state {
-                            PrState::Merged => store::settle_pr(&conn, &url, PrVerdict::Merged)?,
-                            PrState::Closed => store::settle_pr(&conn, &url, PrVerdict::Closed)?,
-                            PrState::Open => {}
+                let outcome = match known.get(&url).map(|row| recheck(row, now)).transpose()? {
+                    Some(Recheck::Kept(outcome)) => Some(outcome),
+                    Some(Recheck::Later) => None,
+                    Some(Recheck::Now) | None => match gh.pr_outcome(&url) {
+                        Ok(outcome) => {
+                            match outcome.state {
+                                PrState::Merged => store::settle_pr(&conn, &url, PrVerdict::Merged, Some(&outcome))?,
+                                PrState::Closed => store::settle_pr(&conn, &url, PrVerdict::Closed, Some(&outcome))?,
+                                PrState::Open => store::unsettle_pr(&conn, &url)?,
+                            }
+                            summary.prs_checked += 1;
+                            Some(outcome)
                         }
-                        Some(outcome)
-                    }
-                    Err(e) => {
-                        if e.downcast_ref::<PrNotFound>().is_some() {
-                            store::settle_pr(&conn, &url, PrVerdict::Missing)?;
+                        Err(e) => {
+                            // A 404 is also what GitHub answers when the login lost access: retried later, with a growing delay.
+                            if e.downcast_ref::<PrNotFound>().is_some() {
+                                store::settle_pr(&conn, &url, PrVerdict::Missing, None)?;
+                            }
+                            summary.errors.push(format!("{url}: {e:#}"));
+                            None
                         }
-                        summary.errors.push(format!("{url}: {e:#}"));
-                        None
-                    }
+                    },
                 };
-                summary.prs_checked += u32::from(outcome.is_some());
                 cache.insert(url.clone(), outcome);
             }
             let Some(outcome) = &cache[&url] else { continue };
@@ -952,18 +986,64 @@ mod tests {
         assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 0);
         assert_eq!(svc.report().unwrap().skills.iter().find(|s| s.skill == "codex").unwrap().pr_merged, 1);
 
-        // Merged is settled: a later CI change on it is not read (CI is followed while the pull request is open).
+        // Within the recheck window a merged pull request is read again: CI went green, the failed verdict is replaced.
         gh.outcomes.get_mut(&url).unwrap().ci = CiState::Green;
-        assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 0);
+        assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 3);
+        let kinds: Vec<String> = signals(&e.db).into_iter().map(|s| s.0).collect();
+        assert!(kinds.contains(&"ci_green".to_owned()) && !kinds.contains(&"ci_failed".to_owned()));
 
-        // A merged pull request cannot change: it is not asked about again, even by a gh that now fails.
+        // Past the window it cannot change: it is not asked about again, even by a gh that now fails.
+        age_merge(&e.db, &url, MERGED_RECHECK_DAYS + 1);
         let failing = FakeGitHub::default();
         let s = svc.outcomes(&failing).unwrap();
         assert_eq!((s.prs_checked, s.errors.len()), (0, 0));
+        gh.outcomes.get_mut(&url).unwrap().ci = CiState::Failed;
+        assert_eq!(svc.outcomes(&gh).unwrap().signals_new, 0, "a settled pull request is not read again");
+    }
+
+    /// Moves when the pull request was first seen merged, and when it was last asked about, `days` back.
+    fn age_merge(db: &Db, url: &str, days: i64) {
+        let then = (Utc::now() - Duration::days(days)).to_rfc3339();
+        db.conn().unwrap().execute("UPDATE skill_pr_outcomes SET settled_at = ?2, checked_at = ?2 WHERE pr_url = ?1", rusqlite::params![url, then]).unwrap();
     }
 
     #[test]
-    fn an_open_pr_is_asked_again_and_a_missing_one_never_is() {
+    fn a_revert_that_comes_after_the_merge_is_found_while_the_window_lasts() {
+        let e = env();
+        write_fixture(&e);
+        let svc = TelemetryService::new(&e.db, e.home.clone());
+        svc.ingest(&e.projects, None).unwrap();
+        let mut gh = FakeGitHub::default();
+        let url = "https://github.com/o/app/pull/7".to_owned();
+        gh.outcomes.insert(url.clone(), PrOutcome { title: "t".into(), state: PrState::Merged, ci: CiState::Green, review_count: 1, reverted: false });
+        svc.outcomes(&gh).unwrap();
+        assert!(!signals(&e.db).iter().any(|s| s.0 == "reverted"));
+        gh.outcomes.get_mut(&url).unwrap().reverted = true;
+        svc.outcomes(&gh).unwrap();
+        assert!(signals(&e.db).iter().any(|s| s.0 == "reverted"), "the revert is read on the next pass");
+    }
+
+    #[test]
+    fn a_session_that_links_a_settled_pr_later_still_gets_its_signals() {
+        let e = env();
+        write_fixture(&e);
+        let svc = TelemetryService::new(&e.db, e.home.clone());
+        svc.ingest(&e.projects, None).unwrap();
+        let mut gh = FakeGitHub::default();
+        let url = "https://github.com/o/app/pull/7".to_owned();
+        gh.outcomes.insert(url.clone(), PrOutcome { title: "t".into(), state: PrState::Merged, ci: CiState::Green, review_count: 1, reverted: false });
+        svc.outcomes(&gh).unwrap();
+        age_merge(&e.db, &url, MERGED_RECHECK_DAYS + 1);
+        // Another session, with no skill invocation, links the same pull request.
+        e.db.conn().unwrap().execute("INSERT INTO session_stats (session_id, pr_url, last_ts, updated_at) VALUES ('sess-2', ?1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z')", [&url]).unwrap();
+        let s = svc.outcomes(&FakeGitHub::default()).unwrap();
+        assert_eq!((s.prs_checked, s.errors.len(), s.signals_new), (0, 0, 2), "pr_merged and ci_green for the session, from what was kept");
+        let owned: i64 = e.db.conn().unwrap().query_row("SELECT COUNT(*) FROM quality_signals WHERE session_id = 'sess-2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(owned, 2);
+    }
+
+    #[test]
+    fn an_open_pr_is_asked_again_and_a_missing_one_is_retried_later() {
         let e = env();
         write_fixture(&e);
         let svc = TelemetryService::new(&e.db, e.home.clone());
@@ -987,11 +1067,22 @@ mod tests {
         let kinds: Vec<String> = signals(&e.db).into_iter().map(|s| s.0).collect();
         assert!(kinds.contains(&"ci_green".to_owned()) && !kinds.contains(&"ci_failed".to_owned()));
 
-        // GitHub says there is no such pull request: reported once, then left alone.
-        let gone = FakeGitHub { missing: vec![url], ..Default::default() };
+        // GitHub says there is no such pull request (or the login lost access): reported, then left alone while the delay lasts.
+        let gone = FakeGitHub { missing: vec![url.clone()], ..Default::default() };
         assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 1);
         assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 0);
         assert_eq!(svc.outcomes(&failing).unwrap().errors.len(), 0);
+        // Retried after a day, with a longer delay each time it is still 404 ...
+        age_merge(&e.db, &url, 3);
+        assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 1, "asked again");
+        age_merge(&e.db, &url, 3);
+        assert_eq!(svc.outcomes(&gone).unwrap().errors.len(), 0, "the second 404 waits 4 days");
+        // ... and when access is back the pull request is read like any other.
+        age_merge(&e.db, &url, 5);
+        let mut back = FakeGitHub::default();
+        back.outcomes.insert(url.clone(), PrOutcome { title: "t".into(), state: PrState::Open, ci: CiState::Pending, review_count: 0, reverted: false });
+        assert_eq!(svc.outcomes(&back).unwrap().prs_checked, 1);
+        assert_eq!(svc.outcomes(&back).unwrap().prs_checked, 1, "open again: no longer missing");
     }
 
     #[test]

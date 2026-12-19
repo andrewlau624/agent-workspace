@@ -24,7 +24,7 @@ cockpit_core::text_enum!(SignalKind {
 cockpit_core::text_enum!(SkillSource { Project, User, Synced, Plugin });
 cockpit_core::text_enum!(Rating { Up, Down });
 cockpit_core::text_enum!(
-    /// What `skills outcomes` knows for good about a pull request: it is not asked about it again.
+    /// What `skills outcomes` last found out about a pull request that it keeps (`skill_pr_outcomes`).
     PrVerdict { Merged, Closed, Missing }
 );
 

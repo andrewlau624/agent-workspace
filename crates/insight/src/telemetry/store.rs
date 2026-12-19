@@ -1,8 +1,9 @@
 //! SQL for the telemetry tables. Functions take a connection so a caller can batch in one transaction.
 use super::types::*;
 use crate::transcript::Tokens;
-use anyhow::Result;
-use std::collections::HashSet;
+use crate::gh::PrOutcome;
+use anyhow::{Context, Result};
+use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Two records of the same thing from different sources (hook now, transcript later) land
@@ -275,15 +276,51 @@ pub struct SessionPr {
     pub invocations: Vec<(String, String)>,
 }
 
-/// Pull requests whose outcome is settled.
-pub fn settled_prs(conn: &Connection) -> Result<HashSet<String>> {
-    let mut stmt = conn.prepare("SELECT pr_url FROM skill_pr_outcomes")?;
-    let urls = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
-    Ok(urls)
+/// What was last found out about a pull request (`skill_pr_outcomes`).
+pub struct PrRow {
+    pub verdict: PrVerdict,
+    /// When the verdict first became this one (a merged pull request's recheck window starts here).
+    pub settled_at: String,
+    /// The last time GitHub was asked.
+    pub checked_at: String,
+    /// Consecutive 404s.
+    pub attempts: u32,
+    /// What GitHub said; `None` for a missing pull request and for rows from before it was kept.
+    pub outcome: Option<PrOutcome>,
 }
 
-pub fn settle_pr(conn: &Connection, url: &str, verdict: PrVerdict) -> Result<()> {
-    conn.execute("INSERT INTO skill_pr_outcomes (pr_url, verdict, checked_at) VALUES (?1, ?2, ?3) ON CONFLICT(pr_url) DO UPDATE SET verdict = ?2, checked_at = ?3", params![url, verdict, cockpit_core::now()])?;
+pub fn pr_rows(conn: &Connection) -> Result<HashMap<String, PrRow>> {
+    let mut stmt = conn.prepare("SELECT pr_url, verdict, COALESCE(settled_at, checked_at), checked_at, attempts, outcome FROM skill_pr_outcomes")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, PrVerdict>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, u32>(4)?, r.get::<_, Option<String>>(5)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(url, verdict, settled_at, checked_at, attempts, outcome)| {
+            let outcome = outcome.map(|json| serde_json::from_str(&json)).transpose().with_context(|| format!("outcome of {url}"))?;
+            Ok((url, PrRow { verdict, settled_at, checked_at, attempts, outcome }))
+        })
+        .collect()
+}
+
+/// Records what GitHub said about a pull request (`outcome`: none for a missing one). The verdict's start time and the
+/// run of 404s carry over while the verdict stays the same.
+pub fn settle_pr(conn: &Connection, url: &str, verdict: PrVerdict, outcome: Option<&PrOutcome>) -> Result<()> {
+    let now = cockpit_core::now();
+    let previous = pr_rows(conn)?.remove(url).filter(|p| p.verdict == verdict);
+    let settled_at = previous.as_ref().map_or_else(|| now.clone(), |p| p.settled_at.clone());
+    let attempts = if verdict == PrVerdict::Missing { previous.as_ref().map_or(0, |p| p.attempts) + 1 } else { 0 };
+    let outcome = outcome.map(serde_json::to_string).transpose()?;
+    conn.execute(
+        "INSERT INTO skill_pr_outcomes (pr_url, verdict, checked_at, settled_at, attempts, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(pr_url) DO UPDATE SET verdict = ?2, checked_at = ?3, settled_at = ?4, attempts = ?5, outcome = ?6",
+        params![url, verdict, now, settled_at, attempts, outcome],
+    )?;
+    Ok(())
+}
+
+/// A pull request that is open (again) has nothing to remember.
+pub fn unsettle_pr(conn: &Connection, url: &str) -> Result<()> {
+    conn.execute("DELETE FROM skill_pr_outcomes WHERE pr_url = ?1", [url])?;
     Ok(())
 }
 

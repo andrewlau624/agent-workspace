@@ -17,6 +17,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, sql: include_str!("../migrations/001_insight.sql") },
     Migration { version: 2, sql: include_str!("../migrations/002_brag_no_review.sql") },
     Migration { version: 3, sql: include_str!("../migrations/003_skill_pr_outcomes.sql") },
+    Migration { version: 4, sql: include_str!("../migrations/004_pr_outcome_recheck.sql") },
 ];
 
 /// Set on the `claude -p` child this crate spawns, so the hooks that child fires are ignored
