@@ -183,7 +183,7 @@ export function SettingsPane() {
     <ListPane title="Settings">
       <div className="pane-list">
         {SECTIONS.map(([id, label]) => (
-          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} unread={id === "about" && offered} />
+          <PaneRow key={id} row={`settings:${id}`} href={`#/settings/${id}`} active={at === id} title={label} unread={id === "about" && offered} end={id === "about" && offered ? <span className="unread-dot" role="img" aria-label="Update available" /> : undefined} />
         ))}
       </div>
     </ListPane>

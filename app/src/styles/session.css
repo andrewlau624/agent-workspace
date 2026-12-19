@@ -71,7 +71,7 @@
 /* ───────── the live line ───────── */
 .now { display: grid; gap: var(--space-1); padding: var(--space-1) 0; color: var(--ink-2); font-size: var(--text-sm); }
 .now-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--ctl-sm); }
-.now-dot { flex: none; width: var(--space-2); height: var(--space-2); margin: 0 var(--space-1); border-radius: 50%; background: var(--run); animation: pulse 1.2s var(--ease-in-out) infinite; }
+.now-dot { flex: none; width: var(--space-2); height: var(--space-2); margin: 0 var(--space-1); border-radius: 50%; background: var(--ink-3); animation: pulse 1.2s var(--ease-in-out) infinite; }
 .now-label { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .now-open:hover { color: var(--ink); }
 .now-time { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -85,6 +85,8 @@
 
 /* ───────── above the message box ───────── */
 .rewind { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow-1); font-size: var(--text-sm); }
+.archived-bar { width: 100%; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow-1); }
+.archived-bar-what { flex: 1; min-width: 0; color: var(--ink-2); }
 .rewind-what { flex: 1 1 var(--measure-md); min-width: 0; display: grid; gap: var(--space-0); }
 .rewind-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--w-medium); }
 .rewind-files { display: flex; gap: var(--space-2); color: var(--ink-3); }

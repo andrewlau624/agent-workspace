@@ -113,14 +113,6 @@ const clockOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "n
 export const stopLine = (stop: SessionStop) => [STOP_LABEL[stop.cause], stop.retry_at && `retries ${clockOf(stop.retry_at)}`].filter(Boolean).join(" · ");
 /** "Retrying at 15:00", or null when no retry is pending. */
 export const retryLine = (stop: SessionStop) => (stop.retry_at ? `Retrying at ${clockOf(stop.retry_at)}` : null);
-/** "Running in background: make ci-local (12m)", with "and 2 more" when several run; null when nothing does. */
-export function backgroundLine(s: Session, now = Date.now()): string | null {
-  if (s.state !== "background") return null;
-  const [first, ...rest] = [...s.background_tasks].sort((a, b) => a.started_at.localeCompare(b.started_at));
-  if (!first) return "Background work";
-  const since = ago(first.started_at, now);
-  return `Running in background: ${first.description || first.task_type || "a task"}${since === "now" ? "" : ` (${since})`}${rest.length ? ` and ${rest.length} more` : ""}`;
-}
 /** "Bash · 12m · gh run watch 123": the call the session's turn waits on and for how long (before the command, so a narrow row keeps it); null when none does. */
 export function runningCallLine(s: Session, now = Date.now()): string | null {
   const call = s.running_call;
@@ -133,10 +125,10 @@ export function runningCallLine(s: Session, now = Date.now()): string | null {
 const CALL_SUMMARY_CHARS = 32;
 /** The app closed its process to save memory and it reopens when the user sends. Only an idle session reads so: a failed or done one keeps saying that. */
 export const sleeping = (s: Session) => s.sleep != null && s.state === "idle";
-/** The one quiet line a session's row says about it when nothing live does: the call its turn waits on, what still runs in the background, how it stopped, or that it sleeps. */
-export const sessionNote = (s: Session, now = Date.now()): string | null => {
+/** The one plain word a session's row says about it when nothing live does: how it stopped, or that it sleeps. The call it waits on is for Home and the transcript, not the sidebar. */
+export const sessionNote = (s: Session): string | null => {
   const stop = openStop(s);
-  return runningCallLine(s, now) ?? backgroundLine(s, now) ?? (stop ? stopLine(stop) : null) ?? (sleeping(s) ? "Sleeping" : null);
+  return (stop ? stopLine(stop) : null) ?? (sleeping(s) ? "Sleeping" : null);
 };
 
 /** Why it sleeps, for a tooltip. */
@@ -149,11 +141,6 @@ export const originOf = (s: Session): Origin => s.started_by ?? "unknown";
 export const fromAutomation = (s: Session) => s.started_by === "automation" || s.origin === "workflow";
 /** Whether the sidebar's Chats lists a chat: all but an automation's run, which is listed only while it needs you (waiting, or an open item or Needs-you entry of its own). */
 export const listedInChats = (s: Session, needsYou: boolean) => needsYou || s.state === "waiting" || !fromAutomation(s);
-/** The origins the sidebar's Chats filter offers: those of chats the sidebar lists, so not an automation. */
-export type ChatOrigin = Exclude<Origin, "automation">;
-/** The filter menu's names, in its order. */
-export const ORIGIN_LABEL: Record<ChatOrigin, string> = { user: "You", project: "Projects", child: "Children", fork: "Forks", terminal: "Terminal", cli: "CLI", unknown: "Unknown" };
-export const ORIGINS = Object.keys(ORIGIN_LABEL) as ChatOrigin[];
 /** "Started by you": where a session came from, in the header. */
 export const ORIGIN_LINE: Record<Origin, string> = { user: "Started by you", project: "From a project", cli: "From the CLI", child: "Started by another session", fork: "Forked", automation: "From an automation", terminal: "From a terminal", unknown: "Unknown origin" };
 /** The header's origin line; a child or fork names the session it came from (`parent`: its title) when that is known. */

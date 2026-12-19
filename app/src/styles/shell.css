@@ -5,7 +5,7 @@
 .glyph { flex: none; display: block; }
 .glyph-slot { display: inline-block; flex: none; width: var(--icon-md); height: var(--icon-md); }
 .glyph-idle, .glyph-sleeping { color: color-mix(in srgb, var(--ink-3) 60%, transparent); }
-.glyph-unread { color: var(--run); }
+.glyph-unread { color: var(--unread); }
 .glyph-needs { color: var(--needs); }
 .glyph-failed { color: var(--danger); }
 .glyph-working { color: var(--ink-3); animation: spin 1.6s linear infinite; }
@@ -35,7 +35,8 @@
 .rail-btn[aria-current="page"] { background: var(--fill-2); color: var(--ink); }
 .rail-btn:active { background: var(--rule); }
 .rail-search { margin-top: var(--space-2); }
-.rail-dot { position: absolute; top: var(--space-2); right: var(--space-2); width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--run); box-shadow: 0 0 0 var(--space-0) var(--chrome); }
+.rail-dot { position: absolute; top: var(--space-2); right: var(--space-2); width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--unread); box-shadow: 0 0 0 var(--space-0) var(--chrome); }
+.unread-dot { display: block; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--unread); }
 .rail-dot[data-dot="needs"] { background: var(--needs); }
 .usage-ring circle { fill: none; stroke-width: 2; }
 .usage-track { stroke: color-mix(in srgb, var(--ink-3) 28%, transparent); }
@@ -88,7 +89,7 @@ button.pane-label:not(:disabled):hover { background: var(--fill); }
 .pane-row-phrase { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--lh-sm); }
 /* News under a pull request or branch glyph: the rail's dot, on the glyph's corner. */
 .pane-glyph[data-unread] { position: relative; }
-.pane-glyph[data-unread]::after { content: ""; position: absolute; top: 0; right: 0; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--run); box-shadow: 0 0 0 var(--space-0) var(--chrome); }
+.pane-glyph[data-unread]::after { content: ""; position: absolute; top: 0; right: 0; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--unread); box-shadow: 0 0 0 var(--space-0) var(--chrome); }
 .pane-row[data-unread] .pane-row-title { font-weight: var(--w-medium); }
 .pane-row-end { flex: none; display: inline-flex; align-items: center; color: var(--ink-3); font-size: var(--text-sm); }
 /* A row's "…": at the right end inside the row, no fill of its own; on hover the title makes room for it. */
