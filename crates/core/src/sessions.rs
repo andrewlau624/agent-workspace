@@ -226,6 +226,15 @@ impl<'a> SessionService<'a> {
         Ok(rows)
     }
 
+    /// The sessions of any origin that still use `dir` or a folder inside it: not ended and not archived, or at work
+    /// (working, waiting, running background tasks) whatever their archive state.
+    pub fn live_under(&self, dir: &str) -> Result<Vec<Session>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM sessions WHERE (cwd = ?1 OR substr(cwd, 1, length(?1) + 1) = ?1 || '/') AND ((archived_at IS NULL AND state NOT IN (?2, ?3)) OR state IN (?4, ?5, ?6)) ORDER BY updated_at DESC, id"))?;
+        let rows = stmt.query_map(params![dir, SessionState::Done, SessionState::Failed, SessionState::Working, SessionState::Waiting, SessionState::Background], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Sessions that have a child session (a spawn or a fork) at work, waiting or running background tasks.
     pub fn with_active_child(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self.db.conn()?;

@@ -185,6 +185,11 @@ pub async fn archive_set(db: State<'_, Db>, kind: String, id: String, archived: 
         let svc = ArchiveService::new(&db);
         shape(if archived { svc.archive(kind, &id, cockpit_core::types::ArchivedBy::User, None) } else { svc.unarchive(kind, &id) })?;
     }
+    // The clones a chat left in its scratch folder go with it when they lose nothing (`ChatTidyService::clean_scratch`).
+    if archived && kind == Archivable::Session {
+        let (db, id) = (db.inner().clone(), id.clone());
+        tauri::async_runtime::spawn_blocking(move || cockpit_ops::chat_tidy::ChatTidyService::new(&db, cockpit_core::paths::scratch()).clean_scratch_logged(&id)).await.map_err(|e| format!("cleaning the scratch folder failed: {e}"))?;
+    }
     // An archived OpenCode session no longer needs the cockpit MCP process OpenCode keeps for its
     // folder (it is added back if the session is sent to again).
     // A project's OpenCode folders likewise; each is kept while a live session still works in it.

@@ -23,14 +23,16 @@ pub const MAX_ARCHIVE_AFTER_DAYS: u32 = 365;
 const SIDE_CHATS: [StartedBy; 2] = [StartedBy::Child, StartedBy::Automation];
 
 pub struct ChatTidyService<'a> {
-    db: &'a Db,
+    pub(super) db: &'a Db,
     places: PlaceService<'a>,
+    /// Where the app makes a folder for each chat started without one (`cockpit_core::paths::scratch()`).
+    pub(super) scratch: PathBuf,
 }
 
 impl<'a> ChatTidyService<'a> {
     /// `scratch`: where the app makes folders for chats started without one (`PlaceService`).
     pub fn new(db: &'a Db, scratch: PathBuf) -> Self {
-        Self { db, places: PlaceService::new(db, scratch) }
+        Self { db, places: PlaceService::new(db, scratch.clone()), scratch }
     }
 
     pub fn archive_after_days(&self) -> Result<u32> {
@@ -73,7 +75,10 @@ impl<'a> ChatTidyService<'a> {
                     None => Ok(None),
                 });
                 match archived {
-                    Ok(Some(reason)) => tidied.push(TidiedChat { session_id: session.id, reason }),
+                    Ok(Some(reason)) => {
+                        self.clean_scratch_logged(&session.id);
+                        tidied.push(TidiedChat { session_id: session.id, reason });
+                    }
                     Ok(None) => {}
                     Err(e) => self.db.log_error("chat_tidy.archive", &format!("{}: {e:#}", session.id)),
                 }
