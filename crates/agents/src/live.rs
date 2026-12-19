@@ -237,6 +237,8 @@ pub enum LiveEvent {
         #[serde(default)]
         error: Option<String>,
     },
+    /// Secrets pasted into a message were swapped for placeholders before the agent saw it; `names` are the placeholders' names.
+    SecretsRedacted { names: Vec<String> },
     /// A tool call is still running.
     ToolProgress {
         tool_use_id: String,
@@ -828,6 +830,7 @@ mod tests {
         assert_eq!(from_sdk("brand_new", &json!({"x": 1})), Some(LiveEvent::Other { sdk_type: "brand_new".into(), raw: json!({"x": 1}) }));
         assert!(matches!(from_sdk("system/api_retry", &json!({"attempt": "three"})), Some(LiveEvent::Other { .. })));
         assert!(matches!(from_sidecar(&json!({"kind": "delta", "message_id": "m", "index": 0, "block": "thinking", "text": "hm", "parent_tool_use_id": null})), LiveEvent::Delta { block: StreamBlockKind::Thinking, .. }));
+        assert!(matches!(from_sidecar(&json!({"kind": "secrets_redacted", "names": ["API_KEY"]})), LiveEvent::SecretsRedacted { ref names } if names == &["API_KEY".to_string()]));
         assert!(matches!(from_sidecar(&json!({"kind": "new_thing"})), LiveEvent::Other { ref sdk_type, .. } if sdk_type == "sidecar/new_thing"));
     }
 }
