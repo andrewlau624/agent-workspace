@@ -143,6 +143,10 @@ pub async fn cleanup(db: &Db, worktrees: Arc<dyn Worktrees>) -> Result<Vec<Child
     let children = ChildService::new(db);
     let mut touched = Vec::new();
     for child in children.to_clean()? {
+        // The list was read before the removals began: one the user restored since is theirs again.
+        if !children.get(&child.id)?.archived {
+            continue;
+        }
         touched.push(remove_worktree(db, worktrees.clone(), &child.id, false).await.or_else(|_| children.get(&child.id))?);
     }
     Ok(touched)
@@ -154,7 +158,14 @@ pub async fn remove_worktree(db: &Db, worktrees: Arc<dyn Worktrees>, child_id: &
     let child = children.get(child_id)?;
     let workspace = child.workspace_id.clone().with_context(|| format!("child session {child_id} has no worktree"))?;
     anyhow::ensure!(!child.worktree_removed, "the worktree of child session {child_id} is already removed");
-    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting)), "child session {child_id} is still working in its worktree; stop it first");
+    anyhow::ensure!(force || !matches!(child.session_state, Some(SessionState::Working | SessionState::Waiting | SessionState::Background)), "child session {child_id} is still working in its worktree; stop it first");
+    if !force {
+        // A fork or another chat opened in the same folder keeps working there after the child is archived.
+        let shared = SessionService::new(db).list(None, u32::MAX)?.into_iter().find(|s| s.workspace_id.as_deref() == Some(workspace.as_str()) && Some(&s.id) != child.session_id.as_ref());
+        if let Some(other) = shared {
+            anyhow::bail!("session {} also works in the worktree of child session {child_id}; archive it first", other.id);
+        }
+    }
     match tokio::task::spawn_blocking(move || worktrees.remove(&workspace, force)).await.context("worktree task")? {
         Ok(()) => children.cleaned(child_id)?,
         Err(e) => {
@@ -360,8 +371,15 @@ mod tests {
         session(&db, "parent", SessionState::Working, Some(&repo(dir.path()).to_string_lossy()));
         let child = spawn_now(&agents, &db, worktrees.clone(), &NewChild { parent_session_id: "parent".into(), task: "edit".into(), profile: None, ..Default::default() }).await.unwrap();
         assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"));
+        session(&db, "child-1", SessionState::Background, None);
+        assert!(remove_worktree(&db, worktrees.clone(), &child.id, false).await.unwrap_err().to_string().contains("still working"), "background tasks run in the worktree");
         cockpit_core::archive::ArchiveService::new(&db).archive(cockpit_core::archive::Archivable::Session, "child-1", cockpit_core::types::ArchivedBy::User, None).unwrap();
         session(&db, "child-1", SessionState::Idle, None);
+        // A fork opened in the same folder is still there after the child is archived.
+        session(&db, "fork", SessionState::Idle, None);
+        SessionService::new(&db).set_field("fork", "workspace_id", child.workspace_id.as_deref()).unwrap();
+        assert!(cleanup(&db, worktrees.clone()).await.unwrap()[0].error.is_none() && fake.removed.lock().unwrap().is_empty(), "nothing removed under the fork");
+        SessionService::new(&db).set_field("fork", "workspace_id", None).unwrap();
         let kept = cleanup(&db, worktrees.clone()).await.unwrap();
         assert_eq!((kept[0].worktree_removed, kept[0].error.as_deref()), (false, Some("worktree has uncommitted changes: notes.txt")));
         assert!(cleanup(&db, worktrees.clone()).await.unwrap().is_empty(), "not retried until the user decides");
