@@ -16,9 +16,10 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tokio_stream::wrappers::BroadcastStream;
+use std::sync::{Arc, Mutex, Once, Weak};
+use tokio::sync::mpsc;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 /// What a session that is reopened needs besides its id and cwd, as sidecar `StartParams` fields
 /// (`additionalDirectories`, `mcpServers`, `env`, ...): the transcript does not record them. Built
@@ -30,6 +31,10 @@ pub struct ClaudeAdapter {
     sidecar: Arc<Sidecar>,
     /// Sessions the sidecar has open, so they can be failed if it dies.
     live: Arc<Mutex<HashSet<SessionId>>>,
+    /// Everyone who called `subscribe`. One pump task translates the sidecar's events once and hands each result to all
+    /// of them, so what changes the shared `live` set (a sidecar exit closing every session) is seen by every stream.
+    subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>,
+    pump: Once,
     reopen: Option<ReopenParams>,
     /// Where session rows record their transcript path; without it every lookup scans the project folders.
     sessions: Option<Db>,
@@ -37,7 +42,7 @@ pub struct ClaudeAdapter {
 
 impl ClaudeAdapter {
     pub fn new(projects_root: PathBuf, sidecar: Sidecar) -> Self {
-        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default(), reopen: None, sessions: None }
+        ClaudeAdapter { projects_root, sidecar: Arc::new(sidecar), live: Arc::default(), subscribers: Arc::default(), pump: Once::new(), reopen: None, sessions: None }
     }
 
     /// Asked for every session the sidecar has to reopen (`send` to a cold session, `resume`).
@@ -431,6 +436,29 @@ pub(crate) fn translate(raw: &Value, live: &Mutex<HashSet<SessionId>>) -> Vec<Ag
     }
 }
 
+/// Translates the sidecar's events once and hands the result to every subscriber, until the sidecar is gone.
+/// A subscriber's channel is unbounded: a `Closed` that a slow reader lost would leave its session `working` for good.
+async fn pump(mut raw: broadcast::Receiver<Value>, sidecar: Weak<Sidecar>, live: Arc<Mutex<HashSet<SessionId>>>, subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>>) {
+    loop {
+        let events = match raw.recv().await {
+            Ok(raw) => translate(&raw, &live),
+            // The pump fell behind and lost events (the UI catches up on messages through `messages`): what they
+            // said about each session's state is read again instead.
+            Err(broadcast::error::RecvError::Lagged(_)) => match sidecar.upgrade() {
+                Some(sidecar) => resync(&sidecar, &live).await,
+                None => return,
+            },
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        deliver(&subscribers, &events);
+    }
+}
+
+/// Hands events to every subscriber; one whose stream was dropped has nobody to tell and is forgotten.
+fn deliver(subscribers: &Mutex<Vec<mpsc::UnboundedSender<AgentEvent>>>, events: &[AgentEvent]) {
+    subscribers.lock().unwrap().retain(|tx| events.iter().all(|event| tx.send(event.clone()).is_ok()));
+}
+
 /// After lost events: the state and running tasks of every session the sidecar hosts, and a `Lost`
 /// close for each one this side thought live that it no longer hosts.
 async fn resync(sidecar: &Sidecar, live: &Mutex<HashSet<SessionId>>) -> Vec<AgentEvent> {
@@ -606,21 +634,12 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn subscribe(&self) -> BoxStream<'static, AgentEvent> {
-        let (live, sidecar) = (self.live.clone(), self.sidecar.clone());
-        BroadcastStream::new(self.sidecar.subscribe())
-            .then(move |raw| {
-                let (live, sidecar) = (live.clone(), sidecar.clone());
-                async move {
-                    match raw {
-                        Ok(raw) => translate(&raw, &live),
-                        // This receiver fell behind and lost events (the UI catches up on messages through
-                        // `messages`): what they said about each session's state is read again instead.
-                        Err(BroadcastStreamRecvError::Lagged(_)) => resync(&sidecar, &live).await,
-                    }
-                }
-            })
-            .flat_map(futures::stream::iter)
-            .boxed()
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.subscribers.lock().unwrap().push(tx);
+        self.pump.call_once(|| {
+            tokio::spawn(pump(self.sidecar.subscribe(), Arc::downgrade(&self.sidecar), self.live.clone(), self.subscribers.clone()));
+        });
+        UnboundedReceiverStream::new(rx).boxed()
     }
 
     async fn start(&self, dir: &Path, prompt: &str, opts: StartOpts) -> Result<SessionId> {
@@ -657,7 +676,13 @@ impl AgentAdapter for ClaudeAdapter {
 
 
     async fn interrupt(&self, id: &SessionId) -> Result<()> {
-        self.sidecar.request("interrupt", json!({ "sessionId": id })).await?;
+        let answer = self.sidecar.request("interrupt", json!({ "sessionId": id })).await?;
+        // The sidecar does not host it: a session this side thought live lost its process unseen, and stopping it is
+        // what clears it (the same close as a resync that finds it gone).
+        if answer.get("interrupted").and_then(Value::as_bool) != Some(true) && self.live.lock().unwrap().remove(id) {
+            let lost = AgentEvent::Closed { session_id: id.clone(), harness: Harness::ClaudeCode, reason: crate::lifecycle::CloseReason::Lost, state: None, error: None, queue: Vec::new(), tasks: Vec::new() };
+            deliver(&self.subscribers, &[lost]);
+        }
         Ok(())
     }
 
@@ -751,6 +776,38 @@ mod tests {
         assert_eq!(peer.requests.recv().await.unwrap()["params"]["cwd"], "/work/app");
         assert!(adapter.send(&"unknown".to_string(), "x").await.unwrap_err().to_string().contains("no Claude Code transcript"));
         assert_eq!(adapter.messages(&"old-1".to_string()).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn every_subscriber_sees_the_close_of_a_dead_sidecar() {
+        let (adapter, mut peer, root) = adapter_with_fake();
+        let (mut first, mut second) = (adapter.subscribe(), adapter.subscribe());
+        let id = adapter.start(root.path(), "hi", StartOpts::default()).await.unwrap();
+        peer.requests.recv().await.unwrap();
+        peer.emit(json!({"type": "state", "sessionId": id, "state": "working"}));
+        peer.emit(json!({"type": SIDECAR_EXITED, "sessionId": ""}));
+        for stream in [&mut first, &mut second] {
+            assert!(matches!(next(stream).await, AgentEvent::StateChanged { .. }));
+            assert!(matches!(next(stream).await, AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::SidecarExit, .. } if session_id == id));
+        }
+        assert!(adapter.live_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_session_the_sidecar_no_longer_hosts_closes_it() {
+        let (sidecar, mut peer) = fake_sidecar(|method, _| match method {
+            "start" => Ok(json!({ "sessionId": "sess-1" })),
+            "interrupt" => Ok(json!({ "interrupted": false })),
+            _ => Ok(json!({ "ok": true })),
+        });
+        let root = tempfile::tempdir().unwrap();
+        let adapter = ClaudeAdapter::new(root.path().to_path_buf(), sidecar);
+        let mut events = adapter.subscribe();
+        let id = adapter.start(root.path(), "hi", StartOpts::default()).await.unwrap();
+        peer.requests.recv().await.unwrap();
+        adapter.interrupt(&id).await.unwrap();
+        assert!(matches!(next(&mut events).await, AgentEvent::Closed { session_id, reason: crate::lifecycle::CloseReason::Lost, .. } if session_id == id));
+        assert!(adapter.live_sessions().is_empty());
     }
 
     #[test]
