@@ -310,12 +310,14 @@ impl<'a> ChildService<'a> {
         Ok(None)
     }
 
+    /// The claimed child's session is running. Only a child still `Starting` becomes `Started`: one that took so long
+    /// that `reclaim_stale` failed it (and its parent was told so) stays failed.
     pub fn started(&self, id: &str, session_id: &str, worktree: &Worktree) -> Result<ChildSession> {
         let n = self.db.conn()?.execute(
-            "UPDATE child_sessions SET state = ?2, session_id = ?3, workspace_id = ?4, worktree_path = ?5, branch = ?6, error = NULL, updated_at = ?7 WHERE id = ?1",
-            params![id, ChildState::Started, session_id, worktree.workspace_id, worktree.path, worktree.branch, cockpit_core::now()],
+            "UPDATE child_sessions SET state = ?2, session_id = ?3, workspace_id = ?4, worktree_path = ?5, branch = ?6, error = NULL, updated_at = ?7 WHERE id = ?1 AND state = ?8",
+            params![id, ChildState::Started, session_id, worktree.workspace_id, worktree.path, worktree.branch, cockpit_core::now(), ChildState::Starting],
         )?;
-        anyhow::ensure!(n == 1, "no child session {id}");
+        anyhow::ensure!(n == 1, "child session {id} was no longer being started when its session {session_id} began (its start took too long and was given up)");
         self.get(id)
     }
 
@@ -510,6 +512,8 @@ pub(crate) mod tests {
         assert_eq!((reclaimed.len(), reclaimed[0].id.as_str(), reclaimed[0].state), (1, child.id.as_str(), ChildState::Failed));
         assert!(reclaimed[0].error.as_deref().unwrap().contains("being started"));
         assert_eq!(svc.running("parent").unwrap(), 0);
+        assert!(svc.started(&child.id, "late", &worktree("a")).unwrap_err().to_string().contains("no longer being started"));
+        assert_eq!(svc.get(&child.id).unwrap().state, ChildState::Failed, "a failed child does not come back as started");
     }
 
     #[test]
